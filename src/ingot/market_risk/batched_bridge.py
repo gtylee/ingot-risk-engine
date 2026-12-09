@@ -16,6 +16,7 @@ from ingot.market_risk.exact_reference import (
     ExactMarketRiskResult, ExactScenarioReceipt,
 )
 from ingot.market_risk.shocks import MarketShockBatch
+from ingot.numerical.backend import NumericalBackend
 
 
 def run_batched_market_risk(
@@ -25,6 +26,7 @@ def run_batched_market_risk(
     *,
     workspace_bytes: int = 32 * 1024**2,
     max_output_bytes: int = 64 * 1024**2,
+    optionlet_backend: NumericalBackend | None = None,
 ) -> ExactMarketRiskResult:
     """Price the typed batch with one compiled plan and bounded absolute slabs.
 
@@ -32,6 +34,8 @@ def run_batched_market_risk(
     currency and source type/key), reporting currency and exact base levels
     must match. No reordering, FX conversion of the output denomination,
     dependency substitution, or quote-to-node transformation is implicit.
+    The optional float64 CPU Torch backend is used only for the shared
+    normal optionlet kernel (no approximation or differentiation).
     Every scenario gets an exact receipt, including zero-weight scenarios.
     The base is separately valued; the batch's original weights and digest
     feed the same empirical loss-tail reducer as the scalar reference.
@@ -72,7 +76,7 @@ def run_batched_market_risk(
     if 8 * 3 * n > max_output_bytes:
         raise ValueError("requested exact market-risk output exceeds the explicit byte limit")
 
-    prepared = _PreparedSlabs(plan)
+    prepared = _PreparedSlabs(plan, optionlet_backend=optionlet_backend)
     weights = batch.weights
     receipts: list[ExactScenarioReceipt] = []
     try:

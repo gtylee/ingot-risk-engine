@@ -1,12 +1,14 @@
 """NumPy scenario-slab arithmetic on the already resolved INGOT geometry."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from hashlib import sha256
 
 import numpy as np
 
 from ingot.cashflows.amounts import simple_forward_from_discounts
+from ingot.market_risk._batched_exact_geometry import _Points
+from ingot.market_risk._batched_exact_optionlets import _PreparedOptionlets
+from ingot.numerical.backend import NumericalBackend
 from ingot.products.fx_forward import deliverable_fx_forward_value
 from ingot.sensitivity.repricing import ScenarioValuation
 
@@ -16,43 +18,22 @@ def valuation_receipt(plan_identity, row, npv):
     return ScenarioValuation(float(npv), fingerprint)
 
 
-@dataclass(slots=True)
-class _Points:
-    left: np.ndarray
-    right: np.ndarray
-    weight: np.ndarray
-
-    @classmethod
-    def bind(cls, points):
-        return cls(np.asarray([p.left for p in points], dtype=np.intp),
-                   np.asarray([p.right for p in points], dtype=np.intp),
-                   np.asarray([p.weight for p in points], dtype=np.float64))
-
-    def discounts(self, logs):
-        # Batched application of the existing resolved log-DF interpolation
-        # coordinates; this is the same affine log-DF stencil as the scalar
-        # NumericalBackend evaluator, not a new interpolation convention.
-        left = np.take(logs, self.left, axis=1)
-        delta = np.take(logs, self.right, axis=1)
-        delta -= left
-        delta *= self.weight
-        delta += left
-        np.exp(delta, out=delta)
-        if not np.all(np.isfinite(delta)) or np.any(delta <= 0.0):
-            raise ValueError("scenario produces invalid discount factors")
-        return delta
-
-
 def workspace_per_row(plan):
     """Conservative simultaneously live numerical-array allowance in bytes."""
     return 8 * (16 * len(plan._flows) + 12 * len(plan._fx_trades)
-                + 7 * len(plan.trade_ids) + 4 * len(plan.factor_keys) + 8)
+                + 96 * len(plan._optionlets) + 7 * len(plan.trade_ids) + 4 * len(plan.factor_keys) + 8)
 
 
 class _PreparedSlabs:
     """Bind reusable typed array geometry once; scenario slabs own temporaries."""
 
-    def __init__(self, plan):
+    def __init__(self, plan, *, optionlet_backend=None):
+        backend = NumericalBackend.numpy() if optionlet_backend is None else optionlet_backend
+        if not isinstance(backend, NumericalBackend) or backend.identity.device != "cpu":
+            raise ValueError("exact optionlet backend must be explicit float64 NumPy or CPU Torch")
+        self.optionlet_backend = backend.identity
+        self.optionlets = (_PreparedOptionlets(plan._optionlets, backend)
+                           if plan._optionlets else None)
         self.n_rates = len(plan.node_times)
         self.times = np.asarray(plan.node_times, dtype=np.float64)
         self.trade_count = len(plan.trade_ids)
@@ -83,7 +64,7 @@ class _PreparedSlabs:
 
     def reprice(self, values):
         if np.any(values[:, self.n_rates:] <= 0.0):
-            raise ValueError("scenario FX spots must be positive")
+            raise ValueError("scenario FX spots and flat normal optionlet vols must be positive")
         n = len(values)
         logs = np.empty((n, self.n_rates + 1), dtype=np.float64)
         logs[:, 0] = 0.0
@@ -115,6 +96,8 @@ class _PreparedSlabs:
                 self.bought_amount, self.bought.discounts(logs), bought_fx,
                 self.sold_amount, self.sold.discounts(logs), sold_fx,
             )
+        if self.optionlets is not None:
+            self.optionlets.add_values(logs, values, conversion, result)
         if not np.isfinite(result).all():
             raise ValueError("scenario produces nonfinite trade present values")
         return result

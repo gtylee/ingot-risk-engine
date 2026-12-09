@@ -1,20 +1,20 @@
-"""Prepared exact P-scenario pricing for bounded native linear portfolios.
+"""Prepared exact P-scenario pricing for bounded native rates/FX portfolios.
 
 Input coordinates are ABSOLUTE built continuously compounded zero-rate nodes
-(decimal rates) and explicitly oriented positive FX spot levels. This is
+(decimal rates), oriented FX spots and positive flat normal optionlet vols. This is
 deterministic same-as-of repricing under a caller's P-scenario distribution,
 not Q-measure XVA simulation, a model-path approximation, or quote bootstrap.
 Unsupported inputs require an independent exact callback; no silent fallback.
 """
 from __future__ import annotations
 
-from dataclasses import InitVar, dataclass, field
 from hashlib import sha256
-from math import isfinite
+from math import sqrt
 from typing import Mapping, Sequence
 
 import numpy as np
 
+from ingot.cashflows.resolved_capfloor_npv import prepare_capfloor_npv
 from ingot.cashflows.resolved_linear_npv import prepare_fx_forward_npv
 from ingot.cashflows.resolved_swap_npv import prepare_swap_npv
 from ingot.domain.analytics_request import (
@@ -22,119 +22,21 @@ from ingot.domain.analytics_request import (
 )
 from ingot.domain.context import ValuationContext
 from ingot.domain.risk_objective import RiskAxis
-from ingot.domain.trades import FXForward, Swap
+from ingot.domain.trades import CapFloorTrade, FXForward, Swap
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.exposure.array_storage import Float64Array
 from ingot.market.fx_spot import FxSpotQuote
 from ingot.market.native_inputs import MarketConfiguration, MarketInputs
+from ingot.market.optionlet_vol_quote import FlatOptionletVolQuote
+from ingot.numerical.backend import NumericalBackend
+from ingot.products.normal_option import bachelier_unit_value
 from ingot.numerical.log_discount import LogDiscountPoint
 from ingot.risk_factors.types import RiskFactorDefinition, RiskFactorKey
-from ingot.sensitivity.repricing import ScenarioValuation
-from ingot.market_risk._batched_exact_slabs import _PreparedSlabs, valuation_receipt, workspace_per_row
+from ingot.market_risk._batched_exact_slabs import _PreparedSlabs, workspace_per_row
+from ingot.market_risk._batched_exact_plan import BatchedExactPlan, _Flow, _FxTrade, _Optionlet, _PLAN_TOKEN
 from ingot.market_risk._batched_exact_result import BatchedExactResult, _ids
 from ingot.market_risk.empirical_tail import contains_masked_array
 
-
-_PLAN_TOKEN = object()
-
-
-@dataclass(frozen=True, slots=True)
-class _Flow:
-    trade: int
-    payment: LogDiscountPoint
-    start: LogDiscountPoint
-    end: LogDiscountPoint
-    accrual: float
-    constant: float
-    slope: float
-    spread: float
-
-
-@dataclass(frozen=True, slots=True)
-class _FxTrade:
-    trade: int
-    bought: LogDiscountPoint
-    sold: LogDiscountPoint
-    bought_amount: float
-    sold_amount: float
-    bought_foreign: bool
-
-
-@dataclass(frozen=True, slots=True)
-class BatchedExactPlan:
-    """Factory-compiled, immutable geometry and explicit base physical levels.
-
-    Canonical unique built curve/date nodes then oriented spot quotes;
-    original trade order and source-resolved coupon/delivery geometry.
-    """
-
-    context: ValuationContext
-    trade_ids: tuple[str, ...]
-    risk_axis: RiskAxis
-    base_values: tuple[float, ...]
-    node_times: tuple[float, ...]
-    source_plan_ids: tuple[str, ...]
-    _flows: tuple[_Flow, ...] = field(repr=False)
-    _fx_trades: tuple[_FxTrade, ...] = field(repr=False)
-    # One reporting conversion per original trade. (-1, False) means identity;
-    # otherwise the physical factor column and whether the quote is reciprocal.
-    _conversion: tuple[tuple[int, bool], ...] = field(repr=False)
-    _token: InitVar[object] = None
-    identity: str = field(init=False)
-
-    def __post_init__(self, _token):
-        if _token is not _PLAN_TOKEN:
-            raise TypeError("use prepare_batched_exact to compile a source-bound plan")
-        if (not self.trade_ids or len(set(self.trade_ids)) != len(self.trade_ids)
-                or len(self.base_values) != len(self.risk_axis.keys)
-                or len(self._conversion) != len(self.trade_ids)
-                or not self.node_times
-                or any(not isfinite(t) or t <= 0 for t in self.node_times)
-                or any(not isfinite(v) for v in self.base_values)
-                or any(v <= 0 for v in self.base_values[len(self.node_times):])):
-            raise ValueError("invalid batched exact physical plan")
-        payload = repr((
-            self.context, self.trade_ids, self.risk_axis.identity,
-            self.base_values, self.node_times, self.source_plan_ids,
-            self._flows, self._fx_trades, self._conversion,
-        ))
-        object.__setattr__(self, "identity", sha256(payload.encode()).hexdigest())
-
-    @property
-    def factor_keys(self) -> tuple[RiskFactorKey, ...]:
-        return self.risk_axis.keys
-
-    @property
-    def reporting_currency(self) -> str:
-        return self.context.base_currency
-
-    @property
-    def cashflow_count(self) -> int:
-        return len(self._flows)
-
-    def evaluate_absolute(self, values: Mapping[RiskFactorKey, float], *,
-                          workspace_bytes: int = 32*1024**2) -> ScenarioValuation:
-        """Low-level absolute valuation, not a batch-authenticated risk callback."""
-        if not isinstance(values, Mapping) or set(values) != set(self.factor_keys):
-            raise ValueError("exact absolute callback requires the plan's full physical axis")
-        if type(workspace_bytes) is not int or workspace_bytes < workspace_per_row(self):
-            raise ValueError("workspace cannot hold one exact pricing row")
-        raw = tuple(values[key] for key in self.factor_keys)
-        if contains_masked_array(raw):
-            raise ValueError("absolute callback levels must not contain masked arrays")
-        if any(isinstance(v, (bool, np.bool_)) or not isfinite(v) for v in raw):
-            raise ValueError("absolute callback levels must be finite numeric values")
-        row = np.asarray(raw, dtype=np.float64)[None, :]
-        try:
-            with np.errstate(over="raise", divide="raise", invalid="raise", under="ignore"):
-                npv = float(np.sum(_PreparedSlabs(self).reprice(row)[0], dtype=np.float64))
-        except FloatingPointError as exc:
-            raise ValueError("nonfinite arithmetic in exact P-scenario repricing") from exc
-        return valuation_receipt(self.identity, row, npv)
-
-    # The generic market-risk callback has no batch metadata. The canonical
-    # adapter checks denomination, factor definitions and source base first.
-    evaluate_absolute._ingot_requires_typed_market_risk_bridge = True
 
 
 def _spot_inventory(spots, asof, reporting, needed):
@@ -159,12 +61,15 @@ def prepare_batched_exact(
     market_configuration: MarketConfiguration,
     spots: Sequence[FxSpotQuote] = (),
     settings: ValuationSettings = ValuationSettings(),
+    optionlet_vols: Mapping[str, FlatOptionletVolQuote] | None = None,
 ) -> BatchedExactPlan:
-    """Compile existing native local IRS and direct-reporting deliverable FX plans.
+    """Compile existing local IRS, deliverable FX and normal cap/floor plans.
 
     Reuse native local IRS geometry and direct reporting spot conversion.
     FX forwards require future contractual maturity and one reporting leg.
     Selected log-linear dated curves and historical fixings remain bound.
+    Each cap/floor trade ID needs its explicit flat normal optionlet quote;
+    this is not a cap-price stripping or volatility-surface rebuild.
     """
     for value, cls in ((portfolio, Portfolio), (context, ValuationContext),
                        (market, MarketInputs), (market_configuration, MarketConfiguration),
@@ -176,6 +81,7 @@ def prepare_batched_exact(
     reporting = context.base_currency
     groups: dict[str, list[Swap]] = {}
     fx_trades: list[FXForward] = []
+    caps: list[CapFloorTrade] = []
     trade_currencies: list[str] = []
     for trade in portfolio.trades:
         if isinstance(trade, Swap):
@@ -190,11 +96,24 @@ def prepare_batched_exact(
                 raise UnsupportedAnalyticsError("batched exact FX forward requires a reporting-currency leg")
             currency = next(c for c in currencies if c != reporting)
             fx_trades.append(trade)
+        elif isinstance(trade, CapFloorTrade):
+            currency = trade.currency
+            caps.append(trade)
         else:
             raise UnsupportedAnalyticsError(
-                "batched exact supports local fixed/term-index IRS and deliverable FX forwards only; "
+                "batched exact supports local fixed/term-index IRS, deliverable FX and flat normal cap/floors only; "
                 "use the independent exact callback for other products")
         trade_currencies.append(currency)
+    if optionlet_vols is not None and not isinstance(optionlet_vols, Mapping):
+        raise ValueError("explicit flat optionlet volatility quotes must be keyed by cap/floor trade ID")
+    vol_by_trade = {} if optionlet_vols is None else dict(optionlet_vols)
+    if (set(vol_by_trade) != {t.trade_id for t in caps}
+            or any(not isinstance(q, FlatOptionletVolQuote) for q in vol_by_trade.values())):
+        raise ValueError("explicit flat optionlet volatility quotes must cover exactly the cap/floor trade IDs")
+    if any(q.model != "normal" for q in vol_by_trade.values()):
+        raise UnsupportedAnalyticsError("batched cap/floor supports positive flat normal volatility only")
+    if caps and (settings.today_fixing != "historical" or settings.include_settlement_date_flows):
+        raise UnsupportedAnalyticsError("batched cap/floor requires historical-today fixing and excludes paid asof flows")
     if contains_masked_array(spots):
         raise ValueError("spot quotes must not contain masked arrays")
     spot_by_currency = _spot_inventory(
@@ -217,6 +136,13 @@ def prepare_batched_exact(
             )
             for trade in fx_trades
         )
+        option_plans = tuple(
+            prepare_capfloor_npv(
+                trade, ValuationContext(context.asof, trade.currency), market, market_configuration,
+                quote=vol_by_trade[trade.trade_id], at_par=settings.use_at_par_coupons_trades,
+            )
+            for trade in caps
+        )
     except UnsupportedAnalyticsError as exc:
         raise UnsupportedAnalyticsError(
             f"{exc}; use independent exact callback for unsupported source/quote risk") from exc
@@ -224,7 +150,8 @@ def prepare_batched_exact(
     # One authenticated coordinate per physical node, including role aliases.
     nodes: dict[RiskFactorKey, tuple[RiskFactorDefinition, float, float]] = {}
     sources: dict[str, str] = {}
-    for plan in (*swaps, *forwards):
+    subplans = (*swaps, *forwards, *option_plans)
+    for plan in subplans:
         for curve_id, digest in plan.selection.curve_sources:
             if curve_id in sources and sources[curve_id] != digest:
                 raise ValueError("resolved plans disagree on one physical curve source")
@@ -238,8 +165,17 @@ def prepare_batched_exact(
             nodes[definition.key] = row
     rate_rows = tuple(nodes[key] for key in sorted(nodes, key=lambda k: k.sort_key))
     ordered_spots = tuple(sorted(spot_by_currency.values(), key=lambda q: q.definition.key.sort_key))
-    axis = RiskAxis(tuple(row[0] for row in rate_rows) + tuple(q.definition for q in ordered_spots))
-    base = tuple(row[2] for row in rate_rows) + tuple(q.rate for q in ordered_spots)
+    vols = {}
+    for plan in option_plans:
+        quote = plan.quote
+        if quote.definition.key in vols and vols[quote.definition.key] != quote:
+            raise ValueError("conflicting flat optionlet source quote for one physical factor")
+        vols[quote.definition.key] = quote
+    ordered_vols = tuple(vols[key] for key in sorted(vols, key=lambda k: k.sort_key))
+    axis = RiskAxis(tuple(row[0] for row in rate_rows) +
+                    tuple(q.definition for q in (*ordered_spots, *ordered_vols)))
+    base = (tuple(row[2] for row in rate_rows) + tuple(q.rate for q in ordered_spots)
+            + tuple(q.volatility for q in ordered_vols))
     times = tuple(row[1] for row in rate_rows)
     axis_positions = {key: i for i, key in enumerate(axis.keys)}
     trade_ids = tuple(t.trade_id for t in portfolio.trades)
@@ -272,6 +208,22 @@ def prepare_batched_exact(
             remap(plan.sold_discount), trade.bought_amount, trade.sold_amount,
             trade.bought_currency != reporting,
         ))
+    optionlets = []
+    for plan in option_plans:
+        remap = point_mapper(plan)
+        trade = plan.trade
+        vol_col = axis_positions[plan.quote.definition.key]
+        scale = trade.position * trade.notional * abs(trade.gearing)
+        for row in plan.optionlets:
+            payoff = (None if row.observed_fixing is None else
+                      bachelier_unit_value(row.observed_fixing, plan.effective_strike, 0., plan.call))
+            optionlets.append(_Optionlet(
+                trade_positions[trade.trade_id], remap(row.discount),
+                remap(row.forward_start), remap(row.forward_end),
+                row.index_accrual, sqrt(row.expiry_time), vol_col,
+                plan.effective_strike, plan.call, payoff, scale*row.coupon_accrual,
+            ))
+    optionlets.sort(key=lambda row: row.trade)
     conversions = tuple(
         (-1, False) if currency == reporting else (
             axis_positions[spot_by_currency[currency].definition.key],
@@ -280,10 +232,11 @@ def prepare_batched_exact(
     )
     # Stable sort retains original coupon order within each original trade.
     flows.sort(key=lambda flow: flow.trade)
-    receipts = (*tuple(plan.identity for plan in (*swaps, *forwards)),
+    receipts = (*tuple(plan.identity for plan in subplans),
                 sha256(repr(ordered_spots).encode()).hexdigest())
     return BatchedExactPlan(context, trade_ids, axis, base, times, receipts,
-                           tuple(flows), tuple(fx), conversions, _PLAN_TOKEN)
+                           tuple(flows), tuple(fx), conversions,
+                           _optionlets=tuple(optionlets), _token=_PLAN_TOKEN)
 
 
 
@@ -299,8 +252,12 @@ def reprice_batched_exact(
     return_trade_npvs: bool = False,
     workspace_bytes: int = 32 * 1024**2,
     max_output_bytes: int = 64 * 1024**2,
+    optionlet_backend: NumericalBackend | None = None,
 ) -> BatchedExactResult:
     """Reprice ordered absolute P-scenario levels in bounded NumPy slabs.
+
+    The optional explicit CPU Torch backend accelerates only the shared
+    normal optionlet payoff kernel; curve geometry and aggregation are NumPy.
 
     Price the authenticated base separately. Workspace limits transient
     slab arrays, not immutable input or output snapshots; retained output
@@ -341,7 +298,7 @@ def reprice_batched_exact(
     if output_bytes > max_output_bytes:
         raise ValueError("requested exact scenario output exceeds the explicit byte limit")
     values = Float64Array.from_values(factor_values, shape, name="P-scenario absolute levels")
-    prepared = _PreparedSlabs(plan)
+    prepared = _PreparedSlabs(plan, optionlet_backend=optionlet_backend)
     portfolio_npvs = np.empty(n, dtype=np.float64)
     trade_npvs = np.empty((n, t), dtype=np.float64) if return_trade_npvs else None
     try:
@@ -366,6 +323,8 @@ def reprice_batched_exact(
         (Float64Array.from_values(trade_npvs, (n, t), name="scenario trade PV")
          if trade_npvs is not None else None),
         sha256(memoryview(values.array)).hexdigest(), slab_rows,
+        representation=plan.representation,
+        optionlet_backend=None if not plan.optionlet_count else prepared.optionlet_backend,
     )
 
 
