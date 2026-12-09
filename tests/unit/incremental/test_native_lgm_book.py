@@ -474,3 +474,48 @@ def test_observed_today_fixing_aliases_sign_zero_and_projected_policy(monkeypatc
     assert fresh.paths.array_fingerprint==future_state.paths.array_fingerprint
     for tid in fresh.marks: assert fresh.marks[tid]==future_state.marks[tid]
     _assert_cold(added,fresh)
+
+
+def test_new_trade_requires_previously_absent_fixing_on_unchanged_explicit_grid(monkeypatch):
+    counts=_spy(monkeypatch)
+    initial=_request()
+    original=_trade(initial,"swap-GBP")
+    historic=replace(original,trade_id="new-history-consumer",legs=tuple(
+        replace(leg,start=date(2023,10,4)) for leg in original.legs))
+    flows=compile_native_swap_cashflows((historic,),initial.settings,initial.market.index_conventions)
+    required={(row.index,row.fixing_date) for row in flows if row.index is not None
+              and row.fixing_date<=initial.context.asof<row.pay_date}
+    assert required and not initial.market.fixings
+    full=replace(initial,portfolio=Portfolio((*initial.portfolio.trades,historic)),
+                 market=replace(initial.market,fixings={key:.035 for key in required}))
+    calendar_dates=book.prepare_same_grid_trade_marks(full).paths.grid.calendar_dates
+    # Explicit observations already own each event; new economic trade has
+    # no right to require a fresh RNG stream just because its fixing was absent.
+    initial=replace(initial,scenario=replace(initial.scenario,observation_dates=calendar_dates))
+    full=replace(full,scenario=initial.scenario)
+    state=book.prepare_same_grid_trade_marks(initial)
+    assert state.paths.grid.calendar_dates==calendar_dates
+    missing=replace(full,market=replace(full.market,fixings={}))
+    counts.update(simulation=0,swap=[],fx=[],compile=0)
+    with pytest.raises(ValueError,match="missing historical swap fixing"):
+        book.update_same_grid_trade_marks(state,missing)
+    assert counts=={"simulation":0,"swap":[],"fx":[],"compile":1}
+    counts.update(simulation=0,swap=[],fx=[],compile=0)
+    new=book.update_same_grid_trade_marks(state,full)
+    assert new.paths is state.paths and new.repriced_trade_ids==(historic.trade_id,)
+    assert counts=={"simulation":0,"swap":[historic.trade_id],"fx":[],"compile":1}
+    assert all(new.marks[tid] is state.marks[tid] for tid in state.marks)
+    assert set((index,day) for index,day,_ in new.mark_sources[historic.trade_id].fixing_values)==required
+    _assert_cold(full,new)
+    # After deleting the consumer its old fixing becomes irrelevant, even
+    # though the explicit observation dates still preserve the grid.
+    removed=replace(full,portfolio=initial.portfolio)
+    reduced=book.update_same_grid_trade_marks(new,removed)
+    assert reduced.paths is state.paths and not reduced.repriced_trade_ids
+    assert historic.trade_id not in reduced.compiled_cashflows
+    counts.update(simulation=0,swap=[],fx=[],compile=0)
+    final=book.update_same_grid_trade_marks(reduced,initial)
+    assert final.paths is state.paths and final.source_digest==state.source_digest
+    assert counts=={"simulation":0,"swap":[],"fx":[],"compile":0}
+    assert all(final.marks[tid] is state.marks[tid] for tid in state.marks)
+    _assert_cold(initial,final)
