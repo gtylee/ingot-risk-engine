@@ -88,7 +88,7 @@ def _ordinary_evidence(selection, paths, asof, selected, definition, conventions
             try:
                 built = build_ore_helper_curve(
                     curve_id=curve_id, dependency_curves=dependencies,
-                    capture_cashflows=capture, **source_kwargs)
+                    capture_cashflows=capture, fixings_file=paths.get("fixingDataFile"), **source_kwargs)
                 match_built_curve(actual, built.curve, built.pillars)
                 return CurveCalibrationEvidence(
                     actual, built.pillars, built.cashflows,

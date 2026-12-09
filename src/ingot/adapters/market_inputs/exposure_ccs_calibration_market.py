@@ -237,7 +237,7 @@ def _build_curve_closure_impl(
                     curve_config_file=sources["curveConfigFile"],
                     conventions_file=sources["conventionsFile"],
                     market_file=sources["marketDataFile"],
-                    dependency_curves=dependencies,
+                    dependency_curves=dependencies, fixings_file=sources.get("fixingDataFile"),
                 )
                 curves[reference] = built.curve
                 quote_hashes[reference] = sha256(

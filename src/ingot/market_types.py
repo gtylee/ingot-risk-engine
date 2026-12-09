@@ -116,6 +116,14 @@ class ResolvedMarketRole:
 
 
 @dataclass(frozen=True, slots=True)
+class FutureMarketQuoteSpec:
+    overnight: bool
+    expiry_year: int
+    expiry_month: int
+    exchange_code: str
+
+
+@dataclass(frozen=True, slots=True)
 class CurveQuoteSpec:
     """A quote and the ORE segment that declares its instrument and convention."""
     quote_id: str
@@ -129,6 +137,7 @@ class CurveQuoteSpec:
     settlement_days: int | None = None
     index_tenor: str | None = None
     basis_leg_tenors: tuple[str, str] | None = None
+    future: FutureMarketQuoteSpec | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +175,15 @@ class ResolvedFraConventionSpec:
     """Named term index selected by an ORE FRA segment."""
     identifier: str
     index_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedFutureConventionSpec:
+    identifier: str
+    index_name: str
+    netting_type: str
+    date_rule: str
+    calendar: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +230,7 @@ class CurveHelperSegmentSpec:
     duplicate_pillar_policy: str = "KeepLast"
     priority: int = 0
     min_distance: int = 1
+    future: ResolvedFutureConventionSpec | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "quote_ids", tuple(self.quote_ids))
@@ -233,9 +252,12 @@ class CurveHelperSegmentSpec:
         elif self.segment_type == "Tenor Basis Swap":
             valid = (self.tenor_basis is not None and self.deposit is None and self.ois is None
                      and self.fra is None and self.swap is None)
+        elif self.segment_type == "Future":
+            valid = (self.future is not None and all(item is None for item in (
+                self.deposit, self.ois, self.fra, self.swap, self.tenor_basis)))
         else:
             valid = False
-        if not valid:
+        if not valid or (self.segment_type != "Future" and self.future is not None):
             raise ValueError("helper segment terms do not match its instrument type")
 
 
@@ -269,9 +291,12 @@ class SelectedCurveSpec:
     helper_segments: tuple[CurveHelperSegmentSpec, ...] = ()
     discount_curve_id: str | None = None
     at_par_coupons: bool = True
+    calibration_fixings: Mapping[tuple[str, date], float] = field(default_factory=dict)
+    calibration_fixing_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if type(self.at_par_coupons) is not bool:
             raise ValueError("curve coupon policy must be an explicit boolean")
         object.__setattr__(self, "index_overrides", MappingProxyType(dict(self.index_overrides)))
         object.__setattr__(self, "helper_segments", tuple(self.helper_segments))
+        object.__setattr__(self, "calibration_fixings", MappingProxyType(dict(self.calibration_fixings)))

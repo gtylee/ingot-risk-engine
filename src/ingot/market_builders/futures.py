@@ -54,7 +54,7 @@ def build_imm_future_snapshot(asof: date, quotes: tuple[FutureQuote, ...],
         for quote in quotes:
             if (not isinstance(quote, FutureQuote) or quote.index_name != index_name
                     or not quote.quote_id or quote.quote_id in seen_ids
-                    or not isfinite(quote.price) or not 0 < quote.price < 100
+                    or not isfinite(quote.price) or not 0 < quote.price
                     or not isfinite(quote.convexity_adjustment)
                     or quote.imm_date < asof or not ql.IMM.isIMMdate(_qdate(quote.imm_date), False)):
                 raise CacheInputError("unsupported, duplicate, or non-IMM future quote")

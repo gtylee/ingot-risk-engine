@@ -64,6 +64,9 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             dependency = snapshot.curve_specs[curve_id].discount_curve_id
             dependencies = ({dependency: curves[dependency]}
                             if dependency is not None and dependency != curve_id else None)
+            fixing_digest = snapshot.curve_specs[curve_id].calibration_fixing_sha256
+            if fixing_digest is not None and fixing_digest != snapshot.source_sha256.get("fixing_data_file"):
+                raise UnsupportedInputError("calibration fixing source differs from selected market snapshot")
             curves[curve_id] = _make_curve(
                 snapshot.asof, snapshot.curve_specs[curve_id], snapshot.quote_values,
                 dependency_curves=dependencies)

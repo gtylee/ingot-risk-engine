@@ -116,6 +116,8 @@ def rate_helper_cashflows(
         "OISRateHelper": "OIS",
         "SwapRateHelper": "Swap",
         "IborIborBasisSwapRateHelper": "Tenor Basis Swap",
+        "FuturesRateHelper": "Short MM Future",
+        "OvernightIndexFutureRateHelper": "Short OI Future",
     }
     helper_type = helper_types.get(type(helper).__name__)
     if helper_type is None:
@@ -125,7 +127,7 @@ def rate_helper_cashflows(
     # ORE reports money-market/FRA helpers on their projection curve. Swaps and
     # tenor-basis helpers use the selected configured discount curve.
     report_discount_curve = (
-        curve if helper_type in {"Deposit", "FRA"} else discount_curve
+        curve if helper_type in {"Deposit", "FRA", "Short MM Future", "Short OI Future"} else discount_curve
     )
     rows: list[RateHelperCashflow] = []
 
@@ -224,6 +226,19 @@ def rate_helper_cashflows(
         ))
         notional_flow(1, 2, end, -1.0)
         notional_flow(1, 3, start, 1.0)
+    elif helper_type in {"Short MM Future", "Short OI Future"}:
+        if index_hint is None:
+            raise ValueError("future helper ledger requires its resolved index")
+        start = helper.earliestDate()
+        end = helper.maturityDate()
+        # Native helper report publishes two synthetic deposit-like legs:
+        # independently implied price and quoted price, both on 100 scale.
+        for leg_no, rate, sign in ((0, 1. - float(helper.impliedQuote()) / 100., 1.),
+                                    (1, 1. - quote / 100., -1.)):
+            fixed = ql.FixedRateCoupon(end, 1., rate, index_hint.dayCounter(), start, end)
+            coupon_flow(leg_no, 1, fixed, sign, fixed_quote=rate)
+            notional_flow(leg_no, 2, end, sign)
+            notional_flow(leg_no, 3, start, -sign)
     elif helper_type in {"OIS", "Swap"}:
         swap = helper.swap()
         for leg_no, (leg, sign, fixed) in enumerate((

@@ -30,6 +30,10 @@ def resolve_quote_key_fields(
             raise UnsupportedInputError(
                 f"deposit quote {quote_id!r} must encode a day-based forward start")
         return parts[-1], int(start_match.group(1)), None, None, None, parts[-1], None
+    if segment_type == "Future":
+        from ingot.adapters.ore_future_inputs import decode_future_quote_key
+        decode_future_quote_key(quote_id, currency)
+        return parts[-1], None, None, None, None, None, None
     if segment_type == "FRA":
         if (len(parts) != 5 or parts[0].upper() != "FRA" or parts[1].upper() != "RATE"
                 or parts[2].upper() != currency):

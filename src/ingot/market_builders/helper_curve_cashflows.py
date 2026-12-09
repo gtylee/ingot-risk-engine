@@ -22,6 +22,9 @@ from ingot.market_builders.helper_pillars import select_typed_helper_rows
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.term_helper import build_term_fra_helper, build_term_swap_helper
 from ingot.market_builders.subperiod_swap_curve import build_subperiod_swap_curve, has_subperiod_swap
+from ingot.market_builders.future_helper import (
+    build_source_future_helper, source_future_history, verify_source_future_prices,
+)
 from ingot.market_builders.rate_helper_cashflows import (
     RateHelperCashflowGroup,
     rate_helper_cashflows,
@@ -159,6 +162,11 @@ def _build(
                     quote, period, quote_spec.forward_start_days, calendar,
                     convention, end_of_month, day_counter,
                 )
+            elif segment.segment_type == "Future" and segment.future is not None:
+                helper, index_hint = build_source_future_helper(
+                    spec, segment, quote_spec, quote_value, forward_curve, asof)
+                if helper is None:
+                    continue
             elif segment.segment_type == "FRA" and segment.fra is not None:
                 if not quote_spec.forward_start_tenor or not quote_spec.index_tenor:
                     raise ValueError(f"{quote_id} FRA has no resolved start/index tenor")
@@ -232,6 +240,7 @@ def _build(
     if spec.extrapolate:
         curve.enableExtrapolation()
     curve.discount(max(helper.latestDate() for _, _, helper, _ in helpers))
+    verify_source_future_prices(asof, spec, curve, helpers)
     if any(segment.segment_type in {"FRA", "Swap"} for segment in spec.helper_segments):
         forward_curve.linkTo(curve)
 
@@ -272,7 +281,8 @@ def build_helper_curve_with_cashflows(
     """Calibrate resolved helpers and snapshot their legs before freezing nodes."""
     if not isinstance(asof, date) or not isinstance(spec, SelectedCurveSpec):
         raise ValueError("an explicit as-of date and resolved helper curve are required")
-    with source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons):
+    with (source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons),
+          source_future_history(asof, spec, quote_values)):
         return _build(asof, spec, quote_values, dict(dependency_curves or {}))
 
 

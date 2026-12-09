@@ -103,7 +103,7 @@ def _build_ccs_source_yield_curve_impl(
     segments = curve_node.findall("./Segments/*")
     has_cross_currency = any(segment.tag == "CrossCurrency" for segment in segments)
     supported = ({"FX Forward", "Cross Currency Basis Swap"} if has_cross_currency else
-                 {"Deposit", "OIS", "FRA", "Swap", "Tenor Basis Swap",
+                 {"Deposit", "OIS", "FRA", "Swap", "Future", "Tenor Basis Swap",
                   "Tenor Basis Two Swaps", "BMA Basis Swap"})
     for segment in segments:
         allowed_containers = {"CrossCurrency"} if has_cross_currency else {"Simple", "TenorBasis"}
@@ -205,7 +205,7 @@ def _build_ccs_source_yield_curve_impl(
     discount_id = (curve_node.findtext("./DiscountCurve") or "").strip()
     # Use the same typed subperiod scalar closure, not an independent CCS
     # approximation or a vanilla helper with a changed floating frequency.
-    if any(segment.findtext("Type") == "Swap" and
+    if "Future" in segment_types or any(segment.findtext("Type") == "Swap" and
            (_convention(conventions, "Swap", _one(segment, "Conventions"))
             .findtext("FloatFrequency") or "").strip() for segment in segments):
         from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
@@ -219,7 +219,7 @@ def _build_ccs_source_yield_curve_impl(
             asof=asof, curve_id=curve_id, curve_config_file=curve_config_file,
             conventions_file=conventions_file, market_file=market_file,
             dependency_curves=dependencies, capture_cashflows=capture_cashflows,
-            at_par_coupons=at_par_coupons,
+            at_par_coupons=at_par_coupons, fixings_file=fixings_file,
         )
         return CcsYieldRecipe(closure.curve, closure.pillars, closure.cashflows)
     discount_curve = None

@@ -17,6 +17,9 @@ from ingot.market_builders.helper_pillars import select_typed_helper_rows
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.term_helper import build_term_fra_helper, build_term_swap_helper
 from ingot.market_builders.subperiod_swap_curve import has_subperiod_swap
+from ingot.market_builders.future_helper import (
+    build_source_future_helper, source_future_history, verify_source_future_prices,
+)
 from ingot.conventions.indices import (IndexOverrideSpec, make_index,
                                        make_overnight_index, resolve_index)
 from ingot.market_types import SelectedCurveSpec
@@ -58,7 +61,8 @@ def _make_helper_curve(asof: date, spec: SelectedCurveSpec,
                        quote_values: Mapping[str, float], *,
                        dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None
                        ) -> ql.YieldTermStructure:
-    with source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons):
+    with (source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons),
+          source_future_history(asof, spec, quote_values)):
         return _build_helper_curve(asof, spec, quote_values, dependency_curves=dependency_curves)
 
 
@@ -160,6 +164,14 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                         _day_counter(terms.day_counter))
                 helpers.append(helper)
                 helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
+                continue
+
+            if segment.segment_type == "Future" and segment.future is not None:
+                helper, _ = build_source_future_helper(
+                    spec, segment, quote_spec, float(quote_values[quote_id]), forward_curve, asof)
+                if helper is not None:
+                    helpers.append(helper)
+                    helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))
                 continue
 
             if segment.segment_type == "FRA" and segment.fra is not None:
@@ -264,6 +276,7 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
     if any(segment.segment_type in {"FRA", "Swap"} for segment in spec.helper_segments):
         forward_curve.linkTo(curve)
     curve.discount(curve.maxDate())
+    verify_source_future_prices(asof, spec, curve, helper_quotes)
     if with_evidence:
         evidence_rows = []
         for quote_id, quote, helper in helper_quotes:
@@ -290,7 +303,8 @@ def build_helper_curve_with_evidence(
     dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Return fixed calibrated nodes and independently repriced helper evidence."""
-    with source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons):
+    with (source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons),
+          source_future_history(asof, spec, quote_values)):
         result = _build_helper_curve(asof, spec, quote_values, with_evidence=True,
                                      dependency_curves=dependency_curves)
         assert isinstance(result, tuple)

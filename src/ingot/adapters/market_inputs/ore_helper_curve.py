@@ -41,6 +41,7 @@ def build_ore_helper_curve(
     segment_types: Sequence[str] | None = None,
     capture_cashflows: bool = False,
     at_par_coupons: bool = True,
+    fixings_file: Path | None = None,
 ) -> OreHelperCurveClosure:
     """Resolve one role-selected curve and build its configured helper segments.
 
@@ -58,13 +59,19 @@ def build_ore_helper_curve(
         "conventions_file": bind_source_file(conventions_file, "conventions"),
         "market_file": bind_source_file(market_file, "market quote source"),
     }
+    if fixings_file is not None:
+        sources["fixing_data_file"] = bind_source_file(fixings_file, "calibration fixing source")
     source_request = SimpleNamespace(
         curve_config_file=sources["curve_config_file"].path,
         conventions_file=sources["conventions_file"].path,
-        use_at_par_coupons_curves=at_par_coupons)
+        use_at_par_coupons_curves=at_par_coupons,
+        fixing_data_file=(sources["fixing_data_file"].path if fixings_file is not None else None))
     specs = resolve_curve_specs(source_request, {curve_id})
     spec = specs[curve_id]
-    available_types = {"Deposit", "OIS", "FRA", "Swap"}
+    available_types = {"Deposit", "OIS", "FRA", "Swap", "Future"}
+    if (spec.calibration_fixing_sha256 is not None
+            and (fixings_file is None or spec.calibration_fixing_sha256 != sources["fixing_data_file"].sha256)):
+        raise UnsupportedInputError("calibration fixing source changed during helper resolution")
     if spec.zero_convention is not None or not spec.helper_segments:
         raise UnsupportedInputError(
             f"selected curve {curve_id!r} is outside the resolved helper-curve builder")

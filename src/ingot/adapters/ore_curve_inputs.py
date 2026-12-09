@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 
 from ingot.adapters.ore_index_inputs import (index_override, resolved_index_id,
                                              validate_term_index)
@@ -9,6 +10,8 @@ from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
 from ingot.adapters.ore_curve_conventions import _source_bool, _source_convention, _source_required
 from ingot.adapters.ore_term_curve_inputs import _swap_convention, _tenor_basis_convention
 from ingot.adapters.ore_helper_policy import helper_policy_fields
+from ingot.adapters.ore_future_inputs import decode_future_quote_key, resolve_future_convention
+from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
 from ingot.domain import RunRequest
@@ -114,6 +117,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
     config = ET.parse(request.curve_config_file).getroot()
     conventions = ET.parse(request.conventions_file).getroot()
     selected: dict[str, SelectedCurveSpec] = {}
+    fixing_source = None
     for node in config.findall("./YieldCurves/YieldCurve"):
         curve_id = (node.findtext("./CurveId") or "").strip()
         if curve_id not in selected_curve_ids:
@@ -151,7 +155,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     quote_id, tenor, optional_text == "true", segment_type,
                     convention_id, forward_start, quote_day_counter,
                     forward_start_tenor, settlement_days, index_tenor,
-                    basis_leg_tenors)
+                    basis_leg_tenors,
+                    decode_future_quote_key(quote_id, currency) if segment_type == "Future" else None)
                 quote_specs.append(resolved_quote)
                 segment_quote_specs.append(resolved_quote)
             if not segment_quote_specs:
@@ -195,6 +200,21 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     segment_type, convention_id,
                     tuple(item.quote_id for item in segment_quote_specs),
                     segment_tag=segment.tag, ois=terms,
+                    projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
+                    **helper_policy_fields(segment)))
+            elif segment_type == "Future" and segment.tag == "Simple":
+                terms = resolve_future_convention(conventions, convention_id, currency)
+                index = resolve_index(terms.index_name)
+                override = index_override(conventions, index.name)
+                if override is not None:
+                    index_overrides[index.name] = override
+                if any(item.future is None or item.future.overnight != index.overnight
+                       or (not index.overnight and item.tenor != index.tenor)
+                       for item in segment_quote_specs):
+                    raise UnsupportedInputError("future quote instrument/tenor differs from selected index")
+                helper_segments.append(CurveHelperSegmentSpec(
+                    segment_type, convention_id, tuple(item.quote_id for item in segment_quote_specs),
+                    segment_tag=segment.tag, future=terms,
                     projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
                     **helper_policy_fields(segment)))
             elif segment_type == "FRA" and segment.tag == "Simple":
@@ -274,6 +294,17 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                 and all(segment.projection_curve in {None, curve_id}
                         for segment in swap_segments)):
             discount_id = curve_id
+        future_indices = {s.future.index_name for s in helper_segments if s.future is not None
+                          and resolve_index(s.future.index_name).overnight}
+        calibration_fixings = {}
+        fixing_sha = None
+        if future_indices:
+            if fixing_source is None:
+                fixing_source = read_selected_fixings(
+                    SimpleNamespace(fixing_data_file=getattr(request, "fixing_data_file", None)))
+            calibration_fixings = {key: value for key, value in fixing_source.fixings.items()
+                                   if key[0] in future_indices}
+            fixing_sha = fixing_source.source_sha256
         selected[curve_id] = SelectedCurveSpec(
             curve_id, currency,
             (node.findtext("./InterpolationVariable") or "Discount").strip(),
@@ -283,7 +314,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
             (node.findtext("./ExtrapolationMethod") or "ContinuousForward").strip(),
             tuple(quote_specs), zero_convention, index_overrides,
             tuple(helper_segments), discount_id,
-            getattr(request, "use_at_par_coupons_curves", True))
+            getattr(request, "use_at_par_coupons_curves", True), calibration_fixings, fixing_sha)
     missing = selected_curve_ids - selected.keys()
     if missing:
         raise UnsupportedInputError(f"selected yield curve definition(s) missing: {sorted(missing)}")
