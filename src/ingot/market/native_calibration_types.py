@@ -14,6 +14,7 @@ import QuantLib as ql
 
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import IndexOverrideSpec, resolve_index
+from ingot.conventions.index_identity import canonical_index_declaration_id
 from ingot.domain.validation import _currency, _finite, _positive, _text
 from ingot.market.ql_conventions import _period
 from ingot.market_builders.helper_pillars import HelperPillarPolicy
@@ -322,7 +323,7 @@ class YieldCurveRecipe:
         for key, override in self.index_overrides.items():
             if not isinstance(override, IndexOverrideSpec):
                 raise TypeError("typed index override required")
-            canonical = resolve_index(key, override=override)
+            canonical = resolve_index(canonical_index_declaration_id(key), override=override)
             if canonical.name != override.identifier or canonical.currency != self.currency or canonical.name in overrides:
                 raise ValueError("index override does not match a unique recipe index/currency")
             overrides[canonical.name] = override

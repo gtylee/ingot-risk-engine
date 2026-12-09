@@ -12,7 +12,7 @@ explicit prepared contracts for more extensive results:
 | --- | --- |
 | Smooth native NPV deltas | This guide: fixed/term-IBOR swaps, FRA, deliverable FX forwards, normal/shifted Black optionlets. |
 | Raw curve quote PV01 | This guide: bounded deposit/swap hybrid Jacobian and implicit adjoint, with rebootstrap validation. |
-| NPV, CVA/DVA physical rates and FX sensitivity | [Frozen multicurrency LGM/FX](aad-multicurrency-lgm.md), supported local IRS and deliverable FX forwards with static credit. |
+| NPV, CVA/DVA physical rates and FX sensitivity | [Frozen multicurrency LGM/FX](aad-multicurrency-lgm.md), supported local IRS and deliverable FX forwards with static credit; [simple compounded overnight sparse adjoints](native-overnight-paths.md#optional-sparse-float64-adjoints). |
 | Market-quote and model-parameter risk | Later sections here cover bounded curve-quote and ordered LGM/FX model risk; not arbitrary joint recalibration. |
 | Collateral/MPOR or physical exercise arithmetic | [Frozen-policy replay](aad-collateral-mpor.md); no policy-switch derivative claim. |
 | Source CCS physical risk | [Explicit source-bound CCS graph](aad-ore-frozen-source-ccs.md). |

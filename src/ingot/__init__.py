@@ -20,6 +20,7 @@ from .products.bond_terms import (
     BondContract, BondCreditTerms, BondPrice, BondCouponLeg, BondRateStep, BondExCouponTerms,
 )
 from .cashflows.schedules import ScheduleTerms
+from .conventions.registry import IndexConventionRegistry
 from .products.principal_schedule import PrincipalRepayment, PrincipalSchedule
 from .products.inflation_bond_terms import InflationBondContract, InflationBondPrice
 from .products.bond_forward_terms import BondForwardContract, BondForwardPrice
@@ -97,7 +98,7 @@ __all__ += [
     "DepositSegment", "OisSegment", "TermSwapSegment", "FraSegment", "FuturesSegment", "AverageOisSegment",
     "HelperPillarPolicy", "ResolvedDepositConventionSpec", "ResolvedOisConventionSpec",
     "ResolvedSwapConventionSpec", "ResolvedFraConventionSpec", "ResolvedFutureConventionSpec",
-    "ResolvedAverageOisConventionSpec", "IndexOverrideSpec",
+    "ResolvedAverageOisConventionSpec", "IndexOverrideSpec", "IndexConventionRegistry",
     "FlatCurve", "DiscountRatioRecipe", "BmaRatioRecipe", "NativeBmaRatioQuote", "NativeBmaPaymentTerms",
     "CapFloorVolQuote", "CapFloorVolRecipe", "CapFloorInterpolation", "native_overnight_optionlet_diagnostic",
     "resolve_native_overnight_observations", "SwaptionVolRecipe", "SwapIndexCalibrationConvention",

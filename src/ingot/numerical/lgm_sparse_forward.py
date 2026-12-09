@@ -13,6 +13,7 @@ from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.numerical.backend import NumericalBackend
 from ingot.numerical.lgm_aad_graph import complete_lgm_graph
 from ingot.numerical.log_discount import log_discount_nodes
+from ingot.numerical.overnight_compound_graph import compounded_rate_rows, compound_workspace_rows
 from ingot.simulation.lgm import lgm_conditional_bond_value, lgm_numeraire_value
 
 
@@ -57,6 +58,8 @@ class _BoundBlock:
     bonds: _Bonds
     forwards: _Forwards | None
     ordinals: tuple[tuple[_Terms, ...], ...]
+    compound_prefixes: tuple = ()
+    compounded_rates: tuple = ()
 
 
 class _Cpu:
@@ -74,13 +77,15 @@ class _Cpu:
 
     def indices(self, values):
         if self.torch:
-            return self.module.tensor(values,dtype=self.module.long)
+            return self.module.tensor(values,dtype=self.module.long,device="cpu")
         return np.asarray(values,dtype=np.int64)
 
     def values(self, values):
         return self.ops.array(tuple(values))
 
     def zeros(self,shape):
+        if self.torch:
+            return self.module.zeros(shape,dtype=self.module.float64,device="cpu")
         return self.module.zeros(shape,dtype=self.module.float64)
 
     def take(self,x,inds):
@@ -148,7 +153,8 @@ class _Cpu:
                         terms.append(self.terms(selected,floating))
             ordinals.append(tuple(terms))
         return _BoundBlock(block.start,block.stop,self.bonds(block.bonds,state_rows),
-                           self.forwards(block.forwards),tuple(ordinals))
+                           self.forwards(block.forwards),tuple(ordinals),
+                           block.compound_prefixes,block.compounded_rates)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -217,6 +223,7 @@ class SparseLgmForwardCpu:
         f=block.forwards
         forwards=(simple_forward_from_discounts(cpu.take(bonds,f.start),cpu.take(bonds,f.end),f.accrual)
                    if f is not None else None)
+        forwards=compounded_rate_rows(cpu,block,bonds,forwards,paths)
         if forwards is not None:
             ops.validate(forwards)
         # Bound the largest per-ordinal temporary matrices separately.
@@ -279,7 +286,7 @@ class SparseLgmForwardCpu:
             # arrays; reserve half for per-ordinal gathers. Full output
             # worth of raw+deflated is returned separately, not workspace.
             forward_count=block.forwards.count if block.forwards is not None else 0
-            bytes_per_path=8*(5*block.bonds.count+4*forward_count+
+            bytes_per_path=8*(5*block.bonds.count+4*forward_count+compound_workspace_rows(block)+
                               (3*self._fx.count*(block.stop-block.start) if self._fx is not None else 0))
             cap=(self._workspace//2)//max(1,bytes_per_path)
             if cap<1:

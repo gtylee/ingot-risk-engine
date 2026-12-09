@@ -22,7 +22,7 @@ from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_
                              physical_fx_forward_notional)
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, ql_ibor_coupon_projection_period, raw_fixing
-from ingot.conventions.indices import make_index
+from ingot.conventions.indices import find_index_override, make_index
 from .ql_conventions import _date, _fx_adjusted_value_date
 
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
@@ -127,7 +127,7 @@ def evaluate_cashflows(
                     if projection_mode == CONTRACTUAL_PERIOD_FORWARD:
                         try:
                             at_par_index = make_index(leg.index, tenor=leg.tenor,
-                                override=market.index_overrides.get(leg.index.upper()))
+                                override=find_index_override(leg.index, tenor=leg.tenor, overrides=market.index_overrides))
                             coupon_fixing_days = (leg.fixing_days if leg.fixing_days_explicit
                                                   else at_par_index.fixingDays())
                         except ValueError as exc:
@@ -145,7 +145,7 @@ def evaluate_cashflows(
                             try:
                                 named = compile_ibor_coupon(spec, coupon_day_count=leg.day_count,
                                                         index_tenor=leg.tenor,
-                                                        index_override=market.index_overrides.get(spec.index.upper()))
+                                                        index_override=find_index_override(spec.index, tenor=leg.tenor, overrides=market.index_overrides))
                             except ValueError as exc:
                                 raise UnsupportedInputError(f"named-index coupon is unsupported: {exc}") from exc
                             if (spec.index_value_date != named.index_dates.value_date

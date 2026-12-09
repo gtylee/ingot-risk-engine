@@ -40,6 +40,64 @@ stub dates, EOM, payment lag, calendar and day-count terms. `NativePricingResult
 contains trade NPVs and optional cashflows retaining separate projection and
 discount curve identities.
 
+### Request-scoped index conventions
+
+Select a standard index by its name, or supply its actual configured economics
+when the source declares a different or unknown family. For example:
+
+```python
+from ingot import IndexConventionRegistry, IndexOverrideSpec
+
+conventions = IndexConventionRegistry(definitions={
+    "CAD-LOCAL-3M": IndexOverrideSpec(
+        identifier="CAD-LOCAL-3M",
+        fixing_calendar="CA",
+        day_counter="A360",
+        settlement_days=1,
+        business_day_convention="MF",
+        end_of_month=False,
+    ),
+})
+```
+
+Supply `index_conventions=conventions` on `MarketInputs` for an already
+resolved dated market, and select the index's actual curve ID in
+`MarketConfiguration.projection_curves`. Fixings remain keyed by the named
+index and fixing date. For typed standalone yield calibration, supply the
+same registry on `CalibrationRequest` and use `CalibrationResult.to_market_inputs`
+to transport the calibrated nodes and declarations together. This preserves
+helper conventions, source identity and independent discount/projection
+selection. An inline `NativeCurveRecipe` with a custom selected index must
+instead use that standalone calibration route. Conflicting declarations fail
+closed; an empty registry preserves the established library defaults.
+Source-calibrated and XML-translated markets also carry an immutable
+`index_convention_identity` receipt. Removing or substituting their registry
+without its matching source binding fails; ordinary curve-node bumps preserve
+the receipt. Caller-created markets may omit the source receipt.
+Native stochastic paths also retain the selected index registry identity;
+the shared coupon binder and exact path slices check that identity before
+reusing the generated state.
+
+A registry is immutable and belongs to one request (not a global configuration).
+Resolved schedules, coupon evaluation and valuation receipts bind the selected
+declaration; isolated QuantLib workers preserve fixing identity between
+requests. Deterministic native fixed/term and compounded overnight swaps,
+ordinary XML-to-native term swaps, native local term-swap/FX-forward LGM paths
+and their frozen-model initial-node/spot AAD are the verified paths.
+The native NumPy exact-event route also supports simple compounded
+overnight swaps with source-declared fixing lag, adjusted endpoints,
+additive spread and explicit history. See the [overnight path contract](native-overnight-paths.md).
+The opt-in sparse native float64 graph also supports the same bounded
+compounded overnight marks and initial-node/spot AAD (with observed asof
+or strictly future fixings). The older scalar graph, specialized ORE
+Exposure adapters, compression, cap/floor/bond and quote/model-calibration
+adjoints are not generalized by that extension. A configured index still requires an
+implemented QuantLib currency, calendar and day-count convention; this is not
+an arbitrary new QuantExt calendar implementation. The separately verified
+[mixed cash holdings and contractual financing request](native-mixed-bond-exposure.md)
+retains its standard-index term-coupon scope; it explicitly rejects a
+custom registry or embedded bond/repo coupon override.
+
 ### Mixed deterministic portfolios
 
 The native `Portfolio` can also contain `BondContract` and
@@ -241,8 +299,8 @@ trades, quote/node bump repricing, and fixing history isolation.
 `ingot.adapters.native_request.native_swap_request_from_ore` translates a
 resolved ordinary ORE request, market snapshot and built market into a
 native pricing request. It accepts only single-currency swaps with the
-registered index conventions and exact log-linear discount nodes, and
-checks the actual selected role/source provenance before translating.
+registered or explicitly configured term index conventions and exact
+log-linear discount nodes, and checks the actual selected role/source provenance before translating.
 The typed native price and cashflow PVs agree with the equivalent ordinary
 ORE input fixture; the existing ordinary ORE engine/report route has not yet
 been switched. There is no hidden fallback from an unsupported conversion.

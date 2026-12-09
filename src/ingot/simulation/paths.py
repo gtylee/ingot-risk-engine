@@ -32,6 +32,7 @@ class ScenarioPaths:
     model_spec_fingerprint: str
     curve_fingerprints: Mapping[str, str]
     grid_fingerprint: str
+    index_convention_identity: str | None = field(default=None,repr=False)
 
     def __post_init__(self):
         paths = tuple(self.path_ids)
@@ -56,6 +57,11 @@ class ScenarioPaths:
             raise ValueError("scenario model parameter fingerprints must be non-empty")
         if not isinstance(self.model_spec_fingerprint, str) or not self.model_spec_fingerprint:
             raise ValueError("scenario model specification fingerprint must be non-empty")
+        if self.index_convention_identity is not None and (
+                not isinstance(self.index_convention_identity,str)
+                or len(self.index_convention_identity)!=64
+                or any(c not in "0123456789abcdef" for c in self.index_convention_identity)):
+            raise ValueError("scenario index convention identity must be a SHA256")
         if not self.curve_fingerprints or any(not isinstance(v, str) or not v for v in self.curve_fingerprints.values()):
             raise ValueError("scenario curve fingerprints must be non-empty")
         if not set(rates).issubset(self.curve_fingerprints):

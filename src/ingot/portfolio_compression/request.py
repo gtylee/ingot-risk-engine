@@ -45,6 +45,8 @@ class CompressedAnalyticsRequest:
             raise ValueError("compressed analytics workspace must be at least 1 MiB")
         if not isinstance(self.market,MarketInputs):
             raise TypeError("compressed analytics requires typed native market inputs")
+        if self.market.index_conventions:
+            raise UnsupportedAnalyticsError("compression does not yet bind the configured index registry")
         source = self.portfolio.source
         if self.market.fixings != source.fixings or self.market.asof != source.context.asof:
             raise ValueError("historical fixings or valuation date changed; recompile the portfolio")

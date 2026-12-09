@@ -15,6 +15,7 @@ from ingot.calibration.swaption_surface import SwaptionVolRecipe
 from ingot.capfloor.native_calibration import calibrate_capfloor
 from ingot.capfloor.native_calibration_types import CapFloorVolRecipe, NativeCapFloorCalibration
 from ingot.errors import UnsupportedInputError
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.market.native_calibration_types import YieldCurveRecipe
 from ingot.market.native_curve_calibration import YieldCurveCalibration, build_yield_curve
 from ingot.market.native_inputs import DatedCurve, MarketInputs
@@ -43,6 +44,7 @@ class CalibrationRequest:
     lgm_models: tuple[LgmFitRecipe, ...] = ()
     fixings: Mapping[tuple[str, date], float] = field(default_factory=dict)
     capture_cashflows: bool = True
+    index_conventions: IndexConventionRegistry = field(default_factory=IndexConventionRegistry, repr=False)
 
     def __post_init__(self):
         if type(self.asof) is not date or type(self.capture_cashflows) is not bool:
@@ -61,6 +63,12 @@ class CalibrationRequest:
             object.__setattr__(self, name, items)
         if not self.curves:
             raise ValueError("calibration requires at least one explicit curve")
+        if not isinstance(self.index_conventions, IndexConventionRegistry):
+            raise TypeError("typed index convention registry required")
+        registry = self.index_conventions.merge(*(
+            IndexConventionRegistry(recipe.index_overrides)
+            for recipe in self.curves if isinstance(recipe, YieldCurveRecipe)))
+        object.__setattr__(self, "index_conventions", registry)
         if {s.surface_id for s in self.capfloor_surfaces} & {s.surface_id for s in self.swaption_surfaces}:
             raise ValueError("surface IDs must be unique across surface types")
         if any(s.asof != self.asof for s in self.swaption_surfaces):
@@ -108,10 +116,18 @@ class CalibrationResult:
     _surfaces: Mapping[str, NativeCapFloorCalibration | NativeSwaptionSurface]
     _models: Mapping[str, NativeLgmFit]
     _fixings: Mapping[tuple[str, date], float]
+    index_conventions: IndexConventionRegistry = field(default_factory=IndexConventionRegistry, repr=False)
 
     def __post_init__(self):
         for name in ("_views", "_curves", "_curve_receipts", "_surfaces", "_models", "_fixings"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+        if not isinstance(self.index_conventions, IndexConventionRegistry):
+            raise TypeError("typed index convention registry required")
+        for receipt in self._curve_receipts.values():
+            if isinstance(receipt, YieldCurveCalibration) and any(
+                self.index_conventions.definitions.get(key) != declaration
+                for key, declaration in receipt.recipe.index_overrides.items()):
+                raise ValueError("calibration receipt differs from configured index registry")
 
     def curve(self, curve_id: str) -> SecondaryCurveView:
         """Exact date/numeric-time view, including nontransportable ratios."""
@@ -145,6 +161,8 @@ class CalibrationResult:
         return MarketInputs(
             asof=self.asof, curves=tuple(self._curves[key] for key in ids),
             fixings=self._fixings, provenance="native-market-calibration",
+            index_conventions=self.index_conventions,
+            index_convention_identity=self.index_conventions.binding_identity,
         )
 
 
@@ -203,6 +221,7 @@ def calibrate_market(*, request: CalibrationRequest) -> CalibrationResult:
             result, receipt = build_yield_curve(
                 request.asof, recipe, dependency_curves={d: materialized(d) for d in dependencies},
                 fixings=request.fixings, capture_cashflows=request.capture_cashflows,
+                index_conventions=request.index_conventions,
             )
             receipts[key] = receipt
             view = _view_from_dated(result)
@@ -220,16 +239,23 @@ def calibrate_market(*, request: CalibrationRequest) -> CalibrationResult:
 
     for key in recipes:
         visit(key)
+
+    def surface_curve(key):
+        if request.index_conventions:
+            raise UnsupportedInputError(
+                "surface/model calibration does not yet transport explicit index conventions")
+        return materialized(key)
+
     for recipe in request.capfloor_surfaces:
         surfaces[recipe.surface_id] = calibrate_capfloor(
             asof=request.asof, recipe=recipe,
-            curves={key: materialized(key) for key in recipe.dependency_ids},
+            curves={key: surface_curve(key) for key in recipe.dependency_ids},
         )
     for recipe in request.swaption_surfaces:
         identities = {}
         for convention in (recipe.short_index, recipe.long_index):
             for key in (convention.discount_curve_id, convention.projection_curve_id):
-                curve = materialized(key)
+                curve = surface_curve(key)
                 if curve.currency != convention.currency:
                     raise ValueError("swaption calibration curve currency mismatch")
                 identities[key] = curve.resolve(request.asof).source_identity
@@ -240,10 +266,10 @@ def calibrate_market(*, request: CalibrationRequest) -> CalibrationResult:
             for key, role in ((convention.discount_curve_id, "discount"),
                               (convention.projection_curve_id, "projection")):
                 if key not in bound:
-                    bound[key] = _continuous(materialized(key), role=role, asof=request.asof)
+                    bound[key] = _continuous(surface_curve(key), role=role, asof=request.asof)
         models[recipe.model_id] = fit_native_lgm(recipe, bound)
     # Return caller order, not graph traversal order.
     return CalibrationResult(
         request.asof, {key: views[key] for key in recipes}, dated, receipts,
-        surfaces, models, request.fixings,
+        surfaces, models, request.fixings, request.index_conventions,
     )

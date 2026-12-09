@@ -13,7 +13,6 @@ from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.cashflows.native_swaps import native_swap_schedule
 from ingot.cashflows.ore_swap import _fixed_amount_accrued, _floating_day_count
 from ingot.cashflows.schedules import compile_schedule
-from ingot.conventions.indices import make_index, resolve_index
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.trades import Swap
 from ingot.domain.valuation_ir import CurveBinding
@@ -38,7 +37,9 @@ def _selection(request: AnalyticsRequest):
             discount_id = request.market_configuration.discount_curves[leg.currency]
             bindings[(leg.currency, "discount", "")] = CurveBinding(leg.currency, "discount", discount_id)
             if leg.leg_type == "float":
-                index = resolve_index(leg.index)
+                index = request.market.index_conventions.resolve(leg.index)
+                if index.currency != leg.currency:
+                    raise ValueError("selected floating index currency differs from leg")
                 if index.overnight:
                     raise UnsupportedAnalyticsError("first AAD slice supports term IBOR, not overnight coupons")
                 _floating_day_count(leg.day_count)
@@ -55,10 +56,10 @@ def _selection(request: AnalyticsRequest):
 
 def _resolve_leg(request, trade, leg_number, leg, geometries):
     asof = request.context.asof
-    terms = native_swap_schedule(leg)
+    terms = native_swap_schedule(leg, request.market.index_conventions)
     coupons = compile_schedule(terms)
     discount = geometries[request.market_configuration.discount_curves[leg.currency]]
-    index = make_index(leg.index) if leg.leg_type == "float" else None
+    index = request.market.index_conventions.make(leg.index) if leg.leg_type == "float" else None
     projection = (geometries[request.market_configuration.projection_curves[leg.index]]
                   if index is not None else None)
     sign = -1.0 if leg.payer else 1.0

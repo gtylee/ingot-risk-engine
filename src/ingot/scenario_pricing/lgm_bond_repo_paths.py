@@ -280,6 +280,8 @@ def _require_market(plans, market):
 
 def _require_bindings(plans, market, bindings):
     flows = tuple(flow for plan in plans for flow in plan.cashflows)
+    if isinstance(bindings,LgmCouponPathBindings):
+        bindings.require_term_only()
     if (not isinstance(bindings, LgmCouponPathBindings) or bindings.market is not market
             or bindings.cashflows != flows
             or bindings.asof_fixing_treatment is not AsOfFixingTreatment.RESOLVED_AT_T0):

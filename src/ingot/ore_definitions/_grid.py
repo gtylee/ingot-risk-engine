@@ -6,6 +6,7 @@ from math import isfinite
 import re
 import xml.etree.ElementTree as ET
 import QuantLib as ql
+from ingot.conventions.calendars import resolve_calendar, calendar_tokens
 from ingot.ore_definitions.types import CloseOutGrid, GridInput, PeriodSpec, ResolvedDateGrid
 from ingot.ore_definitions._xml_common import SimulationXmlError, parse_period, _children, _one, _text, _check_children, _parse_bool
 
@@ -24,78 +25,23 @@ def _py_date(value: ql.Date) -> date:
 
 
 def _calendar(name: str) -> ql.Calendar:
-    # ORE permits joined calendars such as TARGET,UK and
-    # JoinBusinessDays(TARGET,UK). Its default is JoinHolidays.
-    if any(delimiter in name for delimiter in ",()"):
-        tokens = [part.strip() for part in re.split(r"[,()]", name) if part.strip()]
-        joint_rule = ql.JoinBusinessDays if "JoinBusinessDays" in tokens else ql.JoinHolidays
-        tokens = [part for part in tokens if part not in {"JoinBusinessDays", "JoinHolidays"}]
-        if len(tokens) < 2:
-            raise SimulationXmlError(f"invalid joint calendar {name!r}")
-        calendars = [_calendar(part) for part in tokens]
-        combined = calendars[0]
-        for other in calendars[1:]:
-            combined = ql.JointCalendar(combined, other, joint_rule)
-        return combined
-    key = re.sub(r"[^A-Z0-9]", "", name.upper())
-    try:
-        if key in {"TARGET", "TGT"}:
-            return ql.TARGET()
-        if key in {"NULL", "NULLCALENDAR"}:
-            return ql.NullCalendar()
-        if key in {"WEEKENDSONLY", "WEEKENDS"}:
-            return ql.WeekendsOnly()
-        if key in {"UK", "UKSET", "UKSETTLEMENT", "UNITEDKINGDOM", "UNITEDKINGDOMSETTLEMENT"}:
-            return ql.UnitedKingdom(ql.UnitedKingdom.Settlement)
-        if key in {
-            "US", "USSET", "USSETTLEMENT", "USFED", "USGOV", "USNERC",
-            "USNYSE", "USSOFR", "UNITEDSTATES", "UNITEDSTATESSETTLEMENT",
-        }:
-            market = {
-                "USFED": ql.UnitedStates.FederalReserve,
-                "USGOV": ql.UnitedStates.GovernmentBond,
-                "USNERC": ql.UnitedStates.NERC,
-                "USNYSE": ql.UnitedStates.NYSE,
-                "USSOFR": ql.UnitedStates.SOFR,
-            }.get(key, ql.UnitedStates.Settlement)
-            return ql.UnitedStates(market)
-        if key in {"GERMANY", "GERMANSETTLEMENT"}:
-            return ql.Germany(ql.Germany.Settlement)
-        if key in {"SWITZERLAND", "CHE", "CHF"}:
-            return ql.Switzerland()
-        if key == "FRANCE":
-            return ql.France()
-        if key == "JAPAN":
-            return ql.Japan()
-    except (AttributeError, TypeError) as exc:
-        raise SimulationXmlError(f"unsupported calendar {name!r}") from exc
-    raise SimulationXmlError(
-        f"unsupported calendar {name!r}; supported calendars are TARGET, UK, US, Germany, France, Japan, "
-        "WeekendsOnly, and NullCalendar"
-    )
+    calendar = resolve_calendar(name)
+    if calendar is None:
+        raise SimulationXmlError(f"unsupported calendar {name!r}")
+    return calendar
 
 
 def _calendar_name_from_ore_tokens(tokens: tuple[str, ...]) -> str | None:
-    """Resolve supported ORE currency calendar aliases from source tokens.
-
-    Currency codes use the aliases registered by ORE's CalendarParser. Direct
-    calendar names stay explicit; unresolved names return ``None`` so callers
-    cannot silently replace an unknown source token with a guessed calendar.
-    """
+    """Resolve selected names with the same calendar registry as schedules."""
+    # Preserve the historical published aliases for existing source receipts.
     currency_aliases = {
         "EUR": "TARGET", "USD": "US", "GBP": "UK", "CHF": "Switzerland",
     }
-    names = []
-    for token in tokens:
-        selected = currency_aliases.get(token.strip().upper())
-        if selected is None:
-            try:
-                _calendar(token)
-            except SimulationXmlError:
-                return None
-            selected = token.strip()
-        names.append(selected)
-    return ",".join(names) if names else None
+    names = tuple(currency_aliases.get(token, token)
+                  for token in calendar_tokens(",".join(tokens)))
+    if not names or resolve_calendar(",".join(names)) is None:
+        return None
+    return ",".join(names)
 
 
 def _day_counter(name: str) -> ql.DayCounter:

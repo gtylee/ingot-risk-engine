@@ -52,11 +52,12 @@ def _validated_context(data: dict):
     return asof, forward, discount
 
 
-def _ibor_index(name: str, forwarding):
-    from ingot.conventions.indices import make_index, resolve_index
-    if resolve_index(name).overnight:
+def _ibor_index(name: str, forwarding, declaration):
+    from ingot.conventions.indices import IndexOverrideSpec, make_index, resolve_index
+    override = IndexOverrideSpec(**declaration) if declaration is not None else None
+    if resolve_index(name, override=override).overnight:
         raise ValueError(f"{name} is not a term IBOR index")
-    return make_index(name, forwarding_curve=forwarding)
+    return make_index(name, forwarding_curve=forwarding, override=override)
 
 
 def _coupon_day_counter(name: str):
@@ -70,16 +71,18 @@ def _coupon_day_counter(name: str):
     raise ValueError(f"unsupported coupon day counter {name!r}")
 
 
-def _overnight_index(name: str, forwarding, fixing_days: int | None):
+def _overnight_index(name: str, forwarding, fixing_days: int | None, declaration):
     import QuantLib as ql
-    from ingot.conventions.indices import make_overnight_index
-    index = make_overnight_index(name, forwarding_curve=forwarding)
+    from ingot.conventions.indices import IndexOverrideSpec, make_overnight_index
+    override = IndexOverrideSpec(**declaration) if declaration is not None else None
+    index = make_overnight_index(name, forwarding_curve=forwarding, override=override)
     if fixing_days is None or fixing_days == index.fixingDays():
         return index
     # ORE applies a leg's FixingDays to its coupon schedule. The QuantLib
     # OvernightIndexedCoupon obtains that lag from the index itself.
     return ql.OvernightIndex(
-        name, fixing_days, index.currency(), index.fixingCalendar(),
+        (f"{index.familyName()}/coupon-lag-{fixing_days}" if override is not None else name),
+        fixing_days, index.currency(), index.fixingCalendar(),
         index.dayCounter(), forwarding,
     )
 
@@ -89,9 +92,10 @@ def _ibor_worker() -> None:
     data = json.load(sys.stdin)
     asof, forwarding, discount = _validated_context(data)
     specs = data["cashflows"]
-    if not specs or any(row["index_name"] != specs[0]["index_name"] for row in specs):
+    if not specs or any((row["index_name"], row.get("index_override")) !=
+                        (specs[0]["index_name"], specs[0].get("index_override")) for row in specs):
         raise ValueError("an IBOR batch must contain one named index")
-    index = _ibor_index(specs[0]["index_name"], forwarding)
+    index = _ibor_index(specs[0]["index_name"], forwarding, specs[0].get("index_override"))
     history = data["history"]
     for day, rate in history.items():
         fixing = _date(day)
@@ -154,13 +158,16 @@ def _overnight_worker() -> None:
     specs = data["cashflows"]
     if not specs:
         raise ValueError("an overnight batch must contain at least one coupon")
+    if any((row["index_name"], row.get("index_override")) !=
+           (specs[0]["index_name"], specs[0].get("index_override")) for row in specs):
+        raise ValueError("an overnight batch must contain one configured index")
     rows = []
     indexes = {}
     required: set[str] = set()
     for spec in specs:
         key = (spec["index_name"], spec["fixing_days"])
         if key not in indexes:
-            indexes[key] = _overnight_index(spec["index_name"], forwarding, spec["fixing_days"])
+            indexes[key] = _overnight_index(spec["index_name"], forwarding, spec["fixing_days"], spec.get("index_override"))
         index = indexes[key]
         start, end, payment = (_date(spec[key]) for key in
                                ("accrual_start", "accrual_end", "payment_date"))

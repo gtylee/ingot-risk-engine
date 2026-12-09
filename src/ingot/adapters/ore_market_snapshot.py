@@ -1,13 +1,14 @@
 """Resolve selected raw market quotes and roles into immutable snapshots."""
 from __future__ import annotations
 from datetime import date, datetime
+import xml.etree.ElementTree as ET
 from hashlib import sha256
 from typing import Mapping
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
-from ingot.adapters.ore_index_inputs import resolve_index_overrides
+from ingot.adapters.ore_index_inputs import resolve_index_overrides, resolve_configured_index
 from ingot.adapters.ore_capfloor_vol import capfloor_quote_selections, capfloor_calibration_specs
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
@@ -81,12 +82,13 @@ def _selected_mappings(request: RunRequest, *,
             raise UnsupportedInputError(
                 f"discount mapping currency {currency!r} differs from selected reference {reference!r}")
         discounts[currency.upper()] = curve_id
+    conventions = ET.parse(request.conventions_file).getroot()
     for index_name, reference in pricing.objects["IndexForwardingCurves"].values.items():
         if index_name not in required_indices:
             continue
         ref_currency, curve_id = _yield_reference(reference, "index-forwarding")
         try:
-            index_currency = resolve_index(index_name).currency
+            index_currency = resolve_configured_index(conventions,index_name,allow_overnight=True)[0].currency
         except ValueError as exc:
             if index_name in required_indices:
                 raise UnsupportedInputError(f"unsupported selected index {index_name!r}") from exc
@@ -165,6 +167,8 @@ def load_market_snapshot(request: RunRequest, *,
             except ValueError as exc:
                 raise UnsupportedInputError(
                     f"unsupported helper IborIndex override for {index_id!r}: {exc}") from exc
+            if index_id in index_overrides and index_overrides[index_id] != override:
+                raise UnsupportedInputError(f"conflicting configured index {index_id!r}")
             index_overrides[index_id] = override
     for index_name, curve_id in forwards.items():
         currency = resolve_index(index_name, override=index_overrides.get(index_name)).currency

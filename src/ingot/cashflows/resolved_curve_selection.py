@@ -51,5 +51,6 @@ def prepare_physical_curves(context: ValuationContext, market: MarketInputs,
         context.asof, context.base_currency, measure,
         configuration_id, tuple(bindings), tuple(sources),
         RiskAxis(tuple(definitions) + tuple(extra_definitions)),
+        index_convention_identity=market.index_conventions.identity,
     )
     return selection, geometries, tuple(times), tuple(rates)

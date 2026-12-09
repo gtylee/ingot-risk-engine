@@ -5,7 +5,11 @@ from datetime import date
 from typing import Mapping
 from math import isfinite
 
-from ingot.conventions.indices import make_index, resolve_index
+import numpy as np
+
+from ingot.cashflows.native_path_book import OvernightPathCoupon
+
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.domain.cashflows import CashflowSpec
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
@@ -16,11 +20,18 @@ from ingot.scenario_pricing.lgm_swap_paths import (
 )
 
 
-def native_swap_fixing_days(trades) -> dict[tuple[str, int], int]:
+def _require_index_conventions(market, conventions):
+    if not isinstance(market,LgmScenarioMarket) or not isinstance(conventions,IndexConventionRegistry):
+        raise TypeError("typed native coupon market/index conventions required")
+    if market.paths.index_convention_identity != conventions.identity:
+        raise ValueError("bound index convention registry differs from native scenario source")
+
+
+def native_swap_fixing_days(trades, conventions: IndexConventionRegistry = IndexConventionRegistry()) -> dict[tuple[str, int], int]:
     """Resolve explicit or native index fixing lags on each swap leg."""
     return {
         (trade.trade_id, number): (
-            leg.fixing_days if leg.fixing_days_explicit else make_index(leg.index).fixingDays())
+            leg.fixing_days if leg.fixing_days_explicit else conventions.make(leg.index).fixingDays())
         for trade in trades if isinstance(trade, Swap)
         for number, leg in enumerate(trade.legs, 1) if leg.leg_type == "float"
     }
@@ -31,6 +42,7 @@ def bind_native_coupon_paths(
     fixing_days_by_leg: Mapping[tuple[str, int], int],
     fixings: Mapping[tuple[str, date], float],
     today_fixing: str,
+    index_conventions: IndexConventionRegistry = IndexConventionRegistry(),
 ) -> LgmCouponPathBindings:
     """Bind one coupon ledger to the existing shared exact-event LGM state.
 
@@ -40,8 +52,7 @@ def bind_native_coupon_paths(
     forecast, if selected, is frozen once on the t0 market. Future fixings
     are observed on their own exact grid date, not a later update.
     """
-    if not isinstance(market, LgmScenarioMarket):
-        raise TypeError("resolved native LGM scenario market required")
+    _require_index_conventions(market,index_conventions)
     if not isinstance(fixing_days_by_leg, Mapping) or not isinstance(fixings, Mapping):
         raise TypeError("native coupon fixing policies require explicit mappings")
     if today_fixing not in {"historical", "projected"}:
@@ -70,12 +81,12 @@ def bind_native_coupon_paths(
             continue
         name, fixing = flow.index, flow.fixing_date
         if name not in indices:
-            index_spec = resolve_index(name)
+            index_spec = index_conventions.resolve(name)
             if index_spec.overnight:
                 raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
             if index_spec.currency != flow.currency:
                 raise ValueError("live coupon index currency differs from its payment currency")
-            indices[name] = make_index(name)
+            indices[name] = index_conventions.make(name)
         if name not in market.projection_curves or market.projection_curves[name].currency != flow.currency:
             raise ValueError("live coupon index has no matching shared projection role")
         if (flow.index_value_date is None or flow.index_maturity_date is None
@@ -124,6 +135,7 @@ def select_native_coupon_bindings(
     """
     if not isinstance(bindings, LgmCouponPathBindings) or type(as_swaps) is not bool:
         raise TypeError("resolved coupon bindings and explicit swap selection required")
+    bindings.require_term_only()
     flows = tuple(flows)
     if not flows or any(not isinstance(row, CashflowSpec) for row in flows):
         raise ValueError("coupon subset requires nonempty compiled rows")
@@ -151,4 +163,66 @@ def select_native_coupon_bindings(
     )
 
 
-__all__ = ["native_swap_fixing_days", "bind_native_coupon_paths", "select_native_coupon_bindings"]
+def bind_native_swap_paths(
+    flows: tuple[CashflowSpec, ...], market: LgmScenarioMarket, *,
+    fixing_days_by_leg: Mapping[tuple[str, int], int],
+    fixings: Mapping[tuple[str, date], float], today_fixing: str,
+    index_conventions: IndexConventionRegistry = IndexConventionRegistry(),
+    overnight_coupons: tuple[OvernightPathCoupon,...] = (),
+) -> LgmSwapPathBindings:
+    """Ordinary swap source uses the shared term ledger plus exact daily history.
+
+    Financing continues to use the term-only portfolio binder; there is no
+    newly implied overnight or custom-index funding/security product support.
+    """
+    _require_index_conventions(market,index_conventions)
+    if today_fixing not in {"historical","projected"}:
+        raise ValueError("today fixing must be historical or projected")
+    if not isinstance(fixing_days_by_leg,Mapping) or not isinstance(fixings,Mapping):
+        raise TypeError("native coupon fixing policies require explicit mappings")
+    flows,overnight = tuple(flows),tuple(overnight_coupons)
+    if any(not isinstance(c,OvernightPathCoupon) for c in overnight):
+        raise TypeError("compiled overnight path coupons required")
+    term_legs={(f.trade_id,f.leg_no) for f in flows if f.index is not None}
+    if not overnight:
+        bound=bind_native_coupon_paths(flows,market,fixing_days_by_leg=fixing_days_by_leg,
+            fixings=fixings,today_fixing=today_fixing,index_conventions=index_conventions)
+        return select_native_coupon_bindings(bound,flows=flows,as_swaps=True)
+    term_fields={}
+    if flows:
+        bound=bind_native_coupon_paths(flows,market,
+            fixing_days_by_leg={k:v for k,v in fixing_days_by_leg.items() if k in term_legs},
+            fixings=fixings,today_fixing=today_fixing,index_conventions=index_conventions)
+        term_fields={k:getattr(bound,k) for k in ("ibor_indices","fixing_days_by_leg",
+                     "observed_fixings","index_periods","index_backfills")}
+    else:
+        term_fields={k:{} for k in ("ibor_indices","fixing_days_by_leg","observed_fixings",
+                                    "index_periods","index_backfills")}
+    asof=market.paths.identity.clock_reference_date
+    history={}
+    for coupon in overnight:
+        if coupon.pay_date <= asof:
+            continue
+        for i,fixing in enumerate(coupon.fixing_dates):
+            if fixing > asof:
+                break
+            key=(coupon.index,fixing)
+            if key in history:
+                continue
+            if fixing==asof and today_fixing=="projected":
+                values=market.forward_rate(coupon.index,asof,coupon.value_dates[i],
+                                            coupon.value_dates[i+1],coupon.weights[i])
+                if not np.all(values==values[0]):
+                    raise ValueError("projected asof overnight fixing differs across paths")
+                history[key]=float(values[0])
+            else:
+                if key not in fixings:
+                    raise ValueError(f"missing historical overnight fixing: {key}")
+                history[key]=fixings[key]
+    return LgmSwapPathBindings(market=market,cashflows=flows,**term_fields,
+        asof_fixing_treatment=AsOfFixingTreatment.RESOLVED_AT_T0,
+        overnight_coupons=overnight,overnight_observed_fixings=history)
+
+
+__all__ = ["native_swap_fixing_days", "bind_native_coupon_paths", "select_native_coupon_bindings",
+           "bind_native_swap_paths"]

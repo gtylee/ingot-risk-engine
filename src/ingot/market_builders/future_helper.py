@@ -7,7 +7,7 @@ from math import isfinite
 import QuantLib as ql
 
 from ingot.cashflows.amounts import simple_forward_from_discounts
-from ingot.conventions.indices import make_index, resolve_index
+from ingot.conventions.indices import make_index, resolve_index_from_map
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _period, _source_calendar
 from ingot.market_builders.helper_pillars import ql_pillar_choice
@@ -45,7 +45,7 @@ def future_dates(terms, quote, index):
 
 
 def _index(spec, terms, handle=None):
-    definition = resolve_index(terms.index_name)
+    definition = resolve_index_from_map(terms.index_name, overrides=spec.index_overrides)
     if definition.currency != spec.currency:
         raise UnsupportedInputError("selected future index currency differs from curve")
     return make_index(terms.index_name, forwarding_curve=handle,
@@ -100,7 +100,7 @@ def source_future_history(asof, spec, quotes):
     histories = {}
     for segment in spec.helper_segments:
         terms = segment.future
-        if terms is None or not resolve_index(terms.index_name).overnight:
+        if terms is None or not resolve_index_from_map(terms.index_name, overrides=spec.index_overrides).overnight:
             continue
         index = _index(spec, terms)
         _, values = histories.setdefault(index.name(), (index, {}))

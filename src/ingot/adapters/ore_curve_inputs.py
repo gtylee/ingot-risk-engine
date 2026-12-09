@@ -4,7 +4,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
-from ingot.adapters.ore_index_inputs import (index_override, resolved_index_id,
+from ingot.adapters.ore_index_inputs import (index_override, resolve_configured_index,
                                              validate_term_index)
 from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
 from ingot.adapters.ore_curve_conventions import _source_bool, _source_convention, _source_required
@@ -15,7 +15,7 @@ from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.adapters.ore_ois_inputs import resolve_ois_convention
 from ingot.adapters.ore_average_ois_inputs import resolve_average_ois_segment
 from ingot.errors import UnsupportedInputError
-from ingot.conventions.indices import resolve_index
+from ingot.conventions.indices import resolve_index, resolve_index_from_map
 from ingot.domain import RunRequest
 from ingot.market_types import (CurveHelperSegmentSpec, CurveQuoteSpec,
                                 IndexOverrideSpec, ResolvedDepositConventionSpec,
@@ -150,17 +150,21 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     assert index_name is not None
                     for quote_spec in segment_quote_specs:
                         try:
-                            overnight = resolve_index(index_name)
+                            named, override = resolve_configured_index(
+                                conventions, index_name, allow_overnight=True)
+                        except UnsupportedInputError:
+                            raise
                         except ValueError:
-                            overnight = None
-                        if overnight is not None and overnight.overnight:
-                            if index_override(conventions, overnight.name) is not None:
-                                raise UnsupportedInputError("overnight deposit index override is unsupported")
-                            continue
-                        identifier = resolved_index_id(index_name, quote_spec.tenor)
-                        override = index_override(conventions, identifier.upper())
+                            named = None
+                        if named is not None and named.overnight:
+                            resolved = named
+                        else:
+                            resolved, override = resolve_configured_index(
+                                conventions, index_name, tenor=quote_spec.tenor, allow_overnight=True)
+                        if resolved.currency != currency:
+                            raise UnsupportedInputError("deposit index differs from curve currency")
                         if override is not None:
-                            index_overrides[identifier] = override
+                            index_overrides[resolved.name] = override
                 helper_segments.append(CurveHelperSegmentSpec(
                     segment_type, convention_id,
                     tuple(item.quote_id for item in segment_quote_specs),
@@ -171,11 +175,14 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                 terms = resolve_ois_convention(conventions, convention_id)
                 index_name = terms.index_name
                 try:
-                    index_id = resolve_index(index_name).name
+                    resolved, override = resolve_configured_index(
+                        conventions, index_name, allow_overnight=True)
+                    if not resolved.overnight or resolved.currency != currency:
+                        raise ValueError("OIS requires overnight index in curve currency")
+                    index_id = resolved.name
                 except ValueError as exc:
                     raise UnsupportedInputError(
                         f"unsupported OIS index {index_name!r} in {convention_id!r}: {exc}") from exc
-                override = index_override(conventions, index_id)
                 if override is not None:
                     index_overrides[index_id] = override
                 helper_segments.append(CurveHelperSegmentSpec(
@@ -205,7 +212,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     terms.index_name, currency, convention_id, conventions, index_overrides)
                 terms = ResolvedFraConventionSpec(convention_id, index_name)
                 for quote_spec in segment_quote_specs:
-                    if quote_spec.index_tenor != resolve_index(index_name).tenor:
+                    if quote_spec.index_tenor != resolve_index_from_map(index_name, overrides=index_overrides).tenor:
                         raise UnsupportedInputError(
                             f"FRA quote {quote_spec.quote_id!r} index tenor differs from its convention")
                 helper_segments.append(CurveHelperSegmentSpec(
@@ -223,7 +230,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     terms.fixed_frequency, terms.fixed_convention,
                     terms.fixed_day_counter, terms.float_frequency, terms.subperiod_coupon_type)
                 for quote_spec in segment_quote_specs:
-                    if quote_spec.index_tenor != resolve_index(index_name).tenor:
+                    if quote_spec.index_tenor != resolve_index_from_map(index_name, overrides=index_overrides).tenor:
                         raise UnsupportedInputError(
                             f"swap quote {quote_spec.quote_id!r} index tenor differs from its convention")
                 helper_segments.append(CurveHelperSegmentSpec(
@@ -242,8 +249,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     terms.identifier, pay_index, receive_index, terms.receive_frequency,
                     terms.spread_on_receive, terms.include_spread,
                     terms.subperiod_coupon_type)
-                pay_tenor = resolve_index(pay_index).tenor
-                receive_tenor = resolve_index(receive_index).tenor
+                pay_tenor = resolve_index_from_map(pay_index, overrides=index_overrides).tenor
+                receive_tenor = resolve_index_from_map(receive_index, overrides=index_overrides).tenor
                 for quote_spec in segment_quote_specs:
                     if quote_spec.basis_leg_tenors not in {(receive_tenor, pay_tenor), (pay_tenor, receive_tenor)}:
                         raise UnsupportedInputError(

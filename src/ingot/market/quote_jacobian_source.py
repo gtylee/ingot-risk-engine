@@ -18,6 +18,8 @@ RESIDUAL_LIMIT = 1e-10
 
 def market_identity(market: MarketInputs) -> str:
     """Exact asof/raw recipe/fixing/provenance identity, independent of curve order."""
+    if market.index_conventions:
+        raise ValueError("quote Jacobian does not yet bind configured index conventions")
     return sha256(repr((market.asof, tuple(sorted(market.curves, key=lambda c: c.curve_id)),
                         tuple(sorted(market.fixings.items())), market.provenance)).encode()).hexdigest()
 

@@ -25,6 +25,7 @@ from ingot.aad_lgm import LgmXvaAadResult, PreparedLgmXva, differentiate_lgm_xva
 from ingot.aad_lgm_cross_currency_plan import PreparedCrossCurrencyLgm
 from ingot.aad_lgm_sparse_aad import differentiate_sparse_lgm_xva
 from ingot.aad_lgm_sparse_plan import PreparedSparseLgmForward
+from ingot.errors import UnsupportedAnalyticsError
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.risk_objective import RiskAxis, RiskObjective
 from ingot.market.native_inputs import DatedCurve
@@ -203,6 +204,8 @@ def _as_adjoint_tuple(adjoints):
 def _validate_sources(plan, adjoints):
     if not isinstance(plan, _PLAN_TYPES):
         raise TypeError("prepared LGM stochastic plan required")
+    if any(block.compounded_rates for block in getattr(plan,"blocks",())):
+        raise UnsupportedAnalyticsError("stochastic quote adjoints do not yet support compounded overnight coupons")
     selected = dict(plan.selection.curve_sources)
     source = adjoints[0].plan.source_market
     identity = adjoints[0].plan.source_identity

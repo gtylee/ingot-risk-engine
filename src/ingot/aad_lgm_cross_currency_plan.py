@@ -10,6 +10,7 @@ import numpy as np
 
 from ingot.aad_lgm_sparse_plan import CouponDateBlock, _BlockCompiler, _GeometryResolver
 from ingot.cashflows.resolved_curve_selection import prepare_physical_curves
+from ingot.errors import UnsupportedAnalyticsError
 from ingot.domain.valuation_ir import CurveBinding, ValuationIR
 from ingot.exposure.array_storage import Float64Array
 from ingot.exposure.kernels import CreditInputs, NettingAssignments
@@ -18,7 +19,7 @@ from ingot.native_scenarios import _netting, native_credit_inputs
 from ingot.numerical.lgm_path_geometry import NumeraireGeometry
 from ingot.numerical.log_discount import LogDiscountPoint
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.scenario_pricing.lgm_swap_paths import iter_resolved_swap_terms
+from ingot.aad_lgm_overnight_geometry import iter_sparse_native_book_terms
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +64,11 @@ class PreparedCrossCurrencyLgm:
             raise TypeError("typed CrossCurrencyLgmRequest required")
         if type(self.date_block_size) is not int or self.date_block_size<=0:
             raise ValueError("positive contiguous date block size required")
-        market,samples,bindings,fx_trades=resolve_cross_currency_source(r)
+        market,samples,bindings,fx_trades=resolve_cross_currency_source(r,allow_overnight=True)
+        if (bindings and r.settings.today_fixing=="projected"
+                and any(r.context.asof in c.fixing_dates and c.pay_date>r.context.asof
+                        for c in bindings.overnight_coupons)):
+            raise UnsupportedAnalyticsError("overnight AAD requires explicit observed today fixing or strictly future fixing")
         codes=r.model.currencies
         dom=codes[0]
         foreign=codes[1:]
@@ -90,8 +95,7 @@ class PreparedCrossCurrencyLgm:
             return compilers[start]
         flows=bindings.cashflows if bindings is not None else ()
         if bindings is not None:
-            for term in iter_resolved_swap_terms(flows,dates,bindings.observed_fixings,
-                    bindings.index_periods,bindings.index_backfills,bindings.asof_fixing_treatment):
+            for term in iter_sparse_native_book_terms(bindings,dates,assignments.trade_ids):
                 compiler(term.row).add(term)
         for trade in fx_trades:
             for row,day in enumerate(dates):
@@ -139,8 +143,13 @@ class PreparedCrossCurrencyLgm:
                  assignments,tuple(credits.items()),carry,tuple(nums.items()),self.date_block_size,
                  sha256(state.array.tobytes()).hexdigest(),sha256(log_fx.array.tobytes()).hexdigest())
         digest=sha256(repr(payload).encode())
+        if bindings and bindings.overnight_coupons:
+            digest.update(repr((bindings.overnight_coupons,
+                                tuple(bindings.overnight_observed_fixings.items()))).encode())
         for b in blocks:
             digest.update(repr(b).encode())
+            if b.compounded_rates:
+                digest.update(repr((b.compound_prefixes,b.compounded_rates)).encode())
         for name,value in (
             ("selection",selection),("node_times",times),("zero_rates",rates),("currencies",codes),
             ("scenario_identity",path.identity),("dates",dates),("path_ids",paths),

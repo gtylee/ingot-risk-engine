@@ -7,10 +7,9 @@ from typing import Mapping
 
 import numpy as np
 
-from ingot.cashflows.native_swaps import native_swap_schedule
-from ingot.cashflows.schedules import compile_schedule
+from ingot.cashflows.native_path_book import OvernightPathCoupon, compile_native_swap_path_book
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
-from ingot.conventions.indices import resolve_index
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.curve_views import curve_fingerprint
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
@@ -27,7 +26,7 @@ from ingot.native_scenario_roles import (
     additional_role_bindings, validate_materialized_curve_roles, curve_query_horizons,
 )
 from ingot.native_coupon_bindings import (
-    bind_native_coupon_paths, native_swap_fixing_days, select_native_coupon_bindings,
+    bind_native_swap_paths, native_swap_fixing_days,
 )
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
@@ -44,51 +43,27 @@ from ingot.simulation.sobol_bridge import SobolBridgeStream
 
 
 def _compile(request: AnalyticsRequest) -> tuple[CashflowSpec, ...]:
-    return compile_native_swap_cashflows(request.portfolio.trades, request.settings)
+    return compile_native_swap_cashflows(request.portfolio.trades, request.settings,
+                                         request.market.index_conventions)
 
 
-def compile_native_swap_cashflows(trades, settings) -> tuple[CashflowSpec, ...]:
-    """Shared native indexed swap schedule compilation."""
-    if settings.include_settlement_date_flows:
-        raise UnsupportedAnalyticsError("native XVA uses ex-payment marks, excluding today's settlements")
-    if settings.use_at_par_coupons_trades:
-        raise UnsupportedAnalyticsError("native LGM currently supports indexed term coupons, not at-par coupons")
-    flows = []
-    for trade in trades:
-        if not isinstance(trade, Swap) or len(trade.legs) < 2:
-            raise UnsupportedAnalyticsError("native LGM requires swaps with at least two legs")
-        for number, leg in enumerate(trade.legs, 1):
-            terms = native_swap_schedule(leg)
-            if leg.leg_type == "fixed" and leg.spread != 0:
-                raise UnsupportedAnalyticsError("native LGM does not support a fixed leg spread")
-            if leg.leg_type == "float" and resolve_index(leg.index).overnight:
-                raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
-            for coupon in compile_schedule(terms):
-                index = coupon.index_dates
-                flows.append(CashflowSpec(
-                    trade.trade_id, number, coupon.number, coupon.payment_date,
-                    coupon.accrual_start, coupon.accrual_end, coupon.coupon_accrual,
-                    coupon.notional, coupon.payer, leg.currency,
-                    fixed_rate=coupon.fixed_rate, index=leg.index if index else None,
-                    spread=coupon.spread, fixing_date=index.fixing_date if index else None,
-                    index_maturity_date=index.maturity_date if index else None,
-                    index_value_date=index.value_date if index else None,
-                    index_accrual=index.index_accrual if index else None,
-                    index_day_count=index.convention.day_count if index else None,
-                    coupon_day_count=terms.coupon_day_count,
-                ))
-    return tuple(flows)
+def compile_native_swap_cashflows(trades, settings,
+                                 conventions: IndexConventionRegistry = IndexConventionRegistry()
+                                 ) -> tuple[CashflowSpec, ...]:
+    """Term-only graph compiler; NumPy path pricing opts in separately."""
+    return compile_native_swap_path_book(trades, settings, conventions).term_cashflows
 
 
 def _market(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
-            curves: Mapping[str, DatedDiscountCurveInput]) -> LgmScenarioMarket:
+            curves: Mapping[str, DatedDiscountCurveInput], *, overnight_coupons=()) -> LgmScenarioMarket:
     model = request.model
     if request.scenario is None or model is None:
         raise UnsupportedAnalyticsError("simulation requires explicit model and scenario configuration")
     ccy = request.context.base_currency
     if model.currencies != (ccy,) or model.fx_factors:
         raise UnsupportedAnalyticsError("native LGM scenarios currently require one reporting currency")
-    market, _ = build_native_lgm_market(request, flows, curves, initial_fx_spots={})
+    market, _ = build_native_lgm_market(request, flows, curves, initial_fx_spots={},
+                                       overnight_coupons=overnight_coupons)
     return market
 
 
@@ -97,7 +72,8 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                             initial_fx_spots: Mapping[str, float],
                             additional_payment_dates=(),
                             additional_curve_query_dates=(),
-                            additional_yield_curves: Mapping[str, str] | None = None):
+                            additional_yield_curves: Mapping[str, str] | None = None,
+                            overnight_coupons=()):
     """Exact native event grid, dated curves, ordered stream and LGM state.
 
     Existing routes retain the original identity when no extra yield roles
@@ -126,22 +102,31 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
     flows = tuple(flows)
     if any(not isinstance(flow, CashflowSpec) for flow in flows):
         raise TypeError("native LGM grid requires compiled CashflowSpec coupon rows")
+    overnight_coupons = tuple(overnight_coupons)
+    if any(not isinstance(c,OvernightPathCoupon) for c in overnight_coupons):
+        raise TypeError("native LGM requires typed overnight path coupon geometry")
+    live_overnight = tuple(c for c in overnight_coupons if c.pay_date > asof)
+    if (overnight_coupons and len({(c.trade_id,c.leg_no,c.cashflow_no) for c in (*flows,*overnight_coupons)})
+            != len(flows)+len(overnight_coupons)):
+        raise ValueError("native LGM coupon identities must be unique")
     extra_payments = tuple(additional_payment_dates)
     if any(type(day) is not date for day in extra_payments):
         raise ValueError("native LGM additional payments require calendar dates")
     live_flows = tuple(flow for flow in flows if flow.pay_date > asof)
-    if any(flow.currency not in currencies for flow in live_flows):
+    if any(flow.currency not in currencies for flow in (*live_flows,*live_overnight)):
         raise ValueError("live coupon payment currency is not an ordered model currency")
     if any(flow.fixing_date is not None and flow.fixing_date > flow.pay_date
            for flow in live_flows):
         raise ValueError("coupon fixing cannot follow its payment on native LGM grid")
     payment_dates = {flow.pay_date for flow in live_flows}
     payment_dates.update(d for d in extra_payments if d > asof)
+    payment_dates.update(c.pay_date for c in live_overnight)
     if payment_dates and max(payment_dates) > config.observation_dates[-1]:
         raise ValueError("scenario observation horizon must cover all future payments")
     dates = set(config.observation_dates) | payment_dates
     dates.update(flow.fixing_date for flow in live_flows
                  if flow.fixing_date is not None and flow.fixing_date > asof)
+    dates.update(d for c in live_overnight for d in c.fixing_dates if d > asof)
     grid_dates = tuple(sorted(dates))
     grid = SimulationGrid(grid_dates,
         tuple(process_time(model.process_clock, asof, day) for day in grid_dates),
@@ -151,7 +136,7 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
     for flow in live_flows:
         if flow.index is None:
             continue
-        index = resolve_index(flow.index)
+        index = request.market.index_conventions.resolve(flow.index)
         if index.overnight:
             raise UnsupportedAnalyticsError("native LGM overnight path coupons are not yet supported")
         if index.currency != flow.currency:
@@ -160,6 +145,11 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                 or flow.index_maturity_date is None or flow.index_accrual is None):
             raise ValueError("native LGM requires explicit resolved term-coupon index geometry")
         index_ccys[flow.index] = flow.currency
+    for coupon in live_overnight:
+        index = request.market.index_conventions.resolve(coupon.index)
+        if not index.overnight or index.currency != coupon.currency:
+            raise ValueError("overnight coupon index differs from its selected payment currency")
+        index_ccys[coupon.index] = coupon.currency
     projection_ids = {}
     for index in index_ccys:
         if index not in request.market_configuration.projection_curves:
@@ -175,7 +165,8 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                    for value in initial_fx_spots.values())):
         raise ValueError("native LGM requires positive oriented initial spots for every modeled FX pair")
     through = max((grid_dates[-1], *(flow.index_maturity_date for flow in live_flows
-                  if flow.index_maturity_date is not None)))
+                  if flow.index_maturity_date is not None),
+                  *(c.value_dates[-1] for c in live_overnight)))
     refs = set(discount_ids.values()) | set(projection_ids.values()) | set(additional)
     horizons = curve_query_horizons(refs, through, asof, additional_curve_query_dates)
     views = {ref: NativeScenarioCurve(curves[ref], model.process_clock, horizons[ref])
@@ -217,12 +208,18 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
                     grid_dates, grid.model_times, path_ids, model.correlation)
     if additional:
         fingerprints += (("additional-yield-roles", tuple(sorted(additional.items()))),)
+    if request.market.index_conventions:
+        fingerprints += (request.market.index_conventions.identity,)
+    if overnight_coupons:
+        fingerprints += (("native-compounded-overnight",
+                          tuple(sorted({c.rate_basis for c in overnight_coupons}))),)
     model_identity = sha256(repr(fingerprints).encode()).hexdigest()
     identity = ScenarioIdentity(f"native-lgm:{model_identity}", ccy, ccy, "LGM",
                                 asof, grid.model_clock, path_ids)
     paths = ScenarioPaths(states, fx, numeraires, grid, path_ids,
                           ccy, ccy, "LGM", identity, param_fps,
-                          model_identity, fps, _grid_fingerprint(grid))
+                          model_identity, fps, _grid_fingerprint(grid),
+                          index_convention_identity=request.market.index_conventions.identity)
     market = LgmScenarioMarket(paths, spec,
         {code:LgmCurveBinding(code,ref,views[ref]) for code,ref in discount_ids.items()},
         {index:LgmCurveBinding(index_ccys[index],ref,views[ref]) for index,ref in projection_ids.items()},
@@ -231,12 +228,13 @@ def build_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
 
 
 def _bindings(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
-              market: LgmScenarioMarket) -> LgmSwapPathBindings:
-    """Preserve the existing swap-only request route with shared coupon binding."""
-    bound = bind_native_coupon_paths(
-        flows=flows, market=market, fixing_days_by_leg=native_swap_fixing_days(request.portfolio.trades),
-        fixings=request.market.fixings, today_fixing=request.settings.today_fixing)
-    return select_native_coupon_bindings(bound, flows=flows, as_swaps=True)
+              market: LgmScenarioMarket, *, overnight_coupons=()) -> LgmSwapPathBindings:
+    """Bind the common term ledger and optional native daily observations."""
+    registry = request.market.index_conventions
+    return bind_native_swap_paths(
+        flows=flows, market=market, fixing_days_by_leg=native_swap_fixing_days(request.portfolio.trades,registry),
+        fixings=request.market.fixings, today_fixing=request.settings.today_fixing,
+        index_conventions=registry, overnight_coupons=overnight_coupons)
 
 
 def _counterparty_assignments(request):
@@ -272,12 +270,15 @@ def run_native_scenario(request: AnalyticsRequest,
                         curves: Mapping[str, DatedDiscountCurveInput]
                         ) -> tuple[ScenarioPaths, NativeExposureResult | None, NativeXvaResult | None]:
     """Generate one compatible state and net before positive/negative parts."""
-    flows = _compile(request)
-    market = _market(request, flows, curves)
+    book = compile_native_swap_path_book(request.portfolio.trades, request.settings,
+                                         request.market.index_conventions, allow_overnight=True)
+    flows = book.term_cashflows
+    market = _market(request, flows, curves, overnight_coupons=book.overnight_coupons)
     paths = market.paths
     if not (request.analytics.exposure or request.analytics.xva):
         return paths, None, None
-    marks = price_lgm_swap_path_marks(_bindings(request, flows, market))
+    marks = price_lgm_swap_path_marks(_bindings(request, flows, market,
+                                               overnight_coupons=book.overnight_coupons))
     exposure = native_exposure_from_marks(request,paths,marks.marks)
     xva = _xva(request, exposure) if request.analytics.xva else None
     return paths, exposure, xva

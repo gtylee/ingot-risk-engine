@@ -11,6 +11,7 @@ from ingot.domain.requests import RunRequest
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_inputs import DatedCurve, MarketConfiguration, MarketInputs
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.market_types import BuiltMarket, MarketSnapshot
 
 
@@ -36,8 +37,12 @@ def native_swap_request_from_ore(
         raise UnsupportedAnalyticsError("native ordinary adapter requires single-currency swaps")
     indices = {leg.index for trade in request.portfolio for leg in trade.legs
                if leg.leg_type == "float"}
-    if indices & (set(snapshot.index_overrides) | set(built.index_overrides)):
-        raise UnsupportedAnalyticsError("native ordinary adapter does not support source index overrides")
+    conventions = IndexConventionRegistry(snapshot.index_overrides)
+    if conventions != IndexConventionRegistry(built.index_overrides):
+        raise ValueError("ORE built and selected index conventions differ")
+    for name in indices:
+        if conventions.resolve(name).overnight and conventions.override(name) is not None:
+            raise UnsupportedAnalyticsError("ordinary ORE adapter does not yet support custom overnight traded coupons")
     selector = snapshot.selected_market_role
     if (selector is None or selector.role != "pricing"
             or selector.requested_configuration != request.market_configuration):
@@ -87,10 +92,13 @@ def native_swap_request_from_ore(
     source = sha256(repr(tuple(sorted(snapshot.source_sha256.items()))).encode()).hexdigest()
     return AnalyticsRequest(
         request.context, Portfolio(request.portfolio),
-        MarketInputs(asof, tuple(curves.values()), fixings, f"ore-selected:{source}"),
+        MarketInputs(asof, tuple(curves.values()), fixings, f"ore-selected:{source}",
+                     index_conventions=conventions,
+                     index_convention_identity=conventions.binding_identity),
         MarketConfiguration(selector.selected_configuration, discounts, projections),
         ValuationSettings(
             today_fixing="projected" if request.imply_todays_fixings else "historical",
+            use_at_par_coupons_curves=request.use_at_par_coupons_curves,
             use_at_par_coupons_trades=request.use_at_par_coupons_trades),
         analytics=AnalyticsSelection(cashflows=cashflows),
     )

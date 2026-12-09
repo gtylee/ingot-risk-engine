@@ -7,7 +7,7 @@ from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.conventions.indices import IndexOverrideSpec, make_overnight_index, resolve_index
+from ingot.conventions.indices import IndexOverrideSpec, make_overnight_index, resolve_index_from_map
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _date, _day_counter, _period, _source_calendar
 from ingot.market_builders.helper_pillars import ql_pillar_choice
@@ -50,7 +50,7 @@ def build_ois_rate_helper(
         discount = ql.YieldTermStructureHandle(dependency)
 
     try:
-        canonical = resolve_index(terms.index_name)
+        canonical = resolve_index_from_map(terms.index_name, overrides=index_overrides)
         override = (index_overrides or {}).get(canonical.name)
         if not canonical.overnight or canonical.currency != currency:
             raise ValueError("overnight index does not match selected curve currency")

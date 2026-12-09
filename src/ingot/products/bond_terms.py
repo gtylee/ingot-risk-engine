@@ -15,6 +15,7 @@ from ingot.cashflows.schedules import ScheduleTerms, _calendar, _convention, _ql
 from ingot.conventions.indices import resolve_index
 from ingot.credit.curves import HazardRateNodes, SurvivalProbabilityNodes
 from ingot.domain.validation import _currency, _date, _finite, _positive, _text
+from ingot.errors import UnsupportedAnalyticsError
 from ingot.products.principal_schedule import PrincipalSchedule, same_face
 
 
@@ -45,6 +46,8 @@ class BondCouponLeg:
     def __post_init__(self) -> None:
         if not isinstance(self.terms, ScheduleTerms):
             raise TypeError("bond coupon leg requires ScheduleTerms")
+        if self.terms.index_override is not None:
+            raise UnsupportedAnalyticsError("cash bond coupons do not yet support configured index conventions")
         rows = tuple(self.rate_steps)
         if any(not isinstance(row, BondRateStep) for row in rows):
             raise TypeError("bond rate steps require BondRateStep")

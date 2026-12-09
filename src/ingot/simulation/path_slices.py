@@ -31,6 +31,7 @@ class ParentBoundPathSlice:
         if (child.path_ids != ids or child.identity != replace(parent.identity, path_ids=ids)
                 or child.grid != parent.grid or child.grid_fingerprint != parent.grid_fingerprint
                 or child.model_spec_fingerprint != parent.model_spec_fingerprint
+                or child.index_convention_identity != parent.index_convention_identity
                 or dict(child.model_fingerprints) != dict(parent.model_fingerprints)
                 or dict(child.curve_fingerprints) != dict(parent.curve_fingerprints)):
             raise ValueError("path slice does not retain its exact parent run and path IDs")

@@ -51,6 +51,7 @@ class ValuationIR:
     curve_bindings: tuple[CurveBinding, ...]
     curve_sources: tuple[tuple[str, str], ...]
     risk_axis: RiskAxis
+    index_convention_identity: str | None = field(default=None, repr=False)
     identity: str = field(init=False)
 
     def __post_init__(self) -> None:
@@ -79,6 +80,11 @@ class ValuationIR:
         payload = (self.asof.isoformat(), currency, measure, configuration,
                    tuple((b.currency, b.role, b.index, b.curve_id) for b in bindings),
                    sources, self.risk_axis.identity)
+        if self.index_convention_identity is not None:
+            declared = self.index_convention_identity
+            if not isinstance(declared, str) or len(declared) != 64 or any(c not in "0123456789abcdef" for c in declared):
+                raise ValueError("index convention identity must be a SHA256")
+            payload += (declared,)
         identity = sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
         object.__setattr__(self, "valuation_currency", currency)
         object.__setattr__(self, "measure", measure)

@@ -28,6 +28,7 @@ These explain the current supported use, API and engineering workflow.
 - [INGOT architecture](architecture.md)
 - [INGOT developer walkthrough](developer-walkthrough.md)
 - [Native Python pricing and analytics](native-python-api.md)
+- [Native exact-event compounded overnight paths](native-overnight-paths.md)
 - [Command-line compatibility](cli-compatibility.md)
 - [Performance: matched workload, not a marketing speed claim](performance.md)
 - [Test suites and parallel runs](parallel-unit-tests.md)

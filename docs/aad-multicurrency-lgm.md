@@ -5,7 +5,7 @@ adjoint now support more than two currencies. The earlier
 [two-currency proof](aad-cross-currency-lgm.md) explains the exact FX carry
 derivation. This increment verifies the generic extension on three and five
 model currencies with independent full native INGOT fresh path simulation and
-cashflow repricing. It makes **no additional C++ ORE parity claim**.
+cashflow repricing. It makes **no additional C++ ORE parity claim**. A later separately tested [simple compounded overnight sparse extension](native-overnight-paths.md#optional-sparse-float64-adjoints) also supports initial-node/spot risk; the original three/five-currency evidence below retains its term-swap/FX scope.
 
 ## The explicit source
 

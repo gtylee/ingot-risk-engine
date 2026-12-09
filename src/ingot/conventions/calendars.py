@@ -21,6 +21,65 @@ def resolve_simple_calendar(name: str) -> ql.Calendar | None:
     return None
 
 
+# Pinned OREData/ored/utilities/calendarparser.cpp. These entries use
+# actual QuantLib calendar classes, not inferred geography or weekend
+# calendars. QuantExt-only calendars are deliberately absent, even if a
+# current or future QuantLib happens to provide a similarly named class.
+# Pinned QuantExt Switzerland::SettlementImpl has the same holiday rules
+# as the existing QuantLib Switzerland default.
+_CALENDAR_GROUPS = (
+    (("TARGET", "TGT", "EUTA", "EUR"), "TARGET"),
+    (("UK", "GBLO", "GBP", "GB", "GBR", "UNITEDKINGDOM", "UKSET",
+      "UKSETTLEMENT", "UNITEDKINGDOMSETTLEMENT"), "UnitedKingdom"),
+    (("US", "USNY", "US-SET", "USSET", "USA", "USD", "UNITEDSTATES",
+      "USSETTLEMENT", "UNITEDSTATESSETTLEMENT"),
+     lambda: ql.UnitedStates(ql.UnitedStates.Settlement)),
+    (("US-FED", "USFED"), lambda: ql.UnitedStates(ql.UnitedStates.FederalReserve)),
+    (("US-GOV", "USGOV"), lambda: ql.UnitedStates(ql.UnitedStates.GovernmentBond)),
+    (("US-SOFR", "USSOFR"), lambda: ql.UnitedStates(ql.UnitedStates.SOFR)),
+    (("US-NERC", "USNERC"), lambda: ql.UnitedStates(ql.UnitedStates.NERC)),
+    (("US-NYSE", "USNYSE"), lambda: ql.UnitedStates(ql.UnitedStates.NYSE)),
+    (("CHF", "ZUB", "CHZU", "CH", "CHE", "SWITZERLAND"), "Switzerland"),
+    (("JPY", "JP", "JAPAN", "JPTO", "JPN"), "Japan"),
+    (("AUD", "AU", "AUS", "AUSTRALIA"), "Australia"),
+    (("CAD", "CA", "CAN", "CATO", "CANADA"), "Canada"),
+    (("NZD", "NZ", "NZL"), "NewZealand"),
+    (("HKD", "HK", "HKG"), "HongKong"),
+    (("SGD", "SG", "SGP"), "Singapore"),
+    (("NOK", "NO", "NOR", "NORWAY"), "Norway"),
+    (("SEK", "SE", "SS", "SEST", "SWE", "SWEDEN"), "Sweden"),
+    (("DKK", "DK", "DNK", "DENMARK"), "Denmark"),
+    (("PLN", "PL", "POL"), "Poland"),
+    (("CZK", "CZ", "CZE"), "CzechRepublic"),
+    (("HUF", "HU", "HUN"), "Hungary"),
+    (("ZAR", "ZA", "ZAF"), "SouthAfrica"),
+    (("RUB", "RU", "RUS"), "Russia"),
+    (("BRL", "BR", "BRA"), "Brazil"),
+    (("MXN", "MX", "MEX"), "Mexico"),
+    (("ARS", "AR", "ARG"), "Argentina"),
+    (("CLP", "CL", "CHL"), "Chile"),
+    (("CNY", "CNH", "CN", "CHN"), "China"),
+    (("CN-IB",), lambda: ql.China(ql.China.IB)),
+    (("KRW", "KR", "KOR"), lambda: ql.SouthKorea(ql.SouthKorea.Settlement)),
+    (("TWD", "TW", "TWN"), "Taiwan"),
+    (("THB", "TH", "THA"), "Thailand"),
+    (("INR", "IN", "IND"), "India"),
+    (("IDR", "ID", "IDN"), "Indonesia"),
+    (("ILS", "IL", "ISR"), "Israel"),
+    (("TRY", "TR", "TUR", "TRIS"), "Turkey"),
+    (("SAR", "SAU"), "SaudiArabia"),
+    (("RON", "RO", "ROU"), "Romania"),
+    (("UAH", "UA", "UKR"), "Ukraine"),
+    (("ISK", "IS", "ISL"), "Iceland"),
+    (("BWP", "BW", "BWA"), "Botswana"),
+    (("FI", "FIN"), "Finland"),
+    (("IT", "ITA", "ITL"), "Italy"),
+    (("DE", "DEU", "GERMANY", "GERMANSETTLEMENT", "FRA"),
+     lambda: ql.Germany(ql.Germany.Settlement)),
+)
+_CALENDAR_ALIASES = {alias: factory for aliases, factory in _CALENDAR_GROUPS for alias in aliases}
+
+
 def _named_calendar(name: str) -> ql.Calendar | None:
     """Recognise source names already supported by INGOT's schedule layer.
 
@@ -28,26 +87,18 @@ def _named_calendar(name: str) -> ql.Calendar | None:
     inferred from the trade currency: only an explicitly selected token is
     resolved here.
     """
-    table = {
-        "TARGET": ql.TARGET, "TGT": ql.TARGET, "EUTA": ql.TARGET, "EUR": ql.TARGET,
-        "UK": ql.UnitedKingdom, "GBLO": ql.UnitedKingdom,
-        "GBP": ql.UnitedKingdom, "UNITEDKINGDOM": ql.UnitedKingdom,
-        "US": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "USNY": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "US-SET": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "UNITEDSTATES": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "US-FED": lambda: ql.UnitedStates(ql.UnitedStates.FederalReserve),
-        "US-GOV": lambda: ql.UnitedStates(ql.UnitedStates.GovernmentBond),
-        "US-SOFR": lambda: ql.UnitedStates(ql.UnitedStates.SOFR),
-        "CHF": ql.Switzerland, "ZUB": ql.Switzerland,
-        "JPY": ql.Japan, "JP": ql.Japan, "JAPAN": ql.Japan,
-        "JPTO": ql.Japan, "JPN": ql.Japan,
-        "RUB": ql.Russia, "SS": ql.Sweden, "SEK": ql.Sweden,
-        "ZAR": ql.SouthAfrica,
-    }
     key = name.strip().upper().replace(" ", "")
-    if key in table:
-        return table[key]()
+    constructor = _CALENDAR_ALIASES.get(key)
+    if constructor is not None:
+        factory = getattr(ql, constructor, None) if isinstance(constructor, str) else constructor
+        if factory is None:
+            return None
+        try:
+            return factory()
+        except AttributeError:
+            # Do not invent a fallback for a calendar absent from this
+            # QuantLib distribution or version.
+            return None
     return resolve_simple_calendar(name)
 
 
@@ -65,10 +116,7 @@ def resolve_calendar(name: str) -> ql.Calendar | None:
     named = _named_calendar(name)
     if named is not None:
         return named
-    key = name.strip().upper()
-    parts = key.replace("(", ",").replace(")", ",").split(",")
-    names = [part.strip() for part in parts if part.strip() and
-             part.strip() not in {"JOINHOLIDAYS", "JOINBUSINESSDAYS"}]
+    names = calendar_tokens(name)
     if len(names) < 2:
         return None
     calendars = [_named_calendar(part) for part in names]
@@ -77,4 +125,11 @@ def resolve_calendar(name: str) -> ql.Calendar | None:
     return ql.JointCalendar(calendars, ql.JoinHolidays)
 
 
-__all__ = ["resolve_calendar", "resolve_simple_calendar"]
+def calendar_tokens(name: str) -> tuple[str, ...]:
+    """Native ORE drops joint rule labels; retain actual explicit components."""
+    parts = name.strip().upper().replace("(", ",").replace(")", ",").split(",")
+    return tuple(part.strip() for part in parts if part.strip()
+                 and part.strip() not in {"JOINHOLIDAYS", "JOINBUSINESSDAYS"})
+
+
+__all__ = ["resolve_calendar", "resolve_simple_calendar", "calendar_tokens"]

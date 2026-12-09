@@ -7,6 +7,7 @@ from datetime import date
 from ingot.cashflows.schedules import ScheduleTerms
 from ingot.conventions.indices import resolve_index
 from ingot.domain.validation import _text
+from ingot.errors import UnsupportedAnalyticsError
 from ingot.products.bond_financing import require_financed_bond
 from ingot.products.bond_terms import BondContract, BondPrice
 
@@ -33,6 +34,8 @@ class BondRepoContract:
         terms = self.cash_leg
         if not isinstance(terms, ScheduleTerms):
             raise TypeError("repo cash leg requires explicit ScheduleTerms")
+        if terms.index_override is not None:
+            raise UnsupportedAnalyticsError("bond repo does not yet support configured index conventions")
         if (terms.notional_initial_exchange or terms.notional_final_exchange
                 or terms.notional_payment_lag):
             raise ValueError("repo owns final principal; leg exchanges are prohibited")

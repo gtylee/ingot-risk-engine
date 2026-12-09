@@ -1,7 +1,7 @@
 """Typed public result contracts for native Python analytics."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from math import isfinite
 from types import MappingProxyType
@@ -12,6 +12,7 @@ from ingot.domain.native_analytics import NativeExposureResult, NativeXvaResult
 from ingot.domain.validation import _text
 from ingot.market.native_product_inputs import NativeProductMarketInputs
 from ingot.market.native_inputs import DatedCurve
+from ingot.conventions.registry import IndexConventionRegistry
 from ingot.market.native_recipe_types import NativeCurveCalibration
 from ingot.products.bond_terms import BondPrice
 from ingot.products.inflation_bond_terms import InflationBondPrice
@@ -155,6 +156,7 @@ class MarketResult:
     built_curves: tuple[DatedCurve, ...] = ()
     curve_calibrations: tuple[NativeCurveCalibration, ...] = ()
     product_market: NativeProductMarketInputs = NativeProductMarketInputs()
+    index_conventions: IndexConventionRegistry = field(default_factory=IndexConventionRegistry, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "configuration_id", _text(self.configuration_id, "configuration_id"))
@@ -163,6 +165,8 @@ class MarketResult:
             object.__setattr__(self, name, tuple(tuple(item) for item in getattr(self, name)))
         for name in ("built_curves", "curve_calibrations"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
+        if not isinstance(self.index_conventions, IndexConventionRegistry):
+            raise TypeError("typed index convention registry required")
         if not isinstance(self.product_market, NativeProductMarketInputs):
             raise TypeError("typed native product market result required")
         identities = dict(self.curve_identities)

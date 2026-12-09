@@ -25,6 +25,8 @@ def prepare_capfloor_npv(trade: CapFloorTrade, context: ValuationContext,
             or not isinstance(market, MarketInputs) or not isinstance(configuration, MarketConfiguration)
             or not isinstance(quote, FlatOptionletVolQuote) or type(at_par) is not bool):
         raise TypeError("typed cap/floor, dated market, flat vol and explicit coupon mode required")
+    if market.index_conventions:
+        raise UnsupportedAnalyticsError("cap/floor AAD does not yet propagate configured index conventions")
     convention = resolve_index(trade.index, tenor=trade.index_period)
     if convention.overnight or trade.currency != context.base_currency:
         raise UnsupportedAnalyticsError("cap/floor AAD supports term-index trade-currency NPV only")

@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.errors import UnsupportedInputError
+from ingot.conventions.calendars import resolve_calendar, calendar_tokens
 
 
 def parse_source_date(value: str, label: str) -> date:
@@ -20,12 +21,6 @@ def parse_source_date(value: str, label: str) -> date:
 
 
 def resolve_process_calendar(tokens: tuple[str, ...], asof: date, grid_input, adjustments):
-    source_calendars = {
-        "EUR": ql.TARGET,
-        "USD": lambda: ql.UnitedStates(ql.UnitedStates.Settlement),
-        "GBP": ql.UnitedKingdom,
-        "CHF": ql.Switzerland,
-    }
     q_asof = ql.Date(asof.day, asof.month, asof.year)
     null_calendar = ql.NullCalendar()
     if grid_input.kind == "uniform":
@@ -44,30 +39,41 @@ def resolve_process_calendar(tokens: tuple[str, ...], asof: date, grid_input, ad
             if period is None or candidate > null_calendar.advance(q_asof, period, ql.Following, False):
                 period = ql.Period(item.amount, unit)
     end = null_calendar.advance(q_asof, period, ql.Following, False) + 370
-    start = ql.Date(q_asof.dayOfMonth(), q_asof.month(), max(1901, q_asof.year() - 1))
-    adjusted = {name: (set(holidays), set(business)) for name, holidays, business in adjustments}
+    start = q_asof - ql.Period(1, ql.Years) if q_asof.year() > 1901 else q_asof
+    adjusted = {}
+    for name, holidays, business in adjustments:
+        source_calendar = resolve_calendar(name)
+        if source_calendar is None:
+            raise UnsupportedInputError(f"unsupported source calendar adjustment {name!r}")
+        existing_holidays, existing_business = adjusted.setdefault(source_calendar.name(), (set(), set()))
+        existing_holidays.update(holidays)
+        existing_business.update(business)
+        if existing_holidays & existing_business:
+            raise UnsupportedInputError(f"conflicting adjustments for source calendar {name!r}")
     result = []
-    for token in tokens:
+    for token in calendar_tokens(",".join(tokens)):
         key = token.strip().upper()
-        constructor = source_calendars.get(key)
-        if constructor is None:
+        base = resolve_calendar(key)
+        if base is None:
             raise UnsupportedInputError(f"ORE simulation calendar {token!r} is outside the supported source scope")
-        base = constructor()
         bespoke = ql.BespokeCalendar(token)
-        bespoke.addWeekend(ql.Saturday)
-        bespoke.addWeekend(ql.Sunday)
+        # Copy the selected source calendar's actual weekend policy; not
+        # every configured country uses Saturday/Sunday (and Null uses none).
+        for weekday in (ql.Monday, ql.Tuesday, ql.Wednesday, ql.Thursday,
+                        ql.Friday, ql.Saturday, ql.Sunday):
+            if base.isWeekend(weekday):
+                bespoke.addWeekend(weekday)
         for ordinal in range(start.serialNumber(), end.serialNumber() + 1):
             day = ql.Date(ordinal)
             if base.isHoliday(day) and not base.isWeekend(day.weekday()):
                 bespoke.addHoliday(day)
-        custom_holidays, custom_business = adjusted.get(key, (set(), set()))
+            elif base.isBusinessDay(day) and base.isWeekend(day.weekday()):
+                bespoke.removeHoliday(day)
+        custom_holidays, custom_business = adjusted.get(base.name(), (set(), set()))
         for value in custom_holidays:
             bespoke.addHoliday(ql.Date(value.day, value.month, value.year))
         for value in custom_business:
             qday = ql.Date(value.day, value.month, value.year)
-            if base.isWeekend(qday.weekday()):
-                raise UnsupportedInputError(
-                    f"ORE calendar adjustment declares weekend business day {value} for {token}")
             bespoke.removeHoliday(qday)
         result.append(bespoke)
     if not result:
@@ -85,7 +91,8 @@ def read_calendar_adjustments(path: Path | None, tokens: tuple[str, ...]):
     root = ET.fromstring(raw)
     if root.tag != "CalendarAdjustments":
         raise UnsupportedInputError("calendar adjustment source must use CalendarAdjustments root")
-    selected = {token.upper() for token in tokens}
+    selected = {calendar.name() for token in calendar_tokens(",".join(tokens))
+                if (calendar := resolve_calendar(token)) is not None}
     values = []
     seen = set()
     for node in root.findall("./Calendar"):
@@ -93,7 +100,8 @@ def read_calendar_adjustments(path: Path | None, tokens: tuple[str, ...]):
         if not name or name in seen:
             raise UnsupportedInputError("calendar adjustment names must be nonempty and unique")
         seen.add(name)
-        if name not in selected:
+        calendar = resolve_calendar(name)
+        if calendar is None or calendar.name() not in selected:
             continue
 
         def dates(section):

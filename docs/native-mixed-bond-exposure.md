@@ -8,6 +8,12 @@ Yes, within the explicit native LGM scope below. The separate
 `run_mixed_asset_lgm(MixedAssetLgmRequest(...))` function values supported
 positions in one reporting currency on one exact-event simulation grid. It
 does not widen the ordinary `run(AnalyticsRequest(...))` dispatcher.
+This financing request retains its independently reviewed standard-index
+term-coupon scope. The separate [configured-index and overnight swap-only
+path](native-overnight-paths.md) is not automatically enabled for cash bonds
+or financing. A custom index registry or embedded bond/repo index override
+is rejected; a term-only coupon ledger cannot silently drop daily
+overnight contributions.
 
 Run the [cash-holding example](../examples/native_mixed_bond_xva.py), then
 the [mixed financing example](../examples/native_mixed_financing_xva.py):

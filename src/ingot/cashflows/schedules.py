@@ -1,7 +1,7 @@
 """Bounded fixed and IBOR coupon schedule/payment convention adapter."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from math import isfinite
 
@@ -9,7 +9,7 @@ import QuantLib as ql
 
 from ingot.conventions.calendars import resolve_calendar
 from ingot.conventions.daycounts import year_fraction
-from ingot.conventions.indices import IndexDates, resolve_index_dates
+from ingot.conventions.indices import IndexDates, IndexOverrideSpec, resolve_index_dates
 
 
 def _ql_date(value: date) -> ql.Date:
@@ -64,6 +64,7 @@ class ScheduleTerms:
     notional_initial_exchange: bool = False
     notional_final_exchange: bool = False
     notional_payment_lag: int = 0
+    index_override: IndexOverrideSpec | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         _ql_date(self.start)
@@ -72,6 +73,11 @@ class ScheduleTerms:
             raise ValueError("schedule end must follow start")
         if (self.fixed_rate is None) == (self.index_name is None):
             raise ValueError("exactly one fixed_rate or index_name is required")
+        if self.index_override is not None:
+            from ingot.conventions.indices import resolve_index
+            if self.index_name is None or not isinstance(self.index_override, IndexOverrideSpec):
+                raise ValueError("configured declaration requires its exact floating index")
+            resolve_index(self.index_name, override=self.index_override)
         if isinstance(self.payment_lag, bool) or not isinstance(self.payment_lag, int) or self.payment_lag < 0:
             raise ValueError("payment_lag must be non-negative business days")
         if self.fixing_days is not None and (
@@ -163,14 +169,14 @@ def compile_schedule(terms: ScheduleTerms, *, dated_notionals: object = None,
         index_dates = None
         if terms.index_name is not None:
             from ingot.conventions.indices import make_index, resolve_index
-            convention = resolve_index(terms.index_name)
+            convention = resolve_index(terms.index_name, override=terms.index_override)
             if not convention.overnight:
-                index = make_index(terms.index_name)
+                index = make_index(terms.index_name, override=terms.index_override)
                 fixing_days = index.fixingDays() if terms.fixing_days is None else terms.fixing_days
                 fixing_qld = (index.fixingDate(start) if fixing_days == index.fixingDays()
                               else index.fixingCalendar().advance(start, -fixing_days, ql.Days))
                 fixing = _pydate(fixing_qld)
-                index_dates = resolve_index_dates(terms.index_name, fixing)
+                index_dates = resolve_index_dates(terms.index_name, fixing, override=terms.index_override)
         result.append(ScheduleCoupon(number, _pydate(raw_start), _pydate(raw_end),
             _pydate(start), _pydate(end), _pydate(payment),
             year_fraction(terms.coupon_day_count, _pydate(start), _pydate(end)),

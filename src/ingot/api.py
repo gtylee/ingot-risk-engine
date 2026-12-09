@@ -45,7 +45,7 @@ def _market_result(request: AnalyticsRequest, curves, built, calibrations) -> Ma
                         tuple(sorted(request.market_configuration.discount_curves.items())),
                         tuple(sorted(request.market_configuration.projection_curves.items())),
                         request.market.provenance, tuple(built.values()), calibrations,
-                        request.product_market)
+                        request.product_market, request.market.index_conventions)
 
 
 def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: bool) -> NativePricingResult:
@@ -124,7 +124,7 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
                     projections[index] = curves[projection_id]
             except KeyError as exc:
                 raise ValueError(f"missing explicit market binding for swap leg: {exc.args[0]}") from exc
-            typed_leg = SwapLegInput(trade.trade_id, leg_no + 1, leg.currency, native_swap_schedule(leg))
+            typed_leg = SwapLegInput(trade.trade_id, leg_no + 1, leg.currency, native_swap_schedule(leg, request.market.index_conventions))
             values = evaluate_ore_swap_leg(
                 typed_leg, asof=request.context.asof,
                 global_fixings=fixing_history, discount_curve=discount,
@@ -191,6 +191,8 @@ def run(request: AnalyticsRequest | CompressedAnalyticsRequest) -> AnalyticsResu
         raise UnsupportedAnalyticsError(
             "native deterministic pricing does not support these trades: " + ", ".join(unsupported))
     non_swaps = tuple(trade.trade_id for trade in request.portfolio.trades if not isinstance(trade, Swap))
+    if non_swaps and request.market.index_conventions:
+        raise UnsupportedAnalyticsError("configured index registry is currently supported for native swap pricing only")
     if non_swaps and (scenario_requested or analytics.sensitivity):
         raise UnsupportedAnalyticsError(
             "native non-swap products support deterministic pricing only, not selected "

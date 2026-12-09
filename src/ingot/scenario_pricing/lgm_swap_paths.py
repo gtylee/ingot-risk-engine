@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from math import isfinite
+from heapq import merge
 from types import MappingProxyType
 from typing import Mapping, Sequence, NamedTuple
 
@@ -14,6 +15,10 @@ import QuantLib as ql
 from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 
 from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
+from ingot.cashflows.native_path_book import OvernightPathCoupon
+from ingot.scenario_pricing.lgm_overnight_path_marks import (
+    iter_overnight_path_contributions, validate_overnight_path_source,
+)
 
 from ingot.domain.cashflows import CashflowSpec
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
@@ -66,8 +71,14 @@ class LgmCouponPathBindings:
     asof_fixing_treatment: AsOfFixingTreatment
 
     def __post_init__(self) -> None:
+        self._validate_term_bindings()
+
+    def require_term_only(self) -> None:
+        """Explicit term-ledger consumer boundary."""
+
+    def _validate_term_bindings(self, *, allow_empty: bool = False) -> None:
         flows = tuple(self.cashflows)
-        if not flows or any(not isinstance(item, CashflowSpec) for item in flows):
+        if (not flows and not allow_empty) or any(not isinstance(item, CashflowSpec) for item in flows):
             raise ValueError("LGM coupon path bindings require compiled cashflows")
         trade_legs: dict[str, dict[int, set[str]]] = {}
         for flow in flows:
@@ -122,23 +133,41 @@ class LgmCouponPathBindings:
 
 @dataclass(frozen=True, slots=True)
 class LgmSwapPathBindings(LgmCouponPathBindings):
-    """Original swap-only binding, retaining the two-or-more-leg invariant."""
+    """Swap-only binding, including scoped native simple compounded ON."""
+
+    overnight_coupons: tuple[OvernightPathCoupon,...] = ()
+    overnight_observed_fixings: Mapping[FixingKey,float] = field(default_factory=dict)
+
+    def require_term_only(self) -> None:
+        if self.overnight_coupons:
+            raise ValueError("term-only coupon consumer cannot drop native overnight coupons")
 
     def __post_init__(self) -> None:
-        flows = tuple(self.cashflows)
-        if flows and all(isinstance(flow, CashflowSpec) for flow in flows):
-            legs: dict[str, set[int]] = {}
-            for flow in flows:
-                legs.setdefault(flow.trade_id, set()).add(flow.leg_no)
-            if any(len(numbers) < 2 for numbers in legs.values()):
+        flows,overnight = tuple(self.cashflows),tuple(self.overnight_coupons)
+        on_history = {key:float(value) for key,value in self.overnight_observed_fixings.items()}
+        validate_overnight_path_source(self.market,overnight,on_history,self.asof_fixing_treatment)
+        if overnight:
+            keys=[(c.trade_id,c.leg_no,c.cashflow_no) for c in (*flows,*overnight)]
+            if len(set(keys))!=len(keys):
+                raise ValueError("native term and overnight path coupon identities must be unique")
+        if flows or overnight:
+            legs: dict[str,dict[int,set[str]]] = {}
+            for flow in (*flows,*overnight):
+                if not isinstance(flow,(CashflowSpec,OvernightPathCoupon)):
+                    raise ValueError("LGM swap path bindings require compiled cashflows")
+                legs.setdefault(flow.trade_id,{}).setdefault(flow.leg_no,set()).add(flow.currency)
+            if (any(len(numbers)<2 for numbers in legs.values()) or
+                    any(len(currencies)!=1 for numbers in legs.values() for currencies in numbers.values())):
                 raise ValueError("pathwise swap contracts require at least two legs in one currency per trade")
-        object.__setattr__(self, "cashflows", flows)
-        LgmCouponPathBindings.__post_init__(self)
+        object.__setattr__(self,"cashflows",flows)
+        object.__setattr__(self,"overnight_coupons",overnight)
+        object.__setattr__(self,"overnight_observed_fixings",MappingProxyType(on_history))
+        self._validate_term_bindings(allow_empty=bool(overnight))
 
 
 @dataclass(frozen=True, slots=True)
 class LgmSwapPathMarks:
-    """Raw EUR-measure NPV for each trade on the exact LGM event grid."""
+    """Raw measure-currency NPV for each trade on the exact LGM event grid."""
 
     dates: tuple[date, ...]
     identity: ScenarioIdentity
@@ -328,7 +357,7 @@ def local_swap_coupon_amount(scale, rate, spread):
     return scale * (rate + spread)
 
 
-def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
+def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
                                  index_periods, index_backfills, asof_fixing_treatment):
     """Shared exact fixing/payment selection and coupon contributions."""
     sources = _backfill_sources(cashflows, index_backfills)
@@ -343,20 +372,42 @@ def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
             rate = _evaluate_forward(market, rate)
         scale = flow.notional * flow.accrual
         amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread)
-        yield flow.trade_id, term.row, market.cashflow_mark(
+        yield flow, term.row, market.cashflow_mark(
             flow.currency, amount, dates[term.row], flow.pay_date)
+
+
+
+def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
+                                 index_periods, index_backfills, asof_fixing_treatment):
+    """Shared exact term fixing/payment selection and coupon contributions."""
+    for flow,row,mark in _iter_term_path_contributions(cashflows,dates,market,
+            observed_fixings,index_periods,index_backfills,asof_fixing_treatment):
+        yield flow.trade_id,row,mark
 
 
 def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
     market = bindings.market
     dates = market.paths.grid.calendar_dates
     count = len(market.paths.path_ids)
-    results = {trade: np.zeros((len(dates), count), dtype=float)
-               for trade in dict.fromkeys(flow.trade_id for flow in bindings.cashflows)}
-    for trade, row, contribution in iter_swap_path_contributions(
-            bindings.cashflows, dates, market, bindings.observed_fixings,
-            bindings.index_periods, bindings.index_backfills, bindings.asof_fixing_treatment):
-        results[trade][row] += contribution
+    trades = dict.fromkeys(flow.trade_id for flow in (*bindings.cashflows, *bindings.overnight_coupons))
+    results = {trade: np.zeros((len(dates), count), dtype=float) for trade in trades}
+    if bindings.overnight_coupons:
+        ranks = {trade:i for i,trade in enumerate(trades)}
+        def order(item):
+            flow,row,_mark = item
+            return row,ranks[flow.trade_id],flow.leg_no,flow.cashflow_no
+        overnight = sorted(bindings.overnight_coupons,
+                           key=lambda c:(ranks[c.trade_id],c.leg_no,c.cashflow_no))
+        terms = _iter_term_path_contributions(bindings.cashflows,dates,market,bindings.observed_fixings,
+                    bindings.index_periods,bindings.index_backfills,bindings.asof_fixing_treatment)
+        on = iter_overnight_path_contributions(overnight,dates,market,bindings.overnight_observed_fixings)
+        for flow,row,mark in merge(terms,on,key=order):
+            results[flow.trade_id][row] += mark
+    else:
+        for trade, row, contribution in iter_swap_path_contributions(
+                bindings.cashflows, dates, market, bindings.observed_fixings,
+                bindings.index_periods, bindings.index_backfills, bindings.asof_fixing_treatment):
+            results[trade][row] += contribution
     return LgmSwapPathMarks(dates, market.paths.identity, results, market.paths.model_spec_fingerprint)
 
 

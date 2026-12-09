@@ -13,7 +13,7 @@ from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
                           ValuationContext)
 from ingot.market_types import BuiltMarket, IndexOverrideSpec, MarketSnapshot
 from ingot.scenario_identity import canonical_day_counter
-from ingot.conventions.indices import make_index, resolve_index, resolve_index_dates
+from ingot.conventions.indices import find_index_override, make_index, resolve_index, resolve_index_dates
 from .ql_conventions import _bday, _source_calendar, _date, _day_counter, _period, _pydate
 
 
@@ -57,11 +57,12 @@ def compile_cashflow_specs(request: RunRequest, *,
                 index_day_count = None
                 if leg.leg_type == "float":
                     try:
-                        convention = resolve_index(leg.index, tenor=leg.tenor)
-                        override = (index_overrides or {}).get(convention.name)
+                        override = find_index_override(leg.index, tenor=leg.tenor, overrides=index_overrides)
                         convention = resolve_index(leg.index, tenor=leg.tenor, override=override)
                         if convention.overnight:
                             raise ValueError("overnight indexes are not supported by this term-swap compiler")
+                        if convention.currency != leg.currency:
+                            raise ValueError("floating index currency differs from the local leg currency")
                         index = make_index(leg.index, tenor=leg.tenor, override=override)
                     except ValueError as exc:
                         raise UnsupportedInputError(
@@ -77,7 +78,7 @@ def compile_cashflow_specs(request: RunRequest, *,
                                                                ql.Days, ql.Preceding))
                     fixing_date = _pydate(fixing_qld)
                     try:
-                        named = resolve_index_dates(leg.index, fixing_date, override=override)
+                        named = resolve_index_dates(convention.name, fixing_date, override=override)
                     except ValueError as exc:
                         raise UnsupportedInputError(
                             f"cannot resolve fixing date for {leg.index!r}: {exc}"
@@ -114,10 +115,11 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
     contracts = []
     for trade in trades:
         try:
-            index_name=resolve_index(trade.index).name if trade.in_arrears else resolve_index(
-                trade.index,tenor=trade.index_period).name
-            override = (index_overrides or {}).get(index_name)
-            convention = resolve_index(index_name, override=override)
+            tenor = None if trade.in_arrears else trade.index_period
+            override = find_index_override(trade.index, tenor=tenor, overrides=index_overrides)
+            convention = resolve_index(trade.index, tenor=tenor, override=override)
+            if convention.currency != trade.currency:
+                raise ValueError("cap/floor index currency differs from trade currency")
             if convention.overnight!=trade.in_arrears:
                 raise ValueError("overnight cap/floor requires explicit in-arrears coupon convention")
             index = make_index(convention.name, override=override)
