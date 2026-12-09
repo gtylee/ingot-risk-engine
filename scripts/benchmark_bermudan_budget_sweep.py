@@ -98,12 +98,18 @@ def sweep(original,memo):
             r=weighted_var_es(points,weights,q)
             inferred_tail=set(np.flatnonzero(points>=r.var))
             tail=true_tail[q]
+            excluded=np.array(sorted(set(range(n))-exact_ids),dtype=int)
+            worst_excluded=float(np.max(actual[excluded])) if len(excluded) else None
             metrics[str(q)]={
                 "var":r.var,"es":r.expected_shortfall,
                 "abs_var_error":abs(r.var-ref.var),"abs_es_error":abs(r.expected_shortfall-ref.expected_shortfall),
                 "rel_var_error":abs(r.var-ref.var)/abs(ref.var),
                 "rel_es_error":abs(r.expected_shortfall-ref.expected_shortfall)/abs(ref.expected_shortfall),
                 "actual_tail_rows":len(tail),"actual_tail_recall":len(tail&exact_ids)/len(tail),
+                "actual_tail_exact_count":len(tail&exact_ids),
+                "actual_tail_all_repriced":tail<=exact_ids,
+                "true_var_boundary":ref.var,"worst_excluded_exact_loss":worst_excluded,
+                "excluded_loss_minus_true_var":None if worst_excluded is None else worst_excluded-ref.var,
                 "actual_tail_not_repriced":len(tail-exact_ids),
                 "proxy_inferred_tail_precision":len(tail&inferred_tail)/len(inferred_tail),
                 "unrepriced_false_positive_tail":len(inferred_tail-tail-exact_ids),
