@@ -231,6 +231,53 @@ Focused report regressions also check CSV escaping for quotes, commas,
 newlines and Unicode, exact signed zero/edge float formatting, odd path
 blocks, repeatable immutable snapshots, and exact gzip headers and payloads.
 
+
+### Same calculation, lean output configuration
+
+The bounded source CCS-containing swap route also honours native ORE's
+optional report transport. For one combined exposure/XVA run, retain the
+active `npv`, `simulation` and `xva` analytics, `cva=Y`,
+`exposureProfiles=Y` and `exposureProfilesByTrade=Y`. Select only the summary
+outputs with these changes in `ore.xml`:
+
+- `npv/additionalResults=N`, `cashflow/active=N`;
+- omit or empty `simulation/cubeFile` and
+  `simulation/aggregationScenarioDataFileName`;
+- omit or empty `xva/cubeFile`, `xva/scenarioFile`,
+  `xva/rawCubeOutputFile` and `xva/netCubeOutputFile`.
+
+The in-memory path calculation, netting, native float32 mark storage, all
+path ranks and CVA are unchanged. In ORE C++ `oreapp.cpp` enables
+`writeCube` for a nonempty `simulation/cubeFile`; `XvaAnalytic` returns both
+simulation cube and scenario data under that switch. The aggregation name
+alone is not an independent write switch. If the cube is requested and the
+aggregation name omitted, ORE uses `scenariodata.csv.gz`. The raw and net
+CSV selectors are independent. A supplied XVA file reference must still
+match the selected simulation output in this bounded adapter; XVA-only
+file loading is not implemented by this route. The manifest explicitly
+records omitted reports as `NOT_REQUESTED` and confirms in-memory simulation
+completed. No unrequested large transport is prepared or serialized.
+
+On the identical 84-trade, five-currency, 2,048-path, 243-date source, the
+lean configuration at exact `5c335cd` produced:
+
+| Workload | Wall time | Peak RSS | Output bytes |
+| --- | ---: | ---: | ---: |
+| Optimized full publication (`bf95a3f`) | 35.099 s | 1.356 GiB | 2,425,042,232 |
+| Lean source output (`5c335cd`) | **14.325 s** | **1.342 GiB** | **1,688,122** |
+
+A separate lean run at `6a73ccb` took 13.905 s and produced exactly the same
+103 file hashes, including its manifest, as the corrected `5c335cd` run.
+Only the `ore.xml` report controls differed from the full source; all 12 other
+raw input hashes were unchanged. All 101 retained financial files were
+byte-identical to the full output: NPV, XVA, all 84 trade and five netting-set
+exposure profiles (including global EPE/ENE/PFE), and ten small native inactive
+CSA side reports. ORE's individual exposure publication includes those side
+reports; they are not large scenario dumps. Both CLI runs exited zero and
+both manifests were complete. The output count also includes log/manifest.
+The lean runtime is a different **output workload**, not an equal-output
+valuation speedup; it retains the same calibrated paths and global profiles.
+
 ## Bounded swap pricing and native precision storage
 
 The CCS/IRS source path retains the original full configured Sobol simulation
