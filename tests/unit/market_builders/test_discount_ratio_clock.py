@@ -5,7 +5,7 @@ import QuantLib as ql
 import pytest
 
 from ingot.market_builders.curve_nodes import (
-    build_discount_ratio_curve,
+    DiscountCurveNodes, build_discount_ratio_curve,
     freeze_aligned_loglinear_discount_ratio,
 )
 
@@ -68,8 +68,10 @@ def test_ratio_preserves_numeric_clock_and_intraday_knot_geometry():
                         * numerator.discount(different_clock_day)
                         / denominator.discount(different_clock_day))
     assert abs(result.discount(different_clock_day) - calendar_product) > 1e-4
+    owned = tuple(DiscountCurveNodes.from_quantlib(c.dates(), c.discounts()).to_quantlib(
+        c.dayCounter()) for c in curves)
     with pytest.raises(ValueError, match="aligned source clocks"):
-        freeze_aligned_loglinear_discount_ratio(*curves)
+        freeze_aligned_loglinear_discount_ratio(*owned)
 
 
 def test_flat_ratio_regression_inherits_base_clock_not_numerator_clock():
@@ -95,6 +97,8 @@ def test_aligned_frozen_transport_preserves_original_loglinear_nodes_and_tails()
         _curve(asof, (0, 200, 850, 1649), (1., .985, .926, .8), base.dayCounter()),
         _curve(asof, (0, 280, 822, 1509), (1., .967, .912, .81), base.dayCounter()),
     )
+    curves = tuple(DiscountCurveNodes.from_quantlib(c.dates(), c.discounts()).to_quantlib(
+        c.dayCounter()) for c in curves)
     frozen = freeze_aligned_loglinear_discount_ratio(*curves)
     expected_dates = sorted(set(d for c in curves for d in c.dates()))
     assert frozen.dates() == tuple(expected_dates)
@@ -144,3 +148,22 @@ def test_live_ratio_handle_rejects_later_source_range_policy_change():
     curves[1].disableExtrapolation()
     with pytest.raises(RuntimeError):
         handle.discount(10.)
+
+
+def test_frozen_transport_rejects_unowned_curve_with_jumps():
+    anchor = ql.Date(2, 1, 2024)
+    dc = ql.Actual365Fixed()
+    dates = [anchor, anchor+365, anchor+730]
+    curves = tuple(DiscountCurveNodes.from_quantlib(dates, dfs).to_quantlib(dc)
+                   for dfs in ([1., .97, .93], [1., .96, .90]))
+    denominator = ql.DiscountCurve(dates, [1., .98, .94], dc, ql.NullCalendar(),
+                                  [ql.QuoteHandle(ql.SimpleQuote(.98))],
+                                  [anchor+200])
+    denominator.enableExtrapolation()
+    with pytest.raises(ValueError, match="owned jump-free"):
+        freeze_aligned_loglinear_discount_ratio(curves[0], curves[1], denominator)
+    live = build_discount_ratio_curve(curves[0], curves[1], denominator)
+    for day in (anchor+199, anchor+200, anchor+201):
+        t = curves[0].timeFromReference(day)
+        assert live.discount(day) == pytest.approx(
+            _native_formula((*curves, denominator), t), rel=2e-14)

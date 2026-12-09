@@ -45,6 +45,9 @@ class DiscountCurveNodes:
             [ql.Date.from_date(day) for day in self.dates], list(self.discounts), day_counter)
         if extrapolate:
             curve.enableExtrapolation()
+        # Only this constructor owns a fixed, jump-free node snapshot.
+        # QuantLib Python does not expose a discount curve's jump list.
+        curve._ingot_owned_discount_nodes = self
         return curve
 
 
@@ -125,8 +128,11 @@ def freeze_aligned_loglinear_discount_ratio(
     asof = base_curve.referenceDate()
     dates = {asof}
     for curve in curves:
-        if type(curve) not in (ql.DiscountCurve, ql.PiecewiseLogLinearDiscount):
-            raise ValueError("DiscountRatio frozen transport requires log-linear discount nodes")
+        receipt = getattr(curve, "_ingot_owned_discount_nodes", None)
+        if (type(curve) is not ql.DiscountCurve
+                or not isinstance(receipt, DiscountCurveNodes)
+                or receipt != DiscountCurveNodes.from_quantlib(curve.dates(), curve.discounts())):
+            raise ValueError("DiscountRatio frozen transport requires owned jump-free log-linear discount nodes")
         if (curve.referenceDate() != asof
                 or curve.dayCounter().name() != base_curve.dayCounter().name()):
             raise ValueError("DiscountRatio frozen transport requires aligned source clocks")
@@ -148,6 +154,8 @@ def freeze_aligned_loglinear_discount_ratio(
     result = ql.DiscountCurve(ordered_dates, values, base_curve.dayCounter(),
                               base_curve.calendar())
     result.enableExtrapolation()
+    result._ingot_owned_discount_nodes = DiscountCurveNodes.from_quantlib(
+        ordered_dates, values)
     return result
 
 
