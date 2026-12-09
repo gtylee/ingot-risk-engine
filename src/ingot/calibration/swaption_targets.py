@@ -20,7 +20,7 @@ from ingot.market.ql_conventions import _period
 from ingot.scenario_identity import canonical_day_counter
 
 
-def _tenor_years(value: ql.Period) -> float:
+def tenor_years(value: ql.Period) -> float:
     if value.units() == ql.Years:
         return float(value.length())
     if value.units() == ql.Months:
@@ -91,7 +91,7 @@ def resolve_helper_geometry(
     coupon geometry. The ORE adapter explicitly requests its historical
     long-index O/N spot lag, whereas native recipes use the selected lag.
     """
-    short_threshold = _tenor_years(_period(short_name.rsplit("-", 1)[-1]))
+    short_threshold = tenor_years(_period(short_name.rsplit("-", 1)[-1]))
     long_terms = resolve_terms(long_name)
     explicit_expiry = isinstance(expiry, date)
     dated_term = isinstance(term, date)
@@ -113,7 +113,7 @@ def resolve_helper_geometry(
     else:
         source_end = None
         term_period = _period(term)
-        term_years = _tenor_years(term_period)
+        term_years = tenor_years(term_period)
     if term_years <= 0:
         raise ValueError("swaption term must be positive")
     selected_name = long_name if int(term_years + 0.5) > short_threshold else short_name
@@ -164,7 +164,7 @@ class SwapIndexCalibrationConvention:
         metadata = resolve_index(self.floating_index_name)
         SwaptionModelProfile(metadata.currency, "explicit", self.swap_index_name,
                              self.floating_index_name)
-        if _tenor_years(_period(self.swap_index_name.rsplit("-", 1)[-1])) <= 0:
+        if tenor_years(_period(self.swap_index_name.rsplit("-", 1)[-1])) <= 0:
             raise ValueError("swap index base tenor must be positive")
         object.__setattr__(self, "fixed_frequency", _fixed_frequency(self.fixed_frequency))
         object.__setattr__(self, "fixed_day_count", _fixed_day_count(self.fixed_day_count))
@@ -212,7 +212,7 @@ class SwaptionCalibrationTarget:
                 if period.length() <= 0:
                     raise ValueError("target periods must be positive")
                 if name == "term":
-                    _tenor_years(period)
+                    tenor_years(period)
                 object.__setattr__(self, name, value)
             elif not isinstance(value, date) or isinstance(value, datetime):
                 raise ValueError("target coordinates must be calendar dates or period strings")

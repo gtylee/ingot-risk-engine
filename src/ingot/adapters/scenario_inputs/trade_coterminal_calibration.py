@@ -13,9 +13,8 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import (
     _select_swap_index_curve_group, _swap_index_discount_reference,
     _target_curve_query_dates,
 )
-from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import (
-    _tenor_years, resolve_swap_index_terms,
-)
+from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import resolve_swap_index_terms
+from ingot.calibration.swaption_targets import tenor_years
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm, ProRataFitResult
@@ -126,7 +125,7 @@ def fit_trade_coterminal(assembly, market, item, maturity: date, notices, *,
     discount_index = discount_indices[0]
     hashes = tuple(sorted(assembly.source_sha256.items()))
     qend = ql.Date.from_date(maturity)
-    short_tenor = _tenor_years(ql.Period(surface.short_swap_index_base.rsplit("-",1)[-1]))
+    short_tenor = tenor_years(ql.Period(surface.short_swap_index_base.rsplit("-",1)[-1]))
     qdates = ([ql.Date.from_date(d) for d in market.conditional_curve_grid.node_dates(asof)]
               if market_role == "simulation" else ())
 
