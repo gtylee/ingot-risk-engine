@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ingot.market.native_inputs import DatedCurve
+
 from .audit import StageCount, StageExecution, source_identity
 from .native_lgm_book import (
     SameGridIncompatible, SameGridMarkGeneration, prepare_same_grid_trade_marks,
@@ -39,7 +41,7 @@ def _net_counts(generation):
         StageCount("deflated_trade_marks", len(receipt.deflated_trade_ids),
                    len(receipt.reused_deflated_trade_ids), "trade"),
         StageCount("public_cube_assembly", int(receipt.cube_rebuilt),
-                   int(not receipt.cube_rebuilt), "cube pair"),
+                   int(not receipt.cube_rebuilt), "immutable cube pair"),
         StageCount("exposure_profiles", len(receipt.reaggregated_netting_sets),
                    len(receipt.reused_netting_sets), "netting set"),
         StageCount("credit_integration", len(receipt.reintegrated_netting_sets),
@@ -74,8 +76,26 @@ def _execution(snapshot, generation, *, fallback_reason=None, discarded=()):
 
 def _eligible_for_path_reuse(previous, request, changes):
     sections = set(changes.sections)
-    if not sections <= {"portfolio", "credit", "scenario"}:
+    if not sections <= {"portfolio", "credit", "scenario", "market"}:
         return False
+    if "market" in sections:
+        # Only explicit historical fixing values, never a market calibration
+        # or curve/role edit, are pure coupon-input changes for this source.
+        old_market = previous.request.market
+        if (not changes.fixings.changed or changes.curves.changed
+                or changes.market_metadata_changed
+                or any(type(curve) is not DatedCurve for curve in request.market.curves)
+                or source_identity(replace(old_market, fixings=request.market.fixings))
+                    != source_identity(request.market)):
+            return False
+        keys = set(old_market.fixings) | set(request.market.fixings)
+        changed_keys = (key for key in keys
+                        if source_identity(old_market.fixings.get(key))
+                           != source_identity(request.market.fixings.get(key)))
+        if any(day > request.context.asof or (
+                day == request.context.asof and request.settings.today_fixing != "historical")
+                for _, day in changed_keys):
+            return False
     if "scenario" in sections:
         # PFE selection changes aggregation, not the path-generating grid,
         # RNG or model. The stage independently checks actual compatibility.
@@ -107,10 +127,10 @@ def execute_same_grid_xva(snapshot, previous, artifacts, changes, *,
         # outside the new term/FX mark cache or workspace budget.
         return credit_only_fallback(snapshot, previous, artifacts, changes)
 
-    # A separate conservative preflight for raw mark ownership prevents
-    # giant pricing before the net stage's additional dense workspace gate.
-    # This is not the complete native engine's RSS limit.
-    raw_budget = max(1, max_cube_bytes // 5)
+    # Cap total logical raw-mark storage before pricing. The block-backed
+    # net stage separately bounds additional changed-row/scratch workspace,
+    # and the session budgets unique retained owners. Neither gate is RSS.
+    raw_budget = max_cube_bytes
     discarded = ()
     reason = None
     if retained is not None:

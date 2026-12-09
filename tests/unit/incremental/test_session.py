@@ -31,8 +31,8 @@ def _assert_cross_exact(actual, expected):
     pb, exb, xb = expected
     assert pa.identity == pb.identity
     assert pa.array_fingerprint == pb.array_fingerprint
-    assert exa.raw_cube.marks._buffer == exb.raw_cube.marks._buffer
-    assert exa.deflated_cube.values._buffer == exb.deflated_cube.values._buffer
+    assert exa.raw_cube.marks.array.tobytes() == exb.raw_cube.marks.array.tobytes()
+    assert exa.deflated_cube.values.array.tobytes() == exb.deflated_cube.values.array.tobytes()
     assert exa.profiles == exb.profiles
     assert exa.deflated_profiles == exb.deflated_profiles
     assert xa == xb
@@ -450,8 +450,8 @@ def test_stateful_seeded_move_net_credit_and_near_offset_path_aggregation(use_in
     credit_result = advance((CreditChange(adjusted_credit),), replace(expected, credit=adjusted_credit))
     assert credit_result.changes.sections == ("credit",)
     assert credit_result.result[0].array_fingerprint == moved_result.result[0].array_fingerprint
-    assert (credit_result.result[1].raw_cube.marks._buffer ==
-            moved_result.result[1].raw_cube.marks._buffer)
+    assert (credit_result.result[1].raw_cube.marks.array.tobytes() ==
+            moved_result.result[1].raw_cube.marks.array.tobytes())
     if use_incremental:
         assert moved_result.receipt.execution == "incremental"
         assert moved_result.result[0] is added.result[0]
