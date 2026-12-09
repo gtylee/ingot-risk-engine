@@ -7,6 +7,7 @@ import pytest
 from ingot import run
 from ingot.aad_lgm import prepare_lgm_xva, evaluate_lgm_xva
 from ingot.aad_mpor_xva import prepare_mpor_xva, evaluate_mpor_xva
+from ingot.aad_collateral import build_frozen_mpor_tape, replay_frozen_mpor
 from ingot.collateral import (CsaTerms, CloseoutSchedule, GapCashflowAccumulationFactors,
     MarginEventSchedule, PaidCashflowLedger, accumulate_gap_cashflows,
     collateralized_closeout_paths)
@@ -123,3 +124,33 @@ def test_native_gap_accumulation_and_credit_objective_remain_graph_bearing():
     with pytest.raises(ValueError, match="sign kink"):
         prepare_mpor_xva(crossing, margin, closeout, terms, gap=gap, numeraires=nums,
                           cp_pd=cp, own_pd=own, cp_recovery=.4, own_recovery=.3)
+
+
+def test_near_offset_gap_keeps_native_zero_sign_and_refuses_credit_gradient():
+    # Native evaluates (V + gap) - VM.  Here the gap is below one ulp
+    # of V; subtracting VM first would manufacture a positive exposure.
+    dates = tuple(date(2024, 1, i) for i in range(1, 4))
+    identity = ScenarioIdentity("gap-rounding", "GBP", "GBP", "LGM", dates[0], "ACT/365", (1,))
+    values = np.full((3, 1), 1e8, dtype=np.float64)
+    margin = MarginEventSchedule(dates, ())
+    closeout = CloseoutSchedule((dates[1],), (dates[2],))
+    terms = CsaTerms(currency="GBP")
+    nums = NumerairePaths(dates, ((1., 1., 1.),), identity.day_counter, identity.path_ids, identity)
+    ledger = PaidCashflowLedger("payments", "net", ("coupon",), (dates[2],),
+                                ((1e-9,),), "GBP", identity.path_ids, identity)
+    factors = GapCashflowAccumulationFactors("payments", "paid-at-closeout", ("coupon",),
+                    closeout.default_dates, closeout.closeout_dates, (((1.,),),),
+                    "GBP", identity.path_ids, identity)
+    gap = accumulate_gap_cashflows(ledger, closeout, factors)
+    native = collateralized_closeout_paths(dates, values, margin, closeout, terms,
+        gap_cashflows=gap, identity=identity, netting_set="net", initial_vm=1e8)
+    assert native.raw_exposure == ((0.0,),)
+    tape = build_frozen_mpor_tape(dates, values, margin, closeout, terms, initial_vm=1e8)
+    graph = replay_frozen_mpor(values, tape, gap_cashflows=np.asarray(gap.amounts),
+                               backend=NumericalBackend.numpy())
+    np.testing.assert_array_equal(graph.raw_exposure, native.raw_exposure)
+    cp = DefaultProbabilityIncrements(closeout.default_dates, (.1,), "cp", "counterparty", identity)
+    own = DefaultProbabilityIncrements(closeout.default_dates, (.2,), "own", "own", identity)
+    with pytest.raises(ValueError, match="sign kink"):
+        prepare_mpor_xva(values, margin, closeout, terms, gap=gap, numeraires=nums,
+                          cp_pd=cp, own_pd=own, cp_recovery=.4, own_recovery=.3, initial_vm=1e8)

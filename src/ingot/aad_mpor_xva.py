@@ -89,6 +89,10 @@ def prepare_mpor_xva(values, margin: MarginEventSchedule, closeout: CloseoutSche
     baseline = evaluate_mpor_xva(np.asarray(values, dtype=np.float64), plan,
                                  backend=NumericalBackend.numpy())
     for actual, expected in ((baseline.raw_exposure, native.raw_exposure),
+                             (baseline.deflated_exposure, deflated.values)):
+        if not np.array_equal(np.sign(actual), np.sign(expected)):
+            raise ValueError("AAD MPOR exposure sign differs from the native closeout ledger")
+    for actual, expected in ((baseline.raw_exposure, native.raw_exposure),
                              (baseline.frozen_collateral, native.frozen_collateral),
                              (baseline.deflated_exposure, deflated.values),
                              (baseline.cva_by_default, credit.cva_by_default),

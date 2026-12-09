@@ -382,9 +382,9 @@ def replay_frozen_mpor(values, tape: FrozenMporTape, *, gap_cashflows=None,
             matrix, tape.collateral_tapes[event], backend=backend)
         factor = backend.array(np.asarray(tape.accrual_factors[event], dtype=np.float64))
         frozen = state.settled[default_i] * factor
-        exposure = matrix[closeout_i] - frozen
-        if gap is not None:
-            exposure = exposure + gap[event]
+        # Preserve native floating-point order: even a tiny discrepancy can
+        # change which side of the piecewise credit objective is selected.
+        exposure = (matrix[closeout_i] if gap is None else matrix[closeout_i] + gap[event]) - frozen
         frozen_rows.append(frozen)
         exposure_rows.append(exposure)
     return MporAdjointPaths(backend.stack(exposure_rows),
