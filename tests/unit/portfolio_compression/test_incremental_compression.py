@@ -251,3 +251,29 @@ def test_incremental_totals_evidence_cannot_certify_different_audit_or_stale_sha
     wrong=replace(plan.pricing_buckets[0],constant=plan.pricing_buckets[0].constant+1.)
     with pytest.raises(ValueError,match="pricing shape totals"):
         type(plan)._from_verified_update(*args[:2],(wrong,*plan.pricing_buckets[1:]),*args[3:],proof)
+
+
+def test_only_touched_groups_are_actually_summed_and_cold_validation_not_bypassed(monkeypatch):
+    from ingot.portfolio_compression import contracts, incremental_totals
+
+    req=repeated_request()
+    state=initial(req)
+    old=req.portfolio.trades[0]
+    modified=replace(old,legs=(replace(old.legs[0],fixed_rate=old.legs[0].fixed_rate+.002),*old.legs[1:]))
+    new=replace(req,portfolio=Portfolio((modified,*req.portfolio.trades[1:])))
+    cold=compress(new)
+    calls=[]
+    arithmetic=incremental_totals.fsum
+    def counted(values):
+        calls.append(1)
+        return arithmetic(values)
+    monkeypatch.setattr(incremental_totals,"fsum",counted)
+    monkeypatch.setattr(contracts,"_audit_bucket_totals",
+        lambda *arg,**kw: pytest.fail("global contractual fsum on the incremental path"))
+    result=update_compressed_portfolio(state,new.portfolio)
+    receipt=result.receipt
+    assert len(calls)==2*(receipt.rebuilt_contract_buckets+receipt.rebuilt_pricing_shapes)
+    assert result.portfolio.identity==cold.identity
+    calls.clear()
+    noop=update_compressed_portfolio(result,new.portfolio)
+    assert noop.portfolio is result.portfolio and not calls
