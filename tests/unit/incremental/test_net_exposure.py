@@ -81,6 +81,7 @@ def test_one_trade_change_rebuilds_only_affected_net_and_one_deflated_row(monkey
     result = _update(before, _replace_trade(request, trade.trade_id, changed))
     assert result.paths is before.paths
     receipt = result.receipt
+    assert receipt.path_source_digest == before.receipt.path_source_digest == result.book.path_source_digest
     assert receipt.deflated_trade_ids == (trade.trade_id,)
     assert len(receipt.reused_deflated_trade_ids) == len(request.portfolio.trades) - 1
     assert receipt.reaggregated_netting_sets == receipt.reintegrated_netting_sets == ("net",)

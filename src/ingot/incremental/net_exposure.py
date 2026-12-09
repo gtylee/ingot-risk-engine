@@ -49,6 +49,7 @@ class NettingXvaReceipt:
     """Actual value-generation work; only current objects are retained."""
 
     source_digest: str
+    path_source_digest: str
     runtime_identity: str
     scenario_identity: ScenarioIdentity
     grid_fingerprint: str
@@ -142,6 +143,7 @@ def _validate_generation(generation: NettingXvaGeneration) -> tuple[Counterparty
     if (type(exposure) is not NativeExposureResult or type(xva) is not NativeXvaResult
             or type(receipt) is not NettingXvaReceipt
             or receipt.source_digest != book.source_digest
+            or receipt.path_source_digest != book.path_source_digest
             or receipt.runtime_identity != book.runtime_identity
             or receipt.scenario_identity != paths.identity
             or receipt.grid_fingerprint != paths.grid_fingerprint
@@ -334,7 +336,9 @@ def _run(
     assignments = _validate_book(book)
     if previous is not None:
         _validate_generation(previous)
-        if book.paths is not previous.paths or book.runtime_identity != previous.book.runtime_identity:
+        if (book.paths is not previous.paths
+                or book.runtime_identity != previous.book.runtime_identity
+                or book.path_source_digest != previous.book.path_source_digest):
             raise NettingReaggregationIncompatible("same-grid update must retain the exact original path owner")
         if book is previous.book:
             return previous
@@ -352,7 +356,8 @@ def _run(
     xva, integrated, reused_credit = _credit(book, previous, exposure, assignments, affected)
     paths = book.paths
     receipt = NettingXvaReceipt(
-        source_digest=book.source_digest, runtime_identity=book.runtime_identity,
+        source_digest=book.source_digest, path_source_digest=book.path_source_digest,
+        runtime_identity=book.runtime_identity,
         scenario_identity=paths.identity, grid_fingerprint=paths.grid_fingerprint,
         model_spec_fingerprint=paths.model_spec_fingerprint, assignments=assignments,
         reaggregated_netting_sets=affected, reused_netting_sets=reused_nets,
