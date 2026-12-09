@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from hashlib import sha256
 
+from ingot.cashflows.native_path_book import OvernightPathCoupon, compile_native_swap_path_book
 from ingot.cashflows.resolved_curve_selection import prepare_physical_curves
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
@@ -51,7 +52,7 @@ class _GeometryRecorder:
         return self._bond(self.market.discount_curves[currency].reference, valuation, payment)
 
 
-def _resolve_lgm_source(r):
+def _resolve_lgm_source(r, *, allow_overnight=False):
     """Shared validated native state/physical-curve preparation (transient)."""
     if not isinstance(r, AnalyticsRequest):
         raise TypeError("typed native AnalyticsRequest required")
@@ -67,14 +68,21 @@ def _resolve_lgm_source(r):
         raise UnsupportedAnalyticsError("LGM AAD supports indexed term coupons and ex-payment event marks")
     if any(not isinstance(c, DatedCurve) for c in r.market.curves):
         raise UnsupportedAnalyticsError("LGM AAD requires explicit dated curves; quote/model recalibration is not part of this slice")
-    flows = _compile(r)
-    live = tuple(f for f in flows if f.pay_date > r.context.asof)
+    overnight = ()
+    if allow_overnight:
+        book = compile_native_swap_path_book(r.portfolio.trades,r.settings,
+                     r.market.index_conventions,allow_overnight=True)
+        flows,overnight = book.term_cashflows,book.overnight_coupons
+    else:
+        flows = _compile(r)
+    live = tuple(f for f in (*flows,*overnight) if f.pay_date > r.context.asof)
     if any(f.currency != ccy for f in live):
         raise UnsupportedAnalyticsError("LGM AAD requires all live coupons in the reporting currency")
     if not live:
         raise UnsupportedAnalyticsError("LGM AAD requires live swap payments")
     if (r.settings.today_fixing == "projected"
-            and any(f.index is not None and f.fixing_date == r.context.asof for f in live)):
+            and any((r.context.asof in f.fixing_dates if isinstance(f,OvernightPathCoupon)
+                     else f.index is not None and f.fixing_date == r.context.asof) for f in live)):
         raise UnsupportedAnalyticsError("LGM AAD requires explicit observed today fixing or strictly future fixing")
     discount_id = r.market_configuration.discount_curves[ccy]
     projection_ids = tuple(sorted((index, r.market_configuration.projection_curves[index])
@@ -84,8 +92,8 @@ def _resolve_lgm_source(r):
     selection, physical, times, rates = prepare_physical_curves(
         r.context,r.market,r.market_configuration.configuration_id,bindings,measure="LGM")
     native_curves = {c.curve_id:c.resolve(r.context.asof) for c in r.market.curves}
-    market = _market(r,flows,native_curves)
-    native_bindings = _bindings(r,flows,market)
+    market = _market(r,flows,native_curves,overnight_coupons=overnight)
+    native_bindings = _bindings(r,flows,market,overnight_coupons=overnight)
     dates, path_ids = market.paths.grid.calendar_dates, market.paths.path_ids
     if native_bindings.asof_fixing_treatment is not AsOfFixingTreatment.RESOLVED_AT_T0:
         raise UnsupportedAnalyticsError("LGM AAD requires exact native event-grid fixing treatment")

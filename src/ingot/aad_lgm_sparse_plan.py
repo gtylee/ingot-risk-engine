@@ -8,6 +8,10 @@ from itertools import groupby
 from typing import NamedTuple
 
 from ingot.aad_lgm_plan import _resolve_lgm_source
+from ingot.aad_lgm_overnight_geometry import (
+    CompoundedRateGeometry, CompoundPrefixGeometry, CompoundRateCompiler,
+    ResolvedOvernightTerm, iter_sparse_native_book_terms,
+)
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.valuation_ir import ValuationIR
 from ingot.exposure.array_storage import Float64Array
@@ -15,7 +19,7 @@ from ingot.exposure.kernels import CreditInputs, NettingAssignments
 from ingot.native_scenarios import _netting, native_credit_inputs
 from ingot.numerical.lgm_path_geometry import ConditionalBondGeometry, NumeraireGeometry
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.scenario_pricing.lgm_swap_paths import ResolvedForwardSource, iter_resolved_swap_terms
+from ingot.scenario_pricing.lgm_swap_paths import ResolvedForwardSource
 from ingot.simulation.lgm import LGM1F
 
 
@@ -58,6 +62,8 @@ class CouponDateBlock:
     bonds: tuple[ConditionalBondGeometry, ...]
     forwards: tuple[ForwardGeometry, ...]
     ordinals: tuple[CouponOrdinal, ...]
+    compound_prefixes: tuple[CompoundPrefixGeometry,...] = field(default=(),repr=False)
+    compounded_rates: tuple[CompoundedRateGeometry,...] = field(default=(),repr=False)
 
 
 class _GeometryResolver:
@@ -105,6 +111,7 @@ class _BlockCompiler:
         self.bond_ids, self.bonds = {}, []
         self.forward_ids, self.forwards = {}, []
         self.ordinals = {}
+        self.compounds = CompoundRateCompiler(self.bond,self.forward,self.projections,self.dates)
 
     def bond(self, ref, valuation, maturity):
         key = ref, valuation, maturity
@@ -141,7 +148,11 @@ class _BlockCompiler:
         conversion=self.conversion(f.currency,term.row)
         constants, floating = self.ordinals.setdefault(term.ordinal, ([], []))
         scale=f.notional*f.accrual
-        if isinstance(term.rate, ResolvedForwardSource):
+        if isinstance(term,ResolvedOvernightTerm):
+            # Compound-rate IDs are finalized after all simple forward IDs.
+            floating.append(FloatingTerm(target,payment,-1-self.compounds.add(term),
+                                         -scale if f.payer else scale,f.spread,conversion))
+        elif isinstance(term.rate, ResolvedForwardSource):
             floating.append(FloatingTerm(target, payment, self.forward(term.rate),
                                          -scale if f.payer else scale, f.spread,conversion))
         else:
@@ -164,8 +175,11 @@ class _BlockCompiler:
             targets=[x.target for x in (*constants,*floating)]
             if len(targets)!=len(set(targets)):
                 raise ValueError("a coupon ordinal cannot contain repeated targets")
-            ordinals.append(CouponOrdinal(ordinal,tuple(constants),tuple(floating)))
-        return CouponDateBlock(self.start,self.stop,tuple(self.bonds),tuple(self.forwards),tuple(ordinals))
+            floating=tuple(t._replace(forward=len(self.forwards)-1-t.forward)
+                           if t.forward < 0 else t for t in floating)
+            ordinals.append(CouponOrdinal(ordinal,tuple(constants),floating))
+        return CouponDateBlock(self.start,self.stop,tuple(self.bonds),tuple(self.forwards),tuple(ordinals),
+                               tuple(self.compounds.prefixes),tuple(self.compounds.rates))
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,13 +205,12 @@ class PreparedSparseLgmForward:
             raise ValueError("positive contiguous date block size required")
         r=self.request
         (selection,physical,times,rates,market,bindings,flows,dates,paths,
-         projection_ids,discount_id)=_resolve_lgm_source(r)
+         projection_ids,discount_id)=_resolve_lgm_source(r,allow_overnight=True)
         assignments=_netting(r)
         credit=native_credit_inputs(r,dates,market.paths.grid.model_clock,
                                     tuple(dict.fromkeys(assignments.netting_sets)))
         resolver=_GeometryResolver(market,physical)
-        terms=iter_resolved_swap_terms(flows,dates,bindings.observed_fixings,
-                    bindings.index_periods,bindings.index_backfills,bindings.asof_fixing_treatment)
+        terms=iter_sparse_native_book_terms(bindings,dates,assignments.trade_ids)
         blocks=[]
         for block_number, rows in groupby(terms,key=lambda term:term.row//self.date_block_size):
             start=block_number*self.date_block_size
@@ -216,8 +229,13 @@ class PreparedSparseLgmForward:
                  tuple(bindings.index_backfills.items()),assignments,tuple(credit.items()),
                  numeraire,self.date_block_size,sha256(state.array.tobytes()).hexdigest())
         digest=sha256(repr(payload).encode())
+        if bindings.overnight_coupons:
+            digest.update(repr((bindings.overnight_coupons,
+                                tuple(bindings.overnight_observed_fixings.items()))).encode())
         for block in blocks:
             digest.update(repr(block).encode())
+            if block.compounded_rates:
+                digest.update(repr((block.compound_prefixes,block.compounded_rates)).encode())
         for name,value in (
             ("selection",selection),("node_times",times),("zero_rates",rates),
             ("scenario_identity",market.paths.identity),("dates",dates),("path_ids",paths),

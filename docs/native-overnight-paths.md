@@ -63,7 +63,55 @@ expectation formula for arbitrary stochastic basis/payment delays. The
 ordinary native NumPy path uses ex-payment marks and right-endpoint static
 credit integration over the effective daily grid. Lookback, rate cutoff,
 averaging, daily spread compounding, mismatched effective fixing lag, caps,
-floors, callable/CSA policies and the overnight AAD graph remain outside this
-slice. Specialized ORE XML exposure uses its own observation-interval
+floors and callable/CSA policies remain outside this slice. Specialized ORE XML exposure uses its own observation-interval
 FixingManager pseudo-fixing update and QuantExt coupon pricer; it is not
 silently mapped onto the native daily event grid.
+
+
+## Optional sparse float64 adjoints
+
+Use `PreparedSparseLgmForward` plus `differentiate_sparse_lgm_xva` for one
+currency, or `PreparedCrossCurrencyLgm` for local overnight and term swaps with
+deliverable FX forwards in one frozen-model multicurrency book. Existing
+`SparseLgmForwardCpu` evaluates the same resolved rate graph with NumPy or
+Torch CPU float64 and optionally bounded path slices. No new simulator or
+model parameters are fitted.
+
+Each date block compiles a topologically ordered prefix DAG. Published
+history is an ordinary scalar root. For a released modeled fixing the
+graph creates the simple forward from the physical curve and the exact
+state row at that fixing date, then applies its daily factor to the previous
+prefix. Identical source prefixes share nodes independent of position or
+notional. The current unobserved projection ratio, explicit rate denominator
+and prefix produce an additional compounded-rate row in the existing
+sparse forward matrix. Payment, additive-spread, FX and ordered coupon,
+trade and legal-net accumulation reuse the existing graph.
+
+This retains a modeled fixing's curve sensitivity even after its fixing
+date and after the entire coupon is known on a given path. Moving between
+date/path blocks does not keep any previous graph alive: each block
+recomputes the required prefix nodes, with their own saved-tensor and
+working-scratch shapes counted in the existing workspace budget. Static
+compiler metadata and repeated prefix rebuilds can grow with the coupon
+length and number of date blocks; this is not a new large-book performance
+claim. Only published at-asof history or strictly future fixings are
+supported for AAD. A projected same-day fixing is supported by NumPy marks
+but explicitly rejected by the sparse graph rather than detached.
+
+Independent full QuantLib conditional marks from the preceding section
+also validate the native forward results used for adjoint controls.
+Two separately netted opposite CAD positions use seven paths, odd
+three-path slabs and distinct rate/payment clocks, with both CVA and
+DVA nonzero. A mixed GBP term swap, foreign USD configured overnight swap
+and two FX forwards verifies every physical built-rate and oriented-spot
+sensitivity. Fresh central bumps preserve the original rate CRNs and
+credit sign branch; unit-scaled derivatives agree within the existing
+absolute `1e-5` / relative `1e-6` gate. A raw mark after the final
+fixing but before payment explicitly has the correct nonzero projection
+derivative. Raw/deflated marks and exposure/XVA match the native reference,
+with the graph workspace estimate capped at 1 MiB for these cases.
+
+The legacy scalar LGM graph, quote/model-parameter adjoints, policy switch
+risk, PFE derivatives, collateral/exercise and specialized ORE XML
+backfill lanes remain separate. Term-only native scenario and sparse-plan
+identities, marks and Greeks are unchanged by the new compound path.

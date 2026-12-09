@@ -154,8 +154,11 @@ supplied model. This is not direct specialized ORE Exposure XML parity.
 Simple compounded native overnight coupons now have independent QuantLib
 conditional repricing tests on their exact daily fixing grid (both historical
 and projected asof, distinct coupon/index clocks and mixed-currency FX
-conversion). The overnight AAD graph and broader raw ORE Exposure policies
-remain separate. Specialized exercise/CSA/capfloor/bond and
+conversion). The sparse native initial-node/spot AAD graph uses the same
+daily compound geometry and is separately verified by fresh native
+common-random-number bumps, including marks after the final released
+fixing. Broader raw ORE Exposure and model/quote adjoint policies remain
+separate. Specialized exercise/CSA/capfloor/bond and
 quote/model-calibration AAD routes are not automatically generalized by the
 registry. Unsupported combinations reject the new registry rather than
 silently using a default index. See [the native API guide](native-python-api.md)

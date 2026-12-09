@@ -217,7 +217,7 @@ def test_custom_term_cross_asset_real_torch_gradients_against_fresh_native_bumps
             pytest.fail(f"no stable sign central bump for {key}")
 
 
-def test_custom_overnight_aad_not_enabled_until_exact_graph_is_proven():
+def test_legacy_scalar_overnight_aad_not_enabled():
     req = lgm_request("GBP")
     spec = IndexOverrideSpec("GBP-LOCALON", "UK", "A365F", 0, overnight=True)
     trade = req.portfolio.trades[0]

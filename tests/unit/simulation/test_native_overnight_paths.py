@@ -12,7 +12,6 @@ from ingot import (
     Portfolio, ValuationSettings, run,
 )
 from ingot.aad_lgm import prepare_lgm_xva
-from ingot.aad_lgm_cross_currency import PreparedCrossCurrencyLgm
 from ingot.cashflows.native_path_book import compile_native_swap_path_book
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market_builders.future_helper import _exact_history
@@ -184,8 +183,8 @@ def test_configured_cad_overnight_partial_fixings_full_path_quantlib_repricing(h
         prepare_lgm_xva(req)
 
 
-def test_native_mixed_currencies_overnight_foreign_mark_conversion_and_shared_net():
-    req=cross_request("GBP",paths=5)
+def _cross_overnight_request(*,paths=5):
+    req=cross_request("GBP",paths=paths)
     declaration=IndexOverrideSpec("USD-LOCALON","US-SET","A360",0,overnight=True)
     foreign=req.portfolio.trades[1]
     legs=tuple(replace(leg,start=date(2024,3,1),end=date(2024,4,1),tenor="1M",
@@ -198,6 +197,11 @@ def test_native_mixed_currencies_overnight_foreign_mark_conversion_and_shared_ne
     req=replace(req,portfolio=Portfolio((req.portfolio.trades[0],foreign,*req.portfolio.trades[2:])),
         market=replace(req.market,index_conventions=IndexConventionRegistry({declaration.identifier:declaration})),
         market_configuration=replace(req.market_configuration,projection_curves=projections))
+    return req,declaration,foreign
+
+
+def test_native_mixed_currencies_overnight_foreign_mark_conversion_and_shared_net():
+    req,declaration,foreign=_cross_overnight_request()
     paths,ex,xva=run_cross_currency_lgm(req)
     market,_,bindings,_=resolve_cross_currency_source(req,allow_overnight=True)
     oracle,_,_=_oracle_conditional_marks(req,market,foreign,declaration)
@@ -205,8 +209,9 @@ def test_native_mixed_currencies_overnight_foreign_mark_conversion_and_shared_ne
     assert len(bindings.overnight_coupons)==1
     assert set(ex.raw_cube.trade_ids)=={t.trade_id for t in req.portfolio.trades}
     _check_exposure(req,paths,ex,xva)
+    from ingot.aad_model_xva import PreparedCrossAssetModelXva
     with pytest.raises(UnsupportedAnalyticsError,match="overnight path coupons"):
-        PreparedCrossCurrencyLgm(req)
+        PreparedCrossAssetModelXva(req)
 
 
 def test_overnight_missing_source_fixing_and_mismatching_effective_lag_fail_closed():

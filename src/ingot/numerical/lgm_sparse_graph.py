@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ingot.numerical.lgm_aad_graph import complete_lgm_graph
 from ingot.numerical.lgm_sparse_forward import SparseLgmForwardCpu
+from ingot.numerical.overnight_compound_graph import compound_workspace_rows
 
 
 def sparse_graph_bytes_per_path(bound, block, date_count):
@@ -24,7 +25,7 @@ def sparse_graph_bytes_per_path(bound, block, date_count):
     converted=(sum(term.count for ordinal in block.ordinals for term in ordinal
                    if term.conversion_rows is not None) if block is not None else 0)
     fx_shapes=(4*converted+8*bound._fx.count*date_count) if bound._fx is not None else 0
-    return 8*(7*bonds+7*forwards+6*terms+8*targets+8*nets*date_count+fx_shapes)
+    return 8*(7*bonds+7*forwards+6*terms+compound_workspace_rows(block,autograd=True)+8*targets+8*nets*date_count+fx_shapes)
 
 
 def sparse_graph_path_cap(bound,block,date_count,graph_workspace_bytes):
@@ -36,7 +37,7 @@ def sparse_graph_path_cap(bound,block,date_count,graph_workspace_bytes):
         raise ValueError("one date/path graph exceeds the estimated workspace; choose smaller date blocks")
     if block is not None:
         f=block.forwards
-        native_scratch=8*(5*block.bonds.count+4*(f.count if f is not None else 0)+
+        native_scratch=8*(5*block.bonds.count+4*(f.count if f is not None else 0)+compound_workspace_rows(block)+
                           (3*bound._fx.count*date_count if bound._fx is not None else 0))
         scratch_cap=(bound.workspace_bytes//2)//max(1,native_scratch)
         if scratch_cap<1:
