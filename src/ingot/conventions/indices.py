@@ -69,7 +69,8 @@ def _term_factory(family: str, tenor: str) -> IndexFactory:
 
 
 _TERM_TENORS = {
-    "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
+    "EUR-EURIBOR": frozenset({"1W", "1M", "2M", "3M", "4M", "5M", "6M",
+                               "7M", "8M", "9M", "10M", "11M", "12M", "1Y"}),
     "GBP-LIBOR": frozenset({"1W", "2W", "1M", "2M", "3M", "6M", "9M", "12M"}),
     "USD-LIBOR": frozenset({"1W", "1M", "2M", "3M", "6M", "12M"}),
     "CHF-LIBOR": frozenset({"1W", "2W", "3W", "1M", "2M", "3M", "6M", "12M"}),
