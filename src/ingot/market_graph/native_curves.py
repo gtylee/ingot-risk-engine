@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from ingot.domain.validation import _date, _finite, _text
+from ingot.conventions.daycounts import day_counter
 from ingot.market.native_inputs import DatedCurve, MarketInputs, MarketConfiguration
 from ingot.market.native_recipe_types import (
     NativeCurveRecipe, NativeCurveCalibration, SwapRateQuote, native_curve_recipe_provenance,
@@ -273,7 +274,8 @@ def resolve_incremental_native_curve_graph(
             if item.calibration is None or item.calibration.dependency_identity != expected:
                 raise ValueError("native curve calibration receipt differs from selected dependency")
             curve = item.curve
-            if (curve.currency != source.currency or curve.day_count != source.day_count
+            if (curve.currency != source.currency
+                    or day_counter(curve.day_count).name() != day_counter(source.day_count).name()
                     or curve.extrapolate != source.extrapolate or curve.interpolation != "LogLinearDiscount"
                     or curve.provenance != native_curve_recipe_provenance(market.asof, source, expected)):
                 raise ValueError("native curve artifact differs from current recipe provenance")

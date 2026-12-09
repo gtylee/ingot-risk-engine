@@ -357,3 +357,14 @@ def test_recipe_receipt_must_match_actual_primal_source(monkeypatch):
     with pytest.raises(ValueError,match="recipe provenance"):
         resolve_native_curves_incremental(market,cache=cache,market_configuration=cfg)
     assert cache.snapshot()==snapshot
+
+
+def test_recipe_day_count_alias_preserves_cold_materialized_curve():
+    market,cfg=_market()
+    source=_replace_source(market,"cad-disc",lambda row:replace(row,day_count="ACT/365F"))
+    cache=MarketBuildCache()
+    built=resolve_native_curves_incremental(source,cache=cache,market_configuration=cfg)
+    assert built.built_curves["cad-disc"].day_count=="A365F"
+    _cold(built,source)
+    warm=resolve_native_curves_incremental(source,cache=cache,market_configuration=cfg)
+    assert warm.build.reused_count==6
