@@ -10,6 +10,8 @@ import QuantLib as ql
 
 from ingot.conventions.calendars import resolve_calendar
 from ingot.conventions.daycounts import day_counter
+from ingot.conventions.index_identity import (index_period, canonical_index_tenor,
+                                               canonical_index_declaration_id, literal_index_tenor)
 
 
 def _date(value: date) -> ql.Date:
@@ -23,16 +25,6 @@ def _python_date(value: ql.Date) -> date:
 
 
 IndexFactory = Callable[[ql.YieldTermStructureHandle], ql.IborIndex]
-
-
-def _period(value: str) -> ql.Period:
-    try:
-        period = ql.Period(value)
-    except (RuntimeError, TypeError, ValueError) as exc:
-        raise ValueError(f"unsupported index tenor {value!r}") from exc
-    if period.length() <= 0:
-        raise ValueError("index tenor must be positive")
-    return period
 
 
 def _explicit_currency(code: str) -> ql.Currency:
@@ -86,7 +78,7 @@ class IndexOverrideSpec:
               or not self.business_day_convention.strip() or type(self.end_of_month) is not bool):
             raise ValueError("term declaration requires business-day convention and EOM flag")
         else:
-            _period(tokens[2])
+            identifier = canonical_index_declaration_id(identifier)
         object.__setattr__(self, "identifier", identifier)
 
 
@@ -112,7 +104,7 @@ _EXT_TERM = {
 
 
 def _term_factory(family: str, tenor: str) -> IndexFactory:
-    period = _period(tenor)
+    period = index_period(tenor)
     if family in _DIRECT_TERM:
         constructor = getattr(ql, _DIRECT_TERM[family], None)
         if constructor is None:
@@ -194,11 +186,34 @@ def find_index_override(name: str, *, tenor: str | None = None,
     key = name.strip().upper()
     if tenor is not None and (not isinstance(tenor, str) or not tenor.strip()):
         raise ValueError("index tenor must be non-empty")
-    declared = overrides or {}
+    declared = {}
+    for raw, declaration in (overrides or {}).items():
+        if not isinstance(declaration, IndexOverrideSpec):
+            raise TypeError("index override must be a typed declaration")
+        identity = raw if raw == declaration.identifier else canonical_index_declaration_id(raw)
+        if identity != declaration.identifier or identity in declared:
+            raise ValueError("duplicate or mismatched canonical index declaration")
+        declared[identity] = declaration
+    selected = key
     if tenor is not None and len(key.split("-")) == 2:
-        full = f"{key}-{tenor.strip().upper()}"
+        full = f"{key}-{literal_index_tenor(tenor)}"
         if full in declared:
             return declared[full]
+        # Explicit overnight declaration takes precedence for its exact name.
+        if key in declared:
+            return declared[key]
+        selected = full
+    if selected not in declared and len(selected.split("-")) == 3:
+        # A literal noncanonical selected name is not the native canonical
+        # registry identity. Fail closed rather than silently ignoring its
+        # explicit declaration or renaming the market/fixing key.
+        try:
+            normalized = canonical_index_declaration_id(selected)
+        except ValueError:
+            normalized = selected
+        if normalized != selected and normalized in declared:
+            raise ValueError(
+                f"noncanonical selected index {selected!r}; use configured ID {normalized!r}")
     return declared.get(key)
 
 
@@ -217,8 +232,8 @@ def _canonical_name(name: str, tenor: str | None = None,
             if override.overnight:
                 raise ValueError(f"overnight index {key} does not accept a tenor")
             if len(key.split("-")) == 2:
-                key = f"{key}-{supplied}"
-            elif not key.endswith(f"-{supplied}"):
+                key = f"{key}-{literal_index_tenor(supplied)}"
+            elif not key.endswith(f"-{canonical_index_tenor(supplied)}"):
                 raise ValueError(f"index tenor mismatch: {key} does not match {supplied}")
         if key != override.identifier:
             raise ValueError(f"index override {override.identifier!r} does not match {key!r}")
@@ -238,7 +253,7 @@ def _canonical_name(name: str, tenor: str | None = None,
     if separator and family in families:
         if family in _TERM_TENORS and period not in _TERM_TENORS[family]:
             raise ValueError(f"unsupported index tenor {period!r} for {family}")
-        _period(period)
+        index_period(period)
         return key
     if key in _OVERNIGHT_FACTORIES:
         return key
@@ -290,7 +305,7 @@ def _effective_index(key: str, handle: ql.YieldTermStructureHandle,
         return ql.OvernightIndex(family, override.settlement_days, currency,
                                  calendar, clock, handle)
     _, _, period = key.rpartition("-")
-    return ql.IborIndex(family, _period(period), override.settlement_days,
+    return ql.IborIndex(family, index_period(period), override.settlement_days,
                         currency, calendar, _override_bdc(override.business_day_convention),
                         override.end_of_month, clock, handle)
 

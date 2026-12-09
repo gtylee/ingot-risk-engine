@@ -613,3 +613,30 @@ def test_empty_standard_swap_discount_resolves_native_self_curve(tmp_path):
     assert wrong.discount_curve_id is None
     with pytest.raises(UnsupportedInputError, match="no resolved discount dependency"):
         _make_helper_curve(date(2025, 2, 3), wrong, values)
+
+
+@pytest.mark.parametrize("declared,canonical", [("7D", "1W"), ("12M", "1Y")])
+def test_canonical_ore_declaration_controls_selected_raw_deposit(tmp_path, declared, canonical):
+    quote = f"MM/RATE/USD/0D/{canonical}"
+    spec = _resolved_curve_spec(
+        tmp_path, _curve_node("Deposit", "CUSTOM-DEP", (quote,)),
+        f"""<Conventions><Deposit><Id>CUSTOM-DEP</Id><IndexBased>true</IndexBased>
+        <Index>USD-LIBOR</Index></Deposit><IborIndex><Id>USD-LIBOR-{declared}</Id>
+        <FixingCalendar>US-SET</FixingCalendar><DayCounter>A365F</DayCounter>
+        <SettlementDays>0</SettlementDays><BusinessDayConvention>Preceding</BusinessDayConvention>
+        <EndOfMonth>false</EndOfMonth></IborIndex></Conventions>""")
+    assert tuple(spec.index_overrides) == (f"USD-LIBOR-{canonical}",)
+    asof = date(2025, 2, 3)
+    actual = _make_helper_curve(asof, spec, {quote: .034})
+    previous = ql.Settings.instance().evaluationDate
+    ql.Settings.instance().evaluationDate = _qld(asof)
+    try:
+        helper = ql.DepositRateHelper(
+            .034, ql.Period(canonical), 0, ql.UnitedStates(ql.UnitedStates.Settlement),
+            ql.Preceding, False, ql.Actual365Fixed())
+        expected = ql.PiecewiseLogLinearDiscount(_qld(asof), [helper], ql.Actual365Fixed())
+        assert actual.maxDate() == expected.maxDate()
+        assert actual.discount(actual.maxDate()) == pytest.approx(
+            expected.discount(expected.maxDate()), abs=1e-13, rel=0.)
+    finally:
+        ql.Settings.instance().evaluationDate = previous

@@ -5,6 +5,7 @@ from typing import Mapping
 import xml.etree.ElementTree as ET
 
 from ingot.conventions.indices import IndexOverrideSpec, resolve_index
+from ingot.conventions.index_identity import canonical_index_declaration_id, literal_index_tenor
 from ingot.domain import CapFloorTrade, RunRequest, Swap
 from ingot.errors import UnsupportedInputError
 
@@ -29,9 +30,30 @@ def index_override(root: ET.Element, identifier: str, *,
     downstream coupon/valuation semantics have been validated.
     """
     identifier = identifier.strip().upper()
-    matches = [(tag, node) for tag in ("IborIndex", "OvernightIndex")
-               for node in root.findall(f"./{tag}")
-               if (node.findtext("./Id") or "").strip().upper() == identifier]
+    try:
+        canonical_requested = canonical_index_declaration_id(identifier)
+    except ValueError:
+        canonical_requested = identifier
+    matches = []
+    for tag in ("IborIndex", "OvernightIndex"):
+        for node in root.findall(f"./{tag}"):
+            raw_id = (node.findtext("./Id") or "").strip().upper()
+            if not raw_id:
+                continue
+            if tag == "IborIndex":
+                try:
+                    declared_id = canonical_index_declaration_id(raw_id)
+                except ValueError as exc:
+                    if raw_id == identifier:
+                        raise UnsupportedInputError(f"invalid IborIndex ID {raw_id!r}: {exc}") from exc
+                    continue
+            else:
+                declared_id = raw_id
+            if declared_id == canonical_requested:
+                matches.append((tag, node))
+    if matches and canonical_requested != identifier:
+        raise UnsupportedInputError(
+            f"noncanonical selected index {identifier!r}; use configured ID {canonical_requested!r}")
     if len(matches) > 1:
         raise UnsupportedInputError(f"index override {identifier!r} is duplicated")
     if not matches:
@@ -66,7 +88,7 @@ def resolve_configured_index(root: ET.Element, name: str, *, tenor: str | None =
                              allow_overnight: bool = False):
     """Resolve source definition first; return both convention and declaration."""
     key = name.strip().upper()
-    full = key if tenor is None or len(key.split("-")) != 2 else f"{key}-{tenor.strip().upper()}"
+    full = key if tenor is None or len(key.split("-")) != 2 else f"{key}-{literal_index_tenor(tenor)}"
     override = index_override(root, full, allow_overnight=allow_overnight)
     if override is None and full != key:
         override = index_override(root, key, allow_overnight=allow_overnight)

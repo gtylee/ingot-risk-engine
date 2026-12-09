@@ -104,6 +104,11 @@ tenor, settlement lag, calendar, day count, business-day convention and
 end-of-month flag. An overnight declaration has the named currency/family,
 calendar, day count and settlement lag; it has no term roll or EOM.
 Explicit declarations take priority over default named-index constructors.
+ORE normalises the declaration period (for example 7D to 1W, 12M to 1Y);
+the selected canonical ID then binds that declaration exactly. Duplicate
+canonical declarations are rejected. A noncanonical selected alias that
+would otherwise discard a configured declaration is explicitly rejected,
+not silently renamed or assigned default economics.
 No calendar or day count is inferred from an index name. QuantLib's
 process-global fixing names distinguish explicit source ID and convention
 economics, preventing collisions between unlike declarations.
@@ -129,7 +134,8 @@ Validated scopes:
   weekend policy, support explicit holiday/business-day overrides without
   mutating the base QuantLib calendar, and handle leap-year as-of dates.
 
-Specialized native QuantExt calendars/indexes, unsupported day counts,
+Specialized native QuantExt calendars/indexes (including MYR and PHP
+calendar versions that differ from the current QuantLib classes), unsupported day counts,
 custom overnight traded coupons, and the broader original fourteen-currency
 Products XML recipe remain explicit scope boundaries. Native Python
 trade analytics (including stochastic/AAD) do not yet transport arbitrary
@@ -138,3 +144,22 @@ transport of such recipes is rejected rather than repricing their indices
 with unmodified defaults. This does not restrict ordinary native pricing
 or cross-asset simulation using the supported standard named-index
 constructors.
+
+Fresh native ORE C++ and INGOT runs on three separately copied, byte-identical
+synthetic raw input sets also verify the configured index behaviour. The
+native source commit is the pinned revision above. No native output is used
+by INGOT. All published cashflow keys match; row ordering differs, so rows
+are paired by trade, leg and cashflow number. Native NPV is printed to six
+decimal places.
+
+| Raw configured declaration / selected index | Cashflow keys | Native NPV | INGOT NPV |
+|---|---:|---:|---:|
+| ZAR-LOCALTERM-6M / ZAR-LOCALTERM-6M | 4 | 1004.432573 | 1004.43257262908 |
+| USD-LIBOR-7D / USD-LIBOR-1W | 55 | 1110.827797 | 1110.82779734161 |
+| USD-LIBOR-12M / USD-LIBOR-1Y | 3 | 893.514428 | 893.514428233353 |
+
+All three cases have exactly equal displayed cashflow amounts and maximum
+absolute cashflow present-value discrepancy about `1.01e-10` currency
+units; rate and discount-factor differences are below native printed
+precision. The USD cases deliberately select the canonical names and use
+noncanonical declaration IDs to establish the intended precedence.

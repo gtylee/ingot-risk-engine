@@ -23,7 +23,10 @@ def resolve_simple_calendar(name: str) -> ql.Calendar | None:
 
 # Pinned OREData/ored/utilities/calendarparser.cpp. These entries use
 # actual QuantLib calendar classes, not inferred geography or weekend
-# calendars. QuantExt-only amended calendars remain explicit gaps.
+# calendars. QuantExt-only calendars are deliberately absent, even if a
+# current or future QuantLib happens to provide a similarly named class.
+# Pinned QuantExt Switzerland::SettlementImpl has the same holiday rules
+# as the existing QuantLib Switzerland default.
 _CALENDAR_GROUPS = (
     (("TARGET", "TGT", "EUTA", "EUR"), "TARGET"),
     (("UK", "GBLO", "GBP", "GB", "GBR", "UNITEDKINGDOM", "UKSET",
@@ -55,7 +58,6 @@ _CALENDAR_GROUPS = (
     (("MXN", "MX", "MEX"), "Mexico"),
     (("ARS", "AR", "ARG"), "Argentina"),
     (("CLP", "CL", "CHL"), "Chile"),
-    (("COP", "CO", "COL"), "Colombia"),
     (("CNY", "CNH", "CN", "CHN"), "China"),
     (("CN-IB",), lambda: ql.China(ql.China.IB)),
     (("KRW", "KR", "KOR"), lambda: ql.SouthKorea(ql.SouthKorea.Settlement)),
@@ -63,28 +65,18 @@ _CALENDAR_GROUPS = (
     (("THB", "TH", "THA"), "Thailand"),
     (("INR", "IN", "IND"), "India"),
     (("IDR", "ID", "IDN"), "Indonesia"),
-    (("MYR", "MY", "MYS"), "Malaysia"),
-    (("PHP", "PH", "PHL"), "Philippines"),
     (("ILS", "IL", "ISR"), "Israel"),
     (("TRY", "TR", "TUR", "TRIS"), "Turkey"),
     (("SAR", "SAU"), "SaudiArabia"),
     (("RON", "RO", "ROU"), "Romania"),
     (("UAH", "UA", "UKR"), "Ukraine"),
     (("ISK", "IS", "ISL"), "Iceland"),
-    (("PEN", "PE", "PER"), "Peru"),
     (("BWP", "BW", "BWA"), "Botswana"),
     (("FI", "FIN"), "Finland"),
-    (("GR", "GRC", "GREECE"), "Greece"),
-    (("IE", "IRL", "IRELAND"), lambda: ql.Ireland(ql.Ireland.BankHolidays)),
     (("IT", "ITA", "ITL"), "Italy"),
     (("DE", "DEU", "GERMANY", "GERMANSETTLEMENT", "FRA"),
      lambda: ql.Germany(ql.Germany.Settlement)),
     (("FRANCE",), "France"),
-    (("BE", "BEL", "BEF", "BEBR", "BELGIUM"), "Belgium"),
-    (("NL", "NLD"), "Netherlands"),
-    (("ES", "ESP", "SPAIN"), "Spain"),
-    (("CY", "CYP", "CYPRUS"), "Cyprus"),
-    (("LU", "LUX", "LUF", "LUXEMBOURG"), "Luxembourg"),
 )
 _CALENDAR_ALIASES = {alias: factory for aliases, factory in _CALENDAR_GROUPS for alias in aliases}
 

@@ -276,3 +276,100 @@ def test_surface_calibration_cannot_discard_selected_index_override():
     with pytest.raises(UnsupportedInputError, match="surface/model calibration does not yet transport"):
         calibrate_market(request=CalibrationRequest(asof=ASOF, curves=(discount, projection),
                                                     swaption_surfaces=(surface,)))
+
+
+@pytest.mark.parametrize("declaration_tenor,selected_tenor", [
+    ("7D", "1W"),
+    ("12M", "1Y"),
+    ("28D", "4W"),
+    ("8D", "1W1D"),
+    ("13M", "1Y1M"),
+])
+def test_ore_canonical_configured_index_declared_period_identity(declaration_tenor, selected_tenor):
+    from ingot.conventions.index_identity import canonical_index_declaration_id
+
+    literal = f"USD-LIBOR-{declaration_tenor}"
+    selected = f"USD-LIBOR-{selected_tenor}"
+    definition = f"""<IborIndex><Id>{literal}</Id><FixingCalendar>US-SET</FixingCalendar>
+          <DayCounter>A365F</DayCounter><SettlementDays>0</SettlementDays>
+          <BusinessDayConvention>Preceding</BusinessDayConvention><EndOfMonth>true</EndOfMonth>
+        </IborIndex>"""
+    root = ET.fromstring(f"<Conventions>{definition}</Conventions>")
+    resolved, spec = resolve_configured_index(root, selected)
+    assert canonical_index_declaration_id(literal) == selected
+    assert resolved.name == spec.identifier == selected
+    assert resolved.fixing_days == 0 and resolved.day_count == "Actual/365 (Fixed)"
+    assert resolved.business_day_convention == ql.Preceding
+    assert resolved.end_of_month and resolved.currency == "USD"
+    assert make_index(selected, override=spec).tenor() == ql.Period(declaration_tenor)
+    # A canonical simple quote term constructs the same selected named
+    # index. QuantLib io::short_period does not normalise a raw 7D/12M
+    # deposit term (and compound selected strings parse to one unit).
+    if selected_tenor in {"1W", "1Y", "4W"}:
+        family, from_family = resolve_configured_index(root, "USD-LIBOR", tenor=selected_tenor)
+        assert family == resolved and from_family == spec
+    with pytest.raises(UnsupportedInputError, match="noncanonical selected index"):
+        resolve_configured_index(root, "USD-LIBOR", tenor=declaration_tenor)
+    # Literal selected names preserve the named market/fixing identity; do
+    # not silently reinterpret noncanonical requests as a different binding.
+    with pytest.raises(UnsupportedInputError, match="noncanonical selected index"):
+        resolve_configured_index(root, literal)
+    # Native ORE eagerly normalises IborIndex declarations when reading them;
+    # two textual IDs may not represent different conventions for one key.
+    duplicate = definition.replace(literal, selected)
+    root = ET.fromstring(f"<Conventions>{definition}{duplicate}</Conventions>")
+    with pytest.raises(UnsupportedInputError, match="duplicated"):
+        resolve_configured_index(root, selected)
+
+
+@pytest.mark.parametrize("declared,canonical", [("7D", "1W"), ("12M", "1Y")])
+def test_native_typed_recipe_canonicalizes_declaration_keys(declared, canonical):
+    raw_id = f"USD-LIBOR-{declared}"
+    index_id = f"USD-LIBOR-{canonical}"
+    spec = IndexOverrideSpec(raw_id, "US", "A365F", 0, "P", False)
+    assert spec.identifier == index_id
+    segment = DepositSegment(
+        ResolvedDepositConventionSpec("deposit", True, index_name="USD-LIBOR"),
+        (RateQuote("opaque-quote-id", canonical, .03, forward_start_days=0),))
+    recipe = YieldCurveRecipe("configured", "USD", (segment,), index_overrides={raw_id: spec})
+    assert dict(recipe.index_overrides) == {index_id: spec}
+    from ingot.conventions.indices import resolve_index_from_map
+    assert resolve_index_from_map(index_id, overrides={raw_id: spec}).fixing_days == 0
+    with pytest.raises(ValueError, match="duplicate or mismatched"):
+        resolve_index_from_map(index_id, overrides={raw_id: spec, index_id: spec})
+    curve, evidence = build_yield_curve(ASOF, recipe)
+    assert curve.knots[-1][1] > 0 and abs(evidence.pillars[0].residual) < 1e-10
+    ambiguous = replace(segment, quotes=(RateQuote("opaque-quote-id", declared, .03, forward_start_days=0),))
+    with pytest.raises(ValueError, match="noncanonical selected index"):
+        build_yield_curve(ASOF, replace(recipe, segments=(ambiguous,)))
+    with pytest.raises(ValueError, match="unique recipe index"):
+        replace(recipe, index_overrides={raw_id: spec, index_id: spec})
+
+
+@pytest.mark.parametrize("alias", [
+    "MYR", "MY", "MYS", "PHP", "PH", "PHL", "IE", "IRL", "BE", "BEL", "BEF",
+    "CO", "COL", "COP", "CY", "CYP", "GR", "GRC", "LU", "LUX", "LUF",
+    "NL", "NLD", "PE", "PER", "PEN", "ES", "ESP",
+])
+def test_quant_ext_only_calendar_alias_fails_closed(alias):
+    # These are explicit QuantExt calendars in the pinned ORE parser. A
+    # similarly named SWIG class (now or in future) is not source parity.
+    assert resolve_calendar(alias) is None
+    declaration = IndexOverrideSpec("USD-CUSTOM-3M", alias, "A360", 0, "F", False)
+    with pytest.raises(ValueError, match="unsupported index fixing calendar"):
+        make_index(declaration.identifier, override=declaration)
+
+
+@pytest.mark.parametrize("alias,calendar_name,stamp", [
+    ("MYR", "Malaysia", date(2024, 2, 12)),  # CNY observed, omitted by pinned MYX
+    ("PHP", "Philippines", date(2024, 4, 10)),  # Eid, omitted by pinned PHE
+])
+def test_known_quant_ext_calendar_mismatch_is_not_substituted(alias, calendar_name, stamp):
+    # Pinned QuantExt calendar rules treat these weekdays as business days;
+    # QL 1.44's actual market calendar observes additional holidays.
+    if ql.__version__ == "1.44" and hasattr(ql, calendar_name):
+        assert getattr(ql, calendar_name)().isHoliday(ql.Date.from_date(stamp))
+    assert resolve_calendar(alias) is None
+    grid = GridInput("3,1M", "uniform", 3, PeriodSpec(1, "M", "1M"))
+    with pytest.raises(UnsupportedInputError, match="outside the supported source scope"):
+        resolve_process_calendar((alias,), stamp, grid, ())
