@@ -93,3 +93,46 @@ The exact end-to-end CLI native regression is opt-in:
 ```sh
 INGOT_NATIVE_ORACLE=1 pytest -q tests/integration/test_native_curvebuilding_curves.py
 ```
+
+## DiscountRatio source-clock correction (9 December 2026)
+
+Native `QuantExt::DiscountRatioModifiedCurve` inherits its **base** curve's
+reference date, day counter, calendar and settlement convention. Its
+`discountImpl(t)` is `D_base(t) * D_numerator(t) / D_denominator(t)`, where
+each dependency receives the same *numeric* time. It does not query the same
+calendar date on each dependency. For example, base/denominator Actual/365
+and a numerator Actual/360 produce discount 0.8185513249057705 at 2 January
+2029 for flat continuous rates 3%, 5%, 4%, respectively (as-of 2 January
+2024); the calendar-date product was 0.815710957532.
+
+The generic builder composes QuantLib continuous zero-yield structures as
+base + numerator − denominator. That identity preserves the dependencies'
+original interpolation, including knots at fractional base-clock days and
+different reference dates, rather than inserting sampled dates into a
+log-linear curve. The input binding receipt records each configured role,
+curve reference, reference date, clock and available numeric knot times.
+QuantLib's composite forces underlying extrapolation, so the supported
+contract requires all three dependencies already allow extrapolation; a
+changed source range policy also fails closed. The composite's `maxDate`
+inspector reflects the base horizon, not ORE's sentinel maximum calendar
+date; no inference about persisted nodes or economic horizon is made from it.
+The existing isolated raw-worker transport retains exact dated node
+arithmetic only for its known jump-free log-linear aligned clocks, and
+rejects misaligned knots or other interpolation types.
+
+Independent native source probe
+`tests/integration/native_probes/discount_ratio_clock.cpp` was compiled
+against the actual native QuantExt and QuantLib libraries of ORE
+`bf423b2bfe863914618ff8062a28c58038a0d0ab` (C++ QuantLib 1.41) and compared
+with INGOT QuantLib Python 1.44. The flat-rate case is exact at binary64
+precision; across 436 values including unequal curve anchor dates,
+staggered numeric knot times, dense date sampling and extrapolation, the
+maximum absolute discount factor residual is **4.44e−16**. The native
+probe executable SHA-256 is
+`33d38799092e4efab8c3d0ec391f64668262eb6185c27dfb327a91fea198fe31`;
+its generated CSV SHA-256 is
+`24ba1a1ccbf37e6c796d28707e452e64c994c75f64d4f24a84e445c629cc9e2f`.
+The executable and its output remain independent scratch evidence, not
+runtime dependencies. The regular Python test module covers the same
+numerical identity plus live handles, non-extrapolating failure, exact
+aligned transport and nonlinear interpolation without resampling.

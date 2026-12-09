@@ -404,7 +404,7 @@ def build_curvebuilding_discountratio_example(
         npv_report, cashflow_report, calibrations, calibration_report,
         calibration_cashflows_report, output_names, tuple(sorted(source_hashes.items())), helper_counts,
         tuple((source, target, value) for (source, target), value in sorted(spot_role.items())),
-        max_error, unsupported_outputs, computed_helper_cashflows,
+        max_error, unsupported_outputs, computed_helper_cashflows, curve_inputs.ratio_bindings,
     )
 
 __all__ = [

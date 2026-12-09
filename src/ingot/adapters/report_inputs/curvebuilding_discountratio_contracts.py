@@ -50,6 +50,46 @@ class FXForwardSettlementCashflow:
 
 
 @dataclass(frozen=True, slots=True)
+class RatioSourceCoordinate:
+    """The selected source role and that curve's own numeric knot coordinate."""
+
+    role: str
+    reference: str
+    reference_date: date
+    day_counter: str
+    knot_times: tuple[float, ...] | None
+
+    def __post_init__(self) -> None:
+        times = None if self.knot_times is None else tuple(self.knot_times)
+        if (self.role not in {"base", "numerator", "denominator"}
+                or not self.reference or not self.day_counter
+                or not isinstance(self.reference_date, date)
+                or times is not None and (
+                    not times or times[0] != 0.0
+                    or any(not isfinite(t) for t in times)
+                    or any(b <= a for a, b in zip(times, times[1:])))):
+            raise ValueError("invalid DiscountRatio source coordinate receipt")
+        object.__setattr__(self, "knot_times", times)
+
+
+@dataclass(frozen=True, slots=True)
+class DiscountRatioBinding:
+    """Source-authenticated receipt; numeric knots are not rebased as dates."""
+
+    curve_id: str
+    coordinates: tuple[RatioSourceCoordinate, ...]
+
+    def __post_init__(self) -> None:
+        coordinates = tuple(self.coordinates)
+        if (not self.curve_id
+                or tuple(x.role for x in coordinates)
+                    != ("base", "numerator", "denominator")
+                or len({x.reference for x in coordinates}) != 3):
+            raise ValueError("invalid DiscountRatio role binding")
+        object.__setattr__(self, "coordinates", coordinates)
+
+
+@dataclass(frozen=True, slots=True)
 class CurveBuildingDiscountRatioExample:
     """Source-bound values and report capabilities for a raw DiscountRatio case."""
 
@@ -69,6 +109,7 @@ class CurveBuildingDiscountRatioExample:
     max_abs_helper_residual: float
     unsupported_outputs: tuple[str, ...] = ()
     computed_helper_cashflows: tuple[CalibrationCashflow, ...] = ()
+    ratio_bindings: tuple[DiscountRatioBinding, ...] = ()
 
     def __post_init__(self) -> None:
         hashes = tuple(self.source_sha256)
@@ -79,9 +120,14 @@ class CurveBuildingDiscountRatioExample:
         outputs = tuple(self.report_output_names)
         spots = tuple(self.fx_spots_asof)
         computed_helper_cashflows = tuple(self.computed_helper_cashflows)
+        ratio_bindings = tuple(self.ratio_bindings)
         selected_curve_ids = {
             column.reference.rsplit("/", 1)[-1] for column in self.coverage.columns
         }
+        if (not ratio_bindings
+                or len({v.curve_id for v in ratio_bindings}) != len(ratio_bindings)
+                or any(v.curve_id not in selected_curve_ids for v in ratio_bindings)):
+            raise ValueError("DiscountRatio selected role receipts are incomplete")
         if (self.source_commit != ORE_SOURCE_COMMIT
                 or not self.coverage.case_id
                 or not self.coverage.complete_curves_csv_available
@@ -142,6 +188,7 @@ class CurveBuildingDiscountRatioExample:
         object.__setattr__(self, "report_output_names", outputs)
         object.__setattr__(self, "fx_spots_asof", spots)
         object.__setattr__(self, "computed_helper_cashflows", computed_helper_cashflows)
+        object.__setattr__(self, "ratio_bindings", ratio_bindings)
 
     @property
     def complete(self) -> bool:

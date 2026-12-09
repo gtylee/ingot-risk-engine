@@ -8,7 +8,7 @@ from typing import Mapping
 
 import QuantLib as ql
 
-from ingot.market_builders.curve_nodes import build_discount_ratio_curve
+from ingot.market_builders.curve_nodes import freeze_aligned_loglinear_discount_ratio
 from ingot.market_builders.resettable_cross_currency import (
     ResettableBasisQuote,
     bootstrap_resettable_cross_currency_basis_curve,
@@ -269,9 +269,8 @@ def _cross_currency_curves(
         day_counter=ql.Actual365Fixed(), extrapolate=True,
         cashflow_factory=gbp_cashflow_factory)
 
-    ratio_curve = build_discount_ratio_curve(
-        resolved_asof, eur.eur1d, gbp_in_usd, eur_in_usd,
-        ql.Actual365Fixed(), extrapolate=True,
+    ratio_curve = freeze_aligned_loglinear_discount_ratio(
+        eur.eur1d, gbp_in_usd, eur_in_usd,
     )
     return (
         {
