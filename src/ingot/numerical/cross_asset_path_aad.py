@@ -24,6 +24,7 @@ class PreparedCrossAssetModelPaths:
     initial_rates: tuple[tuple[str,float],...]
     initial_fx_spots: tuple[tuple[str,float],...]
     _draws: Float64Array = field(init=False,repr=False)
+    _curve_receipt: tuple = field(init=False,repr=False)
     crn_identity: str = field(init=False)
     identity: str = field(init=False)
 
@@ -53,13 +54,25 @@ class PreparedCrossAssetModelPaths:
         # The CRN identity intentionally remains stable under market/model bumps.
         # Bind the separate path-plan identity to actual carry evaluations and
         # initial levels, rather than claiming these belong to the random stream.
-        curve_coordinates=tuple((ccy,curve.reference_date,curve.day_counter,
-            tuple(float(curve.discount(t)) for t in self.grid.model_times))
-            for ccy,curve in spec.rate_curves)
-        if any(not np.isfinite(value) or value<=0 for _,_,_,row in curve_coordinates for value in row):
-            raise ValueError("path-plan curve discounts must be finite and positive")
+        curve_coordinates=self._current_curve_receipt()
+        object.__setattr__(self,"_curve_receipt",curve_coordinates)
         identity=(self.graph.identity,self.crn_identity,self.grid,initial_rates,initial_fx_spots,curve_coordinates)
         object.__setattr__(self,"identity",sha256(repr(identity).encode()).hexdigest())
+
+    def _current_curve_receipt(self):
+        receipt=tuple((ccy,tuple(getattr(curve,name,None) for name in (
+            "reference_date","day_counter","horizon","interpolation","provenance",
+            "interpolation_knots","extrapolation_policy","forward_discontinuity_dates")),
+            tuple(float(curve.discount(t)) for t in self.grid.model_times))
+            for ccy,curve in self.graph.spec.rate_curves)
+        if any(not np.isfinite(value) or value<=0 for _,_,row in receipt for value in row):
+            raise ValueError("path-plan curve discounts must be finite and positive")
+        return receipt
+
+    def validate_source(self):
+        """Fail closed if even a mutable closure changes the frozen curve receipt."""
+        if self._current_curve_receipt()!=self._curve_receipt:
+            raise ValueError("source curve receipt changed after model-path preparation")
 
     @property
     def draws(self):
@@ -74,16 +87,21 @@ class PreparedCrossAssetModelPaths:
     def path_ids(self):
         return self.stream.path_ids[:self.path_count]
 
-    def evaluate(self, parameters=None):
-        """Return [date,factor,path] graph on exact native source coordinates."""
+    def evaluate(self, parameters=None, *, start=0, stop=None):
+        """Return [date,factor,path] graph on one exact contiguous native slab."""
         import torch
+        self.validate_source()
+        stop=self.path_count if stop is None else stop
+        if type(start) is not int or type(stop) is not int or not 0<=start<stop<=self.path_count:
+            raise ValueError("model graph requires a nonempty contiguous path range")
+        count=stop-start
         p=self.graph.torch_vector(requires_grad=False) if parameters is None else parameters
         if p.device.type!="cpu" or p.dtype!=torch.float64 or p.shape!=(len(self.graph.keys),):
             raise ValueError("cross-asset model path graph requires ordered CPU float64 parameters")
-        start=torch.tensor([v for _,v in self.initial_rates]+[log(v) for _,v in self.initial_fx_spots],dtype=p.dtype)
-        state=start[:,None].expand(-1,self.path_count)
+        initial=torch.tensor([v for _,v in self.initial_rates]+[log(v) for _,v in self.initial_fx_spots],dtype=p.dtype)
+        state=initial[:,None].expand(-1,count)
         rows=[state]
-        draws=torch.tensor(np.array(self.draws,copy=True),dtype=p.dtype)
+        draws=torch.tensor(np.array(self.draws[:,:,start:stop],copy=True),dtype=p.dtype)
         n_rates=len(self.graph.spec.currencies)
         for step,(left,right) in enumerate(zip(self.grid.model_times,self.grid.model_times[1:])):
             mean,covariance=self.graph.transition(left,right,p)
@@ -95,15 +113,18 @@ class PreparedCrossAssetModelPaths:
                 foreign=self.graph.spec.currencies.index(fx_factor.base_currency)
                 quote=self.graph.spec.currencies.index(fx_factor.quote_currency)
                 fx.append(changes[quote]*state[quote]-changes[foreign]*state[foreign])
-            drift=torch.cat((torch.zeros((n_rates,self.path_count),dtype=p.dtype), torch.stack(fx))) if fx else torch.zeros_like(state)
+            drift=torch.cat((torch.zeros((n_rates,count),dtype=p.dtype), torch.stack(fx))) if fx else torch.zeros_like(state)
             state=state+mean[:,None]+innovation+drift
             rows.append(state)
+        self.validate_source()
         return torch.stack(rows)
 
     def native_values(self):
         """Independent existing NumPy simulation, not a second AAD implementation."""
+        self.validate_source()
         native=simulate_cross_asset_paths(self.graph.spec,self.grid,self.stream,self.path_count,
             initial_rate_states=dict(self.initial_rates),initial_fx_spots=dict(self.initial_fx_spots))
+        self.validate_source()
         return np.stack([
             native.rate(code) for code in self.graph.spec.currencies]+[
             native.fx_log_spot(f.pair) for f in self.graph.spec.fx_factors],axis=1)

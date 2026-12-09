@@ -10,18 +10,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from hashlib import sha256
-from math import erf, isfinite, log, sqrt
+from math import isfinite, sqrt
 
 import numpy as np
 
 from ingot.numerical.cross_asset_model_graph import CrossAssetModelGraph
+from ingot.numerical.backend import NumericalBackend
+from ingot.products.black_option import black_graph_value, black_scalar_value
 from ingot.numerical.model_risk_aad import project_calibration_quote_adjoint
 from ingot.simulation.cross_asset_lgm import cross_asset_fx_variance
 
 
 @dataclass(frozen=True, slots=True)
 class ResolvedFxCalibrationQuote:
-    """One fixed source helper, with raw quote and model pricing clocks explicit."""
+    """Caller-resolved source helper, not an ORE XML adapter."""
     quote_id: str
     pair: str
     model_expiry: float
@@ -50,19 +52,12 @@ def _black_torch(call, strike, forward, variance, discount):
     import torch
     if float(variance.detach())<=1e-24:
         raise ValueError("FX calibration AAD requires strictly positive interior variance")
-    std=torch.sqrt(variance)
-    d1=(log(forward/strike)+.5*variance)/std
-    d2=d1-std
-    sign=1. if call else -1.
-    return discount*sign*(forward*torch.special.ndtr(sign*d1)-strike*torch.special.ndtr(sign*d2))
+    ops=NumericalBackend.torch()
+    return discount*black_graph_value(ops.array(forward),ops.array(strike),torch.sqrt(variance),call,ops=ops)
 
 
 def _black_native(call, strike, forward, variance, discount):
-    std=sqrt(variance)
-    d1=(log(forward/strike)+.5*variance)/std
-    d2=d1-std
-    sign=1. if call else -1.
-    return discount*sign*(forward*.5*(1+erf(sign*d1/sqrt(2)))-strike*.5*(1+erf(sign*d2/sqrt(2))))
+    return discount*black_scalar_value(forward,strike,sqrt(variance),call)
 
 
 @dataclass(frozen=True, slots=True)

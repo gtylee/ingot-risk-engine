@@ -259,3 +259,25 @@ def test_native_request_fx_forward_model_graph_matches_actual_pricing_entry_poin
             return replace(req,model=model)
         finite=np.sum(weights*(native(changed(h))-native(changed(-h))))/(2*h)
         assert value==pytest.approx(finite,rel=2e-6,abs=3e-5),key
+
+
+def test_mutable_curve_closure_and_nonfinite_quote_projection_fail_closed():
+    pytest.importorskip("torch")
+    from math import exp
+    from ingot.numerical.model_risk_aad import project_calibration_quote_adjoint
+    from ingot.curve_views import ContinuousCurveView
+    spec,grid,stream=setup()
+    rate=[.02]
+    source=spec.rate_curves[0][1]
+    curve=ContinuousCurveView(source.reference_date,source.day_counter,"FlatForward",3.,"mutable-test",
+                             source.time_from_date,lambda t:exp(-rate[0]*t))
+    changed=replace(spec,rate_curves=((spec.currencies[0],curve),spec.rate_curves[1]))
+    prepared=plan(changed,grid,stream)
+    assert prepared.evaluate(start=3,stop=6).shape==(len(grid.model_times),3,3)
+    rate[0]=.021
+    with pytest.raises(ValueError,match="source curve receipt changed"):
+        prepared.evaluate()
+    with pytest.raises(ValueError,match="source curve receipt changed"):
+        prepared.native_values()
+    with pytest.raises(ValueError,match="nonfinite.*quote gradient"):
+        project_calibration_quote_adjoint([1e200],[[1.]],[[1e200]])

@@ -19,6 +19,8 @@ from ingot.calibration.lgm.pricing import _prepare_pricing_context, _validate_cu
 from ingot.calibration.lgm.swaption import source_curve_digest
 from ingot.calibration.lgm.types import CalibrationResult
 from ingot.numerical.model_risk_aad import project_calibration_quote_adjoint
+from ingot.numerical.backend import NumericalBackend
+from ingot.products.normal_option import bachelier_graph_value
 from ingot.simulation.lgm import LGM1F,LGMParams
 
 
@@ -31,14 +33,12 @@ def _variance(time,knots,alpha):
 
 
 def _bachelier(inst,volatility):
-    import torch
     std=volatility*sqrt(inst.quote_expiry_time)
     if float(std.detach())<=1e-14:
         raise ValueError("normal quote AAD requires positive interior volatility")
-    sign=1. if inst.quote.payer else -1.
-    signed=sign*(inst.forward-inst.quote.strike)
-    d=signed/std
-    return inst.annuity*(signed*torch.special.ndtr(d)+std*torch.exp(-.5*d.square())/sqrt(2*pi))
+    ops=NumericalBackend.torch()
+    return inst.annuity*bachelier_graph_value(ops.array(inst.forward),ops.array(inst.quote.strike),
+                                            std,inst.quote.payer,ops=ops)
 
 
 def _swaption_price(inst,context,params,alpha,order):
