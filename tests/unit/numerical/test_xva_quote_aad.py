@@ -31,6 +31,7 @@ def _result(plan):
 @pytest.mark.parametrize("currency", ["GBP"])
 def test_stochastic_quote_bridge_aligns_physical_nodes_and_units(currency):
     pytest.importorskip("QuantLib")
+    pytest.importorskip("torch")
     from ingot.aad_implicit import prepare_implicit_calibration_adjoint
     from ingot.aad_lgm import prepare_lgm_xva
     from ingot.aad_xva_quotes import project_lgm_xva_quote_risk
