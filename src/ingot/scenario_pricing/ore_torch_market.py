@@ -8,6 +8,7 @@ claim of derivatives through calibration or the scenario generator.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from contextlib import contextmanager
 from datetime import date
 from math import isfinite
@@ -49,6 +50,8 @@ class OreTorchScenarioMarket:
         self._vectors = {}
         self._nodes = {}
         self._geometry = {}
+        self._date_objects = {}
+        self._coordinate_cache = {}
 
     def _tensor(self, values):
         # Source arrays are immutable. A detached copy avoids Torch aliasing
@@ -66,6 +69,7 @@ class OreTorchScenarioMarket:
             self._row = day
             self._vectors.clear()
             self._nodes.clear()
+            self._coordinate_cache.clear()
 
     @contextmanager
     def reuse_bonds_by_row(self):
@@ -119,23 +123,31 @@ class OreTorchScenarioMarket:
         """Frozen modeled FX path hook; preserve source orientation and range."""
         return self._tensor(self.paths.fx_spots[factor.pair][row, self.path_start:self.path_stop])
 
-    def _curve_discount(self, currency, valuation, maturity, curve):
-        market = self.source_market
-        code = currency.upper()
-        row, time, end = market._coordinates(code, valuation, maturity)
-        if time == end:
-            return self.torch.ones(self.path_count, dtype=self.torch.float64)
-        binding = market._moving_curve._binding(code, curve)
+    def _ql_date(self, day):
+        if day not in self._date_objects:
+            self._date_objects[day] = ql.Date.from_date(day)
+        return self._date_objects[day]
+
+    def _coordinates(self, code, valuation, maturity):
+        # The source process grid and its clock are identical across model
+        # currencies; the target term structure's clock remains separate.
+        if code not in self.spec.currencies:
+            raise ValueError(f"no LGM rate factor for {code}")
+        if maturity not in self._coordinate_cache:
+            self._coordinate_cache[maturity] = self.source_market._coordinates(code, valuation, maturity)
+        return self._coordinate_cache[maturity]
+
+    def _interpolation_point(self, binding, valuation, maturity):
         target_curve = getattr(binding.curve, "term_structure", None)
         if target_curve is None:
             raise UnsupportedInputError("selected scenario curve has no source term structure")
         key = id(binding.curve)
         geometry = self._geometry.get(key)
         if geometry is None:
-            geometry = market.conditional_curve_grid.moving_geometry(
+            geometry = self.source_market.conditional_curve_grid.moving_geometry(
                 self.paths.identity.clock_reference_date, target_curve.dayCounter())
             self._geometry[key] = geometry
-        target = float(geometry.day_counter.yearFraction(ql.Date.from_date(valuation), ql.Date.from_date(maturity)))
+        target = float(geometry.day_counter.yearFraction(self._ql_date(valuation), self._ql_date(maturity)))
         times = geometry.times
         if not isfinite(target) or target < 0.0:
             raise ValueError("moving Torch scenario maturity precedes valuation")
@@ -144,11 +156,97 @@ class OreTorchScenarioMarket:
         if target >= times[-1]:
             left, right = len(times) - 2, len(times) - 1
         else:
-            right = int(np.searchsorted(times, target, side="right"))
+            right = bisect_right(times, target)
             left = max(0, right - 1)
-        weight = float((target - times[left]) / (times[right] - times[left]))
+        return left, right, float((target - times[left]) / (times[right] - times[left]))
+
+    def _curve_discount(self, currency, valuation, maturity, curve):
+        market = self.source_market
+        code = currency.upper()
+        row, time, end = self._coordinates(code, valuation, maturity)
+        if time == end:
+            return self.torch.ones(self.path_count, dtype=self.torch.float64)
+        binding = market._moving_curve._binding(code, curve)
+        left, right, weight = self._interpolation_point(binding, valuation, maturity)
         logs = self._log_nodes(binding, row, valuation, time)
         return self._require_vector(self.torch.exp(logs[:, left] + weight * (logs[:, right] - logs[:, left])), positive=True)
+
+    def prefetch_bonds(self, valuation, requests):
+        """Price unique exact source bond geometry in one tensor per curve role.
+
+        This is row-bound and uses precisely the scalar lookup's source clock,
+        interpolation/floor, float64 operations and explicit role identity.
+        No dense trade-by-bond incidence tensor is retained.
+        """
+        self._reset_row(valuation)
+        grouped = {}
+        for currency, maturity, curve in requests:
+            code = currency.upper()
+            key = ("bond", code, maturity, id(curve))
+            if key not in self._vectors:
+                group = grouped.setdefault((code, id(curve)), (curve, {}))[1]
+                group[key] = maturity
+        market = self.source_market
+        torch = self.torch
+        for (code, _), (curve, entries) in grouped.items():
+            binding = market._moving_curve._binding(code, curve)
+            keys, points = [], []
+            # The clock lookup is intentionally exact, including zero-time
+            # off-grid maturities under a configured non-calendar clock.
+            for key, maturity in entries.items():
+                row, time, end = self._coordinates(code, valuation, maturity)
+                if time == end:
+                    self._vectors[key] = torch.ones(self.path_count, dtype=torch.float64)
+                else:
+                    keys.append(key)
+                    points.append(self._interpolation_point(binding, valuation, maturity))
+            if not keys:
+                continue
+            logs = self._log_nodes(binding, row, valuation, time)
+            left, right, weights = zip(*points, strict=True)
+            left = torch.tensor(left, dtype=torch.long)
+            right = torch.tensor(right, dtype=torch.long)
+            weight = torch.tensor(weights, dtype=torch.float64)
+            # Bound temporary geometry to 16 MiB/path vectors; larger row
+            # requests are split without changing the individual formula.
+            width = max(1, (16 * 1024**2) // (self.path_count * 8 * 4))
+            for start in range(0, len(keys), width):
+                stop = min(start + width, len(keys))
+                # Keep each individual requested bond a contiguous path
+                # vector; downstream sparse ordinal gathers are row-major.
+                a = logs.T.index_select(0, left[start:stop])
+                b = logs.T.index_select(0, right[start:stop])
+                values = torch.exp(a + weight[start:stop, None] * (b - a))
+                if not bool(values.isfinite().all()) or not bool((values > 0.0).all()):
+                    raise ValueError("batched moving Torch curve discounts must be finite and positive")
+                self._vectors.update(zip(keys[start:stop], values.unbind(0), strict=True))
+
+    def prefetch_forwards(self, valuation, requests):
+        """Prefetch unique named index periods on the exact current source row."""
+        unique = dict.fromkeys(requests)
+        bonds, missing = [], []
+        for index, start, end, accrual in unique:
+            if not isfinite(accrual) or accrual <= 0 or start < valuation:
+                raise ValueError("future index period requires positive accrual and value date")
+            binding = self.source_market.projection_curves[index]
+            curve = self.source_market.conditional_projection_curves.get(index, binding.curve)
+            missing.append((index, start, end, accrual, binding.currency, curve))
+            bonds.extend(((binding.currency, start, curve), (binding.currency, end, curve)))
+        self.prefetch_bonds(valuation, bonds)
+        torch = self.torch
+        width = max(1, (16 * 1024**2) // (self.path_count * 8 * 4))
+        for first in range(0, len(missing), width):
+            rows = missing[first:first+width]
+            starts = torch.stack([self.conditional_bond(ccy, valuation, start, curve=curve)
+                for _, start, _, _, ccy, curve in rows])
+            ends = torch.stack([self.conditional_bond(ccy, valuation, end, curve=curve)
+                for _, _, end, _, ccy, curve in rows])
+            accruals = torch.tensor([a for _, _, _, a, _, _ in rows], dtype=torch.float64)[:, None]
+            values = simple_forward_from_discounts(starts, ends, accruals)
+            if not bool(values.isfinite().all()):
+                raise ValueError("batched Torch named-index forwards must be finite")
+            self._vectors.update((("forward", index, start, end, a), value)
+                for (index, start, end, a, _, _), value in zip(rows, values.unbind(0), strict=True))
 
     def conditional_bond(self, currency: str, valuation_date: date, maturity_date: date, *, curve=None):
         return self._cached(valuation_date, ("bond", currency.upper(), maturity_date, id(curve)),
@@ -177,19 +275,22 @@ class OreTorchScenarioMarket:
         return self._cached(value_date, ("spot", base, quote), spot)
 
     def fx_forward(self, base, quote, valuation_date, maturity_date):
-        return self._require_vector(self.fx_spot(base, quote, valuation_date) *
-            self.conditional_bond(base, valuation_date, maturity_date) /
-            self.conditional_bond(quote, valuation_date, maturity_date), positive=True)
+        return self._cached(valuation_date, ("fx-forward", base, quote, maturity_date), lambda:
+            self._require_vector(self.fx_spot(base, quote, valuation_date) *
+                self.conditional_bond(base, valuation_date, maturity_date) /
+                self.conditional_bond(quote, valuation_date, maturity_date), positive=True))
 
     def fx_index_forward(self, base, quote, valuation_date, spot_value_date, fixing_value_date):
         if spot_value_date < valuation_date or fixing_value_date < spot_value_date:
             raise ValueError("FX-index value dates must be ordered after valuation")
-        spot = self.fx_spot(base, quote, valuation_date)
-        base_spot = self.conditional_bond(base, valuation_date, spot_value_date)
-        base_fix = self.conditional_bond(base, valuation_date, fixing_value_date)
-        quote_spot = self.conditional_bond(quote, valuation_date, spot_value_date)
-        quote_fix = self.conditional_bond(quote, valuation_date, fixing_value_date)
-        return self._require_vector(spot * (base_fix / base_spot) * (quote_spot / quote_fix), positive=True)
+        def compute():
+            spot = self.fx_spot(base, quote, valuation_date)
+            base_spot = self.conditional_bond(base, valuation_date, spot_value_date)
+            base_fix = self.conditional_bond(base, valuation_date, fixing_value_date)
+            quote_spot = self.conditional_bond(quote, valuation_date, spot_value_date)
+            quote_fix = self.conditional_bond(quote, valuation_date, fixing_value_date)
+            return self._require_vector(spot * (base_fix / base_spot) * (quote_spot / quote_fix), positive=True)
+        return self._cached(valuation_date, ("fx-index", base, quote, spot_value_date, fixing_value_date), compute)
 
     def cashflow_mark(self, currency, amount, valuation_date, payment_date):
         code = currency.upper()

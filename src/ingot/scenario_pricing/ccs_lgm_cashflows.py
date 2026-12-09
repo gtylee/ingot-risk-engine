@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from math import isfinite
+from typing import NamedTuple
 
 import numpy as np
 
@@ -10,6 +11,25 @@ from ingot.numerical.backend import NumericalBackend
 from ingot.products.ccs import CCSCoupon, CCSPrincipalEvent, ResetNotional
 from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 from .ccs_lgm_types import LgmCCSPathBindings, source_fx_fixing_pairs
+
+
+class CcsIndexQuery(NamedTuple):
+    index: str
+    value_date: date
+    maturity_date: date
+    accrual: float
+
+
+class CcsFxQuery(NamedTuple):
+    base_currency: str
+    quote_currency: str
+    maturity_date: date
+    spot_value_date: date | None
+
+
+def ccs_coupon_amount(notional, rate, sign, accrual, spread):
+    """Common original ordered CCS arithmetic, also on row-ordinal matrices."""
+    return sign * notional * accrual * (rate + spread)
 
 
 class CcsPathCashflows:
@@ -88,7 +108,8 @@ class CcsPathCashflows:
                     period.update_date, period.spot_value_date, period.value_date)
         return result
 
-    def reset_quote(self, reset: ResetNotional, value_date: date, pseudo):
+    def reset_quote_source(self, reset: ResetNotional, value_date: date):
+        """Resolve observed constant, pseudo-fixing key or exact forward query."""
         bindings = self.bindings
         asof = self.market.paths.identity.clock_reference_date
         fixing = reset.fixing_date
@@ -97,24 +118,33 @@ class CcsPathCashflows:
                 bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
                 or (value_date == asof and key in bindings.observed_fx_fixings))):
             try:
-                return self.full(bindings.observed_fx_fixings[key])
+                return bindings.observed_fx_fixings[key]
             except KeyError as exc:
                 raise ValueError(f"missing historical FX reset fixing: {key}") from exc
         if fixing < value_date:
-            try:
-                return pseudo[key]
-            except KeyError as exc:
-                raise ValueError(f"missing ORE backfilled FX reset fixing: {key}") from exc
+            return key
         period = bindings.fx_reset_periods[key]
         try:
             spot_value_date = period.spot_value_date(value_date)
         except ValueError:
-            return self.market.fx_forward(
-                reset.fx_base_currency, reset.fx_quote_currency,
-                value_date, period.value_date)
-        return self.market.fx_index_forward(
-            reset.fx_base_currency, reset.fx_quote_currency, value_date,
-            spot_value_date, period.value_date)
+            spot_value_date = None
+        return CcsFxQuery(reset.fx_base_currency, reset.fx_quote_currency,
+                          period.value_date, spot_value_date)
+
+    def reset_quote(self, reset: ResetNotional, value_date: date, pseudo):
+        source = self.reset_quote_source(reset, value_date)
+        if isinstance(source, CcsFxQuery):
+            if source.spot_value_date is None:
+                return self.market.fx_forward(source.base_currency, source.quote_currency,
+                    value_date, source.maturity_date)
+            return self.market.fx_index_forward(source.base_currency, source.quote_currency,
+                value_date, source.spot_value_date, source.maturity_date)
+        if isinstance(source, tuple):
+            try:
+                return pseudo[source]
+            except KeyError as exc:
+                raise ValueError(f"missing ORE backfilled FX reset fixing: {source}") from exc
+        return self.full(source)
 
     def reset_notional(self, reset: ResetNotional | None, currency: str,
                        value_date: date, fixed_notional: float | None, pseudo_fx):
@@ -136,10 +166,11 @@ class CcsPathCashflows:
             return reset.foreign_amount / quote
         return reset.foreign_amount * quote
 
-    def coupon_rate(self, coupon: CCSCoupon, value_date: date, pseudo_rates):
+    def coupon_rate_source(self, coupon: CCSCoupon, value_date: date):
+        """Resolve source branch without evaluating any path vectors."""
         bindings = self.bindings
         if coupon.fixed_rate is not None:
-            return self.full(coupon.fixed_rate)
+            return coupon.fixed_rate
         if coupon.index is None or coupon.fixing_date is None:
             raise ValueError("CCS coupon must be fixed-rate or have a selected index fixing")
         key = (coupon.trade_id, coupon.leg_no, coupon.number)
@@ -148,25 +179,33 @@ class CcsPathCashflows:
                 bindings.asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
                 or (value_date == asof and (coupon.index,asof) in bindings.observed_fixings))):
             try:
-                return self.full(bindings.observed_fixings[coupon.index, coupon.fixing_date])
+                return bindings.observed_fixings[coupon.index, coupon.fixing_date]
             except KeyError as exc:
                 raise ValueError(
                     f"missing historical index fixing: {(coupon.index, coupon.fixing_date)}") from exc
         if coupon.fixing_date < value_date:
-            try:
-                return pseudo_rates[key]
-            except KeyError as exc:
-                raise ValueError(f"missing ORE backfilled index fixing: {key}") from exc
+            return key
         period = bindings.index_periods[key]
-        return self.market.forward_rate(coupon.index, value_date,
-            period.value_date, period.maturity_date, period.accrual)
+        return CcsIndexQuery(coupon.index, period.value_date, period.maturity_date, period.accrual)
+
+    def coupon_rate(self, coupon: CCSCoupon, value_date: date, pseudo_rates):
+        source = self.coupon_rate_source(coupon, value_date)
+        if isinstance(source, CcsIndexQuery):
+            return self.market.forward_rate(source.index, value_date,
+                source.value_date, source.maturity_date, source.accrual)
+        if isinstance(source, tuple):
+            try:
+                return pseudo_rates[source]
+            except KeyError as exc:
+                raise ValueError(f"missing ORE backfilled index fixing: {source}") from exc
+        return self.full(source)
 
     def signed_coupon_amount(self, coupon: CCSCoupon, value_date: date, pseudo_rates, pseudo_fx):
         notional = self.reset_notional(coupon.reset_notional, coupon.currency, value_date,
                                        coupon.fixed_notional, pseudo_fx)
         rate = self.coupon_rate(coupon, value_date, pseudo_rates)
         sign = -1.0 if coupon.payer else 1.0
-        amount = sign * notional * coupon.accrual * (rate + coupon.spread)
+        amount = ccs_coupon_amount(notional, rate, sign, coupon.accrual, coupon.spread)
         self.backend.validate(amount)
         return amount
 

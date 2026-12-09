@@ -12,7 +12,7 @@ from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapP
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_pricing.ccs_lgm_types import LgmCCSPathBindings
 from ingot.scenario_pricing.lgm_swap_paths import (
-    LgmSwapPathBindings, build_lgm_swap_path_bindings, iter_swap_path_contributions,
+    LgmSwapPathBindings, build_lgm_swap_path_bindings,
 )
 from ingot.scenario_pricing.ore_torch_market import OreTorchScenarioMarket
 
@@ -77,31 +77,14 @@ class OreTorchSwapPathPlan:
 
     def evaluate(self) -> ExposureLinearPortfolioMarks:
         """Compute actual Torch float64 marks; materialize once at report boundary."""
-        from ingot.scenario_pricing.ccs_lgm_torch import price_torch_ccs_lgm_marks
+        from ingot.scenario_pricing.ore_torch_swap_batches import price_ore_torch_swap_batches
         self.assembly.assert_sources_unchanged()
         market = self.market_run.pricing_market
         if self.ccs.market is not market or (self.ordinary is not None and self.ordinary.market is not market):
             raise UnsupportedInputError("Torch pricing plan must retain the exact source market")
         bound = OreTorchScenarioMarket(market)
-        torch = bound.torch
-        with torch.no_grad():
-            ccs = price_torch_ccs_lgm_marks(self.ccs, bound)
-            values = dict(ccs.marks)
-            if self.ordinary is not None:
-                local = self.ordinary
-                dates, paths = market.paths.grid.calendar_dates, market.paths.path_ids
-                local_values = {key: torch.zeros((len(dates), len(paths)), dtype=torch.float64)
-                    for key in dict.fromkeys(flow.trade_id for flow in local.cashflows)}
-                with bound.reuse_bonds_by_row():
-                    for key, row, contribution in iter_swap_path_contributions(local.cashflows, dates,
-                            bound, local.observed_fixings, local.index_periods, local.index_backfills,
-                            local.asof_fixing_treatment):
-                        local_values[key][row] += contribution
-                if set(values) & set(local_values):
-                    raise UnsupportedInputError("overlapping local and cross-currency source trade identities")
-                values.update({key: value.numpy() for key, value in local_values.items()})
-        if (set(values) != set(self.book.trade_ids) or ccs.identity != market.paths.identity
-                or ccs.model_spec_fingerprint != market.paths.model_spec_fingerprint):
+        values = price_ore_torch_swap_batches(self.ccs, self.ordinary, self.book.trade_ids, bound)
+        if set(values) != set(self.book.trade_ids):
             raise UnsupportedInputError("Torch marks do not cover the exact calibrated source portfolio")
         self.assembly.assert_sources_unchanged()
         return ExposureLinearPortfolioMarks(values, self.book.maturities, market.paths.grid.calendar_dates,

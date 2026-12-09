@@ -306,6 +306,11 @@ def _evaluate_forward(market, source):
                                period.maturity_date, period.accrual)
 
 
+def local_swap_coupon_amount(scale, rate, spread):
+    """Exact signed nominal-accrual times index rate plus contractual spread."""
+    return scale * (rate + spread)
+
+
 def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
                                  index_periods, index_backfills, asof_fixing_treatment):
     """Shared exact fixing/payment selection and coupon contributions."""
@@ -319,9 +324,8 @@ def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
             rate = backfilled[term.backfill_key]
         elif isinstance(rate, ResolvedForwardSource):
             rate = _evaluate_forward(market, rate)
-        amount = flow.notional * flow.accrual * (rate + flow.spread)
-        if flow.payer:
-            amount = -amount
+        scale = flow.notional * flow.accrual
+        amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread)
         yield flow.trade_id, term.row, market.cashflow_mark(
             flow.currency, amount, dates[term.row], flow.pay_date)
 

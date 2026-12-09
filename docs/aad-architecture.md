@@ -532,6 +532,44 @@ fail closed for this opt-in CLI route; they are never silently valued by
 NumPy in response to a requested Torch backend. The typed AAD API remains a
 separate explicit choice.
 
+The source CPU path uses sparse row/coupon-ordinal execution. It resolves
+each unique moving-curve bond and forward once per source role/date, batches
+conditional arithmetic in float64 tensors, then adds the live term for each
+trade in its original ordinal order. The CCS fixing/reset branch selection
+and coupon arithmetic are shared with ordinary NumPy and graph valuation.
+Source path batching and native publication are unchanged; no per-slab PFE
+approximation is used.
+
+Controlled shape tests on the existing five-currency, five-netting-set
+raw source stress book (one CPU Torch thread, 243 dates) measured:
+
+| Book | NumPy core | Initial per-coupon Torch | Sparse Torch core | Sparse Torch peak RSS |
+|---|---:|---:|---:|---:|
+| 84 trades × 2,048 paths | 13.75 s | 17.87 s | 14.36 s | 1.53 GiB |
+| 1,000 trades × 128 paths | 24.20 s | 48.35 s | 23.74 s | 1.32 GiB |
+
+The 84-trade run includes 24 CCS and 60 local term swaps. Its 41,803,776
+native float32 stored marks, all EPE/ENE/PFE profile values and 90
+exposure/XVA report files match the ordinary NumPy source byte-for-byte;
+the XVA CSV independently matches recorded native ORE output for the same
+portfolio/netting/model input bytes and a lean output configuration. The
+larger book's 31,104,000 stored marks, complete profiles and all 1,006
+exposure/XVA CSV files likewise match. The maximum raw float64 differences
+before native storage are 1.31e-8 and 1.50e-8 respectively. The default
+NumPy rerun also preserves the previous raw cube, stored cube and profile
+bytes after the shared arithmetic refactor.
+
+A full 84-trade, 128-path ORE XML CLI comparison wrote 107 identical native
+format files including compressed cube/scenario outputs, NPV, cashflows,
+raw/net cubes, exposure, and XVA. Logs and INGOT's backend manifest are
+intentionally distinct. A separate profile on that shape reduced the Torch
+path pricing phase from 8.03 to 3.88 seconds with sparse row batching. The
+larger-book timings exclude heavy report cube serialization; all timings
+are indicative local measurements under concurrent development workload,
+not a reliable CPU speedup claim over the optimized NumPy path. NumPy remains
+the default, and the optional Torch path is intended to support future
+adjoint work without sacrificing source report parity.
+
 **Independent native proof:** a GBP single swap (64 paths, 12 exact event
 dates, 768 marks) and USD opposing two-trade single-net book (64 paths,
 19 event dates, 2,432 marks). On the tested CPU, all raw and once-deflated
