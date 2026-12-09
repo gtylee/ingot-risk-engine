@@ -25,7 +25,7 @@ ORACLE = Path(os.environ.get("INGOT_ORE_EXECUTABLE",
     ORE_GIT_ROOT / "build/apple-make-relwithdebinfo-arm64/App/ORE"))
 
 
-def _stage(case, *, at_par, coupon_type=None):
+def _stage(case, *, at_par, coupon_type=None, prefix_stub=False, loaded_today=False):
     dst = case / "Input"
     copytree(ROOT / "fixtures/eur_ois_bootstrap/Input", dst)
     config = ET.parse(dst / "curveconfig.xml")
@@ -34,6 +34,16 @@ def _stage(case, *, at_par, coupon_type=None):
     segments = target.find("Segments")
     for existing in tuple(segments):
         segments.remove(existing)
+    prefix_quotes = {}
+    if prefix_stub:
+        for kind, convention, key, value in (
+                ("Deposit", "EUR-EURIBOR-CONVENTIONS", "MM/RATE/EUR/2D/6M", .02),
+                ("FRA", "EUR-6M-FRA-CONVENTIONS", "FRA/RATE/EUR/3M/6M", .025)):
+            prefix_segment = ET.SubElement(segments, "Simple")
+            ET.SubElement(prefix_segment, "Type").text = kind
+            ET.SubElement(prefix_segment, "Conventions").text = convention
+            ET.SubElement(ET.SubElement(prefix_segment, "Quotes"), "Quote").text = key
+            prefix_quotes[key] = value
     segment = ET.SubElement(segments, "Simple")
     ET.SubElement(segment, "Type").text = "Swap"
     ET.SubElement(segment, "Conventions").text = "EUR-6M-SWAP-CONVENTIONS"
@@ -47,6 +57,10 @@ def _stage(case, *, at_par, coupon_type=None):
         "IR_SWAP/RATE/EUR/5D/6M/5Y": .045,
         "IR_SWAP/RATE/EUR/5D/6M/10Y": .05,
     }
+    if prefix_stub:
+        new_quotes["IR_SWAP/RATE/EUR/5D/6M/15M"] = .033
+        new_quotes = dict(sorted(new_quotes.items(), key=lambda item: (
+            item[0].split("/")[-1] not in {"1Y", "15M"}, item[0].split("/")[-1] == "15M", item[0])))
     for key in new_quotes:
         ET.SubElement(quotes, "Quote").text = key
     config.write(dst / "curveconfig.xml")
@@ -59,7 +73,9 @@ def _stage(case, *, at_par, coupon_type=None):
         ET.SubElement(swap, "SubPeriodsCouponType").text = coupon_type
     conv.write(dst / "conventions.xml")
     market.write_text(market.read_text() + "\n" + "\n".join(
-        f"20160205 {key} {value}" for key, value in new_quotes.items()) + "\n")
+        f"20160205 {key} {value}" for key, value in (prefix_quotes | new_quotes).items()) + "\n")
+    if loaded_today:
+        (dst / "fixings_20160205.txt").write_text("20160205 EUR-EURIBOR-6M 0.12\n")
     ore = ET.parse(dst / "ore.xml")
     root = ore.getroot()
     ET.SubElement(root.find("Setup"), "Parameter", name="useAtParCouponsCurves").text = "Y" if at_par else "N"
@@ -70,13 +86,20 @@ def _stage(case, *, at_par, coupon_type=None):
     return dst
 
 
-@pytest.mark.parametrize("at_par", [True, False])
-def test_native_source_term_helpers_match_selected_lag_and_pillars(tmp_path, at_par):
+@pytest.mark.parametrize("at_par,coupon_type,prefix_stub,loaded_today", [
+    (True, None, False, False), (False, None, False, False),
+    (True, "Averaging", False, False), (True, "Compounding", False, False),
+    (True, "Averaging", True, True), (True, "Compounding", True, False),
+])
+def test_native_source_term_helpers_match_selected_lag_and_pillars(
+        tmp_path, at_par, coupon_type, prefix_stub, loaded_today):
     if not ORACLE.is_file():
         pytest.skip("native executable unavailable")
     # Separate raw trees; the INGOT source tree never reads native outputs.
-    raw = _stage(tmp_path / "ingot", at_par=at_par)
-    native = _stage(tmp_path / "native", at_par=at_par)
+    kwargs = dict(at_par=at_par, coupon_type=coupon_type, prefix_stub=prefix_stub,
+                  loaded_today=loaded_today)
+    raw = _stage(tmp_path / "ingot", **kwargs)
+    native = _stage(tmp_path / "native", **kwargs)
     assert {p.name: p.read_bytes() for p in raw.iterdir()} == {
         p.name: p.read_bytes() for p in native.iterdir()}
     run = subprocess.run([str(ORACLE.resolve()), "Input/ore.xml"], cwd=native.parent,
@@ -95,7 +118,7 @@ def test_native_source_term_helpers_match_selected_lag_and_pillars(tmp_path, at_
     with (report / "todaysmarketcalibration.csv").open() as f:
         native_nodes = {row["ResultKey1"]: float(row["ResultValue"]) for row in csv.DictReader(f)
                         if row["MarketObjectId"] == "EUR6M" and row["ResultId"] == "discountFactor"}
-    assert len(native_nodes) == 3
+    assert len(native_nodes) == (6 if prefix_stub else 3)
     with (report / "todaysmarketcalibration_cashflows.csv").open() as f:
         native_flows = {(row["MdLabel"], int(row["LegNo"]), int(row["CashflowNo"])): row
                         for row in csv.DictReader(f) if row["MarketObjectId"] == "EUR6M"}
@@ -108,11 +131,20 @@ def test_native_source_term_helpers_match_selected_lag_and_pillars(tmp_path, at_
         flows = {(group.quote_key, row.leg_no, row.cashflow_no): row
                  for group in closure.cashflows for row in group.cashflows}
         assert flows.keys() == native_flows.keys()
-        assert all("5D/6M" in key[0] for key in flows)
+        assert all("5D/6M" in key[0] for key in flows if key[0].startswith("IR_SWAP"))
         for key, row in flows.items():
             expected = native_flows[key]
             assert str(row.pay_date) == expected["PayDate"]
-            assert str(row.accrual_start_date) == expected["AccrualStartDate"]
-            assert str(row.accrual_end_date) == expected["AccrualEndDate"]
+            assert ("#N/A" if row.accrual_start_date is None else str(row.accrual_start_date)) == expected["AccrualStartDate"]
+            assert ("#N/A" if row.accrual_end_date is None else str(row.accrual_end_date)) == expected["AccrualEndDate"]
             assert abs(row.amount - float(expected["Amount"])) < 1.1e-4
             assert abs(row.discount_factor - float(expected["DiscountFactor"])) < 5.1e-11
+            assert row.flow_type == expected["FlowType"]
+            assert ("#N/A" if row.fixing_date is None else str(row.fixing_date)) == expected["fixingDate"]
+            for attr, column in (("coupon", "Coupon"), ("accrual", "Accrual"),
+                                 ("fixing_value", "fixingValue"), ("notional", "Notional")):
+                value = getattr(row, attr)
+                if value is None:
+                    assert expected[column] == "#N/A"
+                else:
+                    assert abs(value - float(expected[column])) < 5.1e-11

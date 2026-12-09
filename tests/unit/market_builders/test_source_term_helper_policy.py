@@ -130,13 +130,20 @@ def test_nonstandard_term_pillar_uses_maturity_geometry(tmp_path):
         _compare(closure, expected)
 
 
-def test_unsupported_subperiod_and_multi_pillar_do_not_become_vanilla(tmp_path):
-    source = _stage(tmp_path, float_frequency="Annual")
-    for builder in (lambda: build_ore_helper_curve(curve_id="TERM6M", **source),
-                    lambda: build_ccs_source_yield_curve(reference="Yield/EUR/TERM6M",
-                                                        available_curves={}, **source)):
-        with pytest.raises(UnsupportedInputError, match="SubPeriodsSwapHelper"):
-            builder()
+
+def test_subperiod_source_modes_are_distinct_and_multi_pillar_fails_closed(tmp_path):
+    results = {}
+    for coupon_type in ("Averaging", "Compounding"):
+        source = _stage(tmp_path, float_frequency="Annual", coupon_type=coupon_type)
+        generic = build_ore_helper_curve(curve_id="TERM6M", capture_cashflows=True, **source)
+        raw = build_ccs_source_yield_curve(reference="Yield/EUR/TERM6M", available_curves={},
+                                           capture_cashflows=True, **source)
+        assert generic.pillars == raw.pillars
+        assert generic.cashflows == raw.cashflows
+        assert all(group.helper_type == "Subperiod Swap" for group in generic.cashflows)
+        assert all(abs(p.residual) < 1e-10 for p in generic.pillars)
+        results[coupon_type] = generic.curve.discount(generic.curve.dates()[-1])
+    assert abs(results["Averaging"] - results["Compounding"]) > 1e-5
     source = _stage(tmp_path, pillar="StartDateAndMaturityDate")
     with pytest.raises(UnsupportedInputError, match="PillarChoice"):
         build_ore_helper_curve(curve_id="TERM6M", **source)

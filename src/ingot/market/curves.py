@@ -16,6 +16,7 @@ from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.helper_pillars import select_typed_helper_rows
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.term_helper import build_term_fra_helper, build_term_swap_helper
+from ingot.market_builders.subperiod_swap_curve import has_subperiod_swap
 from ingot.conventions.indices import (IndexOverrideSpec, make_index,
                                        make_overnight_index, resolve_index)
 from ingot.market_types import SelectedCurveSpec
@@ -67,6 +68,13 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                         dependency_curves: Mapping[str, ql.YieldTermStructure] | None = None):
     """Build resolved deposit/OIS/FRA/swap helpers from selected market terms."""
     curve_id = spec.curve_id
+    if has_subperiod_swap(spec):
+        from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
+        selected_quotes = {item.quote_id: quote_values[item.quote_id]
+                           for item in spec.quote_specs if item.quote_id in quote_values}
+        closure = build_helper_curve_with_cashflows(asof, spec, selected_quotes,
+                                                   dependency_curves=dependency_curves)
+        return (closure.curve, closure.pillars) if with_evidence else closure.curve
     if (spec.interpolation_method.strip().lower() != "loglinear"
             or spec.interpolation_variable.strip().lower() != "discount"):
         raise UnsupportedInputError(

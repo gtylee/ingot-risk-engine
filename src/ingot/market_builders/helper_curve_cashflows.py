@@ -21,6 +21,7 @@ from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.helper_pillars import select_typed_helper_rows
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.term_helper import build_term_fra_helper, build_term_swap_helper
+from ingot.market_builders.subperiod_swap_curve import build_subperiod_swap_curve, has_subperiod_swap
 from ingot.market_builders.rate_helper_cashflows import (
     RateHelperCashflowGroup,
     rate_helper_cashflows,
@@ -80,6 +81,10 @@ def _build(
     quote_values: Mapping[str, float],
     dependency_curves: Mapping[str, ql.YieldTermStructure],
 ) -> HelperCurveCashflowClosure:
+    if spec.helper_segments and has_subperiod_swap(spec):
+        closure = build_subperiod_swap_curve(asof, spec, quote_values, dependency_curves,
+                                             prefix_builder=_build)
+        return HelperCurveCashflowClosure(closure.curve, closure.pillars, closure.cashflows)
     if (spec.zero_convention is not None or not spec.helper_segments
             or spec.interpolation_method.strip().lower() != "loglinear"
             or spec.interpolation_variable.strip().lower() != "discount"

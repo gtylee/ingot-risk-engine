@@ -203,6 +203,25 @@ def _build_ccs_source_yield_curve_impl(
         return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
 
     discount_id = (curve_node.findtext("./DiscountCurve") or "").strip()
+    # Use the same typed subperiod scalar closure, not an independent CCS
+    # approximation or a vanilla helper with a changed floating frequency.
+    if any(segment.findtext("Type") == "Swap" and
+           (_convention(conventions, "Swap", _one(segment, "Conventions"))
+            .findtext("FloatFrequency") or "").strip() for segment in segments):
+        from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+        dependencies = {}
+        if discount_id and discount_id != curve_id:
+            reference = _curve_reference(currency, discount_id)
+            if reference not in available_curves:
+                raise UnsupportedInputError(f"subperiod swap requires built discount curve {reference!r}")
+            dependencies[discount_id] = available_curves[reference]
+        closure = build_ore_helper_curve(
+            asof=asof, curve_id=curve_id, curve_config_file=curve_config_file,
+            conventions_file=conventions_file, market_file=market_file,
+            dependency_curves=dependencies, capture_cashflows=capture_cashflows,
+            at_par_coupons=at_par_coupons,
+        )
+        return CcsYieldRecipe(closure.curve, closure.pillars, closure.cashflows)
     discount_curve = None
     if discount_id and discount_id != curve_id:
         discount_reference = _curve_reference(currency, discount_id)
