@@ -29,7 +29,7 @@ class CapFloorCalibrationSpec:
     time_interpolation: str = "LinearFlat"
     strike_interpolation: str = "LinearFlat"
     allow_extrapolation: bool = False
-    quote_includes_index_name: bool = False
+    quote_includes_index_name: bool | None = None
     projection_reference: str | None = None
 
     def __post_init__(self) -> None:
@@ -61,44 +61,57 @@ class CapFloorCalibrationSpec:
             raise UnsupportedInputError("unsupported cap/floor InputType")
         if self.volatility_type not in {"Normal", "Lognormal", "ShiftedLognormal"}:
             raise UnsupportedInputError("unsupported cap/floor VolatilityType")
-        if self.output_volatility_type != "Normal":
-            raise UnsupportedInputError("only normal cap/floor OutputVolatilityType is supported")
+        if self.output_volatility_type not in _QUOTE_TYPES:
+            raise UnsupportedInputError("unknown cap/floor OutputVolatilityType")
         if self.interpolate_on not in {"OptionletVolatilities", "TermVolatilities"}:
             raise UnsupportedInputError("unsupported cap/floor volatility interpolation input")
-        if self.volatility_type != "Normal" and (self.input_type != "TermVolatilities" or
-                self.interpolate_on != "OptionletVolatilities"):
-            raise UnsupportedInputError("non-normal quotes require term input and linear optionlet stripping into normal")
+        if (self.input_type == "TermVolatilities" and self.interpolate_on == "TermVolatilities"
+                and (self.volatility_type != "Normal" or self.output_volatility_type != "Normal")):
+            raise UnsupportedInputError("non-normal input/output requires optionlet interpolation, not cubic term stripping")
         if self.time_interpolation not in {"Linear", "LinearFlat"} or self.strike_interpolation not in {"Linear", "LinearFlat"}:
             raise UnsupportedInputError("only linear cap/floor optionlet time/strike interpolation is supported")
-        if type(self.allow_extrapolation) is not bool or type(self.quote_includes_index_name) is not bool:
+        if type(self.allow_extrapolation) is not bool or (self.quote_includes_index_name is not None
+                and type(self.quote_includes_index_name) is not bool):
             raise ValueError("cap/floor extrapolation and indexed quote selection must be bool")
         if type(self.at_par_coupons) is not bool:
             raise ValueError("cap/floor curve coupon mode must be bool")
         if self.settlement_days != 0:
             raise UnsupportedInputError("only zero-settlement-day cap/floor stripping is supported")
 
+    @property
+    def effective_volatility_type(self):
+        # ORE direct non-parametric optionlet surface retains the supplied
+        # quote convention: OutputVolatilityType governs the term bootstrap
+        # or SABR conversion, not a direct linear optionlet surface.
+        return (self.volatility_type if self.input_type == "OptionletVolatilities"
+                else self.output_volatility_type)
+
 
 _QUOTE_TYPES = {"Normal": "RATE_NVOL", "Lognormal": "RATE_LNVOL", "ShiftedLognormal": "RATE_SLNVOL"}
 
 
 def decode_capfloor_quote(quote_id: str, *, currency: str, index: str, rate_period: str,
-                          volatility_type: str = "Normal", quote_includes_index_name: bool = False):
+                          volatility_type: str = "Normal", quote_includes_index_name: bool | None = None):
     """Decode the active quote type and explicit index/tenor/strike coordinates."""
     if not isinstance(quote_id,str):
         raise UnsupportedInputError("cap/floor quote identity must be a string")
     parts=quote_id.strip().upper().split("/")
     if parts[:3] == ["CAPFLOOR", "SHIFT", currency.upper()] and volatility_type == "ShiftedLognormal":
         # ORE requests this exact configured key, not an arbitrary pair default.
-        expected = ["CAPFLOOR", "SHIFT", currency.upper()]
-        if quote_includes_index_name:
-            expected.append(index.upper())
-        return ("SHIFT", 0.0) if parts == expected + [rate_period.upper()] else None
+        stem = ["CAPFLOOR", "SHIFT", currency.upper()]
+        plain = stem + [rate_period.upper()]
+        tagged = stem + [index.upper(), rate_period.upper()]
+        expected=(plain,tagged) if quote_includes_index_name is None else (
+            tagged if quote_includes_index_name else plain,)
+        return ("SHIFT", 0.0) if parts in expected else None
     if parts[:3] != ["CAPFLOOR", _QUOTE_TYPES[volatility_type], currency.upper()]:
         return None
     if len(parts) not in {8,9} or parts[-1] in {"C","F"}:
         raise UnsupportedInputError(f"unsupported cap/floor quote layout {quote_id!r}")
     offset=int(len(parts)==9)
-    if quote_includes_index_name and (not offset or parts[3] != index.upper()):
+    if quote_includes_index_name is True and (not offset or parts[3] != index.upper()):
+        return None
+    if quote_includes_index_name is False and offset:
         return None
     expiry,period=parts[3+offset:5+offset]
     if period!=rate_period.upper():

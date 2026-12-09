@@ -8,7 +8,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import make_index, resolve_index
 from .conventions import _calendar, _convention, _day_counter, _period, _qldate, _pydate
 from .quotes import CapFloorCalibrationSpec, _quote_rows, source_shift_quote
-from .surface import CapFloorMarket, NormalOptionletSurface, _LinearOptionletAdapter
+from .surface import CapFloorMarket, NormalOptionletSurface, OptionletSurface, _LinearOptionletAdapter
 
 
 def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
@@ -16,7 +16,7 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
                          strikes: list[float], asof: ql.Date,
                          calendar: ql.Calendar, day_counter: ql.DayCounter,
                          discount_curve: ql.YieldTermStructure, *, input_volatility_type="Normal",
-                         input_shift=0.0) -> tuple[tuple[ql.Date, ...], tuple[tuple[float, ...], ...]]:
+                         input_shift=0.0, output_volatility_type="Normal", output_shift=0.0) -> tuple[tuple[ql.Date, ...], tuple[tuple[float, ...], ...]]:
     """Recover optionlet vols from configured term-vol helper prices.
 
     For each expiry/strike the configured term quote is repriced on the helper
@@ -80,8 +80,11 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
                         w = (t - nodes_t[lo]) / (nodes_t[hi] - nodes_t[lo]) if hi != lo else 0.0
                         vol = node_v[lo] + w * (node_v[hi] - node_v[lo])
                     stddev = vol * sqrt(max(t, 0.0))
-                    rate = ql.bachelierBlackFormula(ql.Option.Call if helper_type == ql.CapFloor.Cap else ql.Option.Put,
-                                                      strike, fwd, stddev)
+                    option = ql.Option.Call if helper_type == ql.CapFloor.Cap else ql.Option.Put
+                    if output_volatility_type == "Normal":
+                        rate = ql.bachelierBlackFormula(option, strike, fwd, stddev)
+                    else:
+                        rate = ql.blackFormula(option, strike, fwd, stddev, 1., output_shift)
                     total += accrual * df * float(rate)
                 return total
             low, high = 0.0, max(0.01, quote_vol * 4.0)
@@ -120,11 +123,11 @@ def _strip_native_linear(index: ql.IborIndex, expiries: list[str],
     return ordered_samples, tuple(sample_rows)
 
 
-def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFloorCalibrationSpec) -> CapFloorMarket:
+def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloorCalibrationSpec) -> CapFloorMarket:
     """Resolve source-bound direct normal optionlets or strip term volatilities.
 
-    Linear stripping maps normal, lognormal and shifted-lognormal source
-    helper prices into normal output optionlet volatilities. The native
+    Linear stripping maps source helper prices into the explicitly bound
+    normal/Black output convention. Direct surfaces retain the quote convention. The native
     source adapter follows ORE's independent interpolation/continuation
     policies; caller-constructed specs default to no extrapolation.
     """
@@ -177,6 +180,12 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
         if set(row) != set(strikes):
             raise UnsupportedInputError("cap/floor term-vol grid must be rectangular; missing strike quotes are not filled")
     shift, shift_key = source_shift_quote(snapshot, spec)
+    output_type = spec.effective_volatility_type
+    # ORE maps both lognormal labels onto QuantLib's ShiftedLognormal; absent
+    # an explicit output shift, the input displacement is retained.
+    output_shift = shift if output_type != "Normal" else 0.
+    if output_type != "Normal":
+        output_type = "ShiftedLognormal" if output_shift > 0 else "Lognormal"
     old_eval = ql.Settings.instance().evaluationDate
     old_mode = ql.IborCoupon.usingAtParCoupons()
     eval_date = _qldate(snapshot.asof)
@@ -202,7 +211,8 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
         else:
             fixing_dates_qld, vol_rows = _strip_native_linear(index, expiries, points, strikes,
                                                               eval_date, calendar, dc, discount_curve,
-                                                              input_volatility_type=spec.volatility_type, input_shift=shift)
+                                                              input_volatility_type=spec.volatility_type, input_shift=shift,
+                                                              output_volatility_type=output_type, output_shift=output_shift)
             adapter = _LinearOptionletAdapter(eval_date, dc, fixing_dates_qld, tuple(strikes), vol_rows,
                 spec.time_interpolation == "LinearFlat", spec.strike_interpolation == "LinearFlat")
         fixing_dates = tuple(_pydate(d) for d in fixing_dates_qld)
@@ -217,11 +227,21 @@ def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFlo
             for strike in strike_row
         ) for fixing, strike_row in zip(fixing_dates, strike_rows))
         provenance = ";".join([qid for row in term_quote_ids for _, qid in row] + ([shift_key] if shift_key else []))
-        normal = NormalOptionletSurface(index_key, fixing_dates, fixing_times, strike_rows, vol_rows,
-                                        source_rows, term_expiry_dates, term_quote_ids, provenance, adapter, spec.day_counter,
-                                        allow_extrapolation=spec.allow_extrapolation,
-                                        calibration_quote_ids=(shift_key,) if shift_key else ())
-        return CapFloorMarket({index_key: normal}, {index_key: provenance})
+        output_kwargs = {} if output_type == "Normal" else {
+            "volatility_type": output_type, "displacement": output_shift}
+        surface_type = NormalOptionletSurface if output_type == "Normal" else OptionletSurface
+        surface = surface_type(index_key, fixing_dates, fixing_times, strike_rows, vol_rows,
+            source_rows, term_expiry_dates, term_quote_ids, provenance, adapter, spec.day_counter,
+            allow_extrapolation=spec.allow_extrapolation, calibration_quote_ids=(shift_key,) if shift_key else (),
+            **output_kwargs)
+        return CapFloorMarket({index_key: surface}, {index_key: provenance})
     finally:
         ql.Settings.instance().evaluationDate = old_eval
         (ql.IborCoupon.createAtParCoupons if old_mode else ql.IborCoupon.createIndexedCoupons)()
+
+
+def strip_normal_optionlets(snapshot: object, built_market: object, spec: CapFloorCalibrationSpec) -> CapFloorMarket:
+    """Resolve a specifically normal output surface for normal-only consumers."""
+    if spec.effective_volatility_type != "Normal":
+        raise UnsupportedInputError("normal-only optionlet consumer cannot receive non-normal output")
+    return build_optionlet_market(snapshot,built_market,spec)

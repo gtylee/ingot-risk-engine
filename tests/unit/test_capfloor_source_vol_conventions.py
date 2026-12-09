@@ -38,8 +38,7 @@ def mutate(request, name, value):
 
 @pytest.mark.parametrize("field,value,expected", [
     ("InputType", "Unrecognised", "InputType"),
-    ("OutputVolatilityType", "Lognormal", "OutputVolatilityType"),
-    ("OutputVolatilityType", "ShiftedLognormal", "OutputVolatilityType"),
+    ("OutputVolatilityType", "Unrecognised", "OutputVolatilityType"),
     ("Extrapolation", "Unsupported", "Extrapolation"),
     ("TimeInterpolation", "Cubic", "linear"),
     ("StrikeInterpolation", "CubicFlat", "linear"),
@@ -159,12 +158,6 @@ def test_optionlet_source_linear_flat_policies_do_not_silently_alias(tmp_path):
         flat.volatility(before-timedelta(days=400),.02)
 
 
-def test_direct_non_normal_source_is_not_silently_treated_as_bachelier(tmp_path):
-    request=staged(tmp_path)
-    mutate(request,"InputType","OptionletVolatilities")
-    mutate(request,"VolatilityType","Lognormal")
-    with pytest.raises(UnsupportedInputError,match="non-normal quotes require term input"):
-        load_market_snapshot(request)
 
 
 def test_non_eur_direct_optionlet_source_has_native_index_fixing_geometry():
@@ -289,3 +282,62 @@ def test_three_distinct_selected_curves_match_native_and_source_provenance(tmp_p
     np.testing.assert_allclose(_npvs(request),(53315.710940,33028.528027),rtol=0.,atol=2e-6)
     with pytest.raises(UnsupportedInputError,match="does not bind"):
         strip_normal_optionlets(snapshot,market,replace(spec,stripping_discount_reference="Yield/EUR/EUR1D"))
+
+
+@pytest.mark.parametrize("mode,input_type,expected", [
+    ("Lognormal","TermVolatilities",(45513.935982,15011.931806)),
+    ("Lognormal","OptionletVolatilities",(46605.236895,15560.499622)),
+    ("ShiftedLognormal","TermVolatilities",(116227.787017,69808.776988)),
+    ("ShiftedLognormal","OptionletVolatilities",(118607.695948,71933.528609)),
+])
+def test_black_and_shifted_black_optionlet_output_matches_native(tmp_path,mode,input_type,expected):
+    from ingot.capfloor import build_optionlet_market, NormalOptionletSurface
+    request=staged(tmp_path)
+    mutate(request,"VolatilityType",mode)
+    mutate(request,"InputType",input_type)
+    # For direct optionlets the default output setting remains Normal but
+    # ORE's non-parametric surface retains actual input volatility convention.
+    mutate(request,"OutputVolatilityType",mode if input_type=="TermVolatilities" else "Normal")
+    tag="RATE_SLNVOL" if mode=="ShiftedLognormal" else "RATE_LNVOL"
+    raw=[]
+    for line in request.market_data_file.read_text().splitlines():
+        if "CAPFLOOR/RATE_NVOL" in line:
+            fields=line.split()
+            fields[1]=fields[1].replace("RATE_NVOL",tag)
+            fields[2]=str(float(fields[2])*40.)
+            line=" ".join(fields)
+        raw.append(line)
+    if mode=="ShiftedLognormal":
+        raw.append("20160205 CAPFLOOR/SHIFT/EUR/6M 0.02")
+    request.market_data_file.write_text("\n".join(raw)+"\n")
+    snapshot=load_market_snapshot(request)
+    market=build_source_bound_market(request,snapshot)
+    spec=capfloor_calibration_specs(request)["EUR-EURIBOR-6M"]
+    surface=build_optionlet_market(snapshot,market,spec).surface(spec.index)
+    assert not isinstance(surface,NormalOptionletSurface)
+    assert surface.volatility_type==mode
+    assert surface.displacement==(.02 if mode=="ShiftedLognormal" else 0.)
+    with pytest.raises(UnsupportedInputError,match="normal-only"):
+        strip_normal_optionlets(snapshot,market,spec)
+    np.testing.assert_allclose(_npvs(request),expected,rtol=0.,atol=5.1e-7)
+
+
+def test_normal_source_term_vols_can_strip_to_lognormal_output(tmp_path):
+    request=staged(tmp_path)
+    mutate(request,"OutputVolatilityType","Lognormal")
+    np.testing.assert_allclose(_npvs(request),(53983.931063,35152.594894),rtol=0.,atol=5.1e-7)
+
+
+def test_default_untagged_quote_layout_has_no_tagged_fallback(tmp_path):
+    request=staged(tmp_path)
+    original=request.market_data_file.read_text()
+    tagged=original.replace("CAPFLOOR/RATE_NVOL/EUR/","CAPFLOOR/RATE_NVOL/EUR/EUR-EURIBOR-6M/")
+    request.market_data_file.write_text(tagged)
+    with pytest.raises(UnsupportedInputError,match="missing configured"):
+        load_market_snapshot(request)
+    request.market_data_file.write_text(original+"\n"+"\n".join(
+        line for line in tagged.splitlines() if "CAPFLOOR/RATE_NVOL" in line)+"\n")
+    snapshot,_,spec,surface=_read_surface(request)
+    assert spec.quote_includes_index_name is False
+    assert len([k for k in snapshot.quote_values if k.startswith("CAPFLOOR/")])==9
+    assert all("EUR-EURIBOR-6M" not in k for row in surface.term_quote_ids for _,k in row)

@@ -1,4 +1,4 @@
-"""Bachelier cap/floor pricing and cashflow assembly."""
+"""Normal and Black cap/floor pricing on explicitly typed optionlet surfaces."""
 from __future__ import annotations
 from math import isfinite, sqrt
 import QuantLib as ql
@@ -84,8 +84,15 @@ def _price_capfloor_at_asof(context: ValuationContext, contract: CapFloorContrac
         is_call = call if row.gearing > 0 else not call
         stddev = vol * sqrt(max(0.0, _day_counter(surface.day_counter).yearFraction(
             _qldate(context.asof), _qldate(row.fixing_date))))
-        option_rate = abs(row.gearing) * float(ql.bachelierBlackFormula(
-            ql.Option.Call if is_call else ql.Option.Put, strike, fwd, stddev))
+        option = ql.Option.Call if is_call else ql.Option.Put
+        if surface.volatility_type == "Normal":
+            unit = ql.bachelierBlackFormula(option, strike, fwd, stddev)
+        else:
+            if stddev == 0.:
+                unit = max(fwd-strike if is_call else strike-fwd,0.)
+            else:
+                unit = ql.blackFormula(option, strike, fwd, stddev,1.,surface.displacement)
+        option_rate = abs(row.gearing) * float(unit)
         amount = contract.position * row.notional * row.coupon_accrual * option_rate
         df = float(discount.discount(_qldate(row.pay_date)))
         pv = amount * df

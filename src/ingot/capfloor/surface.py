@@ -1,6 +1,6 @@
 """Resolved optionlet surface, interpolation and market container."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from math import isfinite
 from types import MappingProxyType
@@ -11,7 +11,7 @@ from .conventions import _qldate
 
 
 @dataclass(frozen=True, slots=True)
-class NormalOptionletSurface:
+class OptionletSurface:
     index: str
     fixing_dates: tuple[date, ...]
     fixing_times: tuple[float, ...]
@@ -25,8 +25,14 @@ class NormalOptionletSurface:
     day_counter: str = "A365F"
     allow_extrapolation: bool = False
     calibration_quote_ids: tuple[str, ...] = ()
+    volatility_type: str = "Normal"
+    displacement: float = 0.0
 
     def __post_init__(self) -> None:
+        if (self.volatility_type not in {"Normal", "Lognormal", "ShiftedLognormal"}
+                or not isfinite(self.displacement) or self.displacement < 0
+                or (self.volatility_type != "ShiftedLognormal" and self.displacement != 0)):
+            raise ValueError("invalid optionlet volatility convention/displacement")
         if not isinstance(self.index, str) or not self.index.strip():
             raise ValueError("surface index must be non-empty")
         object.__setattr__(self, "index", self.index.strip().upper())
@@ -88,25 +94,32 @@ class NormalOptionletSurface:
         except UnsupportedInputError:
             raise
         except Exception as exc:
-            raise UnsupportedInputError(f"cannot interpolate calibrated normal optionlet for {self.index} on {fixing_date}") from exc
+            raise UnsupportedInputError(f"cannot interpolate calibrated optionlet for {self.index} on {fixing_date}") from exc
         if not isfinite(value) or value < 0:
             raise ValueError("interpolated optionlet volatility is invalid")
         return value
 
 
 @dataclass(frozen=True, slots=True)
+class NormalOptionletSurface(OptionletSurface):
+    """Explicit normal-only surface for scoped path-risk and exposure adapters."""
+    volatility_type: str = field(default="Normal", init=False)
+    displacement: float = field(default=0.0, init=False)
+
+
+@dataclass(frozen=True, slots=True)
 class CapFloorMarket:
-    surfaces: Mapping[str, NormalOptionletSurface]
+    surfaces: Mapping[str, OptionletSurface]
     provenance: Mapping[str, str]
 
     def __post_init__(self) -> None:
         normalized = {k.upper(): v for k, v in self.surfaces.items()}
-        if any(not isinstance(v, NormalOptionletSurface) or k != v.index for k, v in normalized.items()):
+        if any(not isinstance(v, OptionletSurface) or k != v.index for k, v in normalized.items()):
             raise ValueError("cap/floor market surfaces must be keyed by their normalized index")
         object.__setattr__(self, "surfaces", MappingProxyType(normalized))
         object.__setattr__(self, "provenance", MappingProxyType(dict(self.provenance)))
 
-    def surface(self, index: str) -> NormalOptionletSurface:
+    def surface(self, index: str) -> OptionletSurface:
         try:
             return self.surfaces[index.upper()]
         except KeyError as exc:
