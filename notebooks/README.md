@@ -37,6 +37,10 @@ the same ideas also have separately runnable command-line examples:
 Only lesson 10 requires its historical companion reference inputs; the
 ordinary native Python and XML workflows do not require that old project.
 
+## Notebook code style
+
+Use explicit keyword arguments for INGOT constructors and function calls, including optional settings, to keep financial roles and conventions readable. Name arguments for other APIs wherever supported; positional-only or variadic operations (for example, QuantLib SWIG overloads, Python builtins and matplotlib's paired x/y plotting) retain the documented positional interface.
+
 ## Run in fresh kernels
 
 Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, pandas, matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install pandas matplotlib jupyter nbformat nbclient ipykernel`. The verified candidate environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
