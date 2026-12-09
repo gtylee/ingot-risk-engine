@@ -16,6 +16,20 @@ These explain the current supported use, API and engineering workflow.
 - [Automated architecture gate](architecture-gates.md)
 - [External three engine validation](validation-infrastructure.md)
 
+## Optional tensor and adjoint risk
+
+The ordinary native/ORE routes remain independent of Torch. These are
+scoped, separately selected native APIs, not a blanket change to the
+default analytics dispatcher. Start at the runnable
+[typed native AAD example](../examples/native_python_aad.py).
+
+- [Backend, deterministic product and calibration adjoints](aad-architecture.md)
+- [Sparse CPU forward evaluator](aad-sparse-cpu-forward.md)
+- [Bounded sparse path objective adjoints](aad-sparse-cpu-adjoint.md)
+- [Two-currency baseline proof](aad-cross-currency-lgm.md)
+- [Current multicurrency native scope](aad-multicurrency-lgm.md)
+- [Dense multicurrency forward and AAD performance](aad-multicurrency-performance.md)
+
 ## Market construction and conventions
 
 Curve components and source configuration; use the precise named source recipes, not currency defaults.

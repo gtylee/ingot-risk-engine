@@ -50,6 +50,25 @@ Read the [native API guide](docs/native-python-api.md) for exact request
 restrictions and the [notebook journey](notebooks/README.md) for runnable,
 step-by-step explanations with intermediate results.
 
+### Optional: native PyTorch and AAD
+
+The ordinary install and default `run` route do not require Torch. Install
+the optional extra to differentiate the supported typed native sources:
+
+```sh
+python -m pip install -e '.[aad,test]'
+python examples/native_python_aad.py
+# Without Torch, the same constructed example validates NumPy forward economics:
+python examples/native_python_aad.py --numpy-only
+```
+
+The opt-in APIs include scoped deterministic NPV and calibration-quote
+adjoints, and frozen-model multicurrency local term-swap/deliverable FX
+forward NPV/CVA/DVA adjoints. These are not transparently enabled by the
+ORE XML CLI or the ordinary `AnalyticsRequest`. Read the [AAD API and
+scope](docs/aad-architecture.md), [multicurrency example and semantics](docs/aad-multicurrency-lgm.md)
+and [measured performance](docs/aad-multicurrency-performance.md).
+
 ### 2. ORE XML: use the existing file layout
 
 Run from the case directory containing `Input/`, keeping source inputs and
@@ -86,6 +105,7 @@ are never interpreted as zero. See [CLI compatibility](docs/cli-compatibility.md
 | Extend the engine without crossing layers | [Architecture](docs/architecture.md), [folder ownership rules](AGENTS.md) |
 | Reproduce numeric evidence | [Validation guide](docs/validation-infrastructure.md), [test suites](docs/parallel-unit-tests.md) |
 | Understand performance | [Matched portfolio benchmarks](docs/performance.md) |
+| Use optional tensor/AAD risk | [AAD architecture and APIs](docs/aad-architecture.md), [multicurrency performance](docs/aad-multicurrency-performance.md) |
 | Find detailed mathematical and source notes | [Documentation index](docs/README.md) |
 
 ## Validate changes
@@ -97,6 +117,11 @@ python -m pytest -q tests/unit/sensitivity/test_repricing.py
 python scripts/run_unit_tests_parallel.py --workers 24 --output-dir /tmp/ingot-unit-run tests/unit
 python scripts/architecture/check_architecture.py
 ```
+
+The separate CPU-Torch CI job runs the focused numerical regression and
+optional native AAD example. The default CI jobs remain no-Torch. To
+exercise the same optional gate locally, install the `aad` extra and run
+`python -m pytest -q tests/unit/numerical tests/unit/domain/test_valuation_ir.py`.
 
 Use a new output directory for the parallel runner. Native comparisons are
 opt-in and use an independent ORE executable as an external oracle:

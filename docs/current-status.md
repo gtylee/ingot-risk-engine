@@ -1,6 +1,11 @@
 # Current capability and verification status
 
-**8 December 2026 · documentation snapshot `0de5f0a`**
+**8 December 2026 · original source-compatibility snapshot `0de5f0a`**
+
+The subsequently verified opt-in native Torch/AAD lane is documented
+separately below (code checkpoint `d5da9bc`, performance receipt
+`2573e09`). The ordinary `run` and ORE XML source scope tables remain
+applicable and have not been widened by the optional path.
 
 INGOT is a usable developer-stage Python engine with two distinct entry
 surfaces. Use the [native API](native-python-api.md) for typed in-memory
@@ -43,6 +48,21 @@ the table. A contract and configured market must resolve their actual
 historical fixings, index/calendar/day-count, currency/FX roles, model and
 credit dependencies. An unsupported analytic can make an otherwise valid
 pricing request incomplete.
+
+## Optional native tensor/AAD lane (separate from the default dispatcher)
+
+| Verified opt-in capability | Scope / evidence |
+| --- | --- |
+| Deterministic NPV AAD | Shared float64 NumPy/Torch fixed/term-IBOR swaps, FRAs, deliverable FX forwards and Bachelier/shifted-Black optionlets on explicitly resolved inputs. |
+| Market-quote NPV AAD | Source-resolved deposit/swap bootstrap Jacobian and bounded implicit calibration adjoint, independently verified by full native quote rebootstrap. Not all helper families or stochastic quote risk. |
+| Frozen-model stochastic XVA AAD | Local fixed/term-indexed swaps and deliverable FX forwards under explicit multi-currency LGM/FX dynamics, static bilateral credit, complete legal netting and domestic deflation. Physical built zero nodes and oriented FX spot leaves; no model/credit recalibration. |
+| Dense CPU stress | 1,000 mixed trades, five currencies, 2,048 paths and 243 dates. Existing block arithmetic forward-only objective harness 11.28s (786MiB peak), all three objectives × 22 Greeks 35.35s (897MiB peak) including preparation. No full raw cube, PFE, CSA, model calibration or ORE report timing. |
+
+See [optional AAD architecture](aad-architecture.md),
+[multicurrency source scope and native all-bump checks](aad-multicurrency-lgm.md)
+and [exact stress and benchmark provenance](aad-multicurrency-performance.md).
+These native synthetic source receipts are not new C++ ORE example
+comparisons or evidence of unrestricted original XML compatibility.
 
 ## The eleven original ORE acceptance goals
 
@@ -107,7 +127,9 @@ projection counts as acceptance of the full original stressed book.
 - General native Python multi-currency calibration/XVA or bond/equity risk.
   The file-based source lanes have broader tested features than the public
   in-memory `AnalyticsRequest` route.
-- XVA Greeks, PyTorch/AAD and broad production performance/sign-off.
+- General stochastic quote/model/credit sensitivity, collateral/exercise/PFE
+  derivatives, ORE XML AAD dispatch and broad production performance/sign-off.
+  The separately scoped frozen-parameter native path above is implemented.
 
 ## Engineering checkpoint
 

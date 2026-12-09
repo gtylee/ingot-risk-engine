@@ -192,9 +192,30 @@ The typed native price and cashflow PVs agree with the equivalent ordinary
 ORE input fixture; the existing ordinary ORE engine/report route has not yet
 been switched. There is no hidden fallback from an unsupported conversion.
 
+## Optional native AAD entry points
+
+The default `run(AnalyticsRequest)` dispatcher described above is unchanged.
+Separately selected typed numerical APIs support deterministic NPV AAD,
+bounded deposit/swap quote-bootstrap adjoints, and frozen-model
+multicurrency LGM/FX initial built-node and oriented-spot NPV/CVA/DVA
+sensitivities on local term swaps and deliverable FX forwards. The
+ordinary installation and NumPy forward path do not load Torch.
+
+```sh
+python -m pip install -e '.[aad,test]'
+python examples/native_python_aad.py
+python examples/native_python_aad.py --numpy-only
+```
+
+Read the [AAD architecture](aad-architecture.md), [current multicurrency
+source contract and API](aad-multicurrency-lgm.md) and [performance
+scope](aad-multicurrency-performance.md). Those opt-in APIs are not selected
+by an ordinary ORE XML or `run` request and do not infer raw quote/model
+calibration or collateral/exercise sensitivities.
+
 ## Scope still to integrate
 
-Native swaption-model calibration, multi-currency stochastic paths, FX,
+For the ordinary default dispatcher, native swaption-model calibration, multi-currency stochastic paths, FX,
 cap/floor, exercise, collateral/MPOR, funding, broader quote recipes (OIS,
 FRA/futures, basis, etc.), bond/equity scenario/risk analytics, XVA sensitivity and ordinary ORE adapter
 convergence remain separate work. Unsupported request combinations fail
