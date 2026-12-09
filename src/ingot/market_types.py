@@ -213,6 +213,37 @@ class ResolvedTenorBasisConventionSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class ResolvedAverageOisConventionSpec:
+    """Native Average OIS fixed and overnight schedule terms."""
+
+    identifier: str
+    index_name: str
+    spot_lag: int
+    fixed_tenor: str
+    fixed_day_counter: str
+    fixed_calendar: str
+    fixed_convention: str
+    fixed_payment_convention: str
+    on_tenor: str
+    rate_cutoff: int
+    fixed_frequency: str = "Annual"  # parsed but not used by native helper
+
+
+@dataclass(frozen=True, slots=True)
+class AverageOisCompositeSpec:
+    """One composite calibration instrument has two independent source quotes."""
+
+    rate_quote_id: str
+    spread_quote_id: str
+    tenor: str
+
+    def __post_init__(self):
+        if not self.rate_quote_id or not self.spread_quote_id or not self.tenor or (
+                self.rate_quote_id == self.spread_quote_id):
+            raise ValueError("Average OIS must bind distinct rate and spread source IDs")
+
+
+@dataclass(frozen=True, slots=True)
 class CurveHelperSegmentSpec:
     """Typed helper segment with its selected quotes and resolved terms."""
     segment_type: str
@@ -232,6 +263,8 @@ class CurveHelperSegmentSpec:
     priority: int = 0
     min_distance: int = 1
     future: ResolvedFutureConventionSpec | None = None
+    average_ois: ResolvedAverageOisConventionSpec | None = None
+    average_ois_quotes: tuple[AverageOisCompositeSpec, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "quote_ids", tuple(self.quote_ids))
@@ -256,9 +289,20 @@ class CurveHelperSegmentSpec:
         elif self.segment_type == "Future":
             valid = (self.future is not None and all(item is None for item in (
                 self.deposit, self.ois, self.fra, self.swap, self.tenor_basis)))
+        elif self.segment_type == "Average OIS":
+            valid = (self.average_ois is not None and self.deposit is None and self.ois is None
+                     and self.fra is None and self.swap is None and self.tenor_basis is None)
+            composites = tuple(self.average_ois_quotes)
+            object.__setattr__(self, "average_ois_quotes", composites)
+            if (not composites or any(not isinstance(row,AverageOisCompositeSpec) for row in composites)
+                    or tuple(key for row in composites for key in (row.rate_quote_id,row.spread_quote_id)) != self.quote_ids
+                    or self.pillar_choice not in {"LastRelevantDate","MaturityDate"}):
+                raise ValueError("Average OIS segment requires exact composite source membership and pillar policy")
         else:
             valid = False
-        if not valid or (self.segment_type != "Future" and self.future is not None):
+        if (not valid or (self.segment_type != "Future" and self.future is not None)
+                or (self.segment_type != "Average OIS"
+                          and (self.average_ois is not None or self.average_ois_quotes))):
             raise ValueError("helper segment terms do not match its instrument type")
 
 

@@ -85,6 +85,11 @@ _OVERNIGHT_FACTORIES: dict[str, IndexFactory] = {
     "GBP-SONIA": lambda handle: ql.Sonia(handle),
     "USD-SOFR": lambda handle: ql.Sofr(handle),
     "USD-FEDFUNDS": lambda handle: ql.FedFunds(handle),
+    # QuantExt PrimeIndex: zero settlement, Federal Reserve calendar, ACT/360.
+    "USD-PRIME": lambda handle: ql.OvernightIndex(
+        "Prime", 0, ql.USDCurrency(), ql.UnitedStates(ql.UnitedStates.FederalReserve),
+        ql.Actual360(), handle,
+    ),
     # Pinned QuantExt CHFTois: one settlement day, Switzerland, Actual/360.
     "CHF-TOIS": lambda handle: ql.OvernightIndex(
         "CHF-TOIS", 1, ql.CHFCurrency(), ql.Switzerland(), ql.Actual360(), handle,

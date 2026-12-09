@@ -68,7 +68,7 @@ def build_ore_helper_curve(
         fixing_data_file=(sources["fixing_data_file"].path if fixings_file is not None else None))
     specs = resolve_curve_specs(source_request, {curve_id})
     spec = specs[curve_id]
-    available_types = {"Deposit", "OIS", "FRA", "Swap", "Future"}
+    available_types = {"Deposit", "OIS", "FRA", "Swap", "Future", "Average OIS"}
     if (spec.calibration_fixing_sha256 is not None
             and (fixings_file is None or spec.calibration_fixing_sha256 != sources["fixing_data_file"].sha256)):
         raise UnsupportedInputError("calibration fixing source changed during helper resolution")
@@ -107,7 +107,8 @@ def build_ore_helper_curve(
             raise UnsupportedInputError(
                 f"{segment.segment_type} segment on {curve_id!r} references unsupported "
                 f"projection curve {segment.projection_curve!r}")
-    if (any(segment.segment_type == "Swap" for segment in selected_segments)
+    if (any(segment.segment_type in {"Swap","Average OIS"} for segment in selected_segments)
+            and spec.discount_curve_id is not None
             and spec.discount_curve_id != curve_id
             and spec.discount_curve_id not in dependencies):
         raise UnsupportedInputError(
@@ -127,14 +128,19 @@ def build_ore_helper_curve(
         day, quote_id, raw = fields
         if quote_id not in requested:
             continue
-        if day != asof.strftime("%Y%m%d") or quote_id in quotes:
-            raise UnsupportedInputError(f"selected quote {quote_id!r} has wrong date or is duplicated")
+        if day not in {asof.strftime("%Y%m%d"),asof.isoformat()}:
+            raise UnsupportedInputError(f"selected quote {quote_id!r} has wrong as-of date")
         try:
             value = float(raw)
         except ValueError as exc:
             raise UnsupportedInputError(f"selected quote {quote_id!r} is invalid") from exc
         if not isfinite(value):
             raise UnsupportedInputError(f"selected quote {quote_id!r} is nonfinite")
+        if quote_id in quotes and quotes[quote_id] != value:
+            raise UnsupportedInputError(f"selected quote {quote_id!r} has conflicting duplicate values")
+        # Native market source files can contain exactly repeated identical
+        # observations (e.g. cross-curve composite rate components). Retain
+        # one economic value, with the original complete file hash.
         quotes[quote_id] = value
     missing = {key for key, item in requested.items() if key not in quotes and not item.optional}
     if missing:

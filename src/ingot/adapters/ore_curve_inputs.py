@@ -13,6 +13,7 @@ from ingot.adapters.ore_helper_policy import helper_policy_fields
 from ingot.adapters.ore_future_inputs import decode_future_quote_key, resolve_future_convention
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.adapters.ore_ois_inputs import resolve_ois_convention
+from ingot.adapters.ore_average_ois_inputs import resolve_average_ois_segment
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
 from ingot.domain import RunRequest
@@ -114,6 +115,11 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
             if not segment_type or not convention_id:
                 raise UnsupportedInputError(
                     f"selected curve {curve_id!r} segment needs explicit type and convention reference")
+            if segment_type == "Average OIS" or segment.tag == "AverageOIS":
+                composite_specs, resolved_segment = resolve_average_ois_segment(segment, conventions, currency)
+                quote_specs.extend(composite_specs)
+                helper_segments.append(resolved_segment)
+                continue
             segment_quote_specs: list[CurveQuoteSpec] = []
             for quote_node in segment.findall("./Quotes/Quote"):
                 quote_id = (quote_node.text or "").strip()

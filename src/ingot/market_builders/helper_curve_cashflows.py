@@ -26,6 +26,7 @@ from ingot.market_builders.future_helper import (
     build_source_future_helper, source_future_history, verify_source_future_prices,
 )
 from ingot.market_builders.ois_helper import build_ois_rate_helper
+from ingot.market_builders.average_ois_curve import build_average_ois_curve, conventional_prefix
 from ingot.market_builders.rate_helper_cashflows import (
     RateHelperCashflowGroup,
     rate_helper_cashflows,
@@ -102,6 +103,18 @@ def _build(
         raise ValueError(f"{spec.curve_id} received an unselected or invalid market quote")
     if not configured_ids <= quote_specs.keys():
         raise ValueError(f"{spec.curve_id} helper quote specification is incomplete")
+    if any(segment.segment_type == "Average OIS" for segment in spec.helper_segments):
+        prefix = conventional_prefix(spec)
+        prefix_curve, prefix_pillars, prefix_cashflows = None, (), ()
+        if prefix is not None:
+            selected = {quote.quote_id for quote in prefix.quote_specs}
+            base = _build(asof,prefix,{key:value for key,value in quote_values.items() if key in selected},
+                          dependency_curves)
+            prefix_curve,prefix_pillars,prefix_cashflows = base.curve,base.pillars,base.cashflows
+        result = build_average_ois_curve(
+            asof,spec,quote_values,dependency_curves,prefix_curve=prefix_curve,
+            prefix_pillars=prefix_pillars,prefix_cashflows=prefix_cashflows,capture_cashflows=True)
+        return HelperCurveCashflowClosure(result.curve,result.pillars,result.cashflows)
 
     dependencies = dict(dependency_curves)
     has_swap = any(segment.segment_type == "Swap" for segment in spec.helper_segments)
@@ -197,7 +210,7 @@ def _build(
                     discount_curve_id=spec.discount_curve_id,
                     dependency_curves=dependencies,
                     index_overrides=spec.index_overrides,
-                    pillar_choice=getattr(segment,"pillar_choice","LastRelevantDate"),
+                    pillar_choice=segment.pillar_choice,
                 )
             else:
                 raise ValueError(f"{spec.curve_id} has an unsupported helper segment")

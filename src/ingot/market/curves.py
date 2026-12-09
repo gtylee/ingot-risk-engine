@@ -21,6 +21,7 @@ from ingot.market_builders.future_helper import (
     build_source_future_helper, source_future_history, verify_source_future_prices,
 )
 from ingot.market_builders.ois_helper import build_ois_rate_helper
+from ingot.market_builders.average_ois_curve import build_average_ois_curve, conventional_prefix
 from ingot.conventions.indices import (IndexOverrideSpec, make_index,
                                        resolve_index)
 from ingot.market_types import SelectedCurveSpec
@@ -87,6 +88,18 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
             f"{spec.interpolation_method} interpolation")
     if not spec.helper_segments:
         raise UnsupportedInputError(f"curve {curve_id!r} has no resolved helper segment definitions")
+    if any(segment.segment_type == "Average OIS" for segment in spec.helper_segments):
+        prefix = conventional_prefix(spec)
+        prefix_curve, prefix_pillars = None, ()
+        if prefix is not None:
+            selected = {quote.quote_id for quote in prefix.quote_specs}
+            prefix_curve, prefix_pillars = _build_helper_curve(
+                asof, prefix, {key:value for key,value in quote_values.items() if key in selected},
+                with_evidence=True, dependency_curves=dependency_curves)
+        result = build_average_ois_curve(
+            asof,spec,quote_values,dict(dependency_curves or {}),
+            prefix_curve=prefix_curve,prefix_pillars=prefix_pillars)
+        return (result.curve,result.pillars) if with_evidence else result.curve
     quote_specs = {item.quote_id: item for item in spec.quote_specs}
     helpers = []
     helper_quotes: list[tuple[str, float, ql.RateHelper]] = []
@@ -222,7 +235,7 @@ def _build_helper_curve(asof: date, spec: SelectedCurveSpec,
                 discount_curve_id=spec.discount_curve_id,
                 dependency_curves=dependencies,
                 index_overrides=spec.index_overrides,
-                pillar_choice=getattr(segment,"pillar_choice","LastRelevantDate"),
+                pillar_choice=segment.pillar_choice,
             )
             helpers.append(helper)
             helper_quotes.append((quote_id, float(quote_values[quote_id]), helper))

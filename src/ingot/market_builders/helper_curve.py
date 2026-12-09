@@ -21,6 +21,12 @@ class HelperPillar:
     maturity: date
     implied_quote: float
     residual: float
+    # Composite helpers report a market spread while solving a linked par
+    # rate. Preserve both raw source components and the true target repricing.
+    source_quote_components: tuple[tuple[str,float], ...] = ()
+    target_quote_id: str | None = None
+    target_quote: float | None = None
+    target_implied_quote: float | None = None
 
 
 def bootstrap_helper_curve(

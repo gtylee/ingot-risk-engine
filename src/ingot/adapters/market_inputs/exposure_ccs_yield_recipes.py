@@ -101,6 +101,22 @@ def _build_ccs_source_yield_curve_impl(
     if (curve_node.findtext("./Currency") or "").strip().upper() != currency:
         raise UnsupportedInputError(f"selected curve {curve_id!r} currency differs from its Yield reference")
     segments = curve_node.findall("./Segments/*")
+    if any((segment.findtext("Type") or "").strip()=="Average OIS" for segment in segments):
+        # Composite quote pairs and distinct overnight/fixed geometries
+        # are handled by the shared typed source builder, not a partial
+        # conventional curve that silently drops the composite strip.
+        from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+        discount_id=(curve_node.findtext("DiscountCurve") or "").strip()
+        dependency={}
+        if discount_id and discount_id!=curve_id:
+            selected_discount=available_curves.get(_curve_reference(currency,discount_id))
+            if selected_discount is not None:
+                dependency[discount_id]=selected_discount
+        closure=build_ore_helper_curve(
+            asof=asof,curve_id=curve_id,curve_config_file=curve_config_file,
+            conventions_file=conventions_file,market_file=market_file,
+            dependency_curves=dependency,capture_cashflows=capture_cashflows)
+        return CcsYieldRecipe(closure.curve,closure.pillars,closure.cashflows)
     has_cross_currency = any(segment.tag == "CrossCurrency" for segment in segments)
     supported = ({"FX Forward", "Cross Currency Basis Swap"} if has_cross_currency else
                  {"Deposit", "OIS", "FRA", "Swap", "Future", "Tenor Basis Swap",
