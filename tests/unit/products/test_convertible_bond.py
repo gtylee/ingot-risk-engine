@@ -15,7 +15,8 @@ from ingot.market.native_inputs import DatedCurve, MarketInputs
 from ingot.products.bond import price_bond
 from ingot.products.bond_terms import BondContract
 from ingot.products.convertible_bond import price_convertible_bond
-from ingot.products.convertible_terms import ConvertibleBondContract
+from ingot.products.convertible_terms import ConvertibleBondContract, ConvertibleSoftCall
+from ingot.products.callable_bond_terms import BondExercise
 
 QDATE = ql.Date.from_date
 
@@ -85,11 +86,45 @@ def _ql_reference(contract, market, steps):
             QDATE(terms.start), QDATE(terms.end), ql.Period(terms.tenor), calendar,
             ql.Following, ql.Following, ql.DateGeneration.Forward, False,
             QDATE(terms.first_date) if terms.first_date is not None else ql.Date())
-        instrument = ql.ConvertibleFixedCouponBond(
-            ql.EuropeanExercise(QDATE(contract.exercise_date)),
-            100 * contract.conversion_ratio / bond.face_amount,
-            ql.CallabilitySchedule(), QDATE(bond.issue_date), bond.settlement_days,
-            [terms.fixed_rate], ql.Actual365Fixed(), schedule, bond.redemption_per100)
+        if contract.exercise_style == "American":
+            exercise = ql.AmericanExercise(QDATE(max(contract.conversion_dates[0], market.asof)),
+                                           QDATE(contract.exercise_date))
+        elif contract.exercise_style == "Bermudan":
+            exercise = ql.BermudanExercise([QDATE(day) for day in contract.conversion_dates
+                                            if day > market.asof])
+        else:
+            exercise = ql.EuropeanExercise(QDATE(contract.exercise_date))
+        def build(rights):
+            return ql.ConvertibleFixedCouponBond(
+                exercise, 100 * contract.conversion_ratio / bond.face_amount,
+                rights, QDATE(bond.issue_date), bond.settlement_days,
+                [terms.fixed_rate], ql.Actual365Fixed(), schedule, bond.redemption_per100)
+        # Independent QL convention test: pass Clean directly when possible;
+        # the candidate passes effective Dirty after shared ORE quote logic.
+        bare = build(ql.CallabilitySchedule())
+        rights = ql.CallabilitySchedule()
+        for wrapper in contract.callability:
+            event = wrapper.exercise if isinstance(wrapper, ConvertibleSoftCall) else wrapper
+            if event.exercise_date <= market.asof:
+                continue
+            day = QDATE(event.exercise_date)
+            if event.include_accrual and event.fee_per100 == 0.:
+                kind = ql.BondPrice.Clean if event.price_type == "Clean" else ql.BondPrice.Dirty
+                price = ql.BondPrice(event.price_per100, kind)
+            else:
+                accrual = bare.accruedAmount(day)
+                amount = event.price_per100 + event.fee_per100
+                if event.price_type == "Clean":
+                    amount += accrual
+                if not event.include_accrual:
+                    amount -= accrual
+                price = ql.BondPrice(amount, ql.BondPrice.Dirty)
+            if isinstance(wrapper, ConvertibleSoftCall):
+                rights.append(ql.SoftCallability(price, day, wrapper.trigger_ratio))
+            else:
+                kind = ql.Callability.Call if event.exercise_type == "Call" else ql.Callability.Put
+                rights.append(ql.Callability(price, kind, day))
+        instrument = build(rights)
 
         def handle(curve):
             return ql.YieldTermStructureHandle(ql.DiscountCurve(
@@ -281,7 +316,7 @@ def test_require_explicit_valid_lattice_steps(steps):
 @pytest.mark.parametrize("fields,message", [
     ({"conversion_ratio": 0.}, "conversion ratio"),
     ({"conversion_ratio": float("inf")}, "conversion ratio"),
-    ({"exercise_style": "American"}, "European"),
+    ({"exercise_style": "American"}, "two explicit dates"),
     ({"conversion_settlement": "Cash"}, "physical"),
     ({"conversion_settlement_date": date(2027, 4, 12)}, "delivery must occur"),
     ({"exercise_date": date(2027, 4, 6), "conversion_settlement_date": date(2027, 4, 6)}, "final bond"),
@@ -408,3 +443,247 @@ def test_zero_fixed_coupon_and_explicit_redemption_quote():
     assert result.signed_npv == pytest.approx(
         _ql_reference(contract, market, 512)[0] * contract.bond.face_amount
         * contract.bond.holdings / 100., abs=1e-8)
+
+
+@pytest.mark.parametrize("currency,clock,style", [
+    ("GBP", "ACT/365F", "American"),
+    ("USD", "ACT/360", "Bermudan"),
+    ("CHF", "ACT/365F", "European"),
+])
+def test_early_conversion_and_call_put_soft_call_match_independent_ql(currency, clock, style):
+    base, market = _case(currency, clock=clock, face=2500., holdings=-3., redemption=104.,
+                         credit_spread=.012)
+    market = replace(market, spot=replace(market.spot, value=55.),
+                     dividend_curve=_curve(market.asof, currency, "selected-dividend", .027, clock))
+    start = date(2025, 6, 16)
+    conversion_dates = {
+        "American": (start, base.exercise_date),
+        "Bermudan": (start, date(2026, 4, 9), date(2026, 10, 9), base.exercise_date),
+        "European": (),
+    }[style]
+    # Call on a coupon date, put in a coupon period, then one-observation soft call.
+    call = BondExercise(date(2026, 4, 9), "Call", 108., price_type="Clean")
+    put = BondExercise(date(2025, 11, 17), "Put", 97., price_type="Dirty",
+                       include_accrual=False, fee_per100=.25)
+    soft = ConvertibleSoftCall(BondExercise(date(2026, 10, 9), "Call", 106.), 1.1)
+    contract = replace(base, exercise_style=style, conversion_dates=conversion_dates,
+                       callability=(soft, call, put))
+    result = price_convertible_bond(contract, market, time_steps=768)
+    reference = _ql_reference(contract, market, 768)
+    scale = contract.bond.holdings * contract.bond.face_amount / 100.
+    assert result.exercise_style == style
+    assert result.live_conversion_dates == (conversion_dates or (base.exercise_date,))
+    assert not result.acknowledged_past_conversion_dates
+    assert not result.acknowledged_past_callability
+    assert tuple(event.event for event in result.live_callability) == (put, call, soft)
+    assert result.signed_npv == pytest.approx(reference[0] * scale, abs=1e-8, rel=1e-12)
+    assert result.signed_settlement_value == pytest.approx(reference[1] * scale, abs=1e-8)
+    assert result.dirty_price_per100 == pytest.approx(reference[2], abs=1e-10)
+    assert result.clean_price_per100 == pytest.approx(reference[3], abs=1e-10)
+    assert result.accrued_per100 == pytest.approx(reference[4], abs=1e-10)
+    assert result.signed_accrued_amount == pytest.approx(reference[4] * scale, abs=1e-8)
+    put_receipt, call_receipt, soft_receipt = result.live_callability
+    assert put_receipt.redemption.accrued_per100 > 0
+    assert put_receipt.redemption.effective_dirty_price_per100 == pytest.approx(
+        97. - put_receipt.redemption.accrued_per100 + .25)
+    assert put_receipt.redemption.redemption_amount == pytest.approx(
+        put_receipt.redemption.effective_dirty_price_per100 * 25.)
+    assert not put_receipt.redemption.coupon_paid_separately
+    assert call_receipt.redemption.coupon_paid_separately
+    assert call_receipt.redemption.accrued_per100 == 0.
+    assert call_receipt.redemption.effective_dirty_price_per100 == 108.
+    assert soft_receipt.trigger_price_per_share == pytest.approx(104. / 2. * 1.1)
+    assert call_receipt.trigger_price_per_share is None
+
+
+def test_immediate_conversion_and_options_give_expected_orderings_at_zero_spread():
+    base, market = _case(face=100., holdings=1., credit_spread=0.)
+    market = replace(market, dividend_curve=_curve(market.asof, market.currency,
+                                                   "selected-dividend", .06))
+    date1, date2 = date(2025, 7, 9), date(2026, 7, 9)
+    american = replace(base, exercise_style="American", conversion_dates=(date1, base.exercise_date))
+    bermudan = replace(base, exercise_style="Bermudan", conversion_dates=(date1, date2, base.exercise_date))
+    price = lambda c: price_convertible_bond(c, market, time_steps=1024).dirty_price_per100
+    eu, be, am = price(base), price(bermudan), price(american)
+    assert eu <= be <= am
+    assert am - eu > .01  # high dividend creates real value for earlier conversion
+    call = BondExercise(date2, "Call", 95., price_type="Dirty")
+    put = BondExercise(date2, "Put", 120., price_type="Dirty")
+    hard_call = price(replace(american, callability=(call,)))
+    soft_call = price(replace(american, callability=(ConvertibleSoftCall(call, 1.2),)))
+    holder_put = price(replace(american, callability=(put,)))
+    assert hard_call < soft_call < am < holder_put
+    # No QL hidden clean/dirty substitution: a clean call and the equivalent
+    # explicitly calculated dirty quote give the same full value.
+    clean = replace(call, price_type="Clean")
+    with_clean = price_convertible_bond(replace(american, callability=(clean,)), market, time_steps=1024)
+    dirty = with_clean.live_callability[0].redemption.effective_dirty_price_per100
+    assert price(replace(american, callability=(replace(call, price_per100=dirty),))) == with_clean.dirty_price_per100
+
+
+def test_past_discrete_and_american_windows_are_explicit_and_clipped():
+    base, market = _case()
+    past_conversion = date(2025, 4, 9)
+    same_day = market.asof
+    future_conversion = date(2026, 4, 9)
+    past_put = BondExercise(past_conversion, "Put", 101.)
+    today_call = BondExercise(same_day, "Call", 102.)
+    future_call = BondExercise(date(2026, 10, 9), "Call", 106.)
+    bermudan = replace(base, exercise_style="Bermudan", conversion_dates=(past_conversion, same_day,
+                         future_conversion, base.exercise_date), callability=(past_put, today_call, future_call))
+    with pytest.raises(UnsupportedInputError, match="past exercises"):
+        price_convertible_bond(bermudan, market, time_steps=512)
+    marked = price_convertible_bond(replace(bermudan, past_exercises_not_taken=True), market, time_steps=512)
+    assert marked.acknowledged_past_conversion_dates == (past_conversion, same_day)
+    assert marked.live_conversion_dates == (future_conversion, base.exercise_date)
+    assert marked.acknowledged_past_callability == (past_put, today_call)
+    assert tuple(event.event for event in marked.live_callability) == (future_call,)
+    live_only = replace(bermudan, conversion_dates=(future_conversion, base.exercise_date),
+                        callability=(future_call,))
+    assert marked.dirty_price_per100 == price_convertible_bond(live_only, market, time_steps=512).dirty_price_per100
+
+    american = replace(base, exercise_style="American", conversion_dates=(past_conversion, base.exercise_date))
+    with pytest.raises(UnsupportedInputError, match="past exercises"):
+        price_convertible_bond(american, market, time_steps=512)
+    marked = price_convertible_bond(replace(american, past_exercises_not_taken=True), market, time_steps=512)
+    assert marked.live_conversion_dates == (market.asof, base.exercise_date)
+    assert marked.acknowledged_past_conversion_dates == (past_conversion,)
+    assert marked.dirty_price_per100 == price_convertible_bond(
+        replace(american, conversion_dates=(market.asof, base.exercise_date)), market,
+        time_steps=512).dirty_price_per100
+    # A single remaining Bermudan maturity opportunity is not an extra at-t0 right.
+    residual = replace(bermudan, conversion_dates=(past_conversion, base.exercise_date),
+                       callability=(), past_exercises_not_taken=True)
+    assert price_convertible_bond(residual, market, time_steps=512).dirty_price_per100 == (
+        price_convertible_bond(base, market, time_steps=512).dirty_price_per100)
+
+
+def test_distinct_option_event_date_collisions_fail_closed_and_fine_grid_works():
+    base, market = _case()
+    # Coupon is Apr 9; a separate call on Apr 8 snaps onto it on a coarse grid.
+    call = BondExercise(date(2026, 4, 8), "Call", 105.)
+    contract = replace(base, exercise_style="American",
+                       conversion_dates=(date(2025, 8, 11), base.exercise_date), callability=(call,))
+    with pytest.raises(UnsupportedInputError, match="collide on CRR lattice node"):
+        price_convertible_bond(contract, market, time_steps=32)
+    fine = price_convertible_bond(contract, market, time_steps=2048)
+    assert fine.dirty_price_per100 == pytest.approx(_ql_reference(contract, market, 2048)[2], abs=1e-10)
+    # Two distinct option events may also collide even away from coupons.
+    near_today = BondExercise(market.asof + timedelta(days=1), "Put", 100.)
+    with pytest.raises(UnsupportedInputError, match="collide"):
+        price_convertible_bond(replace(base, callability=(near_today,)), market, time_steps=16)
+
+
+def test_reject_invalid_early_conversion_schedule_and_callability_contracts():
+    base, _ = _case()
+    earliest, middle = date(2025, 7, 9), date(2026, 7, 9)
+    call = BondExercise(middle, "Call", 104.)
+    put = BondExercise(middle, "Put", 100.)
+    for edits in (
+        {"exercise_style": "American", "conversion_dates": (earliest, middle, base.exercise_date)},
+        {"exercise_style": "Bermudan", "conversion_dates": (middle, earliest, base.exercise_date)},
+        {"exercise_style": "Bermudan", "conversion_dates": (earliest, earliest, base.exercise_date)},
+        {"exercise_style": "Bermudan", "conversion_dates": (earliest, middle)},
+        {"exercise_style": "American", "conversion_dates": (date(2024, 1, 1), base.exercise_date)},
+        {"conversion_dates": (earliest, base.exercise_date)},
+        {"callability": (call, put)},
+        {"callability": (BondExercise(base.exercise_date, "Call", 105.),)},
+        {"past_exercises_not_taken": 1},
+    ):
+        with pytest.raises(ValueError):
+            replace(base, **edits)
+    for build in (
+        lambda: ConvertibleSoftCall(put, 1.2),
+        lambda: ConvertibleSoftCall(call, 0.),
+        lambda: ConvertibleSoftCall(call, float("inf")),
+        lambda: ConvertibleSoftCall(call, 1.2, observations_required=20, observation_window=30),
+        lambda: ConvertibleSoftCall(call, 1.2, observation_window=True),
+        lambda: replace(call, notice_date=middle - timedelta(days=30)),
+        lambda: replace(call, settlement_date=middle + timedelta(days=5)),
+        lambda: replace(call, principal_fraction=.5),
+        lambda: replace(call, exercise_style="American"),
+        lambda: replace(call, conditional=True),
+    ):
+        with pytest.raises(ValueError):
+            build()
+
+
+def test_early_option_market_bumps_reprice_independently_and_restore_settings():
+    base, market = _case("CHF", face=4000., holdings=2., redemption=103.)
+    start = date(2025, 7, 9)
+    call = ConvertibleSoftCall(BondExercise(date(2026, 10, 9), "Call", 107.), 1.15)
+    contract = replace(base, exercise_style="American", conversion_dates=(start, base.exercise_date),
+                       callability=(call,))
+    original = price_convertible_bond(contract, market, time_steps=512)
+    for bumped in (
+        replace(market, spot=replace(market.spot, value=market.spot.value + 5.)),
+        replace(market, issuer_spread=replace(market.issuer_spread, spread=.025)),
+        replace(market, dividend_curve=_curve(market.asof, market.currency, "selected-dividend", .04)),
+        replace(market, volatility=replace(market.volatility, volatility=.30)),
+    ):
+        value = price_convertible_bond(contract, bumped, time_steps=512)
+        assert value.signed_npv != original.signed_npv
+        expected = _ql_reference(contract, bumped, 512)[0] * 80.
+        assert value.signed_npv == pytest.approx(expected, rel=1e-12, abs=1e-8)
+        assert value.market.source_identity != original.market.source_identity
+    assert price_convertible_bond(contract, market, time_steps=512) == original
+
+
+def test_existing_native_dispatch_prices_early_convertible_without_new_api_branch():
+    from ingot import (AnalyticsRequest, AnalyticsSelection, MarketConfiguration,
+                       NativeConvertibleSettings, NativeEquityMarketSelection,
+                       NativeProductMarketInputs, Portfolio, ValuationContext, run)
+
+    base, market = _case("USD", clock="ACT/360", face=2500., holdings=-3., redemption=104.)
+    start = date(2025, 7, 9)
+    soft = ConvertibleSoftCall(BondExercise(date(2026, 10, 9), "Call", 107.), 1.1)
+    contract = replace(base, exercise_style="American", conversion_dates=(start, base.exercise_date),
+                       callability=(soft,))
+    equity = NativeEquityMarketSelection(
+        configuration_id="selected-equity", spot=market.spot, volatility_points=(market.volatility,),
+        discount_curve_id=market.discount_curve.curve_id, dividend_curve_id=market.dividend_curve.curve_id,
+        provenance="explicit equity source",
+    )
+    selected = NativeConvertibleSettings(
+        configuration_id="selected-convertible", issuer_spread=market.issuer_spread,
+        volatility_quote_id=market.volatility.quote_id, time_steps=768, provenance="explicit TF model",
+    )
+    request = AnalyticsRequest(
+        context=ValuationContext(market.asof, contract.currency), portfolio=Portfolio((contract,)),
+        market=MarketInputs(market.asof, (market.discount_curve, market.dividend_curve), {}, "typed synthetic"),
+        market_configuration=MarketConfiguration("configured-book", {}, {}),
+        product_market=NativeProductMarketInputs(equities=(equity,), convertibles=(selected,)),
+        analytics=AnalyticsSelection(pricing=True, cashflows=True),
+    )
+    result = run(request)
+    value = result.pricing.convertible_bonds[0]
+    assert value.exercise_style == "American" and value.live_conversion_dates == (start, contract.exercise_date)
+    assert value.live_callability[0].event == soft
+    assert value.signed_npv == pytest.approx(_ql_reference(contract, market, 768)[0] * -75., abs=1e-8)
+    assert result.pricing.npvs[contract.trade_id] == value.signed_npv
+    assert value.market.discount_curve_id == market.discount_curve.curve_id
+    assert not result.pricing.cashflows  # no promised coupon stream masquerades as realised conversion payments
+
+
+@pytest.mark.parametrize("event", [
+    BondExercise(date(2026, 4, 9), "Call", 90., price_type="Dirty"),
+    BondExercise(date(2025, 11, 17), "Put", 120., price_type="Clean"),
+])
+def test_deep_otm_conversion_certain_redemption_limit_includes_coupon_and_accrual(event):
+    # Independent discounted-cashflow limit: conversion is negligible and the
+    # selected call/put is strictly optimal for the deterministic cash bond.
+    base, market = _case(asof=date(2025, 4, 9), face=100., holdings=1.,
+                         ratio_per100=.0001, credit_spread=.02)
+    contract = replace(base, callability=(event,))
+    redemption = event.price_per100
+    if event.price_type == "Clean":
+        accrual_start = max(c.accrual_start for c in base.coupon_schedule
+                            if c.accrual_start <= event.exercise_date)
+        redemption += 100. * .03 * (event.exercise_date - accrual_start).days / 365.
+    discount = lambda day: exp(-.05 * (day - market.asof).days / 365.)
+    expected = redemption * discount(event.exercise_date) + sum(
+        coupon.signed_amount() * discount(coupon.payment_date)
+        for coupon in base.coupon_schedule if market.asof < coupon.payment_date <= event.exercise_date)
+    actual = price_convertible_bond(contract, market, time_steps=4096)
+    assert actual.signed_npv == pytest.approx(expected, abs=.01)
+    assert actual.live_callability[0].redemption.effective_dirty_price_per100 == pytest.approx(redemption)

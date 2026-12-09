@@ -19,7 +19,7 @@ from ingot.products.bond import price_bond, _selected_curve, _discount_curve, _d
 from ingot.products.callable_bond_terms import (
     BondExercise, CallableBondContract, CallableBondModel, G2CallableModel,
     HullWhiteCallableModel,
-    ResolvedBondExercise, CallableBondPrice,
+    ResolvedBondExercise, CallableBondPrice, resolve_exercise_redemption,
 )
 
 
@@ -58,19 +58,12 @@ def _resolved_events(exercises, contract, underlying, coupons, curve):
                for payment in payment_dates):
             raise ValueError("exercise in QuantLib pre-coupon snapping window is unsupported")
         accrued = float(underlying.accruedAmount(exercise_day))
-        # Native ORE's quote logic: Clean adds accrued; IncludeAccrual=false
-        # subtracts it, even from a Dirty quote. QL accrued is used for its
-        # own tree model. Adding any holder fee is an explicit contract term.
-        dirty = (event.price_per100 + (accrued if event.price_type == "Clean" else 0.0)
-                 - (0.0 if event.include_accrual else accrued) + event.fee_per100)
-        if not isfinite(dirty) or dirty < 0:
-            raise ValueError("effective dirty exercise redemption must be finite and nonnegative")
-        redemption = contract.face_amount * dirty / 100.0
-        if not isfinite(redemption):
-            raise ValueError("exercise redemption amount must be finite")
-        resolved.append(ResolvedBondExercise(event, accrued, dirty, redemption,
-                                             event.exercise_date in payment_dates))
-        schedule.append(ql.Callability(ql.BondPrice(dirty, ql.BondPrice.Dirty),
+        terms = resolve_exercise_redemption(
+            event, accrued_per100=accrued, face_amount=contract.face_amount,
+            coupon_paid_separately=event.exercise_date in payment_dates,
+        )
+        resolved.append(terms)
+        schedule.append(ql.Callability(ql.BondPrice(terms.effective_dirty_price_per100, ql.BondPrice.Dirty),
             ql.Callability.Call if event.exercise_type == "Call" else ql.Callability.Put,
             exercise_day))
     return schedule, tuple(resolved)

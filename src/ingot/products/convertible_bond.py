@@ -11,7 +11,11 @@ from ingot.cashflows.schedules import _calendar, _convention, _pydate, _ql_date
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
 from ingot.market.convertible_bond import ConvertibleBondMarket, ResolvedConvertibleMarket
-from ingot.products.convertible_terms import ConvertibleBondContract
+from ingot.products.convertible_terms import ConvertibleBondContract, ConvertibleCallability
+from ingot.products.convertible_exercise import (
+    ResolvedConvertibleCallability, live_convertible_rights,
+    resolve_convertible_callability, validate_convertible_event_grid,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,20 +42,29 @@ class ConvertibleBondPrice:
     clean_price_per100: float
     accrued_per100: float
     market: ResolvedConvertibleMarket
+    exercise_style: str
+    live_conversion_dates: tuple[date, ...]
+    acknowledged_past_conversion_dates: tuple[date, ...]
+    live_callability: tuple[ResolvedConvertibleCallability, ...]
+    acknowledged_past_callability: tuple[ConvertibleCallability, ...]
 
 
-def _ql_convertible(contract: ConvertibleBondContract) -> ql.ConvertibleFixedCouponBond:
-    bond = contract.bond
-    terms = bond.coupon_terms
-    # Shared INGOT schedule is the source of contractual dates. Pass its
-    # adjusted dates into QL instead of independently generating a schedule.
+def _ql_schedule(contract: ConvertibleBondContract) -> ql.Schedule:
+    terms = contract.bond.coupon_terms
+    # Shared INGOT schedule is the source of contractual dates.
     coupons = contract.coupon_schedule
-    schedule = ql.Schedule(
+    return ql.Schedule(
         [_ql_date(coupons[0].accrual_start), *(_ql_date(c.accrual_end) for c in coupons)],
         _calendar(terms.calendar), _convention(terms.convention))
+
+
+def _ql_convertible(contract: ConvertibleBondContract, exercise, schedule,
+                    callability: ql.CallabilitySchedule) -> ql.ConvertibleFixedCouponBond:
+    bond = contract.bond
+    terms = bond.coupon_terms
+    coupons = contract.coupon_schedule
     instrument = ql.ConvertibleFixedCouponBond(
-        ql.EuropeanExercise(_ql_date(contract.exercise_date)),
-        contract.conversion_ratio_per100, ql.CallabilitySchedule(),
+        exercise, contract.conversion_ratio_per100, callability,
         _ql_date(bond.issue_date), bond.settlement_days, [terms.fixed_rate],
         day_counter(terms.coupon_day_count), schedule, bond.redemption_per100)
 
@@ -80,7 +93,7 @@ def price_convertible_bond(
     *,
     time_steps: int,
 ) -> ConvertibleBondPrice:
-    """Price the European convertible in its own currency.
+    """Price the supported convertible in its own currency.
 
     Uses the installed QL Tsiveriotis-Fernandes implementation, its constant
     coefficients and coupon/conversion ordering. The engine starts at the
@@ -111,7 +124,16 @@ def price_convertible_bond(
         # Existing holdings are marked after reference-date cash payments.
         settings.includeReferenceDateEvents = False
         settings.includeTodaysCashFlows = False
-        instrument = _ql_convertible(contract)
+        rights = live_convertible_rights(contract, market.asof)
+        validate_convertible_event_grid(
+            contract, rights, asof=market.asof, day_counter=dc, time_steps=time_steps,
+        )
+        schedule = _ql_schedule(contract)
+        exercise = rights.ql_exercise()
+        instrument = _ql_convertible(contract, exercise, schedule, ql.CallabilitySchedule())
+        callability, resolved_callability = resolve_convertible_callability(contract, rights, instrument)
+        if resolved_callability:
+            instrument = _ql_convertible(contract, exercise, schedule, callability)
         settlement = instrument.settlementDate()
         if settlement != asof:
             raise UnsupportedInputError("CRR convertible settlement must equal market asof")
@@ -145,7 +167,8 @@ def price_convertible_bond(
             contract.exercise_date, time_steps, bond.face_amount, bond.holdings,
             bond.redemption_per100, contract.conversion_ratio, contract.conversion_ratio_per100,
             contract.redemption_conversion_price, npv, settled, accrued,
-            dirty100, clean100, accrued100, resolved)
+            dirty100, clean100, accrued100, resolved, rights.exercise_style, rights.conversion_dates,
+            rights.acknowledged_past_conversion_dates, resolved_callability, rights.acknowledged_past_callability)
     finally:
         settings.evaluationDate = previous_date
         settings.includeReferenceDateEvents = previous_events

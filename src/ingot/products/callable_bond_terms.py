@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from math import isfinite
 
 from ingot.domain.validation import _date, _finite, _positive
 from ingot.products.bond_terms import BondContract
@@ -160,6 +161,32 @@ class ResolvedBondExercise:
     effective_dirty_price_per100: float
     redemption_amount: float
     coupon_paid_separately: bool
+
+
+def resolve_exercise_redemption(
+    event: BondExercise, *, accrued_per100: float, face_amount: float,
+    coupon_paid_separately: bool,
+) -> ResolvedBondExercise:
+    """Resolve explicit clean/dirty exercise money once, using the model's accrual.
+
+    Native ORE adds accrued to a clean quote, subtracts it if IncludeAccrual
+    is false (even for a dirty quote), and pays the ordinary due coupon
+    separately. A holder fee explicitly changes the redemption amount.
+    """
+    if not isinstance(event, BondExercise):
+        raise TypeError("typed bond exercise required")
+    _finite(accrued_per100, "exercise accrued_per100")
+    _positive(face_amount, "exercise face amount")
+    if type(coupon_paid_separately) is not bool:
+        raise ValueError("coupon payment status must be explicit")
+    dirty = (event.price_per100 + (accrued_per100 if event.price_type == "Clean" else 0.0)
+             - (0.0 if event.include_accrual else accrued_per100) + event.fee_per100)
+    if not isfinite(dirty) or dirty < 0.0:
+        raise ValueError("effective dirty exercise redemption must be finite and nonnegative")
+    redemption = face_amount * dirty / 100.0
+    if not isfinite(redemption):
+        raise ValueError("exercise redemption amount must be finite")
+    return ResolvedBondExercise(event, accrued_per100, dirty, redemption, coupon_paid_separately)
 
 
 @dataclass(frozen=True, slots=True)
