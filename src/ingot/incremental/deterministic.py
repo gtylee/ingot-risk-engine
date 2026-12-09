@@ -24,6 +24,7 @@ from ingot.incremental.deterministic_types import (
     BondDependencyGeometry, DeterministicPricingState, DeterministicTradeValue,
     FxLocalLegValue, LocalPricingKey, LocalTradePricing, ReportingPricingKey, TradePricingEntry,
 )
+from ingot.conventions.runtime import quantlib_runtime_identity
 from ingot.market.native_inputs import DatedCurve
 from ingot.market.native_recipe_types import NativeCurveRecipe, native_curve_recipe_provenance
 from ingot.conventions.daycounts import day_counter
@@ -269,9 +270,15 @@ def update_deterministic_pricing(
     recomputes reporting conversion; changed netting metadata does not
     invalidate deterministic PV. Bond dependency geometry is retained, but
     the existing deterministic bond price still compiles its own schedule.
+    QuantLib calendars and implicit global pricing conventions are mutable;
+    reuse requires the exact captured runtime identity. A drifted generation
+    must be reopened without previous state.
     """
     if previous is not None and not isinstance(previous, DeterministicPricingState):
         raise TypeError("previous deterministic pricing state required")
+    runtime_identity = quantlib_runtime_identity()
+    if previous is not None and previous.runtime_identity != runtime_identity:
+        raise ValueError("QuantLib runtime changed; reopen deterministic pricing without previous state")
     trades = _require_request(request)
     built, curves = _materialized_curves(request, built)
     history = _history(request, trades)
@@ -302,8 +309,10 @@ def update_deterministic_pricing(
         reporting_recomputed.append(tid)
     ids = tuple(trade.trade_id for trade in trades)
     deleted = tuple(tid for tid in cached if tid not in entries)
+    if quantlib_runtime_identity() != runtime_identity:
+        raise ValueError("QuantLib runtime changed during deterministic pricing; retry from a stable runtime")
     return DeterministicPricingState(
-        context=request.context, ordered_trade_ids=ids, entries=entries,
+        context=request.context, runtime_identity=runtime_identity, ordered_trade_ids=ids, entries=entries,
         geometry_compiled_trade_ids=tuple(compiled), geometry_reused_trade_ids=tuple(geometry_reused),
         repriced_trade_ids=tuple(repriced), reporting_recomputed_trade_ids=tuple(reporting_recomputed),
         reused_trade_ids=tuple(reused), deleted_trade_ids=deleted)

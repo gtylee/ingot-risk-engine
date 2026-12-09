@@ -230,6 +230,7 @@ class DeterministicPricingState:
     """Only current portfolio entries; no retained generations or live QL objects."""
 
     context: ValuationContext
+    runtime_identity: str
     ordered_trade_ids: tuple[str, ...]
     entries: Mapping[str, TradePricingEntry]
     geometry_compiled_trade_ids: tuple[str, ...]
@@ -244,6 +245,7 @@ class DeterministicPricingState:
         entries = dict(self.entries)
         if not isinstance(self.context, ValuationContext):
             raise TypeError("typed deterministic valuation context required")
+        _text(self.runtime_identity, "QuantLib runtime identity")
         for name in ("geometry_compiled_trade_ids", "geometry_reused_trade_ids", "repriced_trade_ids",
                      "reporting_recomputed_trade_ids", "reused_trade_ids", "deleted_trade_ids"):
             values = tuple(getattr(self, name))
@@ -255,6 +257,8 @@ class DeterministicPricingState:
                        or entry.local_key.trade_id != key or entry.value.trade_id != key
                        or entry.value.currency != self.context.base_currency
                        or entry.local_key.asof != self.context.asof
+                       or isinstance(entry.geometry, PreparedNativeSwapGeometry)
+                       and entry.geometry.runtime_identity != self.runtime_identity
                        for key, entry in entries.items())):
             raise ValueError("deterministic pricing state has inconsistent live trade identities")
         if (set(self.geometry_compiled_trade_ids) & set(self.geometry_reused_trade_ids)

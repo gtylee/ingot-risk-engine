@@ -284,3 +284,118 @@ def test_old_built_quote_curve_cannot_be_used_after_raw_recipe_change():
     updated = update_deterministic_pricing(changed,_built(changed),previous=state)
     assert updated.repriced_trade_ids==("historical","offset")
     _assert_cold(changed,updated)
+
+
+def test_runtime_calendar_drift_rejects_detached_generation_before_any_reuse(monkeypatch):
+    import QuantLib as ql
+    from ingot.incremental import deterministic as d
+
+    request = _request(full=False)
+    built = _built(request)
+    initial = update_deterministic_pricing(request, built)
+    cold_initial = run(request).pricing
+    noop = update_deterministic_pricing(request, built, previous=initial)
+    assert noop.entries["swap"] is initial.entries["swap"]
+    assert not noop.repriced_trade_ids and not noop.geometry_compiled_trade_ids
+    assert noop.runtime_identity == initial.runtime_identity
+
+    # Change the exact UK settlement calendar used by this swap. An annual
+    # fixed coupon's contractual payment moves; native cold output does not
+    # equal a generation computed before the mutation.
+    calendar = ql.UnitedKingdom(ql.UnitedKingdom.Settlement)
+    day = ql.Date(2, 4, 2025)
+    assert calendar.isBusinessDay(day)
+    calls = []
+    real_select = d._select_geometry
+
+    def count_selection(*args, **kwargs):
+        calls.append(True)
+        return real_select(*args, **kwargs)
+
+    monkeypatch.setattr(d, "_select_geometry", count_selection)
+    try:
+        calendar.addHoliday(day)
+        with pytest.raises(ValueError, match="QuantLib runtime changed"):
+            update_deterministic_pricing(request, built, previous=noop)
+        assert not calls  # no schedule cache, pricing or reporting reuse read
+        cold = run(request).pricing
+        reopened = update_deterministic_pricing(request, built)
+        assert reopened.runtime_identity != initial.runtime_identity
+        assert reopened.geometry_compiled_trade_ids == ("swap",)
+        assert reopened.npvs == cold.npvs
+        assert reopened.cashflows == cold.cashflows
+        assert reopened.cashflows != cold_initial.cashflows
+        assert reopened.npvs != cold_initial.npvs
+    finally:
+        calendar.removeHoliday(day)
+
+    restored = update_deterministic_pricing(request, built, previous=noop)
+    assert restored.runtime_identity == initial.runtime_identity
+    assert restored.entries["swap"] is initial.entries["swap"]
+    assert restored.cashflows == cold_initial.cashflows
+    assert not restored.repriced_trade_ids and not restored.geometry_compiled_trade_ids
+
+
+def test_runtime_drift_during_work_cannot_publish_a_new_generation(monkeypatch):
+    import QuantLib as ql
+    from ingot.incremental import deterministic as d
+
+    request = _request(full=False)
+    built = _built(request)
+    initial = update_deterministic_pricing(request, built)
+    changed = _replace_trade(request, replace(request.portfolio.trades[0], legs=tuple(
+        replace(leg, notional=leg.notional * 1.1) for leg in request.portfolio.trades[0].legs)))
+    calendar = ql.UnitedKingdom(ql.UnitedKingdom.Exchange)
+    day = ql.Date(8, 5, 2025)
+    assert calendar.isBusinessDay(day)
+    real_price = d._price_local
+
+    def drift_after_price(*args, **kwargs):
+        result = real_price(*args, **kwargs)
+        calendar.addHoliday(day)
+        return result
+
+    monkeypatch.setattr(d, "_price_local", drift_after_price)
+    try:
+        with pytest.raises(ValueError, match="QuantLib runtime changed during deterministic pricing"):
+            update_deterministic_pricing(changed, built, previous=initial)
+    finally:
+        calendar.removeHoliday(day)
+
+    # The input generation is immutable and valid again after restoration.
+    restored = update_deterministic_pricing(request, built, previous=initial)
+    assert restored.entries["swap"] is initial.entries["swap"]
+    assert not restored.repriced_trade_ids
+
+
+def test_detached_prepared_swap_geometry_rejects_changed_fixing_calendar():
+    import QuantLib as ql
+    from ingot.cashflows.native_swap_pricing import prepare_native_swap_geometry, price_native_swap
+
+    request = _request(full=False)
+    trade = request.portfolio.trades[0]
+    market = request.market
+    curves = {key: row.resolve(request.context.asof) for key, row in _built(request).items()}
+    geometry = prepare_native_swap_geometry(trade, request.context, market.index_conventions)
+
+    def price():
+        return price_native_swap(
+            trade, context=request.context, settings=request.settings,
+            configuration=request.market_configuration, curves=curves,
+            index_conventions=market.index_conventions, fixing_history=market.fixings,
+            prepared_geometry=geometry)
+
+    base = price()
+    # The LIBOR index owns a London exchange fixing calendar, not the UK
+    # settlement calendar named by the trade. Both are mutable QL state.
+    calendar = market.index_conventions.make(INDEX).fixingCalendar()
+    assert calendar.name() == ql.UnitedKingdom(ql.UnitedKingdom.Exchange).name()
+    day = ql.Date(2, 4, 2025)
+    assert calendar.isBusinessDay(day)
+    try:
+        calendar.addHoliday(day)
+        with pytest.raises(ValueError, match="QuantLib runtime changed; rebuild prepared"):
+            price()
+    finally:
+        calendar.removeHoliday(day)
+    assert price() == base

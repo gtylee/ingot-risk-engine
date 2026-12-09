@@ -16,6 +16,7 @@ from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index
 from ingot.conventions.registry import IndexConventionRegistry
+from ingot.conventions.runtime import quantlib_runtime_identity
 from ingot.domain.analytics_results import NativeCashflowValuation, NativeTradeValuation
 from ingot.domain.context import ValuationContext
 from ingot.domain.trades import Swap, SwapLeg
@@ -46,11 +47,13 @@ class PreparedNativeSwapGeometry:
     key: NativeSwapGeometryKey
     legs: tuple[PreparedSwapLegGeometry, ...]
     required_fixings: tuple[tuple[str, date], ...]
+    runtime_identity: str
 
     def __post_init__(self):
         legs = tuple(self.legs)
         keys = tuple(tuple(key) for key in self.required_fixings)
-        if (not isinstance(self.key, NativeSwapGeometryKey) or len(legs) != len(self.key.legs)
+        if (not isinstance(self.runtime_identity, str) or not self.runtime_identity
+                or not isinstance(self.key, NativeSwapGeometryKey) or len(legs) != len(self.key.legs)
                 or any(not isinstance(geometry, PreparedSwapLegGeometry) for geometry in legs)
                 or len(keys) != len(set(keys))
                 or any(len(key) != 2 or not isinstance(key[0], str)
@@ -116,6 +119,7 @@ def prepare_native_swap_geometry(
     trade: Swap, context: ValuationContext, index_conventions: IndexConventionRegistry,
 ) -> PreparedNativeSwapGeometry:
     """Compile the actual schedule once and record exact historical fixing dates."""
+    runtime_identity = quantlib_runtime_identity()
     key = native_swap_geometry_key(trade, context, index_conventions)
     settings = ql.Settings.instance()
     previous = settings.evaluationDate
@@ -127,7 +131,9 @@ def prepare_native_swap_geometry(
                                 for item in required_leg_fixings(leg, context.asof)}))
     finally:
         settings.evaluationDate = previous
-    return PreparedNativeSwapGeometry(key, legs, fixings)
+    if quantlib_runtime_identity() != runtime_identity:
+        raise ValueError("QuantLib runtime changed during native swap geometry preparation")
+    return PreparedNativeSwapGeometry(key, legs, fixings, runtime_identity)
 
 
 def price_native_swap(
@@ -151,6 +157,8 @@ def price_native_swap(
             not isinstance(prepared_geometry, PreparedNativeSwapGeometry)
             or prepared_geometry.key != native_swap_geometry_key(trade, context, index_conventions)):
         raise ValueError("prepared native swap geometry differs from actual dated trade")
+    if prepared_geometry is not None and prepared_geometry.runtime_identity != quantlib_runtime_identity():
+        raise ValueError("QuantLib runtime changed; rebuild prepared native swap geometry")
     trade_rows = []
     for leg_no, leg in enumerate(trade.legs):
         try:
@@ -186,6 +194,8 @@ def price_native_swap(
                 value.fixing_date, value.fixing_value, value.fixing_source,
                 value.settled, value.flow_type, value.discount_source_identity,
                 value.forward_source_identity))
+    if prepared_geometry is not None and prepared_geometry.runtime_identity != quantlib_runtime_identity():
+        raise ValueError("QuantLib runtime changed during prepared native swap valuation")
     npv = sum(row.signed_npv for row in trade_rows)
     if not isfinite(npv):
         raise ValueError(f"non-finite portfolio valuation for {trade.trade_id!r}")
