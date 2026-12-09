@@ -57,15 +57,17 @@ class BuildContext:
         object.__setattr__(self, "prerequisites", _readonly_mapping(self.prerequisites))
 
 
+@dataclass(frozen=True, slots=True)
 class BuildResult:
-    """Ordered build records and outputs for a plan."""
+    """Immutable ordered build records and outputs for a plan."""
 
-    __slots__ = ("plan", "records", "values")
+    plan: BuildPlan
+    records: tuple[BuildRecord, ...]
+    values: Mapping[str, Any]
 
-    def __init__(self, plan: BuildPlan, records: tuple[BuildRecord, ...], values: Mapping[str, Any]):
-        self.plan = plan
-        self.records = records
-        self.values = MappingProxyType(dict(values))
+    def __post_init__(self):
+        object.__setattr__(self, "records", tuple(self.records))
+        object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
 
     @property
     def rebuilt_count(self) -> int:
@@ -88,17 +90,118 @@ class BuildResult:
         raise KeyError(node_key)
 
 
-class MarketBuildCache:
-    """LRU object cache keyed by as-of, builder/config, inputs, and ancestors."""
+@dataclass(frozen=True, slots=True)
+class MarketCacheSnapshot:
+    """Immutable LRU artifact store; no live builders or mutable runtime state.
 
-    def __init__(self, max_entries: int = 512):
-        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries <= 0:
-            raise ValueError("max_entries must be a positive integer")
+    Budget measures canonical serialized payload bytes, not Python allocator
+    overhead or process peak RSS. A containing engine can stage a fresh cache
+    from this snapshot and publish only after all dependent stages succeed.
+    """
+
+    max_entries: int
+    max_bytes: int | None
+    entries: tuple[tuple[str, Any, str, int], ...]
+    hits: int
+    misses: int
+    evictions: int
+
+    def __post_init__(self):
+        _validate_budget(self.max_entries, self.max_bytes)
+        if any(type(value) is not int or value < 0
+               for value in (self.hits, self.misses, self.evictions)):
+            raise ValueError("market cache counters must be nonnegative integers")
+        rows = []
+        seen = set()
+        for key, value, output_hash, size in self.entries:
+            if (not isinstance(key, str) or not key or key in seen
+                    or not isinstance(output_hash, str) or not output_hash):
+                raise ValueError("market cache snapshot requires unique content keys and output fingerprints")
+            snapshot = _immutable_snapshot(value)
+            if type(size) is not int or size != len(_canonical_bytes(snapshot)):
+                raise ValueError("market cache snapshot payload byte receipt differs")
+            rows.append((key, snapshot, output_hash, size))
+            seen.add(key)
+        if (len(rows) > self.max_entries or self.max_bytes is not None
+                and sum(row[3] for row in rows) > self.max_bytes):
+            raise ValueError("market cache snapshot exceeds retained budget")
+        object.__setattr__(self, "entries", tuple(rows))
+
+    @property
+    def retained_bytes(self) -> int:
+        return sum(row[3] for row in self.entries)
+
+
+def _validate_budget(max_entries, max_bytes):
+    if type(max_entries) is not int or max_entries <= 0:
+        raise ValueError("max_entries must be a positive integer")
+    if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
+        raise ValueError("max_bytes must be a positive integer or None")
+
+
+class MarketBuildCache:
+    """Transaction-safe LRU cache keyed by exact inputs, config and ancestors.
+
+    By default the historical entry limit is retained. An optional byte
+    limit bounds canonical serialized immutable payloads as well. Oversized
+    outputs still participate in the current successful build, but are not
+    retained or allowed to evict unrelated useful entries. A failed build
+    leaves all retained data, recency and counters unchanged. Serial owner;
+    callers stage via an immutable snapshot for wider update transactions.
+    """
+
+    def __init__(self, max_entries: int = 512, *, max_bytes: int | None = None):
+        _validate_budget(max_entries, max_bytes)
         self.max_entries = max_entries
-        self._entries: OrderedDict[str, tuple[Any, str]] = OrderedDict()
+        self.max_bytes = max_bytes
+        self._entries: OrderedDict[str, tuple[Any, str, int]] = OrderedDict()
+        self._retained_bytes = 0
         self.hits = 0
         self.misses = 0
         self.evictions = 0
+
+    @property
+    def retained_bytes(self) -> int:
+        return self._retained_bytes
+
+    @property
+    def entry_count(self) -> int:
+        return len(self._entries)
+
+    def snapshot(self) -> MarketCacheSnapshot:
+        return MarketCacheSnapshot(
+            self.max_entries, self.max_bytes,
+            tuple((key, value, fingerprint, size)
+                  for key, (value, fingerprint, size) in self._entries.items()),
+            self.hits, self.misses, self.evictions)
+
+    @classmethod
+    def from_snapshot(cls, snapshot: MarketCacheSnapshot) -> MarketBuildCache:
+        if type(snapshot) is not MarketCacheSnapshot:
+            raise TypeError("typed immutable market cache snapshot required")
+        cache = cls(snapshot.max_entries, max_bytes=snapshot.max_bytes)
+        cache._entries.update((key, (value, fingerprint, size))
+                              for key, value, fingerprint, size in snapshot.entries)
+        cache._retained_bytes = snapshot.retained_bytes
+        cache.hits, cache.misses, cache.evictions = snapshot.hits, snapshot.misses, snapshot.evictions
+        return cache
+
+    def fork(self) -> MarketBuildCache:
+        """Independent mutable staging cache sharing only immutable artifacts."""
+        result = type(self)(self.max_entries, max_bytes=self.max_bytes)
+        result._entries = self._entries.copy()
+        result._retained_bytes = self._retained_bytes
+        result.hits, result.misses, result.evictions = self.hits, self.misses, self.evictions
+        return result
+
+    def _adopt(self, staged: MarketBuildCache) -> None:
+        """Publish a completed serial transaction with matching cache limits."""
+        if (type(staged) is not type(self) or
+                (staged.max_entries, staged.max_bytes) != (self.max_entries, self.max_bytes)):
+            raise ValueError("cannot publish a staged cache with different limits")
+        self._entries = staged._entries.copy()
+        self._retained_bytes = staged._retained_bytes
+        self.hits, self.misses, self.evictions = staged.hits, staged.misses, staged.evictions
 
     def build(self, plan: BuildPlan, inputs: Mapping[str, Any],
               builders: Mapping[str, Callable[[BuildContext], Any]]) -> BuildResult:
@@ -106,6 +209,12 @@ class MarketBuildCache:
             raise TypeError("build requires a BuildPlan")
         if not isinstance(inputs, Mapping) or not isinstance(builders, Mapping):
             raise TypeError("inputs and builders must be mappings")
+        # Cache entries are already recursively immutable. Shallow staging
+        # protects recency, retention and counters on every failure without
+        # copying large payloads or executing extra builders.
+        entries = self._entries.copy()
+        retained = self._retained_bytes
+        hits, misses, evictions = self.hits, self.misses, self.evictions
         nodes = plan.node_map
         prerequisites_by_node = plan.prerequisite_map
         values: dict[str, Any] = {}
@@ -131,27 +240,30 @@ class MarketBuildCache:
                 "inputs": local_inputs,
                 "prerequisites": prereq_content,
             })
-            cached = self._entries.get(content_key)
+            cached = entries.get(content_key)
             if cached is not None:
-                value, output_hash = cached
-                self._entries.move_to_end(content_key)
-                self.hits += 1
+                value, output_hash, _size = cached
+                entries.move_to_end(content_key)
+                hits += 1
                 reused = True
             else:
                 context = BuildContext(node, plan.asof, local_inputs,
                                        {key: values[key] for key in prereq_keys})
                 built = builders[node_key](context)
-                if isinstance(built, BuildArtifact):
-                    value, output_hash = _immutable_snapshot(built.value), built.fingerprint
-                else:
-                    value = _immutable_snapshot(built)
-                    output_hash = stable_digest(value)
-                self._entries[content_key] = (value, output_hash)
-                self.misses += 1
+                value = _immutable_snapshot(built.value if isinstance(built, BuildArtifact) else built)
+                encoded = _canonical_bytes(value)
+                output_hash = built.fingerprint if isinstance(built, BuildArtifact) else sha256(encoded).hexdigest()
+                size = len(encoded)
+                misses += 1
                 reused = False
-                while len(self._entries) > self.max_entries:
-                    self._entries.popitem(last=False)
-                    self.evictions += 1
+                if self.max_bytes is None or size <= self.max_bytes:
+                    entries[content_key] = (value, output_hash, size)
+                    retained += size
+                    while (len(entries) > self.max_entries or self.max_bytes is not None
+                           and retained > self.max_bytes):
+                        _, (_, _, removed_size) = entries.popitem(last=False)
+                        retained -= removed_size
+                        evictions += 1
             values[node_key] = value
             content_keys[node_key] = content_key
             records.append(BuildRecord(
@@ -166,15 +278,21 @@ class MarketBuildCache:
                 reused=reused,
                 value=value,
             ))
-        return BuildResult(plan, tuple(records), values)
+        result = BuildResult(plan, tuple(records), values)
+        self._entries, self._retained_bytes = entries, retained
+        self.hits, self.misses, self.evictions = hits, misses, evictions
+        return result
 
 
 def stable_digest(value: Any) -> str:
     """SHA-256 of a canonical JSON-safe value, rejecting unstable objects."""
+    return sha256(_canonical_bytes(value)).hexdigest()
+
+
+def _canonical_bytes(value: Any) -> bytes:
     normalized = _canonical(value)
-    encoded = json.dumps(normalized, sort_keys=True, separators=(",", ":"),
-                         ensure_ascii=False, allow_nan=False)
-    return sha256(encoded.encode("utf-8")).hexdigest()
+    return json.dumps(normalized, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 def _canonical(value: Any) -> Any:

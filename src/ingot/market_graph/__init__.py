@@ -5,6 +5,7 @@ from ingot.market_graph.cache import (
     BuildResult,
     CacheInputError,
     MarketBuildCache,
+    MarketCacheSnapshot,
     stable_digest,
 )
 from ingot.market_graph.lineage import affected_nodes, explain_dependency, reverse_affected_nodes
@@ -20,6 +21,6 @@ from ingot.market_graph.types import (
 __all__ = [
     "BuildArtifact", "BuildContext", "BuildPlan", "BuildRecord", "BuildResult",
     "CacheInputError", "DependencyCycleError", "DependencyEdge", "DependencyNode",
-    "MarketBuildCache", "MarketDependencyGraph", "affected_nodes",
+    "MarketBuildCache", "MarketCacheSnapshot", "MarketDependencyGraph", "affected_nodes",
     "explain_dependency", "reverse_affected_nodes", "stable_digest",
 ]
