@@ -296,6 +296,7 @@ def _aggregate_profile_values(
     *,
     quantile: float,
     profile_type: type[ExposureProfiles] | type[DeflatedExposureProfiles],
+    netting_sets: tuple[str, ...] | None = None,
 ) -> dict[str, ExposureProfiles | DeflatedExposureProfiles]:
     if cube.trade_ids != assignments.trade_ids:
         raise ValueError("assignment trade_ids must exactly match cube trade_ids and order")
@@ -306,7 +307,12 @@ def _aggregate_profile_values(
     # Work in small date blocks: vectorized clipping/order statistics need
     # only one netting set's current [path,date] marks, never a second cube.
     result = {}
-    for ns in dict.fromkeys(assignments.netting_sets):
+    ordered = tuple(dict.fromkeys(assignments.netting_sets))
+    if netting_sets is not None:
+        if len(set(netting_sets)) != len(netting_sets) or not set(netting_sets) <= set(ordered):
+            raise ValueError("selected nets must uniquely belong to the cube assignments")
+        ordered = tuple(ns for ns in ordered if ns in netting_sets)
+    for ns in ordered:
         inds = [i for i, value in enumerate(assignments.netting_sets) if value == ns]
         date_batch = native_float32_date_batch(len(inds), npaths) if values.dtype == np.float32 else 16
         epe, ene, pfe = (np.empty(ndates, dtype=float) for _ in range(3))
@@ -336,26 +342,29 @@ def _aggregate_profile_values(
 
 
 def aggregate_exposures(cube: DiscountedMarkCube, assignments: NettingAssignments,
-                        *, quantile: float = 0.95) -> dict[str, DeflatedExposureProfiles]:
-    """Aggregate explicitly deflated marks for direct CVA/DVA kernels."""
+                        *, quantile: float = 0.95,
+                        netting_sets: tuple[str, ...] | None = None) -> dict[str, DeflatedExposureProfiles]:
+    """Aggregate explicitly deflated marks, optionally selecting legal nets."""
     if not isinstance(cube, DiscountedMarkCube):
         raise TypeError("deflated exposure aggregation requires DiscountedMarkCube")
     return _aggregate_profile_values(
-        cube, assignments, quantile=quantile, profile_type=DeflatedExposureProfiles)
+        cube, assignments, quantile=quantile, profile_type=DeflatedExposureProfiles, netting_sets=netting_sets)
 
 
 def aggregate_raw_exposures(cube: TradeMarkCube, assignments: NettingAssignments,
-                            *, quantile: float = 0.95) -> dict[str, ExposureProfiles]:
+                            *, quantile: float = 0.95,
+                            netting_sets: tuple[str, ...] | None = None) -> dict[str, ExposureProfiles]:
     """Aggregate raw marks for ORE-style reported EPE, ENE and PFE.
 
     Values are netted within each path before positive/negative parts and the
     non-negative order statistic at ``floor(q*(n-1)+0.5)`` are calculated.
-    No numeraire is applied by this operation.
+    No numeraire is applied by this operation. Optional netting_sets selects
+    whole legal nets; every constituent row retains the original order.
     """
     if not isinstance(cube, TradeMarkCube):
         raise TypeError("raw exposure aggregation requires TradeMarkCube")
     return _aggregate_profile_values(
-        cube, assignments, quantile=quantile, profile_type=ExposureProfiles)
+        cube, assignments, quantile=quantile, profile_type=ExposureProfiles, netting_sets=netting_sets)
 
 
 def compute_cva_dva(profiles: DeflatedExposureProfiles, credit: CreditInputs) -> XvaResult:
