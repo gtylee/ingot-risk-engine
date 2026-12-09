@@ -12,8 +12,10 @@ from math import fsum
 import QuantLib as ql
 import pytest
 
-from ingot.products.bond_forward import BondForwardContract, price_bond_forward
-from ingot.products.bond_repo import BondRepoContract, price_bond_repo
+from ingot.products.bond_forward import price_bond_forward
+from ingot.products.bond_forward_terms import BondForwardContract
+from ingot.products.bond_repo import price_bond_repo
+from ingot.products.bond_repo_terms import BondRepoContract
 from ingot.products.bond_terms import BondExCouponTerms
 from ingot.products.principal_schedule import PrincipalRepayment, PrincipalSchedule
 from tests.unit.products.test_bond import (

@@ -16,8 +16,8 @@ from ingot.market.native_recipe_types import NativeCurveCalibration
 from ingot.products.bond_terms import BondPrice
 from ingot.products.inflation_bond_terms import InflationBondPrice
 from ingot.products.mbs_terms import MbsPrice
-from ingot.products.bond_forward import BondForwardPrice
-from ingot.products.bond_repo import BondRepoPrice
+from ingot.products.bond_forward_terms import BondForwardPrice
+from ingot.products.bond_repo_terms import BondRepoPrice
 from ingot.products.callable_bond_terms import CallableBondPrice
 from ingot.products.convertible_bond import ConvertibleBondPrice
 from ingot.products.equity_option import EquityOptionPrice

@@ -17,8 +17,8 @@ from ingot.domain.equity_option import EquityOptionContract
 from ingot.products.bond_terms import BondContract
 from ingot.products.inflation_bond_terms import InflationBondContract
 from ingot.products.mbs_terms import MbsPoolContract
-from ingot.products.bond_forward import BondForwardContract
-from ingot.products.bond_repo import BondRepoContract
+from ingot.products.bond_forward_terms import BondForwardContract
+from ingot.products.bond_repo_terms import BondRepoContract
 from ingot.products.callable_bond_terms import CallableBondContract
 from ingot.products.convertible_terms import ConvertibleBondContract
 from ingot.native_product_pricing import (

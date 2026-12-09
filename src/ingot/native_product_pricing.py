@@ -8,8 +8,10 @@ from ingot.products.bond import price_bond
 from ingot.products.bond_terms import BondContract, BondPrice
 from ingot.products.inflation_bond import price_inflation_bond
 from ingot.products.inflation_bond_terms import InflationBondContract, InflationBondPrice
-from ingot.products.bond_forward import BondForwardContract, BondForwardPrice, price_bond_forward
-from ingot.products.bond_repo import BondRepoContract, BondRepoPrice, price_bond_repo
+from ingot.products.bond_forward import price_bond_forward
+from ingot.products.bond_forward_terms import BondForwardContract, BondForwardPrice
+from ingot.products.bond_repo import price_bond_repo
+from ingot.products.bond_repo_terms import BondRepoContract, BondRepoPrice
 from ingot.products.mbs import price_mbs
 from ingot.products.mbs_terms import MbsPoolContract, MbsPrice
 from ingot.products.equity_option import EquityOptionPrice, price_equity_option

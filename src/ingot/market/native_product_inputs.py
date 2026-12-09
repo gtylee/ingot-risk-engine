@@ -23,8 +23,8 @@ from ingot.products.bond_terms import BondContract, BondCreditTerms
 from ingot.products.callable_bond_terms import CallableBondContract, CallableBondModel, G2CallableModel, HullWhiteCallableModel
 from ingot.products.inflation_bond_terms import InflationBondContract
 from ingot.products.mbs_terms import MbsPoolContract
-from ingot.products.bond_forward import BondForwardContract
-from ingot.products.bond_repo import BondRepoContract
+from ingot.products.bond_forward_terms import BondForwardContract
+from ingot.products.bond_repo_terms import BondRepoContract
 from ingot.market.inflation import InflationCurve
 from ingot.products.convertible_terms import ConvertibleBondContract
 

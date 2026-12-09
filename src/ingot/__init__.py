@@ -17,8 +17,8 @@ from .products.bond_terms import (
 from .cashflows.schedules import ScheduleTerms
 from .products.principal_schedule import PrincipalRepayment, PrincipalSchedule
 from .products.inflation_bond_terms import InflationBondContract, InflationBondPrice
-from .products.bond_forward import BondForwardContract, BondForwardPrice
-from .products.bond_repo import BondRepoContract, BondRepoPrice
+from .products.bond_forward_terms import BondForwardContract, BondForwardPrice
+from .products.bond_repo_terms import BondRepoContract, BondRepoPrice
 from .products.mbs_terms import (
     MbsPoolContract, MbsPrice, MbsConstantCPR, MbsPSA, MbsRefinancingCPR,
 )
