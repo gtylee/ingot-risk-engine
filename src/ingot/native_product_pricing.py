@@ -6,6 +6,8 @@ from ingot.domain.equity_option import EquityOptionContract
 from ingot.market.native_inputs import MarketInputs
 from ingot.products.bond import price_bond
 from ingot.products.bond_terms import BondContract, BondPrice
+from ingot.products.inflation_bond import price_inflation_bond
+from ingot.products.inflation_bond_terms import InflationBondContract, InflationBondPrice
 from ingot.products.equity_option import EquityOptionPrice, price_equity_option
 from ingot.products.callable_bond import price_callable_bond
 from ingot.products.callable_bond_terms import CallableBondContract, CallableBondPrice
@@ -17,14 +19,13 @@ def price_native_bond(
     request: AnalyticsRequest, contract: BondContract, resolved_market: MarketInputs,
 ) -> BondPrice:
     """Use the selected common market curves and the bond's typed security data."""
-    terms = contract.coupon_terms
-    projection_id = (request.market_configuration.projection_curves[terms.index_name]
-                     if terms is not None and terms.index_name is not None else None)
+    projections = {index: request.market_configuration.projection_curves[index]
+                   for index in contract.floating_indices}
     selected = request.product_market
     security = selected.security_for(contract)
     return price_bond(
         contract, resolved_market,
-        projection_curve_id=projection_id, credit=selected.credit_for(contract),
+        projection_curve_ids=projections, credit=selected.credit_for(contract),
         security_spread=security.security_spread,
         spread_on_income_curve=security.spread_on_income_curve,
         recovery_timestep=security.recovery_timestep,
@@ -32,6 +33,20 @@ def price_native_bond(
         include_reference_date_flows=request.settings.include_settlement_date_flows,
         use_at_par_coupons_curves=request.settings.use_at_par_coupons_curves,
         use_at_par_coupons_trades=request.settings.use_at_par_coupons_trades)
+
+
+def price_native_inflation_bond(
+    request: AnalyticsRequest, contract: InflationBondContract, resolved_market: MarketInputs,
+) -> InflationBondPrice:
+    """Bind the selected CPI levels/curve and existing nominal bond roles."""
+    selected = request.product_market
+    security = selected.security_for(contract.bond)
+    return price_inflation_bond(
+        contract, resolved_market, selected.inflation_for(contract),
+        security_spread=security.security_spread,
+        spread_on_income_curve=security.spread_on_income_curve,
+        include_reference_date_flows=request.settings.include_settlement_date_flows,
+    )
 
 
 def price_native_equity(
@@ -44,7 +59,7 @@ def price_native_equity(
 def price_native_callable(
     request: AnalyticsRequest, contract: CallableBondContract, resolved_market: MarketInputs,
 ) -> CallableBondPrice:
-    """Bind the explicit Hull-White tree and the common security/curve market."""
+    """Bind the explicit Hull-White or G2 tree and the common security/curve market."""
     settings = request.product_market.security_for(contract.bond)
     return price_callable_bond(
         contract, resolved_market, request.product_market.callable_model_for(contract),

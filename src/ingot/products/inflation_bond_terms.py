@@ -37,6 +37,8 @@ class InflationBondContract:
     def __post_init__(self) -> None:
         if not isinstance(self.bond, BondContract):
             raise TypeError("typed underlying bond terms required")
+        if self.bond.has_extended_cashflows:
+            raise UnsupportedInputError("CPI bond requires constant-face, single-leg, non-ex-coupon cashflows")
         index_name = _text(self.index_name, "inflation index name")
         object.__setattr__(self, "index_name", index_name)
         object.__setattr__(self, "inflation_curve_id", _text(self.inflation_curve_id, "inflation curve ID"))
@@ -75,6 +77,10 @@ class InflationBondContract:
     @property
     def trade_id(self) -> str:
         return self.bond.trade_id
+
+    @property
+    def security_id(self) -> str:
+        return self.bond.security_id
 
 
 @dataclass(frozen=True, slots=True)

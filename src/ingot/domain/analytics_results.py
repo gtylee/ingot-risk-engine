@@ -14,6 +14,7 @@ from ingot.market.native_product_inputs import NativeProductMarketInputs
 from ingot.market.native_inputs import DatedCurve
 from ingot.market.native_recipe_types import NativeCurveCalibration
 from ingot.products.bond_terms import BondPrice
+from ingot.products.inflation_bond_terms import InflationBondPrice
 from ingot.products.callable_bond_terms import CallableBondPrice
 from ingot.products.convertible_bond import ConvertibleBondPrice
 from ingot.products.equity_option import EquityOptionPrice
@@ -81,7 +82,7 @@ class NativeTradeValuation:
         object.__setattr__(self, "currency", _currency(self.currency, "valuation currency"))
         if isinstance(self.npv, bool) or not isinstance(self.npv, (int, float)) or not isfinite(self.npv):
             raise ValueError("trade NPV must be finite")
-        if self.product_type not in {"Swap", "Bond", "EquityOption", "CallableBond", "ConvertibleBond"}:
+        if self.product_type not in {"Swap", "Bond", "EquityOption", "CallableBond", "ConvertibleBond", "InflationBond"}:
             raise ValueError("native valuation must declare its supported product type")
 
 
@@ -94,6 +95,7 @@ class NativePricingResult:
     equity_options: tuple[EquityOptionPrice, ...] = ()
     callable_bonds: tuple[CallableBondPrice, ...] = ()
     convertible_bonds: tuple[ConvertibleBondPrice, ...] = ()
+    inflation_bonds: tuple[InflationBondPrice, ...] = ()
 
     def __post_init__(self) -> None:
         trades, flows = tuple(self.trades), tuple(self.cashflows)
@@ -113,9 +115,11 @@ class NativePricingResult:
             ("equity_options", EquityOptionPrice, "EquityOption", "npv"),
             ("callable_bonds", CallableBondPrice, "CallableBond", "signed_npv"),
             ("convertible_bonds", ConvertibleBondPrice, "ConvertibleBond", "signed_npv"),
+            ("inflation_bonds", InflationBondPrice, "InflationBond", "signed_npv"),
         ):
             details = tuple(getattr(self, name))
-            if any(not isinstance(row, cls) for row in details):
+            if any(not isinstance(row, cls) or (name == "bonds" and isinstance(row, InflationBondPrice))
+                   for row in details):
                 raise TypeError(f"native {name} detail records must be typed")
             expected = {row.trade_id: (row.npv, row.currency) for row in trades if row.product_type == kind}
             actual = {row.trade_id: (getattr(row, npv_field), row.currency) for row in details}
@@ -161,6 +165,13 @@ class MarketResult:
                or identities.get(item.curve_id) != item.source_identity
                for item in self.curve_calibrations):
             raise ValueError("native curve calibration evidence differs from the resolved market")
+
+
+    @property
+    def inflation_curve_identities(self) -> tuple[tuple[str, str], ...]:
+        """Supplied CPI inventory lives beside, not inside, nominal curve roles."""
+        return tuple(sorted((curve.curve_id, curve.source_identity)
+                            for curve in self.product_market.inflation_curves))
 
 
 @dataclass(frozen=True, slots=True)

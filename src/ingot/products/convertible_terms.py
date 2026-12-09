@@ -56,6 +56,8 @@ class ConvertibleBondContract:
         object.__setattr__(self, "conversion_settlement_date", settlement_date)
 
         bond = self.bond
+        if bond.has_extended_cashflows:
+            raise UnsupportedInputError("convertible requires constant-face, single-leg, non-ex-coupon cashflows")
         terms = bond.coupon_terms
         if terms is None or terms.fixed_rate is None or terms.fixed_rate < 0.0:
             raise UnsupportedInputError("convertible pricing requires nonnegative fixed coupons")

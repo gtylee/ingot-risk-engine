@@ -162,10 +162,18 @@ def price_inflation_bond(
                                                   or not isfinite(row.signed_npv) for row in cashflows):
         raise ValueError("CPI bond values must be finite")
     cashflows.sort(key=lambda row: row.payment_date)
-    return InflationBondPrice(bond.trade_id, bond.security_id, bond.currency, asof, settlement, maturity,
-        values[0], values[1], values[2], dirty, dirty - accrued_per100, accrued_per100, 0.0,
-        tuple(cashflows), reference.source_identity, income.source_identity, None, None, None,
-        security_spread, inflation_curve.source_identity, contract.base_cpi)
+    return InflationBondPrice(
+        trade_id=bond.trade_id, security_id=bond.security_id, currency=bond.currency,
+        asof=asof, settlement_date=settlement, maturity_date=maturity,
+        signed_npv=values[0], signed_settlement_value=values[1], signed_accrued_amount=values[2],
+        dirty_price_per100=dirty, clean_price_per100=dirty-accrued_per100,
+        accrued_per100=accrued_per100, signed_recovery_npv=0.0, cashflows=tuple(cashflows),
+        reference_curve_identity=reference.source_identity, income_curve_identity=income.source_identity,
+        projection_curve_identity=None, credit_curve_id=None, credit_curve_provenance=None,
+        security_spread=security_spread, outstanding_face_at_settlement=bond.face_amount if settlement < maturity else 0.0,
+        projection_curve_identities=(), inflation_curve_identity=inflation_curve.source_identity,
+        contractual_base_cpi=contract.base_cpi,
+    )
 
 
 __all__ = ["InflationBondContract", "InflationBondPrice", "price_inflation_bond"]

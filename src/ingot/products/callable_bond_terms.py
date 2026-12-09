@@ -73,6 +73,8 @@ class CallableBondContract:
     def __post_init__(self) -> None:
         if not isinstance(self.bond, BondContract):
             raise TypeError("a resolved cash bond contract is required")
+        if self.bond.has_extended_cashflows:
+            raise ValueError("callable tree requires constant-face, single-leg, non-ex-coupon cashflows")
         terms = self.bond.coupon_terms
         if terms is None or terms.fixed_rate is None:
             raise ValueError("callable tree supports only fixed-rate coupon bonds")

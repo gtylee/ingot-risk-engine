@@ -75,7 +75,7 @@ def callable_contract(*events, bond=None, **changes):
     return CallableBondContract(bond or contract(), events, **changes)
 
 
-def independent_ql(spec, model, rate, *, asof=ASOF):
+def independent_ql(spec, model, rate, *, asof=ASOF, source_curve=None):
     """Build a distinct QL instrument directly from contractual source terms."""
     terms = spec.bond.coupon_terms
     with ql_date(asof):
@@ -96,10 +96,19 @@ def independent_ql(spec, model, rate, *, asof=ASOF):
         instrument = ql.CallableFixedRateBond(source.settlement_days, source.face_amount,
             schedule, [terms.fixed_rate], ql.ActualActual(ql.ActualActual.ISDA), ql.Following,
             source.redemption_per100, qd(source.issue_date), call_schedule)
+        # Reconstruct exact supplied curve interpolation independently.
+        # G2's numerical instantaneous-forward stencil is sensitive to
+        # sub-ULP differences between FlatForward and log-linear discount
+        # knots, even for an economically flat two-node source.
+        handle = ql_flat(asof, rate)
+        if source_curve is not None:
+            handle = ql.YieldTermStructureHandle(ql.DiscountCurve(
+                [qd(day) for day, _ in source_curve.knots],
+                [df for _, df in source_curve.knots], ql.Actual365Fixed()))
         if isinstance(model, HullWhiteCallableModel):
-            model_ql = ql.HullWhite(ql_flat(asof, rate), model.mean_reversion, model.volatility)
+            model_ql = ql.HullWhite(handle, model.mean_reversion, model.volatility)
         else:
-            model_ql = ql.G2(ql_flat(asof, rate), model.mean_reversion_a, model.volatility_a,
+            model_ql = ql.G2(handle, model.mean_reversion_a, model.volatility_a,
                               model.mean_reversion_b, model.volatility_b, model.correlation)
         instrument.setPricingEngine(ql.TreeCallableFixedRateBondEngine(model_ql, model.time_steps))
         return (instrument.NPV(), instrument.settlementValue(), instrument.cleanPrice(),
@@ -109,8 +118,9 @@ def independent_ql(spec, model, rate, *, asof=ASOF):
 def test_g2_callable_tree_matches_independent_quantlib_and_returns_monetary_npv():
     bond = contract(holdings=1.75, redemption_per100=101.25)
     spec = callable_contract(BondExercise(EVENT, "Call", 100), bond=bond)
-    result = price_callable_bond(spec, market(rate=.021), G2_MODEL)
-    oracle = independent_ql(spec, G2_MODEL, .021)
+    inputs = market(rate=.021)
+    result = price_callable_bond(spec, inputs, G2_MODEL)
+    oracle = independent_ql(spec, G2_MODEL, .021, source_curve=inputs.curves[0])
     assert result.signed_npv == pytest.approx(1.75 * oracle[0], abs=1e-7)
     assert result.signed_settlement_value == pytest.approx(1.75 * oracle[1], abs=1e-7)
     assert result.clean_price_per100 == pytest.approx(oracle[2], abs=1e-10)

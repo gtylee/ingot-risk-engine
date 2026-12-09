@@ -15,10 +15,12 @@ from ingot.domain.analytics_results import (
 from ingot.domain.trades import Swap
 from ingot.domain.equity_option import EquityOptionContract
 from ingot.products.bond_terms import BondContract
+from ingot.products.inflation_bond_terms import InflationBondContract
 from ingot.products.callable_bond_terms import CallableBondContract
 from ingot.products.convertible_terms import ConvertibleBondContract
 from ingot.native_product_pricing import (
     price_native_bond, price_native_equity, price_native_callable, price_native_convertible,
+    price_native_inflation_bond,
 )
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_recipes import resolve_native_curves
@@ -49,7 +51,7 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
     }
     cashflows: list[NativeCashflowValuation] = []
     trade_results: list[NativeTradeValuation] = []
-    bond_values, equity_values, callable_values, convertible_values = [], [], [], []
+    bond_values, equity_values, callable_values, convertible_values, inflation_values = [], [], [], [], []
     resolved_market = replace(request.market, curves=tuple(built.values()), fixings=fixing_history)
     for trade in request.portfolio.trades:
         if isinstance(trade, CallableBondContract):
@@ -63,6 +65,12 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
             convertible_values.append(value)
             trade_results.append(NativeTradeValuation(
                 trade.trade_id, trade.currency, value.signed_npv, "ConvertibleBond"))
+            continue
+        if isinstance(trade, InflationBondContract):
+            value = price_native_inflation_bond(request, trade, resolved_market)
+            inflation_values.append(value if cashflows_requested else replace(value, cashflows=()))
+            trade_results.append(NativeTradeValuation(
+                trade.trade_id, trade.currency, value.signed_npv, "InflationBond"))
             continue
         if isinstance(trade, BondContract):
             value = price_native_bond(request, trade, resolved_market)
@@ -118,7 +126,7 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
             trade.trade_id, request.context.base_currency, npv))
     return NativePricingResult(request.context, tuple(trade_results), tuple(cashflows),
                                tuple(bond_values), tuple(equity_values),
-                               tuple(callable_values), tuple(convertible_values))
+                               tuple(callable_values), tuple(convertible_values), tuple(inflation_values))
 
 
 @overload
@@ -146,7 +154,7 @@ def run(request: AnalyticsRequest | CompressedAnalyticsRequest) -> AnalyticsResu
     scenario_requested = analytics.simulation or analytics.exposure or analytics.xva
     unsupported = tuple(trade.trade_id for trade in request.portfolio.trades
                         if not isinstance(trade, (Swap, BondContract, EquityOptionContract,
-                                                  CallableBondContract, ConvertibleBondContract)))
+                                                  CallableBondContract, ConvertibleBondContract, InflationBondContract)))
     if unsupported:
         raise UnsupportedAnalyticsError(
             "native deterministic pricing does not support these trades: " + ", ".join(unsupported))
