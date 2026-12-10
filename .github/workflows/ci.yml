@@ -70,9 +70,40 @@ jobs:
 
   fast-unit:
     name: Fast unit and regression suite
+    needs: [classify, unit-shard]
+    if: ${{ always() && (needs.classify.result != 'success' || needs.classify.outputs.run_full != 'false') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download shard receipts
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ingot-unit-shard-*
+          path: /tmp/ingot-unit-shard-artifacts
+      - name: Validate complete four-shard coverage
+        if: always()
+        env:
+          SHARD_JOB_RESULT: ${{ needs.unit-shard.result }}
+        run: python scripts/aggregate_unit_shards.py /tmp/ingot-unit-shard-artifacts --shards 4 --job-result "$SHARD_JOB_RESULT"
+      - name: Archive combined and raw unit receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingot-unit-receipts
+          retention-days: 7
+          if-no-files-found: warn
+          path: /tmp/ingot-unit-shard-artifacts
+
+  unit-shard:
+    name: Unit shard ${{ matrix.shard }} of 4
     needs: classify
     if: ${{ always() && !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_full != 'false') }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -114,12 +145,13 @@ jobs:
         run: |
           python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
           echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
-      - run: python scripts/run_unit_tests_parallel.py --shards 2 --output-dir /tmp/ingot-unit-shards tests/unit
-      - name: Archive unit test receipts and module logs
+      - name: Run deterministic unit shard
+        run: python scripts/run_unit_tests_parallel.py --workers 2 --partition-count 4 --partition-index ${{ matrix.shard }} --profile-in scripts/unit_module_timing_profile.json --output-dir /tmp/ingot-unit-shards tests/unit
+      - name: Archive shard receipt and module logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ingot-unit-receipts
+          name: ingot-unit-shard-${{ matrix.shard }}
           retention-days: 7
           if-no-files-found: warn
           path: |
@@ -131,8 +163,8 @@ jobs:
 
   nonnative-integration:
     name: Non-native integration checks
-    needs: [classify, fast-unit]
-    if: ${{ always() && !cancelled() && needs.fast-unit.result == 'success' && (needs.classify.result != 'success' || needs.classify.outputs.run_full != 'false') }}
+    needs: classify
+    if: ${{ always() && !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.run_full != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

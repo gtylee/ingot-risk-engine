@@ -112,6 +112,31 @@ its own temporary/output directory, and BLAS/OpenMP libraries are limited to
 one thread per process. The default worker limit is the smaller of 24 and the
 detected logical CPU count.
 
+Hosted CI splits the unit suite into four deterministic module partitions.
+Each independent Ubuntu runner uses at most two module workers, matching that
+runner's available CPU allocation. The partitioner uses longest-processing-time
+first bins from a duration profile when one is supplied, then uses collected
+test-node counts for modules without a profile entry. Every runner collects the
+same suite, but executes only its assigned modules; the stable `fast-unit`
+required check validates all four receipts, unique module and test-node
+coverage, and successful outcomes before reporting success. Missing, failed or
+cancelled shard receipts fail the aggregate check. Integration now runs beside
+the unit shards after classification; it has its own unchanged required check
+and uses isolated runner state, so it does not rely on unit test results.
+
+Four two-worker runners raise the unit lane's maximum concurrent allocation
+from two to eight vCPUs and can approach four times the unit runner-minute cost,
+plus repeated dependency and fixture setup. The versioned module profile uses
+the supplied PR #24 observations for its long modules and a complete four-shard
+Mac Studio receipt profile for the rest. The current candidate's complete
+collected suite weighs 353.6 estimated seconds per shard; simulating the runner's
+two-worker queue gives 176.8 seconds for the predicted critical path. The full
+four-shard Mac run completed in 219.7 seconds, versus the supplied previous
+two-worker CI duration of 867.4 seconds. These are estimates from different
+hosts and setup costs; compare the first hosted four-shard receipt with the
+previous required-check duration before treating the Mac ratio as a hosted
+speedup.
+
 Run the unit gate with 24 workers on the 24-logical-core Mac Studio:
 
 ```sh
