@@ -206,7 +206,7 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path,
                         help="new directory for module logs and isolated temporary files")
     parser.add_argument("--profile-in", type=Path,
-                        help="use module wall times from a previous run to prioritize work")
+                        help="module wall-time profile used for ordering and partition weights")
     args = parser.parse_args()
     if not 1 <= args.workers <= 24:
         parser.error("--workers must be in 1..24")

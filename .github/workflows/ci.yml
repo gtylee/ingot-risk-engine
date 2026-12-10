@@ -146,7 +146,7 @@ jobs:
           python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
           echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
       - name: Run deterministic unit shard
-        run: python scripts/run_unit_tests_parallel.py --workers 2 --partition-count 4 --partition-index ${{ matrix.shard }} --output-dir /tmp/ingot-unit-shards tests/unit
+        run: python scripts/run_unit_tests_parallel.py --workers 2 --partition-count 4 --partition-index ${{ matrix.shard }} --profile-in scripts/unit_module_timing_profile.json --output-dir /tmp/ingot-unit-shards tests/unit
       - name: Archive shard receipt and module logs
         if: always()
         uses: actions/upload-artifact@v4

@@ -126,18 +126,16 @@ and uses isolated runner state, so it does not rely on unit test results.
 
 Four two-worker runners raise the unit lane's maximum concurrent allocation
 from two to eight vCPUs and can approach four times the unit runner-minute cost,
-plus repeated dependency and fixture setup. The expected critical path depends
-on the heaviest partition and the slowest indivisible test module. Saved PR #24
-per-module receipts were not available in this checkout; until a hosted receipt
-is available, partition balance uses collected test counts as its duration
-estimate. The existing 24-worker Mac run in this document shows several
-single-module tests over 180 seconds, so this change does not promise that the
-whole suite will fit under a 180-second critical-path target. If execution were
-CPU-bound and partitions had equal duration, the unit execution phase could
-approach one quarter of the prior two-worker lane; module-level floors and
-repeated setup make the real reduction smaller. Compare the first hosted
-four-shard receipts with the previous required-check duration before treating
-that ideal ratio as an observed speedup.
+plus repeated dependency and fixture setup. The versioned module profile uses
+the supplied PR #24 observations for its long modules and a complete four-shard
+Mac Studio receipt profile for the rest. The current candidate's complete
+collected suite weighs 353.6 estimated seconds per shard; simulating the runner's
+two-worker queue gives 176.8 seconds for the predicted critical path. The full
+four-shard Mac run completed in 219.7 seconds, versus the supplied previous
+two-worker CI duration of 867.4 seconds. These are estimates from different
+hosts and setup costs; compare the first hosted four-shard receipt with the
+previous required-check duration before treating the Mac ratio as a hosted
+speedup.
 
 Run the unit gate with 24 workers on the 24-logical-core Mac Studio:
 
