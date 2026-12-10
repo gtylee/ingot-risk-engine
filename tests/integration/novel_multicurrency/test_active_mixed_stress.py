@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import gzip
 import os
 import shutil
 from dataclasses import replace
+from datetime import date
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -20,6 +22,7 @@ from ingot.adapters.product_inputs.exposure_trade_partition import (
 from ingot.adapters.scenario_inputs.exposure_capfloor_partition_marks import price_exposure_capfloor_partition
 from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import _DISPATCH
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_exposure_linear_calibrated_run
+from ingot.adapters.report_inputs.exposure_linear_lgm_xva import build_original_exposure_linear_lgm_xva
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.adapters.scenario_inputs.exposure_observation_exercise import price_observation_exercise_partition
 from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
@@ -203,7 +206,8 @@ def test_native_sticky_nonepay_nolag_has_paired_closeout_depth(original_sources,
                                if day!="2016-02-05")
     assert any(value!=0 for value in active_profiles)
 
-    candidate=build_exposure_linear_calibrated_run(case/"Input/ore.xml",path_count=4)
+    public_run=build_original_exposure_linear_lgm_xva(case/"Input/ore.xml",path_count=4)
+    candidate=public_run.source
     selection=partition_exposure_portfolio(candidate.assembly)
     term_ids=selection.select(ExposureTradeKind.TERM_SWAP)
     ccs_ids=selection.select(ExposureTradeKind.CCS)
@@ -366,6 +370,31 @@ def test_native_sticky_nonepay_nolag_has_paired_closeout_depth(original_sources,
                         expected_row["ExpectedCollateral"],delta))
     assert not xva_violations, xva_violations
     assert not collateral_violations, collateral_violations
+    # Exercise the public report entrypoint on the same unchanged raw source
+    # book, rather than accepting the typed closeout helper alone.
+    from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import (
+        build_linear_cli_path_artifacts,
+    )
+    public_reports, public_artifacts = build_linear_cli_path_artifacts(
+        case/"Input/ore.xml",run=public_run)
+    by_name={item["name"]:item for item in public_artifacts}
+    assert {"scenario_cube","aggregation_scenario_data","raw_npv_cube",
+            "netting_cube","active_csa_native_xva"} <= set(by_name)
+    assert all(by_name[name]["status"] == "COMPLETE" for name in (
+        "scenario_cube","aggregation_scenario_data","raw_npv_cube",
+        "netting_cube","active_csa_native_xva")), public_artifacts
+    raw_artifact=by_name["raw_npv_cube"]
+    assert raw_artifact["mpor_mode"]=="StickyDate"
+    assert raw_artifact["cashflow_mode"]=="NonePay"
+    assert raw_artifact["depth_semantics"]["1"]=="raw closeout NPV rounded to float32"
+    assert len(raw_artifact["paired_default_closeout_dates"])==81
+    assert {"rawcube.csv","netcube.csv","xva.csv"} <= set(public_reports)
+    cube_name=public_run.source.assembly.report_request.active_by_name[
+        "simulation"].parameter("cubeFile")
+    cube_lines=gzip.decompress(b"".join(public_reports[cube_name].iter_bytes())).decode().splitlines()
+    published_dates=tuple(date.fromisoformat(line[2:])
+                          for line in cube_lines if line.startswith("# 20"))
+    assert published_dates==public_run.source.calibrated_run.generated_paths.closeout_grid.valuation_dates
     if profile_violations:
         pytest.xfail("strict native PFE profile check retains source float32 residual: "
                      f"{profile_violations[:5]}")

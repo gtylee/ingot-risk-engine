@@ -127,7 +127,14 @@ def read_linear_xva_source_controls(
     ) if _flag(params,name))
     if unsupported:
         raise UnsupportedInputError("unsupported active source XVA controls: "+", ".join(unsupported))
-    if params.get("mporDays","0") not in {"","0"} or params.get("mporCashFlowMode","None") not in {"","None","BothPay"}:
+    calculation_type=params.get("calculationType","Symmetric")
+    cash_flow_mode=params.get("mporCashFlowMode","None")
+    if params.get("mporDays","0") not in {"","0"}:
+        raise UnsupportedInputError("unsupported nonzero or nondefault source XVA MPOR control")
+    if calculation_type == "NoLag":
+        if cash_flow_mode != "NonePay":
+            raise UnsupportedInputError("StickyDate NoLag XVA supports only mporCashFlowMode=NonePay")
+    elif cash_flow_mode not in {"","None","BothPay"}:
         raise UnsupportedInputError("unsupported nonzero or nondefault source XVA MPOR control")
     if any(params.get(name) for name in (
         "deterministicInitialMarginFile","creditMigrationConfig",

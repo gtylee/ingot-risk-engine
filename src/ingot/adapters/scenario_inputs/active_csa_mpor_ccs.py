@@ -170,7 +170,8 @@ def active_terms_from_source(raw: bytes, netting_set_id: str) -> NettingSetTerms
 
 
 def _source_remuneration_ledger(market, terms: NettingSetTerms, *, historical_fixings,
-                                 asof: date, source_hashes: tuple[tuple[str, str], ...]) -> PathwiseFixingLedger:
+                                 asof: date, source_hashes: tuple[tuple[str, str], ...],
+                                 update_dates: tuple[date, ...] | None = None) -> PathwiseFixingLedger:
     index_name = terms.remuneration_index.strip().upper()
     # Fixing identities are canonical, but the selected scenario market is
     # keyed by the exact configured index spelling (e.g. mixed-case names).
@@ -190,7 +191,12 @@ def _source_remuneration_ledger(market, terms: NettingSetTerms, *, historical_fi
     observed = {(name.strip().upper(), day): rate for (name, day), rate in historical_fixings.items()}
     if any(day >= asof for _, day in observed):
         raise UnsupportedInputError("active CSA remuneration requires shared pre-asof fixing history")
-    dates = tuple(market.paths.grid.calendar_dates)
+    full_dates = tuple(market.paths.grid.calendar_dates)
+    dates = tuple(full_dates if update_dates is None else update_dates)
+    full_date_index={day:index for index,day in enumerate(full_dates)}
+    if (not dates or dates[0]!=asof or any(day not in full_date_index for day in dates)
+            or any(a>=b for a,b in zip(dates,dates[1:]))):
+        raise UnsupportedInputError("CSA remuneration update dates must be an ordered source-grid subset")
     fixing_dates, value_dates, maturity_dates, accruals, rates = [], [], [], [], []
     for update_date in dates:
         fixing = _next_fixing(index, update_date)

@@ -74,6 +74,7 @@ class ExposureLinearLgmXvaRun:
     credit_provenance: str
     active_exposure_by_netting_set: Mapping[str, OreSymmetricDefaultExposure] = field(default_factory=dict)
     active_collateral_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    paired_closeout_raw_cube: TradeMarkCube | None = None
 
     def __post_init__(self):
         require_requested_adjustments_computed(self.requested_adjustments,self.computed_adjustments)
@@ -91,6 +92,11 @@ class ExposureLinearLgmXvaRun:
                 or set(self.funding_by_trade) != set(self.raw_cube.trade_ids)
                 or len(self.base_currency_discount_factors) != len(self.raw_cube.dates)):
             raise ValueError("linear XVA run does not share source identity or axes")
+        closeout_cube=self.paired_closeout_raw_cube
+        from ingot.adapters.report_inputs.exposure_linear_closeout_cube import (
+            validate_paired_closeout_cube,
+        )
+        validate_paired_closeout_cube(closeout_cube,self.raw_cube,identity)
         active = dict(self.active_exposure_by_netting_set)
         collateral_adjustments = {key: MappingProxyType(dict(value)) for key, value in
                                   self.active_collateral_adjustments_by_netting_set.items()}
@@ -181,7 +187,10 @@ def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_ba
     for net, cp in bindings.values():
         if cp_by_net.setdefault(net, cp) != cp:
             raise UnsupportedInputError("one static credit netting set cannot mix counterparties")
-    active_terms = select_linear_active_terms(assembly, controls, cp_by_net)
+    active_terms = select_linear_active_terms(
+        assembly, controls, cp_by_net,
+        closeout_grid=source.calibrated_run.generated_paths.closeout_grid,
+    )
     return params, bindings, tuple(expired), cp_by_net, path, controls.csa_digest, active_terms
 
 
@@ -236,6 +245,15 @@ def build_original_exposure_linear_lgm_xva(
     )
     deflated = deflate_marks(raw_cube, numeraire_cube)
     stored = replace(deflated, values=np.asarray(deflated.values, dtype=np.float32))
+    paired_closeout_raw_cube=None
+    if params.get("calculationType") == "NoLag":
+        from ingot.adapters.report_inputs.exposure_linear_closeout_cube import (
+            build_paired_closeout_cubes,
+        )
+        paired_closeout_raw_cube,closeout_discounted_cube=build_paired_closeout_cubes(
+            source,ids,raw_cube,numeraire_cube,full_index)
+    else:
+        closeout_discounted_cube=None
     quantile = float(params.get("quantile", "0.95"))
     net_profiles = aggregate_exposures(stored, assignments, quantile=quantile)
     trade_profiles = aggregate_exposures(
@@ -271,7 +289,8 @@ def build_original_exposure_linear_lgm_xva(
         assembly, source.calibrated_run.pricing_market, stored, assignments,
         active_terms, credit_by_net, net_maturities, quantile=quantile,
         calculation_type=params.get("calculationType", "Symmetric"),
-        numeraires=paths.numeraires[paths.measure_currency][list(date_indices)].T)
+        numeraires=paths.numeraires[paths.measure_currency][list(date_indices)].T,
+        closeout_cube=closeout_discounted_cube)
     net_profiles = {net: active_exposures[net].profiles if net in active_exposures else profile
                     for net, profile in net_profiles.items()}
     net_xva = {net: compute_cva_dva(profile, credit_by_net[net])
@@ -334,7 +353,7 @@ def build_original_exposure_linear_lgm_xva(
         net_xva, trade_xva, net_funding, trade_funding, assignments, credit_by_net,
         {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
         tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest,
-        active_exposures, active_collateral_adjustments)
+        active_exposures, active_collateral_adjustments,paired_closeout_raw_cube)
 
 
 def build_classic_xva_sensitivity_base(

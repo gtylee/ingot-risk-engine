@@ -14,7 +14,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
     render_original_exposure_linear_lgm_reports,
 )
 from ingot.adapters.report_inputs.cva_sensitivity_source import build_source_cva_sensitivity_reports
-from ingot.reports.ore_cube import stream_ore_cube_reports
+from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_paired_raw_cube
 from ingot.reports.ore_cube import stream_ore_net_cube_with_collateral
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.inactive_csa_side import render_inactive_colva_report
@@ -92,13 +92,31 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         publish("scenario_cube", "simulation", {cube_name: cube})
         publish("aggregation_scenario_data", "simulation", {scenario_name: scenario})
 
-    raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
+    if run.paired_closeout_raw_cube is not None:
+        raw = stream_ore_paired_raw_cube(
+            run.discounted_cube, run.paired_closeout_raw_cube, run.assignments)
+        net = None
+    else:
+        raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
     publish("raw_npv_cube", "xva", {raw_name: raw}, requested=xva_requested)
+    if run.paired_closeout_raw_cube is not None:
+        artifacts[-1].update({
+            "mpor_mode":"StickyDate",
+            "cashflow_mode":"NonePay",
+            "depth_semantics":{"0":"default NPV divided by default numeraire",
+                               "1":"raw closeout NPV rounded to float32"},
+            "paired_default_closeout_dates":tuple(
+                {"default":default.isoformat(),"closeout":closeout.isoformat()}
+                for default,closeout in run.source.calibrated_run.generated_paths.closeout_grid.valuation_to_close_out),
+        })
     cva_sensi = xva.parameter("cvaSensi", "N").strip().casefold() in {"y", "yes", "true", "1"}
     if run.active_exposure_by_netting_set:
         active_net = stream_ore_net_cube_with_collateral(
-            run.discounted_cube, run.assignments, run.active_exposure_by_netting_set)
+            run.discounted_cube, run.assignments, run.active_exposure_by_netting_set,
+            closeout_depth=run.paired_closeout_raw_cube is not None)
         publish("netting_cube", "xva", {net_name: active_net}, requested=xva_requested)
+        if run.paired_closeout_raw_cube is not None:
+            artifacts[-1]["future_depth_semantics"]="paired default-date closeout exposure after settled collateral"
         publish("active_csa_native_xva", "xva",
                 render_original_exposure_linear_lgm_reports(run), requested=xva_requested)
         if cva_sensi:
@@ -111,6 +129,10 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
             publish("active_cva_sensitivity", "xva", cva_reports)
             artifacts[-1]["scope"] = "source-configured CVA sensitivity on the fixed exposure profile"
     else:
+        if run.paired_closeout_raw_cube is not None:
+            net = stream_ore_net_cube_with_collateral(
+                run.discounted_cube, run.assignments,
+                run.active_exposure_by_netting_set, closeout_depth=True)
         publish("netting_cube", "xva", {net_name: net}, requested=xva_requested)
 
         publish("static_credit_and_exposure", "xva",
