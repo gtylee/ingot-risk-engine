@@ -73,12 +73,14 @@ def _run_request(source: Path, assembly: ExposureMarketAssembly,
         imply_todays_fixings=(root.findtext(
             "./Setup/Parameter[@name='implyTodaysFixings']", "N",
         ) == "Y"),
+        ore_file=source, source_files=files,
     )
 
 
-def _source_order(source: Path, expected_ids: set[str]) -> tuple[tuple[str, str], ...]:
+def _source_order(source: Path, assembly: ExposureMarketAssembly,
+                  expected_ids: set[str]) -> tuple[tuple[str, str], ...]:
     try:
-        root = ET.parse(source.parent / "portfolio_fx.xml").getroot()
+        root = ET.parse(assembly.source_files["portfolioFile"]).getroot()
     except (OSError, ET.ParseError) as exc:
         raise ExposureFxManifestError("cannot read original FX portfolio") from exc
     rows = []
@@ -131,12 +133,12 @@ def _npv_rows(source_order, forwards, forward_population,
             value, terms = options.get(trade_id), terms_by_id.get(trade_id)
             if value is None or terms is None:
                 raise ExposureFxManifestError(f"option result is missing for {trade_id}")
-            factor = _market_fx_to_base(option_population.market, terms.bought_currency)
+            factor = _market_fx_to_base(option_population.market, terms.sold_currency)
             rows.append(OreNpvReportRow(
-                trade_id, trade_type, value.expiry, _maturity_time(asof, value.expiry),
+                trade_id, trade_type, terms.maturity, _maturity_time(asof, terms.maturity),
                 value.npv_local, value.npv_currency, value.npv_base,
                 option_population.market.base_currency,
-                terms.bought_amount, terms.bought_currency, terms.bought_amount * factor,
+                terms.sold_amount, terms.sold_currency, terms.sold_amount * factor,
                 terms.netting_set, terms.counterparty,
             ))
     return tuple(rows)
@@ -170,7 +172,7 @@ def build_exposure_fx_report_rows(
     if portfolio_digest != option_digest or portfolio_digest != expected_sources["portfolio"]:
         raise ExposureFxManifestError("FX forward and option source portfolios differ")
     expected_ids = set(forward_terms) | {item.trade_id for item in option_terms}
-    source_order = _source_order(source, expected_ids)
+    source_order = _source_order(source, assembly, expected_ids)
     if ({item.trade_id for item in forward_population.pricing.valuations} != set(forward_terms)
             or {item.trade_id for item in option_population.evaluations}
             != {item.trade_id for item in option_terms}):

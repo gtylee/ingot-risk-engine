@@ -13,7 +13,6 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import ExposureCcsCalibrationMarket
-from ingot.adapters.market_inputs.exposure_usd6m import ExposureUsd6mClosure
 from ingot.adapters.ore_exposure_source import ExposureSimulationSource
 from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets
 from ingot.market_types import ResolvedMarketRole
@@ -77,7 +76,6 @@ class ExposureMarketAssembly:
     curve_report_blockers: tuple[str, ...]
     curve_quote_evidence: Mapping[str, tuple[str, float]] = field(default_factory=dict)
     cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
-    usd6m_projection_closure: ExposureUsd6mClosure | None = None
     ccs_calibration_market: ExposureCcsCalibrationMarket | None = None
 
     def __post_init__(self) -> None:
@@ -85,7 +83,8 @@ class ExposureMarketAssembly:
             "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
             "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",
         }
-        if (set(self.source_files) != required_files
+        if (not required_files.issubset(self.source_files)
+                or set(self.source_files) - required_files - {"calendarAdjustment"}
                 or self.source_files["simulationFile"] != self.simulation_source.path
                 or not self.roles or not isinstance(self.report_request, OreReportRequest)
                 or (self.curves_request is None and self.curve_columns)):
@@ -132,22 +131,6 @@ class ExposureMarketAssembly:
                                   for role in self.roles.values()]
                 if not any(mapping.get(spot.pair) == reference for mapping in selected_pairs):
                     raise ValueError("CCS source spot is outside resolved Exposure market roles")
-        usd6m = self.usd6m_projection_closure
-        if usd6m is None:
-            if "Yield/USD/USD6M" in available or "USD6M" in self.curve_quote_key_sha256:
-                raise ValueError("USD6M curve and provenance must be bound together")
-        else:
-            expected_usd6m_sources = {
-                "curveconfig": self.source_sha256.get("curveConfigFile"),
-                "conventions": self.source_sha256.get("conventionsFile"),
-                "market": self.source_sha256.get("marketDataFile"),
-            }
-            if (usd6m.asof != self.asof or dict(usd6m.source_sha256) != expected_usd6m_sources
-                    or available.get("Yield/USD/USD6M") is not usd6m.usd6m
-                    or available.get("Yield/USD/USD1D") is not usd6m.usd1d
-                    or available.get("Yield/USD/USD3M") is not usd6m.usd3m
-                    or self.curve_quote_key_sha256.get("USD6M") != usd6m.quote_key_sha256):
-                raise ValueError("USD6M closure, selected dependencies and provenance differ")
         for role in self.roles.values():
             for section, bound in (("DiscountingCurves", role.discount_curves),
                                    ("IndexForwardingCurves", role.index_curves)):

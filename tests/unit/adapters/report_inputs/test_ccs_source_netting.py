@@ -59,9 +59,19 @@ def test_source_rejects_missing_net_definition(source):
         adapter.source_netting_contract(assembly)
 
 
-@pytest.mark.parametrize("name,value",[("dvaName","own-name"),("fvaBorrowingCurve","borrow"),
-                                      ("fvaLendingCurve","lend")])
-def test_named_native_adjustments_fail_closed_even_with_disabled_flags(source,name,value):
+def test_named_native_own_credit_is_preserved_with_disabled_dva_flag(source):
+    assembly, _, _ = source
+    root=ET.parse(assembly.entrypoint)
+    analytic=root.getroot().find("./Analytics/Analytic")
+    ET.SubElement(analytic,"Parameter",name="dva").text="N"
+    ET.SubElement(analytic,"Parameter",name="fva").text="N"
+    ET.SubElement(analytic,"Parameter",name="dvaName").text="own-name"
+    root.write(assembly.entrypoint)
+    assert adapter.source_netting_contract(assembly).params["dvaName"] == "own-name"
+
+
+@pytest.mark.parametrize("name,value",[("fvaBorrowingCurve","borrow"),("fvaLendingCurve","lend")])
+def test_named_funding_requires_both_roles_even_with_disabled_flag(source,name,value):
     assembly, _, _ = source
     root=ET.parse(assembly.entrypoint)
     analytic=root.getroot().find("./Analytics/Analytic")
@@ -69,7 +79,7 @@ def test_named_native_adjustments_fail_closed_even_with_disabled_flags(source,na
     ET.SubElement(analytic,"Parameter",name="fva").text="N"
     ET.SubElement(analytic,"Parameter",name=name).text=value
     root.write(assembly.entrypoint)
-    with pytest.raises(UnsupportedInputError,match=f"name-driven adjustments: {name}"):
+    with pytest.raises(UnsupportedInputError,match="both configured lending and borrowing"):
         adapter.source_netting_contract(assembly)
 
 
@@ -95,13 +105,13 @@ def test_inactive_csa_terms_do_not_change_unsecured_netting_identity(source):
 
 @pytest.mark.parametrize("flag", ["dim", "cvaSensi", "exerciseNextBreak", "flipViewXVA",
                                    "fullInitialCollateralisation", "exposureProfilesUseCloseOutValues",
-                                   "useDoublePrecisionCubes", "collateralFloor"])
+                                   "useDoublePrecisionCubes"])
 def test_source_rejects_unsupported_economic_analytic_mutations(source, flag):
     assembly, _, _ = source
     root = ET.parse(assembly.entrypoint)
     ET.SubElement(root.find("./Analytics/Analytic"), "Parameter", name=flag).text = "Y"
     root.write(assembly.entrypoint)
-    with pytest.raises(UnsupportedInputError, match="additional CCS XVA"):
+    with pytest.raises(UnsupportedInputError, match="unsupported CCS XVA"):
         adapter.source_netting_contract(assembly)
 
 

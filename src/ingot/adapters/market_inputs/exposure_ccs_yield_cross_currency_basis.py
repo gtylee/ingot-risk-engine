@@ -23,6 +23,9 @@ from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 from ingot.market_builders.cross_currency_basis import (
     fair_cross_currency_basis_spread, solve_monotone_discount_pillar,
 )
+from ingot.market_builders.resettable_cross_currency import (
+    ResettableBasisQuote, bootstrap_resettable_cross_currency_basis_curve,
+)
 
 
 def _basis_quote_curve(
@@ -35,8 +38,10 @@ def _basis_quote_curve(
     cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     convention = _convention(conventions, "CrossCurrencyBasis", _one(segment, "Conventions"))
-    if _bool(convention, "IsResettable", default=False):
-        raise UnsupportedInputError("resettable cross-currency basis curves are unsupported")
+    resettable = _bool(convention, "IsResettable", default=False)
+    flat_resets = _bool(convention, "FlatIndexIsResettable", default=False)
+    if flat_resets and not resettable:
+        raise UnsupportedInputError("FlatIndexIsResettable requires an active resettable basis convention")
     if _bool(convention, "EOM", default=False):
         raise UnsupportedInputError("cross-currency basis EOM schedules are unsupported")
     unsupported_optional = (
@@ -108,6 +113,57 @@ def _basis_quote_curve(
     # QuantLib default (Following); the ORE helper does not pass FXConvention's
     # business-day convention into this spot-settlement calculation.
     fx_settlement_date = fx_calendar.advance(ref_date, fx_spot_days, ql.Days)
+
+    if resettable:
+        # The selected resettable recipe follows the FX pair's source/target
+        # orientation: the spread leg is the reference leg and the flat leg
+        # resets from FX. Its selected curve must be the target currency curve.
+        if (not flat_resets or currency != target_currency
+                or spread_currency != source_currency or flat_currency != target_currency):
+            raise UnsupportedInputError(
+                "resettable CCS requires a target-currency curve with a resettable flat leg")
+        if (fx_spot_days != 0 or fx_settlement_date != ref_date
+                or fx_convention.findtext("SourceCurrency", "").upper() != source_currency
+                or fx_convention.findtext("TargetCurrency", "").upper() != target_currency):
+            raise UnsupportedInputError("resettable CCS FX spot convention differs from its pair")
+        for name in unsupported_optional:
+            if _one(convention, name, optional=True) is not None:
+                raise UnsupportedInputError(f"resettable cross-currency basis {name} is unsupported")
+        if payment_lag != 0 or flat_payment_lag != 0:
+            raise UnsupportedInputError("resettable cross-currency basis payment lags are unsupported")
+        quote_rows = []
+        for quote_node in segment.findall("./Quotes/Quote"):
+            quote_id = (quote_node.text or "").strip()
+            fields = quote_id.split("/")
+            if (len(fields) != 7 or fields[:2] != ["CC_BASIS_SWAP", "BASIS_SPREAD"]
+                    or fields[2] != flat_currency or fields[4] != spread_currency
+                    or _period(fields[3]) != flat_index.tenor()
+                    or _period(fields[5]) != spread_index.tenor()):
+                raise UnsupportedInputError(f"unsupported selected resettable basis quote {quote_id!r}")
+            if quote_id not in quote_values:
+                raise UnsupportedInputError(f"missing selected resettable basis quote {quote_id!r}")
+            quote_rows.append(ResettableBasisQuote(quote_id, fields[6], quote_values[quote_id]))
+        if not quote_rows:
+            raise UnsupportedInputError("selected resettable basis curve has no quotes")
+        # The segment discount curve is the fixed source-currency curve. The
+        # target is solved as the selected cross-currency curve at each pillar.
+        reset_curve, reset_pillars = bootstrap_resettable_cross_currency_basis_curve(
+            asof=ql_asof, base_dates=tuple(curve.dates()),
+            base_discounts=tuple(float(curve.discount(day)) for day in curve.dates()),
+            quotes=tuple(quote_rows), source_currency=source_currency,
+            target_currency=target_currency, fx_source_currency=source_currency,
+            fx_target_currency=target_currency, spot_conversion=spot.value,
+            reset_reference_date=start_date, settlement_days=settlement_days,
+            calendar=settlement_calendar, fx_calendar=fx_calendar, roll=roll,
+            coupon_tenor=flat_index.tenor(), reference_index=spread_index,
+            reset_index=flat_index, fixed_source_discount=known_discount,
+            fixed_target_discount=known_discount, calibrate_currency=target_currency,
+            day_counter=day_counter,
+        )
+        pillars = tuple(HelperPillar(
+            row.key, row.quote, row.maturity, row.implied_quote, row.residual,
+        ) for row in reset_pillars)
+        return reset_curve, pillars
 
     curve_dates = list(curve.dates())
     curve_discounts = [float(curve.discount(day)) for day in curve_dates]

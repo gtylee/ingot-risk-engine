@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 from ingot.conventions.indices import IndexOverrideSpec
+from ingot.conventions.calendar_adjustments import CalendarAdjustment
 
 
 def _date(value: date, name: str) -> date:
@@ -197,6 +198,7 @@ class QuantLibCouponContext:
     use_at_par_coupons_curves: bool
     use_at_par_coupons_trades: bool
     calendar_identity: tuple[str, ...]
+    calendar_adjustments: tuple[CalendarAdjustment, ...] = ()
 
     def __post_init__(self) -> None:
         _date(self.asof, "asof")
@@ -266,6 +268,8 @@ def _context_payload(context: QuantLibCouponContext) -> dict:
         "use_at_par_coupons_curves": context.use_at_par_coupons_curves,
         "use_at_par_coupons_trades": context.use_at_par_coupons_trades,
         "calendar_identity": list(context.calendar_identity),
+        "calendar_adjustments": [[name, list(holidays), list(business)]
+                                 for name, holidays, business in context.calendar_adjustments],
     }
 
 

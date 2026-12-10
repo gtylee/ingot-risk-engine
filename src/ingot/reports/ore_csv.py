@@ -92,7 +92,7 @@ def _render_flows(result: PricingResult) -> str:
                 amount=optionlet.amount, currency=trade.currency,
                 coupon=optionlet.option_rate, accrual=optionlet.coupon_accrual,
                 accrual_start=optionlet.coupon_start, accrual_end=optionlet.coupon_end,
-                accrued_amount=0.0, fixing_date=fixing_date,
+                accrued_amount=optionlet.accrued_amount, fixing_date=fixing_date,
                 fixing_value=optionlet.fixing_value, notional=optionlet.position * optionlet.notional,
                 discount_factor=optionlet.discount_factor,
                 present_value=optionlet.present_value,

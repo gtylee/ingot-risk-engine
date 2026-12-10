@@ -16,18 +16,13 @@ from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     build_exposure_usd_in_eur_closure,
 )
 from ingot.market_types import BuiltMarket
+from ingot.products.fx_option import FxOptionContract
 from ingot.market.fx import fx_spot_conversion_factor
 from ingot.pricing import price
 from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
 from ingot.reports.additional_result_events import (AdditionalResultsEventContext)
 from ingot.reports.additional_result_schema import (AdditionalTradeResults)
 from ingot.reports.additional_result_values import (AdditionalCashflowResult)
-
-_EXPOSURE_FX_SOURCE_SHA256 = {
-    "portfolio": "c0003e6b9d4f4701a0a39a6bd0a6aab30f89b6dddc1059ab55eee0762f9e0660",
-    "ore_fx": "762cf6cec5b1f67135c99e606986b8073ad3454ad815d70e6fad094412088cb3",
-    "pricingengine": "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d",
-}
 
 class ExposureFxAdditionalResultsError(ValueError):
     """The raw Exposure FX report request is outside the supported slice."""
@@ -77,7 +72,8 @@ class ExposureFxOptionEvaluation:
 
     def __post_init__(self) -> None:
         if (not isinstance(self.trade_id, str) or not self.trade_id.strip()
-                or self.npv_currency != "USD" or type(self.expired) is not bool):
+                or not isinstance(self.npv_currency, str) or len(self.npv_currency) != 3
+                or not self.npv_currency.isalpha() or type(self.expired) is not bool):
             raise ExposureFxAdditionalResultsError("invalid source FX option evaluation identity")
         if (not isinstance(self.expiry, date) or isinstance(self.strike, bool)
                 or not isinstance(self.strike, (int, float))
@@ -129,18 +125,4 @@ class ExposureFxOptionPopulation:
         object.__setattr__(self, "evaluations", evaluations)
         object.__setattr__(self, "rows", rows)
 
-@dataclass(frozen=True, slots=True)
-class _ExposureFxOptionTerms:
-    trade_id: str
-    counterparty: str
-    netting_set: str
-    expiry: date
-    call_put: str
-    bought_currency: str
-    bought_amount: float
-    sold_currency: str
-    sold_amount: float
-
-    @property
-    def strike(self) -> float:
-        return self.sold_amount / self.bought_amount
+_ExposureFxOptionTerms = FxOptionContract

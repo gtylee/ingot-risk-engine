@@ -53,12 +53,18 @@ def render_inactive_csa_side_reports(inputs: InactiveCsaSideReportInputs) -> Map
     for netting in sorted(inputs.netting_csa_active):
         result[f"cva_sensitivity_nettingset_{netting}.csv"] = csv_report(
             ("NettingSet", "Time", "CvaHazardRateSensitivity", "CvaSpreadSensitivity"), [])
-        rows = [(netting, "#N/A", "#N/A", "#N/A", "#N/A", "0.0000", "#N/A", "0.0000")]
-        rows.extend((netting, day.isoformat(),
-                     f"{year_fraction('ACT/ACT',asof,day):.4f}",
-                     "0.0000", "0.0000", "0.0000", "0.0000", "0.0000")
-                    for day in future)
-        result[f"colva_nettingset_{netting}.csv"] = csv_report(
-            ("NettingSet", "Date", "Time", "CollateralBalance", "COLVA Increment",
-             "COLVA", "CollateralFloor Increment", "CollateralFloor"), rows)
+        result[f"colva_nettingset_{netting}.csv"] = render_inactive_colva_report(
+            netting, inputs.dates)
     return MappingProxyType(result)
+
+
+def render_inactive_colva_report(netting: str, dates: tuple[date, ...]) -> str:
+    """Render the zero-collateral COLVA schema when the CSA is inactive."""
+    asof, *future = tuple(dates)
+    rows = [(netting, "#N/A", "#N/A", "#N/A", "#N/A", "0.0000", "#N/A", "0.0000")]
+    rows.extend((netting, day.isoformat(),
+                 f"{year_fraction('ACT/ACT', asof, day):.4f}",
+                 "0.0000", "0.0000", "0.0000", "0.0000", "0.0000")
+                for day in future)
+    return csv_report(("NettingSet", "Date", "Time", "CollateralBalance", "COLVA Increment",
+                       "COLVA", "CollateralFloor Increment", "CollateralFloor"), rows)

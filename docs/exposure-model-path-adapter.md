@@ -17,21 +17,23 @@ resolved jointly and the pinned calendar adjustments are applied before the
 242-month grid is built. The FX bindings preserve that the raw market quotes
 are opposite the model-factor orientation.
 
-The adapter translates only fixed one-factor Hagan LGM rates and fixed
-one-factor cross-currency LGM volatilities. It retains inactive calibration
-basket descriptors. A requested active calibration fails closed because
-source swaption and FX-option quote construction is not implemented. Other
-factor families or model types also fail closed instead of disappearing from
-the factor axis.
+When the Exposure `Setup` selects `calendarAdjustment`, the shared source
+resolver now retains and hashes that file with the other selected inputs.
+Applying its date shifts is scoped to this LGM simulation-grid adapter; the
+general market resolver does not apply calendar adjustments to every product,
+curve helper, or option expiry. Those routes must continue to use their own
+selected convention calendars unless they explicitly consume this file.
 
-Market construction remains a separate integration dependency. Callers must
-provide the exact selected discount, forwarding and FX objects and the selected
-role configuration identities. The path test supplies explicit synthetic
-QuantLib flat curves for that boundary; those curves do not represent the
-original source market or a calibrated fit. The tests verify reproducible
-common random numbers, factor order, initial numeraires, an LGM bond martingale
-and the analytic FX-forward mean within five Monte Carlo standard errors. They
-do not claim native ORE execution or exposure-report parity.
+The adapter translates fixed one-factor Hagan LGM rates and cross-currency LGM
+volatilities while retaining inactive calibration basket descriptors. The
+selected CCS source route constructs configured market curves, including the
+generic resettable cross-currency basis recipe, then fits the active IR and FX
+baskets and binds those fits to the configured path grid. The native regression
+checks the selected FX discount reference, factor order, path IDs, calendar
+dates, deterministic replay, and the selected source curve's quote residual.
+Other factor families or model types still fail closed. The separate fixed-
+model path test supplies synthetic QuantLib flat curves; those curves do not
+represent the original source market or a calibrated fit.
 
 The implementation follows pinned ORE commit
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`: `crossassetmodeldata.cpp` for

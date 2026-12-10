@@ -43,21 +43,33 @@ def price_lgm_fx_option(contract: FxOptionContract, market: LgmScenarioMarket,
     analytic cross-asset LGM option value. Only future, cash-settled expiry
     marks are represented; a paid cashflow ledger is intentionally separate.
     """
+    contract.require_cash_at_expiry()
     dates = market.paths.grid.calendar_dates
+    if (contract.premium_amount and contract.premium_pay_date is not None
+            and contract.premium_pay_date > dates[0]
+            and contract.premium_pay_date not in dates):
+        raise ValueError("FX option premium payment must be an exact scenario-grid date")
     result = np.zeros((len(dates), len(market.paths.path_ids)))
     bought, sold = contract.bought_currency, contract.sold_currency
     for row, today in enumerate(dates):
-        if today >= contract.expiry:
-            break
-        forward = market.fx_forward(bought, sold, today, contract.expiry)
-        discount = market.conditional_bond(sold, today, contract.expiry)
-        conversion = (1.0 if sold == market.measure_currency
-                      else market.fx_spot(sold, market.measure_currency, today))
-        vol_std = float(stddev(today, contract.expiry, contract.strike))
-        if not isfinite(vol_std) or vol_std < 0:
-            raise ValueError("FX option standard deviation must be finite and nonnegative")
-        kind = ql.Option.Call if contract.option_type == "Call" else ql.Option.Put
-        option = np.fromiter((ql.blackFormula(kind, contract.strike, f, vol_std)
-                              for f in forward), float, count=len(forward))
-        result[row] = contract.position * contract.bought_amount * discount * option * conversion
+        if today < contract.expiry:
+            forward = market.fx_forward(bought, sold, today, contract.expiry)
+            discount = market.conditional_bond(sold, today, contract.expiry)
+            conversion = (1.0 if sold == market.measure_currency
+                          else market.fx_spot(sold, market.measure_currency, today))
+            vol_std = float(stddev(today, contract.expiry, contract.strike))
+            if not isfinite(vol_std) or vol_std < 0:
+                raise ValueError("FX option standard deviation must be finite and nonnegative")
+            kind = ql.Option.Call if contract.option_type == "Call" else ql.Option.Put
+            option = np.fromiter((ql.blackFormula(kind, contract.strike, f, vol_std)
+                                  for f in forward), float, count=len(forward))
+            result[row] += contract.position * contract.bought_amount * discount * option * conversion
+        if (contract.premium_amount and contract.premium_currency is not None
+                and contract.premium_pay_date is not None
+                and today < contract.premium_pay_date):
+            result[row] += market.cashflow_mark(
+                contract.premium_currency,
+                -contract.position * contract.premium_amount,
+                today, contract.premium_pay_date,
+            )
     return result

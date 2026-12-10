@@ -88,8 +88,16 @@ def _overnight_index(name: str, forwarding, fixing_days: int | None, declaration
 
 
 def _ibor_worker() -> None:
-    import QuantLib as ql
     data = json.load(sys.stdin)
+    from ingot.conventions.calendar_adjustments import applied_calendar_adjustments
+    adjustments = tuple((name, tuple(holidays), tuple(business))
+                        for name, holidays, business in data.get("calendar_adjustments", []))
+    with applied_calendar_adjustments(adjustments):
+        _ibor_worker_data(data)
+
+
+def _ibor_worker_data(data: dict) -> None:
+    import QuantLib as ql
     asof, forwarding, discount = _validated_context(data)
     specs = data["cashflows"]
     if not specs or any((row["index_name"], row.get("index_override")) !=
@@ -152,8 +160,16 @@ def _ibor_worker() -> None:
 
 
 def _overnight_worker() -> None:
-    import QuantLib as ql
     data = json.load(sys.stdin)
+    from ingot.conventions.calendar_adjustments import applied_calendar_adjustments
+    adjustments = tuple((name, tuple(holidays), tuple(business))
+                        for name, holidays, business in data.get("calendar_adjustments", []))
+    with applied_calendar_adjustments(adjustments):
+        _overnight_worker_data(data)
+
+
+def _overnight_worker_data(data: dict) -> None:
+    import QuantLib as ql
     asof, forwarding, discount = _validated_context(data)
     specs = data["cashflows"]
     if not specs:

@@ -12,40 +12,13 @@ import QuantLib as ql
 
 from ingot.adapters.model_inputs.calibration_request_types import CalibrationRequestSet
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
-from ingot.adapters.market_inputs.exposure_ccs_swaption_config import swaption_source_quote_coordinates
+from ingot.adapters.market_inputs.exposure_ccs_swaption_config import (
+    CcsSwaptionSurface, swaption_source_quote_coordinates,
+)
 from ingot.calibration.swaption_surface import build_swaption_matrix
 from ingot.conventions.calendars import resolve_simple_calendar
 from ingot.market.ql_conventions import _bday, _day_counter, _period
 from ingot.market_types import ResolvedMarketRole
-
-
-@dataclass(frozen=True, slots=True)
-class CcsSwaptionSurface:
-    reference: str
-    curve_id: str
-    qualifier: str
-    short_swap_index_base: str
-    swap_index_base: str
-    quote_type: str
-    quote_keys: tuple[str, ...]
-    quote_values: tuple[float, ...]
-    max_abs_quote_residual: float
-    source_sha256: tuple[tuple[str, str], ...]
-    surface: ql.SwaptionVolatilityStructure
-    quote_tag: str | None = None
-
-    def __post_init__(self) -> None:
-        if (not self.reference or not self.curve_id or not self.qualifier
-                or (self.quote_tag is not None and (not self.quote_tag or "/" in self.quote_tag
-                                                    or any(c.isspace() for c in self.quote_tag)))
-                or not self.short_swap_index_base or not self.swap_index_base
-                or self.quote_type not in {"Normal", "Lognormal"}
-                or not self.quote_keys or len(self.quote_keys) != len(self.quote_values)
-                or not isfinite(self.max_abs_quote_residual)
-                or self.max_abs_quote_residual > 1e-12):
-            raise ValueError("invalid CCS swaption surface evidence")
-        for name in ("quote_keys", "quote_values", "source_sha256"):
-            object.__setattr__(self, name, tuple(getattr(self, name)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +77,8 @@ def _one(node: ET.Element, tag: str, *, required: bool = True) -> str:
     return (matches[0].text or "").strip()
 
 
-def _market_quotes(path: Path, asof: date, selected: set[str]) -> dict[str, float]:
+def _market_quotes(path: Path, asof: date, selected: set[str], *, nonnegative: frozenset[str] = frozenset(),
+                   signed: frozenset[str] = frozenset()) -> dict[str, float]:
     result: dict[str, float] = {}
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -121,8 +95,11 @@ def _market_quotes(path: Path, asof: date, selected: set[str]) -> dict[str, floa
             value = float(fields[2])
         except ValueError as exc:
             raise ExposureCcsMarketError(f"selected quote {key} is invalid") from exc
-        if not isfinite(value) or value <= 0:
-            raise ExposureCcsMarketError(f"selected quote {key} must be finite and positive")
+        invalid = (value < 0 if key in nonnegative else
+                   False if key in signed else value <= 0)
+        if not isfinite(value) or invalid:
+            raise ExposureCcsMarketError(f"selected quote {key} must be finite and " +
+                                         ("nonnegative" if key in nonnegative else "positive"))
         result[key] = value
     missing = selected - result.keys()
     if missing:
@@ -194,7 +171,13 @@ def _swaption_surface(
     # legacy untagged quote even when both exist in market data.
     prefix = f"SWAPTION/{qtype}/{qualifier}/" + (f"{quote_tag}/" if quote_tag else "")
     keys = tuple(f"{prefix}{expiry}/{term}/ATM" for expiry in options for term in swaps)
-    quotes = _market_quotes(market_file, asof, set(keys))
+    shift_keys = ()
+    if vol_type == "ShiftedLognormal":
+        shift_prefix = f"SWAPTION/SHIFT/{qualifier}/" + (f"{quote_tag}/" if quote_tag else "")
+        shift_keys = tuple(f"{shift_prefix}{term}" for term in swaps)
+    quotes = _market_quotes(market_file, asof, set(keys) | set(shift_keys),
+                            nonnegative=frozenset(shift_keys))
+    shift_values = tuple(quotes[key] for key in shift_keys)
     calendar = _calendar(_one(node, "Calendar"))
     bdc = _bday(_one(node, "BusinessDayConvention"))
     dc = _day_counter(_one(node, "DayCounter"))
@@ -208,6 +191,7 @@ def _swaption_surface(
             asof=asof, calendar=calendar, business_day_convention=bdc, day_counter=dc,
             option_tenors=options, swap_tenors=swaps, volatilities=matrix,
             quote_type=vol_type, flat_extrapolation=extrapolation == "flat",
+            tenor_shifts=shift_values,
         )
     except (ValueError, RuntimeError) as exc:
         raise ExposureCcsMarketError(str(exc)) from exc
@@ -217,6 +201,9 @@ def _swaption_surface(
         for term in swaps:
             key = f"{prefix}{expiry}/{term}/ATM"
             residuals.append(float(surface.volatility(option_date, _period(term), 0.0)) - quotes[key])
+            if shift_keys:
+                residuals.append(float(surface.shift(option_date, _period(term)))
+                                 - quotes[f"{shift_prefix}{term}"])
     return CcsSwaptionSurface(
         reference=reference, curve_id=curve_id, qualifier=qualifier,
         short_swap_index_base=short_index, swap_index_base=long_index,
@@ -226,6 +213,7 @@ def _swaption_surface(
         source_sha256=tuple((name, source_hashes[name])
                             for name in ("curveConfigFile", "marketDataFile")),
         surface=surface, quote_tag=quote_tag,
+        shift_quote_keys=shift_keys, shift_quote_values=shift_values,
     )
 
 
@@ -393,5 +381,5 @@ def build_ccs_volatility_market(
 
 
 __all__ = [
-    "CcsFxSpot", "CcsFxVolSurface", "CcsSwaptionSurface", "build_ccs_volatility_market",
+    "CcsFxSpot", "CcsFxVolSurface", "build_ccs_volatility_market",
 ]

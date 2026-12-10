@@ -70,8 +70,8 @@ class NettingSetTerms:
         )
         if any(not math.isfinite(float(x)) for x in amounts):
             raise ValueError("CSA amounts and spreads must be finite")
-        if any(float(x) < 0 for x in amounts[:5]):
-            raise ValueError("CSA thresholds, MTA and independent amount must be non-negative")
+        if any(float(x) < 0 for x in amounts[:4]):
+            raise ValueError("CSA thresholds and MTA must be non-negative")
         if type(self.margin_period_days) is not int or self.margin_period_days < 0:
             raise ValueError("calendar-day MPOR must be a non-negative integer")
         _period_days(self.call_frequency, "call frequency")
@@ -122,7 +122,7 @@ class NettingSetTerms:
         *,
         value_date: date,
     ) -> InitialCollateralRequirement:
-        """Apply signed thresholds and directional MTA to a source t0 mark.
+        """Apply fixed IA, signed thresholds and directional MTA to a source t0 mark.
 
         This is available only when no collateral-balance file is configured.
         The initial transfer is settled at t0; no future or pending transfer is
@@ -133,7 +133,8 @@ class NettingSetTerms:
         value = float(raw_netting_mark)
         if not math.isfinite(value):
             raise ValueError("t0 netting mark must be finite")
-        target = max(value - self.threshold_receive, 0.0) - max(-value - self.threshold_pay, 0.0)
+        support = value + self.independent_amount_held
+        target = max(support - self.threshold_receive, 0.0) - max(-support - self.threshold_pay, 0.0)
         mta = self.minimum_transfer_amount_receive if target > 0 else self.minimum_transfer_amount_pay
         transfer = target if target != 0 and abs(target) >= mta else 0.0
         return InitialCollateralRequirement(
@@ -265,10 +266,12 @@ class OreSymmetricMporRequest:
                 "source-bound CSA/MPOR execution is blocked; unavailable prerequisites: " + detail)
 
 
-def _period_days(value: str, role: str) -> int:
-    match = re.fullmatch(r"([1-9][0-9]*)([DW])", value.strip().upper())
+def _period_days(value: str, role: str, *, allow_zero: bool = False) -> int:
+    pattern = r"(0|[1-9][0-9]*)([DW])" if allow_zero else r"([1-9][0-9]*)([DW])"
+    match = re.fullmatch(pattern, value.strip().upper())
     if match is None:
-        raise _UnsupportedOreCollateralRequest(f"{role} must be a positive calendar-day or week period")
+        qualifier = "non-negative" if allow_zero else "positive"
+        raise _UnsupportedOreCollateralRequest(f"{role} must be a {qualifier} calendar-day or week period")
     number = int(match.group(1))
     return number if match.group(2) == "D" else number * 7
 

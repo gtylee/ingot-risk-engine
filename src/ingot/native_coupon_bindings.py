@@ -14,6 +14,7 @@ from ingot.domain.cashflows import CashflowSpec
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.scenario_pricing.gaussian_lgm2_market import GaussianLgm2ScenarioMarket
 from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 from ingot.scenario_pricing.lgm_swap_paths import (
     IndexPeriod, IndexBackfill, LgmCouponPathBindings, LgmSwapPathBindings,
@@ -21,7 +22,7 @@ from ingot.scenario_pricing.lgm_swap_paths import (
 
 
 def _require_index_conventions(market, conventions):
-    if not isinstance(market,LgmScenarioMarket) or not isinstance(conventions,IndexConventionRegistry):
+    if not isinstance(market,(LgmScenarioMarket,GaussianLgm2ScenarioMarket)) or not isinstance(conventions,IndexConventionRegistry):
         raise TypeError("typed native coupon market/index conventions required")
     if market.paths.index_convention_identity != conventions.identity:
         raise ValueError("bound index convention registry differs from native scenario source")

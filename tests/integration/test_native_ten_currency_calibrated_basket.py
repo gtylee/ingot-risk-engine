@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 from ingot.native_ccs_scenarios import run_native_ccs_composition
-from tests.fixtures.ten_currency_calibrated_book import SOURCE, calibrated_book
+from examples.native_ten_currency_calibrated_book import SOURCE, calibrated_book
 from tests.fixtures.test_source_roots import ORE_GIT_ROOT
 
 ORACLE=Path(os.environ.get("INGOT_ORE_EXECUTABLE",

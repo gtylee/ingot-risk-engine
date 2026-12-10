@@ -92,6 +92,7 @@ def build_exposure_linear_calibrated_run(
         raise UnsupportedInputError("one or more source-selected marginal IR targets failed")
     fx_inputs = build_exposure_ccs_fx_calibration_inputs(
         market=calibration, source_files=files, ir_inputs=ir_inputs, ir_results=ir_results,
+        available_curves=assembly.available_curves,
     )
     fx_results = {factor: fit_exposure_ccs_fx_basket(basket, max_sigma=0.5)
                   for factor, basket in fx_inputs.baskets.items()}

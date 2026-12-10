@@ -150,7 +150,7 @@ def _parse_netting_sets(root: ET.Element) -> tuple[NettingSetTerms, ...]:
         call = _required_text(details, "./MarginingFrequency/CallFrequency", f"{netting_id} CallFrequency")
         post = _required_text(details, "./MarginingFrequency/PostFrequency", f"{netting_id} PostFrequency")
         mpor = _required_text(details, "./MarginPeriodOfRisk", f"{netting_id} MarginPeriodOfRisk")
-        mpor_days = _period_days(mpor, f"{netting_id} MarginPeriodOfRisk")
+        mpor_days = _period_days(mpor, f"{netting_id} MarginPeriodOfRisk", allow_zero=True)
         independent = details.findall("./IndependentAmount")
         if len(independent) != 1:
             raise UnsupportedOreCollateralRequest(f"netting set {netting_id} requires one IndependentAmount block")
@@ -173,7 +173,8 @@ def _parse_netting_sets(root: ET.Element) -> tuple[NettingSetTerms, ...]:
                 details, "./MinimumTransferAmountPay", f"{netting_id} MinimumTransferAmountPay"),
             minimum_transfer_amount_receive=_amount(
                 details, "./MinimumTransferAmountReceive", f"{netting_id} MinimumTransferAmountReceive"),
-            independent_amount_held=_amount(ia, "./IndependentAmountHeld", f"{netting_id} IndependentAmountHeld"),
+            independent_amount_held=_amount(ia, "./IndependentAmountHeld",
+                                            f"{netting_id} IndependentAmountHeld", nonnegative=False),
             independent_amount_type=ia_type,
             call_frequency=call,
             post_frequency=post,

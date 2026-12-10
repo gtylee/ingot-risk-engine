@@ -353,3 +353,23 @@ def test_cli_rejects_nested_generic_report_destination_before_valuation(
     assert "report destination must be a plain filename" in result.out
     assert result.err == ""
     assert not (case / "Output").exists()
+
+
+def test_cli_returns_incomplete_status_when_planned_reports_are_missing(
+    tmp_path, monkeypatch, capsys,
+):
+    from types import SimpleNamespace
+
+    case = _stage_fixture(tmp_path)
+    ore = case / "Input/ore.xml"
+    monkeypatch.chdir(case)
+    _force_generic_route(monkeypatch)
+    monkeypatch.setattr(cli_module, "run", lambda path: SimpleNamespace(trades=("Swap",)))
+
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "Planned reports were not published: npv.csv, flows.csv" in result.out
+    assert result.err == ""
+    output = case / "Output"
+    assert {path.name for path in output.iterdir()} == {"log.txt"}
+    assert "status: incomplete" in (output / "log.txt").read_text()

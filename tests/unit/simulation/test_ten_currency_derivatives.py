@@ -141,7 +141,7 @@ def test_ten_currency_term_and_compounded_on_initial_independent_ql():
             np.testing.assert_allclose(marks[row,:,0],expected,atol=2e-7,rtol=1e-10)
 
 
-from tests.fixtures.ten_currency_reset_book import _ccs
+from examples.native_ten_currency_reset_book import make_resettable_ccs_composition
 
 
 def test_ten_currency_resettable_cross_foreign_shared_path_and_exact_observation():
@@ -153,7 +153,7 @@ def test_ten_currency_resettable_cross_foreign_shared_path_and_exact_observation
         replace(t,netting_set="second",counterparty="cp2") if i%2 else t
         for i,t in enumerate(req.portfolio.trades))),
         credit=NativeCreditConfiguration((first_credit,second_credit)))
-    comp=_ccs(req)
+    comp=make_resettable_ccs_composition(req)
     market,marks,ccs=resolve_native_ccs_composition(comp)
     from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_paths
     ledger=price_ccs_lgm_paths(ccs)

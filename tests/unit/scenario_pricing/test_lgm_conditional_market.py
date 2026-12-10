@@ -15,10 +15,12 @@ from ingot.curve_views import curve_fingerprint
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
+from ingot.scenario_pricing.lgm_fx import price_lgm_fx_option
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, FxLgmFactor
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths, _grid_fingerprint
+from ingot.products.fx_option import FxOptionContract
 
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -97,6 +99,50 @@ def _market():
          "USD": LgmCurveBinding("USD", "USD", usd)},
         {"USD-LIBOR-3M": LgmCurveBinding("USD", "Yield/USD/USD3M", usd_projection)})
     return market, params, (eur, usd, usd_projection)
+
+
+def test_lgm_fx_option_preserves_position_and_unpaid_premium_lifecycle():
+    market, _params, _curves = _market()
+    expiry, premium_date = DATES[1], DATES[2]
+    long = FxOptionContract(
+        "long", expiry, "Call", "EUR", 1_000_000.0, "USD", 1_100_000.0,
+    )
+    short = replace(long, trade_id="short", position=-1)
+    stddev = lambda today, exercise, _strike: 0.12 * np.sqrt(
+        max(0.0, (exercise-today).days/365.0))
+    long_marks = price_lgm_fx_option(long, market, stddev)
+    short_marks = price_lgm_fx_option(short, market, stddev)
+    assert np.allclose(short_marks, -long_marks, rtol=0, atol=1e-12)
+
+    expired = FxOptionContract(
+        "expired-premium", ASOF-timedelta(days=1), "Call", "EUR", 1_000_000.0,
+        "USD", 1_000_000.0, premium_amount=10_000.0,
+        premium_currency="EUR", premium_pay_date=premium_date,
+    )
+    assert expired.maturity == premium_date
+    premium_marks = price_lgm_fx_option(expired, market, stddev)
+    assert premium_marks[0, 0] == pytest.approx(
+        market.cashflow_mark("EUR", -10_000.0, ASOF, premium_date)[0], abs=1e-12)
+    assert np.count_nonzero(premium_marks[DATES.index(premium_date)]) == 0
+
+    same_day = replace(expired, trade_id="same-day", premium_pay_date=ASOF)
+    same_day_marks = price_lgm_fx_option(same_day, market, stddev)
+    assert np.count_nonzero(same_day_marks) == 0
+
+
+def test_lgm_fx_option_expiry_need_not_be_an_exact_path_date():
+    market, _params, _curves = _market()
+    expiry = ASOF + timedelta(days=30)  # between the first two path dates
+    contract = FxOptionContract(
+        "off-grid-expiry", expiry, "Call", "EUR", 1_000_000.0,
+        "USD", 1_100_000.0,
+    )
+    stddev = lambda today, exercise, _strike: 0.12 * np.sqrt(
+        max(0.0, (exercise-today).days/365.0))
+    marks = price_lgm_fx_option(contract, market, stddev)
+    assert np.all(np.isfinite(marks))
+    assert np.count_nonzero(marks[0]) > 0
+    assert np.count_nonzero(marks[1:]) == 0
 
 
 class _QuantLibCurveView:

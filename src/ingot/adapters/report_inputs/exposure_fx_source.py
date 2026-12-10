@@ -8,7 +8,9 @@ import QuantLib as ql
 from ingot.domain import FXForward, RunRequest
 from ingot.market.fx import fx_spot_conversion_factor
 from ingot.market_types import BuiltMarket
-from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _EXPOSURE_FX_SOURCE_SHA256, _ExposureFxOptionTerms
+from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _ExposureFxOptionTerms
+from ingot.adapters.ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward
+from ingot.products.fx_option import FxOptionContract
 
 def _require_supported_base_currency(base_currency: str) -> None:
     if base_currency not in {"EUR", "USD"}:
@@ -78,21 +80,48 @@ def _required_text(node: ET.Element, path: str, label: str) -> str:
         raise ExposureFxAdditionalResultsError(f"pinned FX portfolio is missing {label}")
     return value.strip()
 
+
+def _portfolio_path(request: RunRequest) -> Path:
+    configured = request.source_files.get("portfolioFile") if request.source_files else None
+    if configured is not None:
+        return Path(configured)
+    # Directly constructed requests remain supported; locate the source by
+    # its XML role rather than assuming a particular portfolio filename.
+    candidates = []
+    for candidate in request.input_dir.glob("*.xml"):
+        try:
+            root = ET.parse(candidate).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        if root.tag != "Portfolio":
+            continue
+        nodes = root.findall("./Trade")
+        if request.portfolio:
+            wanted = {trade.trade_id for trade in request.portfolio}
+            available = {(node.get("id") or "").strip() for node in nodes
+                         if (node.findtext("./TradeType") or "").strip().casefold() == "fxforward"}
+            if wanted and wanted.issubset(available):
+                candidates.append(candidate)
+        elif any((node.findtext("./TradeType") or "").strip().casefold() == "fxoption"
+                 for node in nodes):
+            candidates.append(candidate)
+    if len(candidates) != 1:
+        raise ExposureFxAdditionalResultsError("one configured Portfolio source is required")
+    return candidates[0]
+
 def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward], str]:
-    path = request.input_dir / "portfolio_fx.xml"
+    path = _portfolio_path(request)
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is unavailable") from exc
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is unavailable") from exc
     digest = sha256(raw).hexdigest()
-    if digest != _EXPOSURE_FX_SOURCE_SHA256["portfolio"]:
-        raise ExposureFxAdditionalResultsError("portfolio_fx.xml differs from pinned original Exposure FX input")
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is invalid") from exc
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is invalid") from exc
     if root.tag != "Portfolio":
-        raise ExposureFxAdditionalResultsError("pinned original FX portfolio must have a Portfolio root")
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source must have a Portfolio root")
     source_trades: dict[str, FXForward] = {}
     for node in root.findall("./Trade"):
         kind = (node.findtext("./TradeType") or "").strip().lower()
@@ -101,8 +130,17 @@ def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward
         trade_id = node.get("id", "").strip()
         envelope = node.find("./Envelope")
         data = node.find("./FxForwardData")
-        if not trade_id or envelope is None or data is None:
-            raise ExposureFxAdditionalResultsError("pinned FX forward has incomplete source terms")
+        if (not trade_id or node.attrib != {"id": trade_id}
+                or [child.tag for child in node] != ["TradeType", "Envelope", "FxForwardData"]
+                or envelope is None or data is None
+                or envelope.attrib
+                or [child.tag for child in envelope] != ["CounterParty", "NettingSetId", "AdditionalFields"]
+                or any(child.attrib for child in envelope)):
+            raise ExposureFxAdditionalResultsError("source FX forward has incomplete or unaccounted fields")
+        try:
+            validate_fx_forward(data)
+        except UnsupportedTradeTerm as exc:
+            raise ExposureFxAdditionalResultsError(str(exc)) from exc
         counterparty = _required_text(envelope, "./CounterParty", "counterparty")
         netting_set = (envelope.findtext("./NettingSetId") or counterparty).strip()
         try:
@@ -118,87 +156,147 @@ def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward
                 float(_required_text(data, "./SoldAmount", "sold amount")),
             )
         except (TypeError, ValueError) as exc:
-            raise ExposureFxAdditionalResultsError(f"invalid pinned FX forward terms for {trade_id}") from exc
+            raise ExposureFxAdditionalResultsError(f"invalid source FX forward terms for {trade_id}") from exc
         if trade_id in source_trades:
-            raise ExposureFxAdditionalResultsError(f"duplicate pinned FX trade id {trade_id}")
+            raise ExposureFxAdditionalResultsError(f"duplicate source FX trade id {trade_id}")
         source_trades[trade_id] = trade
-    if tuple(source_trades) != ("FXFWD_EURUSD_10Y", "FXFWD_MATURING"):
-        raise ExposureFxAdditionalResultsError("pinned source portfolio FX-forward membership changed")
+    if not source_trades:
+        raise ExposureFxAdditionalResultsError("source portfolio has no supported FX forwards")
+    requested_forwards = {trade.trade_id for trade in request.portfolio if isinstance(trade, FXForward)}
+    if not requested_forwards.issubset(source_trades):
+        raise ExposureFxAdditionalResultsError("request FX-forward membership differs from source portfolio")
     for trade in request.portfolio:
-        if source_trades.get(trade.trade_id) != trade:
+        if isinstance(trade, FXForward) and source_trades.get(trade.trade_id) != trade:
             raise ExposureFxAdditionalResultsError(
-                f"request FX forward {trade.trade_id} does not exactly match portfolio_fx.xml"
+                f"request FX forward {trade.trade_id} does not exactly match the configured portfolio source"
             )
     return source_trades, digest
 
-def _source_fx_options(request: RunRequest) -> tuple[tuple[_ExposureFxOptionTerms, ...], str]:
-    """Read the three bounded option terms from the exact original portfolio."""
-    path = request.input_dir / "portfolio_fx.xml"
+def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...], str]:
+    """Read supported European cash-settled FX option terms from configured XML."""
+    path = _portfolio_path(request)
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is unavailable") from exc
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is unavailable") from exc
     digest = sha256(raw).hexdigest()
-    if digest != _EXPOSURE_FX_SOURCE_SHA256["portfolio"]:
-        raise ExposureFxAdditionalResultsError("portfolio_fx.xml differs from pinned original Exposure FX input")
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original FX portfolio is invalid") from exc
-    expected_ids = (
-        "FX_CALL_OPTION_EURUSD_10Y", "FX_PUT_OPTION_EURUSD_10Y", "FX_CALL_MATURING",
-    )
-    result: list[_ExposureFxOptionTerms] = []
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is invalid") from exc
+    if root.tag != "Portfolio":
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source must have a Portfolio root")
+    result: list[FxOptionContract] = []
     for node in root.findall("./Trade"):
-        if (node.findtext("./TradeType") or "").strip().lower() != "fxoption":
+        if (node.findtext("./TradeType") or "").strip().casefold() != "fxoption":
             continue
         trade_id = (node.get("id") or "").strip()
         envelope, data = node.find("./Envelope"), node.find("./FxOptionData")
         if not trade_id or envelope is None or data is None:
-            raise ExposureFxAdditionalResultsError("pinned FX option has incomplete source terms")
+            raise ExposureFxAdditionalResultsError("source FX option has incomplete terms")
         if (node.attrib != {"id": trade_id}
                 or [child.tag for child in node] != ["TradeType", "Envelope", "FxOptionData"]
                 or [child.tag for child in envelope] != ["CounterParty", "NettingSetId", "AdditionalFields"]
-                or list(envelope.attrib) or list(data.attrib)):
+                or envelope.attrib or any(child.attrib or list(child) for child in envelope)
+                or data.attrib):
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} contains unsupported source fields")
         option_data = data.find("./OptionData")
         if option_data is None or [child.tag for child in data] != [
-            "OptionData", "BoughtCurrency", "BoughtAmount", "SoldCurrency", "SoldAmount",
-        ]:
+                "OptionData", "BoughtCurrency", "BoughtAmount", "SoldCurrency", "SoldAmount"]:
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} has unsupported FxOptionData")
-        if (option_data.attrib or [child.tag for child in option_data] != [
-                "LongShort", "OptionType", "Style", "Settlement", "PayOffAtExpiry", "ExerciseDates",
-        ]):
+        option_tags = [child.tag for child in option_data]
+        allowed = {"LongShort", "OptionType", "Style", "Settlement", "SettlementMethod",
+                   "PayOffAtExpiry", "ExerciseDates", "PaymentData", "Premiums", "PremiumAmount",
+                   "PremiumCurrency", "PremiumPayDate"}
+        if option_data.attrib or len(option_tags) != len(set(option_tags)) or set(option_tags) - allowed:
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} has unsupported OptionData")
         dates = option_data.find("./ExerciseDates")
-        if dates is None or dates.attrib or [child.tag for child in dates] != ["ExerciseDate"]:
-            raise ExposureFxAdditionalResultsError(f"FX option {trade_id} must have one European exercise date")
-        if any(list(child) or child.attrib for child in option_data if child.tag != "ExerciseDates"):
+        if dates is None or dates.attrib or not dates.findall("./ExerciseDate") or any(
+                child.tag != "ExerciseDate" or child.attrib or list(child) for child in dates):
+            raise ExposureFxAdditionalResultsError(f"FX option {trade_id} needs valid exercise dates")
+        if any(list(child) or child.attrib for child in option_data
+               if child.tag not in {"ExerciseDates", "Premiums", "PaymentData"}):
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} contains nested option parameters")
-        if (option_data.findtext("./LongShort", "").strip() != "Long"
+        style = option_data.findtext("./Style", "European").strip()
+        settlement = option_data.findtext("./Settlement", "Cash").strip()
+        if (option_data.findtext("./LongShort", "").strip() not in {"Long", "Short"}
                 or option_data.findtext("./OptionType", "").strip() not in {"Call", "Put"}
-                or option_data.findtext("./Style", "").strip() != "European"
-                or option_data.findtext("./Settlement", "").strip() != "Cash"
+                or style not in {"European", "Bermudan", "American"}
+                or settlement not in {"Cash", "Physical"}
                 or option_data.findtext("./PayOffAtExpiry", "").strip() != "false"):
-            raise ExposureFxAdditionalResultsError(f"FX option {trade_id} differs from supported long cash European terms")
+            raise ExposureFxAdditionalResultsError(f"FX option {trade_id} has unsupported option terms")
         counterparty = _required_text(envelope, "./CounterParty", "counterparty")
         netting_set = _required_text(envelope, "./NettingSetId", "netting set")
         try:
-            terms = _ExposureFxOptionTerms(
-                trade_id, counterparty, netting_set,
-                date.fromisoformat(_required_text(dates, "./ExerciseDate", "exercise date")),
-                option_data.findtext("./OptionType", "").strip(),
-                _required_text(data, "./BoughtCurrency", "bought currency"),
-                float(_required_text(data, "./BoughtAmount", "bought amount")),
-                _required_text(data, "./SoldCurrency", "sold currency"),
-                float(_required_text(data, "./SoldAmount", "sold amount")),
+            exercise_dates = tuple(date.fromisoformat((item.text or "").strip())
+                                   for item in dates.findall("./ExerciseDate"))
+            premium_groups = option_data.findall("./Premiums")
+            if len(premium_groups) > 1 or any(
+                    group.attrib or (group.text or "").strip()
+                    or any(item.tag != "Premium" for item in group) for group in premium_groups):
+                raise ValueError("unsupported Premiums structure")
+            premiums = option_data.findall("./Premiums/Premium")
+            legacy_amount = option_data.findtext("./PremiumAmount", "").strip()
+            if len(premiums) > 1 or (premiums and legacy_amount):
+                raise ValueError("multiple or mixed premium formats are unsupported")
+            if premiums:
+                premium = premiums[0]
+                if (premium.attrib or {child.tag for child in premium} != {"Amount", "Currency", "PayDate"}
+                        or len(premium) != 3 or any(child.attrib or list(child) for child in premium)):
+                    raise ValueError("unsupported premium fields")
+                premium_amount = float(_required_text(premium, "./Amount", "premium amount"))
+                premium_currency = _required_text(premium, "./Currency", "premium currency")
+                premium_date = date.fromisoformat(_required_text(premium, "./PayDate", "premium pay date"))
+            elif legacy_amount:
+                premium_amount = float(legacy_amount)
+                premium_currency = _required_text(option_data, "./PremiumCurrency", "premium currency")
+                premium_date = date.fromisoformat(_required_text(option_data, "./PremiumPayDate", "premium pay date"))
+            else:
+                premium_amount, premium_currency, premium_date = 0.0, None, None
+            payment_nodes = option_data.findall("./PaymentData")
+            if len(payment_nodes) > 1:
+                raise ValueError("duplicate option PaymentData")
+            settlement_date = None
+            if payment_nodes:
+                payment = payment_nodes[0]
+                if payment.attrib or len(payment) != 1 or payment[0].tag != "Dates" or payment[0].attrib:
+                    raise ValueError("only explicit option PaymentData dates are supported")
+                dates_node = payment[0]
+                if dates_node is None or len(dates_node) == 0 or any(
+                        item.tag != "Date" or item.attrib or list(item) for item in dates_node):
+                    raise ValueError("invalid option payment dates")
+                settlement_date = date.fromisoformat(_required_text(dates_node, "./Date", "settlement date"))
+            terms = FxOptionContract(
+                trade_id=trade_id,
+                expiry=exercise_dates[-1],
+                option_type=option_data.findtext("./OptionType", "").strip(),
+                bought_currency=_required_text(data, "./BoughtCurrency", "bought currency"),
+                bought_amount=float(_required_text(data, "./BoughtAmount", "bought amount")),
+                sold_currency=_required_text(data, "./SoldCurrency", "sold currency"),
+                sold_amount=float(_required_text(data, "./SoldAmount", "sold amount")),
+                position=1 if option_data.findtext("./LongShort", "").strip() == "Long" else -1,
+                counterparty=counterparty,
+                netting_set=netting_set,
+                style=style,
+                settlement=settlement,
+                settlement_method=(option_data.findtext("./SettlementMethod") or "").strip() or None,
+                settlement_date=settlement_date,
+                exercise_dates=exercise_dates,
+                premium_amount=premium_amount,
+                premium_currency=premium_currency,
+                premium_pay_date=premium_date,
             )
         except (TypeError, ValueError) as exc:
             raise ExposureFxAdditionalResultsError(f"invalid FX option source terms for {trade_id}") from exc
-        if ((terms.bought_currency, terms.sold_currency) != ("EUR", "USD")
-                or terms.bought_amount <= 0 or terms.sold_amount <= 0):
-            raise ExposureFxAdditionalResultsError(f"FX option {trade_id} is not a positive EUR/USD option")
+        try:
+            terms.require_cash_at_expiry()
+        except ValueError as exc:
+            raise ExposureFxAdditionalResultsError(
+                f"FX option {trade_id} is outside the supported European cash-at-expiry settlement/premium scope: {exc}") from exc
+        if len(terms.exercise_dates) != 1:
+            raise ExposureFxAdditionalResultsError(
+                f"FX option {trade_id} is outside the supported European cash-at-expiry settlement/premium scope")
         result.append(terms)
-    if tuple(item.trade_id for item in result) != expected_ids:
-        raise ExposureFxAdditionalResultsError("pinned source FX option membership or ordering changed")
+    if not result:
+        raise ExposureFxAdditionalResultsError("source FX portfolio has no FxOption trades")
     return tuple(result), digest

@@ -4,7 +4,11 @@ The shared Exposure market adapter no longer identifies a supported run
 by the name or hash of an example XML, portfolio, market-references file,
 historical-fixing file or pricing-engine file. It starts from explicit
 source configuration, records the actual source SHA-256 values, and
-checks those identities when reusing assembled objects. Unsupported
+checks those identities when reusing assembled objects. An optional selected
+`Setup/calendarAdjustment` file is included in the source identity. Its date
+shifts are applied by the LGM simulation-grid route only; this does not claim
+universal calendar-adjustment support for all Exposure pricing or curve paths.
+Unsupported
 product families, missing market objects, inconsistent curve currency
 references and unavailable quote recipes remain explicit errors or
 missing market dependencies.
@@ -14,7 +18,10 @@ configured report base come from trade terms and selected market roles.
 Discount/projection closure uses the existing generic raw helper recipe;
 FX ATM volatility resolves the actual selected pair, source files, curve
 configuration, tenor quotes and calendar, instead of requiring an original
-directory or specific pair. It rejects unrepresented smile/config fields.
+directory or specific pair. BFRR volatility is reconstructed from the
+selected smile axes and can be compared standalone. The option report path
+explicitly rejects BFRR until end-to-end native raw-source/option parity is
+tested. Unrepresented smile/config fields fail closed.
 The raw CCS compiler now validates exact supported XML field shapes,
 source notionals, schedule, term-index currency, distinct leg currencies
 and selected FX reset conventions. It no longer requires three specific
@@ -48,17 +55,18 @@ come from the configured file and actual contract index set.
 
 ## Remaining source generality work (separate lanes)
 
-1. The legacy specialized resettable cross-currency curve and multi-payment
-   tenor-basis curve recipes in
-   `adapters/market_inputs/exposure_usd_in_eur.py`,
-   `exposure_usd6m.py` and their `exposure_usd.py` / `exposure_eur.py`
-   dependency builders still have fixed source economics/date/digest
-   requirements. They are invoked only for the explicitly selected
-   supported reference; alternate configurations use the generic helper
-   closure, and an unsupported resettable or tenor-payment convention is
-   blocked. Generalizing these numerical recipes requires generic helper
-   cashflow and convention bindings with independent new quote/schedule
-   tests, not deleting their existing guards.
+1. Generic selected cross-currency recipes now support resettable basis swaps
+   when the FX pair, selected curve, quote orientation and tenors, and
+   resettable flat-leg orientation agree with the configured source and target
+   currencies. Unsupported convention fields such as PaymentLag and EOM are
+   explicit curve blockers. Other resettable orientations, resettable
+   payment-lag/lookback variants, and mixed domestic
+   plus cross-currency curve segments remain unsupported. The bounded USD6M
+   multi-payment tenor-basis recipe in `exposure_usd6m.py` and its
+   `exposure_usd.py` / `exposure_eur.py` dependency builders still have fixed
+   source economics/date/digest requirements. Generalizing those remaining
+   recipes requires new quote and schedule coverage, not deleting their
+   existing guards.
 2. `adapters/report_inputs/exposure_fx_source.py` and
    `exposure_fx_market.py` retain original FX portfolio and engine/source
    selectors. Migrate their pricing contract and report classifications

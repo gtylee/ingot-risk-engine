@@ -30,7 +30,7 @@ def _source(tmp_path, *, params=None, margin=False, initial_margin=False):
 
 
 @pytest.mark.parametrize("name",[
-    "mva","kva","dim","colva","collateralFloor","dynamicCredit","cvaSensi","creditMigration",
+    "mva","kva","dim","colva","collateralFloor","dynamicCredit","creditMigration",
     "flipViewXVA","exerciseNextBreak","fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
     "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner","useDoublePrecisionCubes",
 ])
@@ -43,16 +43,27 @@ def test_unsupported_active_adjustment_preflight_before_any_model(tmp_path,monke
         linear.build_original_exposure_linear_lgm_xva(source)
 
 
+def test_active_cva_sensitivity_xml_is_resolved_for_source_adapter(tmp_path):
+    source = _source(tmp_path, params={"cvaSensi": "Y", "cvaSensiGrid": "1Y,3Y,5Y,10Y"})
+    controls = linear.read_linear_xva_source_controls(source)
+    assert controls.params["cvaSensi"] == "Y"
+    assert controls.params["cvaSensiGrid"] == "1Y,3Y,5Y,10Y"
+
+
 @pytest.mark.parametrize("params,match",[
     ({"dva":"Y"},"selected own-credit"),
     ({"fva":"Y"},"lending and borrowing"),
     ({"fva":"N","fvaBorrowingCurve":"BORROW"},"lending and borrowing"),
     ({"dim":"perhaps"},"invalid source XVA boolean dim"),
     ({"deterministicInitialMarginFile":"margin.csv"},"margin/credit/output"),
-    ({"allocationMethod":"Marginal"},"unsupported source static credit"),
+    ({"allocationMethod":"RelativeFairValueNet"},"allocation method is unsupported"),
+    ({"allocationMethod":"Marginal","marginalAllocationLimit":"0"},"positive finite limit"),
     ({"calculationType":"Asymmetric"},"unsupported source static credit"),
     ({"mporDays":"10"},"MPOR control"),
     ({"mporCashFlowMode":"BothPay"},"MPOR control"),
+    ({"mporCashFlowMode":"NonePay"},"MPOR control"),
+    ({"mporCashFlowMode":"WePay"},"MPOR control"),
+    ({"mporCashFlowMode":"TheyPay"},"MPOR control"),
     ({"exposureProfilesByTrade":"N"},"disabled static exposure report"),
 ])
 def test_named_or_semantic_controls_fail_closed(tmp_path,params,match):
@@ -85,6 +96,16 @@ def test_native_name_driven_dva_and_funding_are_independent_of_request_flags(tmp
         require_requested_adjustments_computed(("CVA","MVA"),("CVA",))
     with pytest.raises(UnsupportedInputError,match="computed XVA adjustment fields"):
         require_requested_adjustments_computed(("CVA",),("CVA","MVA"))
+
+
+def test_marginal_allocation_is_bounded_to_symmetric_method(tmp_path):
+    controls = read_linear_xva_source_controls(_source(
+        tmp_path, params={"allocationMethod":"Marginal", "calculationType":"Symmetric",
+                          "marginalAllocationLimit":"125000"}))
+    assert controls.params["allocationMethod"] == "Marginal"
+    with pytest.raises(UnsupportedInputError, match="Symmetric XVA only"):
+        read_linear_xva_source_controls(_source(
+            tmp_path, params={"allocationMethod":"Marginal", "calculationType":"AsymmetricCVA"}))
 
 
 def _active_source(tmp_path, *, params=None, mpor="2W", index="USD-FedFunds",
@@ -130,11 +151,21 @@ def test_active_source_uses_explicit_symmetric_csa_and_bothpay(tmp_path):
         select_linear_active_terms(assembly,controls,{})
 
 
+def test_active_source_preserves_explicit_own_credit_and_funding_roles(tmp_path):
+    from ingot.adapters.report_inputs.exposure_linear_active_csa import select_linear_active_terms
+    assembly, controls = _active_source(tmp_path, params={
+        "dva":"Y", "dvaName":"BANK", "fva":"Y",
+        "fvaBorrowingCurve":"BORROW", "fvaLendingCurve":"LEND",
+    })
+    terms = select_linear_active_terms(assembly, controls, {"NS":"CPTY"})
+    assert set(terms) == {"NS"}
+    assert controls.params["dvaName"] == "BANK"
+    assert controls.params["fvaBorrowingCurve"] == "BORROW"
+
+
 @pytest.mark.parametrize(("kwargs","reason"), [
     ({"params":{"calculationType":""}},"unsupported source static credit"),
-    ({"params":{"dva":"Y","dvaName":"BANK"}},"CVA only"),
     ({"params":{"collateralBalancesFile":"opening.csv"}},"opening collateral"),
-    ({"mpor":"0W"},"positive calendar-day"),
     ({"aggregation_index":"USD-SOFR"},"missing the selected CSA index or FX"),
     ({"agg_currency":"EUR"},"missing the selected CSA index or FX"),
     ({"sim_mpor":"CloseOutDate"},"ActualDate depth-one"),
@@ -156,3 +187,10 @@ def test_active_linear_terms_bind_captured_csa_and_simulation_digests(tmp_path):
     controls.csa_path.write_text(controls.csa_path.read_text()+"\n")
     with pytest.raises(UnsupportedInputError,match="CSA source changed"):
         select_linear_active_terms(assembly,controls,{"NS":"CPTY"})
+
+@pytest.mark.parametrize("mode", ("Symmetric", "AsymmetricCVA", "AsymmetricDVA"))
+def test_active_linear_zero_mpor_and_default_cube_modes(tmp_path, mode):
+    from ingot.adapters.report_inputs.exposure_linear_active_csa import select_linear_active_terms
+    assembly, controls = _active_source(tmp_path, mpor="0W", params={"calculationType": mode})
+    terms = select_linear_active_terms(assembly, controls, {"NS": "CPTY"})
+    assert terms["NS"].margin_period_days == 0

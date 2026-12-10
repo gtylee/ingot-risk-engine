@@ -65,9 +65,25 @@ native index labels use the QuantLib index name rather than the ORE
 source identifier. Preserve the report convention without changing the
 contract or pricing classification.
 
-This is scoped economic/rounded report reconciliation. It is neither a
-claim of byte-identical cube files nor complete original-entrypoint parity.
-No fresh native execution or runtime oracle input is required.
+This is scoped economic/rounded report reconciliation, not a claim of
+byte-identical cube files or complete original-entrypoint parity.
+
+## Fresh native regression
+
+`tests/integration/test_exposure_active_model_paths.py::test_original_ccs_cli_matches_fresh_native_pathwise_outputs`
+copies the staged raw source files into separate candidate and native
+directories, verifies their file hashes, runs the user-facing Python CLI and
+the pinned native ORE executable, and compares keyed reports. Run it with
+`INGOT_NATIVE_ORACLE=1` and `INGOT_ORE_EXECUTABLE` set to the pinned executable.
+The ordinary CLI writes the supported files and exits 255 because the full
+request still includes unavailable curves and today's-market calibration
+reports.
+
+The fresh run found three keyed NPV rows with maximum absolute difference
+`1.90e-5`; all 726,003 ordered rawcube rows were within one float32 ULP plus
+`0.000101` serialization tolerance (maximum absolute difference 4); and the
+four-row XVA CSV was byte-identical. The native run completed successfully.
+The regression is independent of the saved-output receipt above.
 
 ## Reusable native inactive-CSA output contract
 

@@ -177,24 +177,25 @@ def _is_kernel(module: str) -> bool:
     return module not in NON_KERNEL_MODULES and not _matches(module, NON_KERNEL_PREFIXES)
 
 
-def _shortest_paths(start: str, graph: dict[str, set[str]], external: set[tuple[str, str]]) -> dict[str, tuple[str, ...]]:
+def _shortest_paths(
+    start: str,
+    graph: dict[str, tuple[tuple[str, str | None], ...]],
+    external: dict[str, tuple[tuple[str, str], ...]],
+) -> dict[str, tuple[str, ...]]:
     found: dict[str, tuple[str, ...]] = {}
     queue = deque([(start, (start,))])
     visited = {start}
     while queue:
         node, path = queue.popleft()
-        for target in sorted(graph.get(node, ())):
+        for target, label in graph.get(node, ()):
             next_path = path + (target,)
-            label = _boundary(target)
             if label:
                 found.setdefault(label, next_path)
             elif target not in visited:
                 visited.add(target)
                 queue.append((target, next_path))
-        for source, target in sorted(external):
-            label = _boundary(target)
-            if source == node and label:
-                found.setdefault(label, path + (target,))
+        for target, label in external.get(node, ()):
+            found.setdefault(label, path + (target,))
     return found
 
 
@@ -202,9 +203,24 @@ def _boundary_findings(modules: dict[str, Module], edges: list[ImportEdge],
                        external_edges: list[ImportEdge]) -> list[Finding]:
     runtime = [edge for edge in edges if not edge.type_checking]
     external_runtime = [edge for edge in external_edges if not edge.type_checking]
-    graph: dict[str, set[str]] = defaultdict(set)
+    graph_targets: dict[str, set[str]] = defaultdict(set)
     for edge in runtime:
-        graph[edge.source].add(edge.target)
+        graph_targets[edge.source].add(edge.target)
+    # Precompute deterministic neighbors and boundary labels once. The old
+    # traversal sorted and rescanned every external edge at every BFS node,
+    # repeated for each kernel source in a large package tree.
+    graph = {
+        source: tuple((target, _boundary(target)) for target in sorted(targets))
+        for source, targets in graph_targets.items()
+    }
+    external_by_source: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for edge in external_runtime:
+        label = _boundary(edge.target)
+        if label:
+            external_by_source[edge.source].append((edge.target, label))
+    external = {
+        source: tuple(sorted(edges)) for source, edges in external_by_source.items()
+    }
 
     findings: list[Finding] = []
     for edge in runtime + external_runtime:
@@ -213,7 +229,6 @@ def _boundary_findings(modules: dict[str, Module], edges: list[ImportEdge],
             findings.append(Finding("core-boundary-direct", edge.source,
                                     f"{label}: {edge.source} -> {edge.target}", edge.line))
 
-    external = {(edge.source, edge.target) for edge in external_runtime}
     owners: dict[str, list[str]] = defaultdict(list)
     for source in modules:
         if _is_kernel(source):

@@ -1,4 +1,4 @@
-"""ORE exposure/XVA report construction for explicitly inactive CSA netting sets.
+"""ORE exposure/XVA report construction for source-validated netting sets.
 
 The adapters own source/configuration validation and the economic inputs. This
 module only consumes typed, once-deflated profiles, stored cube values, credit
@@ -17,8 +17,9 @@ import numpy as np
 
 from ingot.exposure.kernels import (
     CreditInputs, DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments,
-    compute_cva_dva,
+    cva_dva_endpoint_values, compute_cva_dva,
 )
+from ingot.exposure.marginal_allocation import marginal_exposures
 from ingot.reports.exposure import (
     rows_from_deflated_profile, render_netting_exposure, render_trade_exposure,
     native_float_exposure_profile,
@@ -31,6 +32,7 @@ _CREDIT_FIELDS = frozenset(("CVA", "DVA"))
 # The adapter must pass the effective active set and the actual computed values.
 _SUPPORTED_ADJUSTMENTS = _CREDIT_FIELDS | frozenset((
     "FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP",
+    "COLVA", "CollateralFloor",
 ))
 
 
@@ -40,15 +42,15 @@ def _freeze_map(values):
 
 @dataclass(frozen=True, slots=True)
 class NativeInactiveCsaXvaReportInputs:
-    """Complete native-format inputs for no collateral, MPOR or allocation.
+    """Complete native-format inputs for exposure, XVA and native allocation.
 
     The active adjustments are the effective source calculation set, not merely
     nominal XML flags. For CVA/DVA, we can compute the native credit integration
     from the float-stored exposure profile and supplied credit curves. Funding
     and any explicitly supplied numeric adjustments must come from the caller's
-    calculation (not inferred from missing output). Inactive report fields are
-    zero as in the native no-allocation output; collateral/KVA stay absent for
-    trades.
+    calculation (not inferred from missing output). Expected collateral can be
+    supplied for active CSA agreements. Native no-allocation trade allocations
+    are zero; collateral/KVA remain absent for trade rows.
     """
 
     discounted_cube: DiscountedMarkCube
@@ -63,6 +65,11 @@ class NativeInactiveCsaXvaReportInputs:
     active_adjustments: tuple[str, ...] = ("CVA",)
     computed_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     computed_adjustments_by_trade: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    expected_collateral_by_netting_set: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
+    allocation_method: str = "None"
+    allocated_exposures_by_trade: Mapping[str, tuple[tuple[float, ...], tuple[float, ...]]] = field(default_factory=dict)
+    active_exposure_by_netting_set: Mapping[str, object] = field(default_factory=dict)
+    marginal_allocation_limit: float = 100000.0
 
     def __post_init__(self):
         cube = self.discounted_cube
@@ -100,6 +107,20 @@ class NativeInactiveCsaXvaReportInputs:
             or credit.clock_id != cube.clock_id for credit in self.credit_by_netting_set.values()
         ):
             raise ValueError("native XVA credit inputs must match each netting set and cube dates")
+        allocated = {key: (tuple(float(v) for v in pair[0]), tuple(float(v) for v in pair[1]))
+                     for key, pair in self.allocated_exposures_by_trade.items()}
+        if (self.allocation_method not in {"None", "Marginal"}
+                or (self.allocation_method == "Marginal" and set(allocated) not in (set(), trades))
+                or (self.allocation_method == "None" and allocated)
+                or any(len(epe) != len(cube.dates) or len(ene) != len(cube.dates)
+                       or not np.isfinite(epe).all() or not np.isfinite(ene).all()
+                       for epe, ene in allocated.values())):
+            raise ValueError("native XVA marginal allocations must match every trade and date")
+        active_exposure = dict(self.active_exposure_by_netting_set)
+        if (set(active_exposure) - sets
+                or (self.allocation_method == "Marginal"
+                    and (not isfinite(self.marginal_allocation_limit) or self.marginal_allocation_limit <= 0))):
+            raise ValueError("native XVA active collateral allocation inputs are invalid")
         for label, expected, computed in (
             ("netting", sets, self.computed_adjustments_by_netting_set),
             ("trade", trades, self.computed_adjustments_by_trade),
@@ -108,8 +129,9 @@ class NativeInactiveCsaXvaReportInputs:
                 raise ValueError(f"native XVA computed {label} adjustments have unknown identities")
             for key in expected:
                 values = dict(computed.get(key, {}))
+                optional = {"COLVA", "CollateralFloor"} if label == "trade" else set()
                 if (set(values) - set(active)
-                        or set(active) - _CREDIT_FIELDS - set(values)
+                        or set(active) - _CREDIT_FIELDS - set(values) - optional
                         or any(isinstance(v, bool) or not isfinite(v) for v in values.values())):
                     raise ValueError(f"missing or invalid computed {label} adjustments for {key!r}")
         for attr in ("profiles_by_netting_set", "profiles_by_trade", "netting_maturities",
@@ -118,6 +140,14 @@ class NativeInactiveCsaXvaReportInputs:
         for attr in ("computed_adjustments_by_netting_set", "computed_adjustments_by_trade"):
             object.__setattr__(self, attr, _freeze_map(
                 {k: _freeze_map(v) for k, v in getattr(self, attr).items()}))
+        collateral = {key: tuple(float(v) for v in values)
+                      for key, values in self.expected_collateral_by_netting_set.items()}
+        if (set(collateral) - sets or any(len(values) != len(cube.dates)
+                or any(not isfinite(v) for v in values) for values in collateral.values())):
+            raise ValueError("native XVA expected collateral must match known netting sets and dates")
+        object.__setattr__(self, "expected_collateral_by_netting_set", _freeze_map(collateral))
+        object.__setattr__(self, "allocated_exposures_by_trade", _freeze_map(allocated))
+        object.__setattr__(self, "active_exposure_by_netting_set", _freeze_map(active_exposure))
         object.__setattr__(self, "discount_factors", factors)
         object.__setattr__(self, "active_adjustments", active)
 
@@ -132,23 +162,49 @@ def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInp
     output = {}
     xva_rows = []
     trade_to_net = dict(zip(assignments.trade_ids, assignments.netting_sets, strict=True))
+    allocated = dict(inputs.allocated_exposures_by_trade)
+    if inputs.allocation_method == "Marginal":
+        values = np.asarray(cube.values.array, dtype=np.float32)
+        for net in sorted(inputs.profiles_by_netting_set):
+            indices = [i for i, label in enumerate(assignments.netting_sets) if label == net]
+            default = np.asarray(values[indices], dtype=float).sum(axis=0)
+            active = inputs.active_exposure_by_netting_set.get(net)
+            if active is None:
+                signed = default
+                balance = np.zeros_like(default)
+                balance[:, 0] = default[:, 0]
+            else:
+                signed = np.column_stack((default[:, 0], np.asarray(active.stored_exposure, dtype=float).T))
+                balance = np.column_stack((default[:, 0], np.asarray(active.settled_collateral, dtype=float).T))
+            positive, negative = marginal_exposures(
+                values[indices], signed, balance, limit=inputs.marginal_allocation_limit)
+            for local, index in enumerate(indices):
+                allocated[cube.trade_ids[index]] = (
+                    tuple(float(value) for value in positive[local]),
+                    tuple(float(value) for value in negative[local]))
 
     def rows_and_xva(key, net, profile, maturity, *, netting):
         # Native raw netting report retains the initial net mark as t0 expected
         # collateral; all future collateral is zero for the inactive CSA route.
         t0 = sum(float(cube.values[i][0][0])
                  for i, value in enumerate(assignments.netting_sets) if value == net)
+        expected = inputs.expected_collateral_by_netting_set.get(
+            net, (t0, *((0.0,) * (len(dates) - 1)))) if netting else None
         rows, basel = rows_from_deflated_profile(
             profile, discount_factors=inputs.discount_factors,
             discount_reference=inputs.discount_reference,
             contract_maturity=maturity, key=key, netting=netting,
-            expected_collateral=(t0, *((0.0,) * (len(dates) - 1))) if netting else None,
+            expected_collateral=expected,
         )
         published = native_float_exposure_profile(profile)
         rendered_rows = tuple(replace(
             row, values=dict(row.values, EPE=published.epe[i], ENE=published.ene[i],
-                             **({} if netting else {"AllocatedEPE": 0.0, "AllocatedENE": 0.0})))
-            for i, row in enumerate(rows))
+                             **({} if netting else {
+                                 "AllocatedEPE": allocated[key][0][i]
+                                 if inputs.allocation_method == "Marginal" else 0.0,
+                                 "AllocatedENE": allocated[key][1][i]
+                                 if inputs.allocation_method == "Marginal" else 0.0,
+                             }))) for i, row in enumerate(rows))
         credit = compute_cva_dva(published, inputs.credit_by_netting_set[net])
         values = {field: (None if not netting and field in TRADE_ABSENT else 0.0)
                   for field in XVA_FIELDS}
@@ -159,10 +215,18 @@ def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInp
         supplied = (inputs.computed_adjustments_by_netting_set if netting
                     else inputs.computed_adjustments_by_trade)
         values.update(supplied.get(key, {}))
-        values.update(AllocatedCVA=values["CVA"] if netting else 0.0,
-                      AllocatedDVA=values["DVA"] if netting else 0.0,
+        if netting:
+            allocated_cva, allocated_dva = credit.cva, credit.dva
+        elif inputs.allocation_method == "Marginal":
+            allocated_epe, allocated_ene = allocated[key]
+            allocated_cva, allocated_dva = cva_dva_endpoint_values(
+                allocated_epe, allocated_ene, inputs.credit_by_netting_set[net])
+        else:
+            allocated_cva = allocated_dva = 0.0
+        values.update(AllocatedCVA=allocated_cva, AllocatedDVA=allocated_dva,
                       BaselEPE=basel[0], BaselEEPE=basel[1])
-        xva_rows.append(XvaRow(None if netting else key, net, currency, "None", values))
+        xva_rows.append(XvaRow(None if netting else key, net, currency,
+                               inputs.allocation_method, values))
         return rendered_rows
 
     # Native ReportWriter::writeXVA iterates ordered netting sets and then the

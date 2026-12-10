@@ -19,6 +19,8 @@ from ingot.calibration.lgm.types import (
     OvernightSwaptionConvention, SwaptionConvention, SwaptionModelProfile, SwaptionQuote,
 )
 from ingot.calibration.lgm.coupon_projection import resolve_overnight_coupons
+from ingot.calibration.swaption_targets import surface_target_shift
+from ingot.adapters.model_inputs.calibration_request_types import CalibrationDateSpec
 from ingot.adapters.market_inputs.exposure_ccs_ir_geometry import resolve_helper_coordinates
 from ingot.curve_views import ContinuousCurveView
 from ingot.market_builders.quantlib_curve_mapping import (
@@ -269,7 +271,10 @@ def _instrument_for_target(
         quote_provenance = (
             f"ORE selected normal surface={request.surface.object_reference};"
             f"source_sha256={surface.source_sha256!r};vol={target_volatility!r}")
-    elif surface.quote_type == "Lognormal":
+    elif surface.quote_type in {"Lognormal", "ShiftedLognormal"}:
+        geometry = resolve_helper_coordinates(target, surface, convention_root, asof)
+        term = target.term.date if isinstance(target.term, CalibrationDateSpec) else target.term.source
+        source_shift = surface_target_shift(surface.surface, geometry, term=term)
         provisional = SwaptionQuote(
             f"{request.factor}:{target.ordinal}:{target.expiry.source}x{target.term.source}",
             expiry_date, start_date, end_date, None, 0.0, True,
@@ -279,13 +284,13 @@ def _instrument_for_target(
         )
         resolved = compile_instrument(provisional, asof, discount_curve, convention,
                                       projection_curve=projection_curve)
-        if resolved.forward <= 0:
+        if resolved.forward + source_shift <= 0 or resolved.quote.strike + source_shift <= 0:
             raise ExposureCcsMarketError(
-                f"selected lognormal target has nonpositive forward for {request.factor}")
+                f"selected lognormal target has nonpositive shifted forward/strike for {request.factor}")
         standard_deviation = target_volatility * sqrt(resolved.quote_expiry_time)
         black_price = resolved.annuity * ql.blackFormula(
             ql.Option.Call, resolved.forward, resolved.quote.strike,
-            standard_deviation, 1.0, 0.0)
+            standard_deviation, 1.0, source_shift)
         quote_volatility = normal_vol_from_price(
             black_price, resolved.forward, resolved.quote.strike,
             resolved.quote_expiry_time, resolved.annuity, True)
@@ -293,6 +298,8 @@ def _instrument_for_target(
             f"ORE selected lognormal surface={request.surface.object_reference};"
             f"source_sha256={surface.source_sha256!r};source_vol={target_volatility!r};"
             f"Bachelier-equivalent target price={black_price!r}")
+        if surface.quote_type == "ShiftedLognormal":
+            quote_provenance += f";source_shift={source_shift!r}"
     else:
         raise ExposureCcsMarketError(f"unsupported CCS swaption volatility type {surface.quote_type!r}")
     quote = SwaptionQuote(
@@ -308,6 +315,6 @@ def _instrument_for_target(
         raise ExposureCcsMarketError("resolved swaption lost selected discount curve provenance")
     if instrument.projection_curve_digest != source_curve_digest(projection_curve):
         raise ExposureCcsMarketError("resolved swaption lost selected index curve provenance")
-    if surface.quote_type == "Lognormal" and abs(instrument.target_price - black_price) > 2e-12:
+    if surface.quote_type in {"Lognormal", "ShiftedLognormal"} and abs(instrument.target_price - black_price) > 2e-12:
         raise ExposureCcsMarketError("lognormal source target conversion failed price preservation")
     return instrument, projection_curve_reference

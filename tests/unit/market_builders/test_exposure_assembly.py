@@ -128,7 +128,7 @@ def test_changed_engine_source_is_retained_and_checked_after_assembly(tmp_path):
     shared_input.mkdir(parents=True)
     copy2(INPUT / "ore_fx.xml", exposure_input / "ore_fx.xml")
     copy2(INPUT / "portfolio_fx.xml", exposure_input / "portfolio_fx.xml")
-    for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt",
+    for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt", "calendaradjustment.xml",
                  "todaysmarket.xml", "fixings_20160205.txt", "pricingengine.xml"):
         copy2((INPUT / "../../Input" / name).resolve(), shared_input / name)
     copy2(INPUT / "simulation.xml", exposure_input / "simulation.xml")
@@ -150,20 +150,32 @@ def test_ccs_binds_configured_usd6m_projection_and_dependencies():
     assert pricing.index_curves["EUR-EURIBOR-3M"] is not None
     assert pricing.index_curves["EUR-EURIBOR-6M"] is not None
     assert pricing.missing == ()
-    closure = result.usd6m_projection_closure
-    assert closure is not None
     assert pricing.selector.objects["IndexForwardingCurves"].values[
         "USD-LIBOR-6M"] == "Yield/USD/USD6M"
     assert pricing.index_curves["USD-LIBOR-6M"] is result.available_curves["Yield/USD/USD6M"]
-    assert closure.usd1d is result.available_curves["Yield/USD/USD1D"]
-    assert closure.usd3m is result.available_curves["Yield/USD/USD3M"]
-    assert result.curve_quote_key_sha256["USD6M"] == closure.quote_key_sha256
+    assert "Yield/USD/USD6M" in result.curve_quote_evidence
+    assert result.curve_quote_key_sha256["USD6M"] == result.curve_quote_evidence[
+        "Yield/USD/USD6M"][0]
     assert pricing.discount_curves["USD"] is result.available_curves["Yield/USD/USD-IN-EUR"]
-    assert pricing.discount_curves["USD"] is not closure.usd1d
+    assert pricing.discount_curves["USD"] is not result.available_curves["Yield/USD/USD1D"]
     stale_quote_keys = dict(result.curve_quote_key_sha256)
     stale_quote_keys["USD6M"] = "0" * 64
-    with pytest.raises(ValueError, match="USD6M closure, selected dependencies and provenance differ"):
+    with pytest.raises(ValueError, match="selected curve quote evidence differs from assembly provenance"):
         replace(result, curve_quote_key_sha256=stale_quote_keys)
+
+
+@pytest.mark.skipif(not (NATIVE_ROOT / "Examples/ExposureWithCollateral/Input/ore.xml").is_file(),
+                    reason="staged historical ExposureWithCollateral source unavailable")
+def test_historical_exposure_entrypoint_builds_source_selected_helpers():
+    entry = NATIVE_ROOT / "Examples/ExposureWithCollateral/Input/ore.xml"
+    result = assemble_exposure_market(entry)
+    assert result.asof.isoformat() == "2016-02-05"
+    for reference in ("Yield/EUR/EUR6M", "Yield/USD/USD6M"):
+        assert reference in result.available_curves
+        assert any(column[2] == reference for column in result.curve_columns)
+        digest, residual = result.curve_quote_evidence[reference]
+        assert len(digest) == 64
+        assert 0 <= residual <= 1e-8
 
 
 @pytest.mark.skipif(not (INPUT / "ore_swaption.xml").is_file(), reason="pinned ORE source unavailable")

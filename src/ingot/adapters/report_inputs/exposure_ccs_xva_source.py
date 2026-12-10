@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import allocation_controls
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio, compile_exposure_swap_portfolio
 from ingot.errors import UnsupportedInputError
 from ingot.collateral.ore_request_types import NettingSetTerms
@@ -79,22 +80,23 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             raise UnsupportedInputError("CCS firstMporCollateralAdjustment is unsupported")
         if params.get("exposureProfilesByTrade") != "Y":
             raise UnsupportedInputError("CCS XVA requires the configured trade-level exposure profiles")
-        if (params.get("allocationMethod", "None") != "None"
-                or params.get("dynamicCredit", "N") != "N"
+        if (params.get("dynamicCredit", "N") != "N"
                 or params.get("exerciseNextBreak", "N") != "N"
                 or params.get("dim", "N") != "N"
                 or params.get("cvaSensi", "N") != "N"
                 or any(params.get(key, "N") != "N" for key in (
                     "flipViewXVA", "fullInitialCollateralisation", "exposureProfilesUseCloseOutValues",
-                    "useDoublePrecisionCubes", "collateralFloor"))
-                or params.get("collateralBalancesFile")
-                or any(params.get(key, "N") != "N" for key in ("dva", "fva", "colva", "mva", "kva"))):
-            raise UnsupportedInputError("additional CCS XVA adjustments, allocation or dynamic credit are outside this CVA-only route")
-        names = tuple(name for name in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve")
-                      if params.get(name))
-        if names:
-            raise UnsupportedInputError("CCS CVA-only route does not represent native name-driven adjustments: "
-                                        + ", ".join(names))
+                    "useDoublePrecisionCubes", "mva", "kva"))
+                or params.get("collateralBalancesFile")):
+            raise UnsupportedInputError("unsupported CCS XVA allocation, IM, dynamic credit or sensitivity controls")
+        allocation_controls(params)
+        if params.get("dva", "N") not in {"Y", "N"} or params.get("fva", "N") not in {"Y", "N"}:
+            raise UnsupportedInputError("invalid CCS DVA/FVA source flag")
+        if params.get("dva") == "Y" and not params.get("dvaName"):
+            raise UnsupportedInputError("requested CCS DVA requires an explicitly named own-credit curve")
+        borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
+        if bool(borrow) != bool(lend) or (params.get("fva") == "Y" and not (borrow and lend)):
+            raise UnsupportedInputError("CCS FVA requires both configured lending and borrowing curves")
         filename = params.get("csaFile")
         if not filename or Path(filename).name != filename:
             raise UnsupportedInputError("CCS xva csaFile must be a local input filename")
@@ -137,17 +139,15 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                     nodes = details.findall(flag)
                     if len(nodes) > 1 or (nodes and (nodes[0].text or "").strip().casefold() not in {"false", "0", "n", "no"}):
                         raise UnsupportedInputError(f"active CCS CSA {flag} is unsupported")
-                if params.get("calculationType") != "Symmetric":
-                    raise UnsupportedInputError("active CCS CSA requires calculationType=Symmetric")
+                if params.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}:
+                    raise UnsupportedInputError("active CCS CSA requires calculationType=Symmetric, AsymmetricCVA or AsymmetricDVA")
                 wrapper = ET.Element("NettingSetDefinitions")
                 wrapper.append(definition)
                 terms, = _parse_netting_sets(wrapper)
                 if terms.eligible_collateral_currencies != (terms.currency,):
                     raise UnsupportedInputError("active CCS CSA requires cash collateral in the CSA currency")
-                if terms.independent_amount_held != 0 or terms.call_frequency != "1D" or terms.post_frequency != "1D":
-                    raise UnsupportedInputError("active CCS CSA requires zero independent amount and daily margin")
-                if terms.margin_period_days <= 0 or not terms.bilateral:
-                    raise UnsupportedInputError("active CCS CSA requires bilateral positive MPOR")
+                if terms.independent_amount_type != "FIXED" or not terms.bilateral:
+                    raise UnsupportedInputError("active CCS CSA requires bilateral fixed-amount collateral")
                 active_terms[net] = terms
             elif active_csa.casefold() != "false" or mpor != "0W":
                 raise UnsupportedInputError("inactive CCS CSA requires zero MPOR")

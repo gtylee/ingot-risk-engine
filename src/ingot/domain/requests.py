@@ -5,6 +5,7 @@ from datetime import date, datetime
 from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
+from typing import Mapping
 from .context import ValuationContext
 from .trades import CapFloorTrade, FXForward, Swap, Trade
 from .validation import _text
@@ -32,6 +33,8 @@ class RunRequest:
     fx_settlement_dates: dict[str, date] | None = None
     use_at_par_coupons_trades: bool = True
     use_at_par_coupons_curves: bool = True
+    ore_file: Path | None = None
+    source_files: Mapping[str, Path] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -49,6 +52,12 @@ class RunRequest:
                 object.__setattr__(self, name, Path(value))
         if self.fixing_data_file is not None and not isinstance(self.fixing_data_file, Path):
             object.__setattr__(self, "fixing_data_file", Path(self.fixing_data_file))
+        if self.ore_file is not None and not isinstance(self.ore_file, Path):
+            object.__setattr__(self, "ore_file", Path(self.ore_file))
+        source_files = {str(name): Path(path) for name, path in (self.source_files or {}).items()}
+        if any(not name.strip() for name in source_files):
+            raise ValueError("source file roles must be non-empty")
+        object.__setattr__(self, "source_files", MappingProxyType(source_files))
         object.__setattr__(self, "market_configuration", _text(self.market_configuration, "market_configuration"))
         if not isinstance(self.reports, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.reports.items()):
             raise ValueError("reports must map string report names to string output paths")

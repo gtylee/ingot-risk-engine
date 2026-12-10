@@ -1,9 +1,9 @@
-# Mixed active CSA stress: scoped native economic comparison
+# Mixed active CSA stress: ordinary report parity
 
 > Evidence from the candidate based on `5dbffe6` plus source index identity,
 > heterogeneous active collateral and native exposure precision fixes
 > (`fd6ae37`, `55d6dad`, `701e508`). This is a bounded comparison, not a
-> declaration of full ORE XVA or exercise parity.
+> declaration of unrestricted ORE XVA or exercise parity.
 
 The independent fixture derives new trades from pinned ORE source templates
 and keeps the genuine shared market quotes, curve definitions, conventions
@@ -25,12 +25,12 @@ were selected before the comparison to make future margin calls meaningful.
 
 ## Paired results (seed 2939, 81 quarterly future observations plus t0)
 
-| Portfolio | Paths | Raw marks | Max raw mark residual | Netting profile dates | Max profile residual | Native net CVA |
+| Portfolio | Paths | Raw marks | Max raw mark residual | Netting profile dates | Max profile residual | Ordinary CLI |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| 16 swaps (8 local, 8 CCS incl. reset) | 4 | 5,200 | €0.0001 | 410 | €0.01 | 5/5 exact cents |
-| 16 heterogeneous rates/FX | 4 | 5,200 | €0.0001 | 410 | €0.01 | 5/5 exact cents |
-| Same heterogeneous | 16 | 20,752 | €0.001 | 410 | €0.01 | 5/5 exact cents |
-| Same heterogeneous | 128 | 165,904 | €0.001 | 410 | €0.01 | 5/5 exact cents |
+| 16 swaps (8 local, 8 CCS incl. reset) | 4 | 5,200 | €0.0001 | 410 | €0.01 | complete; XVA and net cube match |
+| 16 heterogeneous rates/FX | 4 | 5,200 | €0.0001 | 410 | €0.01 | complete; XVA and net cube match |
+| Same heterogeneous | 16 | 20,752 | €0.001 | 410 | €0.01 | complete; XVA and net cube match |
+| Same heterogeneous | 128 | 165,904 | €0.001 | 410 | €0.01 | complete; XVA and net cube match |
 
 The heterogeneous book consists of six local IRS, four CCS including FX
 reset, two deliverable FX forwards, two USD collars and two FRAs. Distinct
@@ -39,15 +39,17 @@ full twelve-factor Sobol order is preserved; only trailing inactive equity
 and commodity factors are omitted from the represented marginal.
 
 All 197,056 raw rows match keys, dates, legal netting identities and native
-float32 precision. All 64 ordinary trade NPVs match within 2.1 micro-units and
-1,210 cashflow row identities and values match the explicit formatting
-bounds. The 1,640 profile rows include EPE, ENE, PFE, ExpectedCollateral and
-all Basel measures; every metric differs by at most one cent. The reported
-expected collateral matches exactly at cent precision. Every active agreement
-has nonzero **future** collateral, not merely the native report's t0 legacy
-value; inactive future collateral is zero.
+float32 precision. The ordinary `xva.csv`, trade/netting exposure reports and
+`netcube.csv` are now published. Net XVA rows match native CVA, DVA, FBA/FCA,
+COLVA and collateral-floor amounts to cents. Active DVA and all six named
+funding values were separately enabled on both the linear and CCS variants;
+each matched native cents and produced nonzero DVA and funding. The 1,640
+profile rows include EPE, ENE, PFE, ExpectedCollateral and Basel measures;
+every metric differs by at most one cent. Pathwise netcube values match within
+one float32 ULP plus CSV rounding. Every active agreement has nonzero
+**future** collateral; inactive future collateral is zero.
 
-| 128-path mixed agreement (currency of CSA) | Native max absolute future ExpectedCollateral (EUR) | Native CVA (EUR) | INGOT diagnostic CVA (EUR) |
+| 128-path mixed agreement (currency of CSA) | Native max absolute future ExpectedCollateral (EUR) | Native CVA (EUR) | INGOT ordinary CVA (EUR) |
 | --- | ---: | ---: | ---: |
 | A-EUR-CSA (EUR) | 117,048.62 | 41.18 | 41.18 |
 | A-USD-CSA (USD) | 293,528.02 | 121.33 | 121.33 |
@@ -55,7 +57,7 @@ value; inactive future collateral is zero.
 | B-EUR-CSA (EUR) | 342,462.58 | 339.89 | 339.89 |
 | C-UNCOLLATERALISED (inactive) | 0.00 | 0.00 | 0.00 |
 
-The four paired runs completed in approximately 6–12 seconds per pair on
+The paired runs completed in approximately 6–12 seconds per pair on
 the local Mac Studio; this is correctness evidence, not a controlled
 performance benchmark. The actual 5-test native suite completed in 41.66s.
 
@@ -69,14 +71,26 @@ precision, without changing collateral, PFE or Basel arithmetic.
 
 ## Explicit boundaries
 
-All four supported candidate CLI runs report **partial**, intentionally.
-They publish ordinary NPV/cashflows, simulation and raw trade cube plus
-scoped `exposure_nettingset_*_diagnostic.csv` and `xva_diagnostic.csv`.
-Active native net cube, native trade allocation and collateral side reports
-are not yet published. Uncomputed adjustments are `#N/A`, not invented
-zero values. CVA is the only requested/represented adjustment; named own
-credit/funding, active risk/sensitivity, initial margin and unsupported
-MPOR modes fail closed. Existing inactive-CSA native output remains separate.
+The source scope supports `allocationMethod=None` and static `Marginal` with
+`calculationType=Symmetric`, `ActualDate`, `BothPay`, cash collateral, and
+`firstMporCollateralAdjustment=N`. `None` allocation uses ORE semantics: net
+XVA is reported at agreement level and trade allocated XVA is zero. A fresh
+native Marginal comparison on both the linear mixed book and CCS swaps matched
+trade `AllocatedEPE`/`AllocatedENE` and `AllocatedCVA`/`AllocatedDVA` to cents.
+Alternate gap-flow modes remain unsupported by INGOT. The pinned native oracle
+was separately run on both portfolios with pathwise flow storage enabled; its
+net CVA moved substantially between `NonePay`, `WePay`, and `TheyPay` while
+COLVA stayed unchanged. Those results confirm that the modes change exposure
+economics and require the path-specific MPOR flow cube, which the ordinary
+INGOT adapters do not yet consume. Supplied opening balances, initial margin,
+sensitivity and dynamic credit also remain outside scope. `firstMporCollateralAdjustment=Y`
+stays gated because the pinned native executable is not a stable reference
+for that mode. Exercise alongside active CSA remains unsupported.
+
+| Fresh pinned native oracle, 4 paths | `NonePay` CVA | `WePay` CVA | `TheyPay` CVA | COLVA in all modes |
+| --- | ---: | ---: | ---: | ---: |
+| Linear mixed book, A-EUR-CSA | 668.39 | 35,131.66 | 0.00 | 25.93 |
+| CCS swaps, A-EUR-CSA | 661.52 | 35,891.30 | 0.00 | 19.64 |
 
 A 32-trade exercise stretch is also genuine native-valid: 18 swaps, four
 FX forwards, four collars, two FRAs, two Bermudan swaptions and two callable

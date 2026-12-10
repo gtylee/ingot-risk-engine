@@ -53,7 +53,7 @@ def test_reused_path_market_rejects_changed_resolved_conventions(tmp_path):
     for name in ("ore_capfloor.xml", "portfolio_capfloor.xml", "simulation.xml"):
         copy2(INPUT / name, case_input / name)
     raw_input = (INPUT / "../../Input").resolve()
-    for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt",
+    for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt", "calendaradjustment.xml",
                  "todaysmarket.xml", "fixings_20160205.txt", "pricingengine.xml"):
         copy2(raw_input / name, shared_input / name)
     assembly = assemble_exposure_market(case_input / "ore_capfloor.xml")

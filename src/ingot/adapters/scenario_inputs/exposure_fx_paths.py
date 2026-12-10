@@ -49,6 +49,7 @@ def _source_request(market: ExposurePathMarket) -> RunRequest:
         ValuationContext(market.assembly.asof, "EUR"), (), input_dir,
         output, files["marketDataFile"], files["fixingDataFile"], files["curveConfigFile"],
         files["conventionsFile"], files["marketConfigFile"], "xois_eur", {},
+        ore_file=entrypoint, source_files=files,
     )
 
 
@@ -57,13 +58,12 @@ def price_exposure_fx_domestic_paths(
     paths: DomesticGaussianPaths,
     models: MultiCcyLgmParams,
 ) -> ExposureStochasticPathValues:
-    """Price all five original FX trades, preserving expired/settled zero rows."""
+    """Price original FX trades with source positions and outstanding premiums."""
     if not isinstance(market, ExposurePathMarket) or not isinstance(paths, DomesticGaussianPaths):
         raise TypeError("source Exposure market and domestic EUR/USD paths are required")
     market.assert_sources_unchanged()
     assembly = market.assembly
-    if (assembly.entrypoint.stem != "ore_fx"
-            or paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
+    if (paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
             or paths.identity.measure != DOMESTIC_BANK_ACCOUNT
             or paths.grid.calendar_dates[0] != assembly.asof
             or paths.grid.model_clock != "ACT/365F"
@@ -85,7 +85,7 @@ def price_exposure_fx_domestic_paths(
         replace(request, portfolio=tuple(forwards.values())), assembly=assembly)
     evaluated = {row.trade_id: row for row in forward_population.evaluations}
     option_terms, _option_portfolio_hash = _source_fx_options(request)
-    ql_root = ET.parse(assembly.entrypoint.parent / "portfolio_fx.xml").getroot()
+    ql_root = ET.parse(assembly.source_files["portfolioFile"]).getroot()
     source_order = tuple((node.get("id", "").strip(),
                           (node.findtext("./TradeType") or "").strip())
                          for node in ql_root.findall("./Trade"))
@@ -111,8 +111,20 @@ def price_exposure_fx_domestic_paths(
         contract = FxOptionContract(
             terms.trade_id, terms.expiry, terms.call_put,
             terms.bought_currency, terms.bought_amount,
-            terms.sold_currency, terms.sold_amount, 1,
+            terms.sold_currency, terms.sold_amount, terms.position,
+            counterparty=terms.counterparty, netting_set=terms.netting_set,
+            style=terms.style, settlement=terms.settlement,
+            settlement_method=terms.settlement_method,
+            settlement_date=terms.settlement_date,
+            exercise_dates=terms.exercise_dates,
+            premium_amount=terms.premium_amount,
+            premium_currency=terms.premium_currency,
+            premium_pay_date=terms.premium_pay_date,
         )
+        contract.require_cash_at_expiry()
+        if contract.maturity > paths.grid.calendar_dates[-1]:
+            raise ValueError(
+                f"FX option {terms.trade_id} maturity is beyond the supplied path horizon")
         result = price_domestic_fx_option(
             contract, paths, models, market.curves,
             lambda observation, expiry, strike: market.fx_volatility.volatility(

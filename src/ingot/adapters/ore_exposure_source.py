@@ -109,6 +109,10 @@ def resolve_exposure_source_files(
     )
     paths = {name: _configured_file(input_dir, _parameter(setup, name), name)
              for name in names}
+    calendar_adjustment = _parameter(setup, "calendarAdjustment", default="")
+    if calendar_adjustment:
+        paths["calendarAdjustment"] = _configured_file(
+            input_dir, calendar_adjustment, "calendarAdjustment")
     analytic = report_request.by_name.get("simulation")
     if analytic is None:
         raise ExposureSourceError("exactly one active simulation analytic is required")

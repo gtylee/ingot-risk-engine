@@ -104,6 +104,15 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
         if trade.scope == "cds":
             assert len(trade.source_invariant_keys) == 64
             assert all(key.kind == "INDEX_CURVE" for key in trade.source_invariant_keys)
+            # The ordinary source XML filters cross-gamma to the configured
+            # discount/index curve families. Credit hazard factors remain
+            # independently reportable, but must not leak into unrequested
+            # credit-credit or rate-credit cross terms.
+            assert all(
+                first.kind != "SURVIVAL_PROBABILITY"
+                and second.kind != "SURVIVAL_PROBABILITY"
+                for first, second in (cross.factors for cross in trade.repricing.crosses)
+            )
     assert not reports.complete
 
     # All sensitivity and par monetary rows, shifts, labels, schema and

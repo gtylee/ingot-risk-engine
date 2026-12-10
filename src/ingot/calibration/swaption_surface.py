@@ -1,6 +1,6 @@
 """Typed ATM swaption surface inputs and the shared matrix construction kernel.
 
-Only direct normal and unshifted Black lognormal matrices are supported.
+Direct normal, unshifted and tenor-shifted Black lognormal matrices are supported.
 The surface clock selects observed volatilities; premium and model clocks
 are deliberately not part of this recipe.
 """
@@ -26,9 +26,11 @@ def _text(value: str, label: str) -> str:
 
 def _quote_type(value: str) -> str:
     normalized = _text(value, "quote type").casefold()
-    if normalized not in {"normal", "lognormal"}:
-        raise ValueError("only direct Normal and unshifted Lognormal ATM surfaces are supported")
-    return "Normal" if normalized == "normal" else "Lognormal"
+    types = {"normal": "Normal", "lognormal": "Lognormal",
+             "shiftedlognormal": "ShiftedLognormal"}
+    if normalized not in types:
+        raise ValueError("only direct Normal, Lognormal and ShiftedLognormal ATM surfaces are supported")
+    return types[normalized]
 
 
 def _periods(values: tuple[str, ...]) -> tuple[ql.Period, ...]:
@@ -49,6 +51,7 @@ def build_swaption_matrix(
     volatilities: tuple[tuple[float, ...], ...],
     quote_type: str,
     flat_extrapolation: bool,
+    tenor_shifts: tuple[float, ...] = (),
 ) -> ql.SwaptionVolatilityMatrix:
     """Build a direct QL matrix from already-resolved surface coordinates."""
     options, terms = _periods(option_tenors), _periods(swap_tenors)
@@ -68,12 +71,22 @@ def build_swaption_matrix(
         raise ValueError("surface swap terms must be in years or months")
     if any(b <= a for a, b in zip(term_months, term_months[1:])):
         raise ValueError("surface swap terms must strictly increase")
+    source_type = _quote_type(quote_type)
+    shifts = tuple(float(value) for value in tenor_shifts)
+    if source_type == "ShiftedLognormal":
+        if len(shifts) != len(terms) or any(not isfinite(x) or x < 0 for x in shifts):
+            raise ValueError("shifted lognormal surface requires one nonnegative finite shift per swap tenor")
+    elif shifts:
+        raise ValueError("shift quotes require a ShiftedLognormal surface")
+    # ORE direct ATM shift quotes have a swap-tenor coordinate only.
+    shift_matrix = [list(shifts) for _ in options] if shifts else []
     matrix = [[ql.QuoteHandle(ql.SimpleQuote(value)) for value in row]
               for row in volatilities]
     surface = ql.SwaptionVolatilityMatrix(
         qdate, calendar, business_day_convention, list(options), list(terms), matrix,
         day_counter, flat_extrapolation,
-        ql.Normal if _quote_type(quote_type) == "Normal" else ql.ShiftedLognormal,
+        ql.Normal if source_type == "Normal" else ql.ShiftedLognormal,
+        shift_matrix,
     )
     if flat_extrapolation:
         surface.enableExtrapolation()
@@ -96,6 +109,7 @@ class SwaptionVolRecipe:
     day_count: str
     quote_type: str
     extrapolate: bool = False
+    tenor_shifts: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "surface_id", _text(self.surface_id, "surface_id"))
@@ -122,6 +136,7 @@ class SwaptionVolRecipe:
             self.business_day_convention, "business_day_convention"))
         object.__setattr__(self, "day_count", canonical_day_counter(self.day_count))
         object.__setattr__(self, "quote_type", _quote_type(self.quote_type))
+        object.__setattr__(self, "tenor_shifts", tuple(float(v) for v in self.tenor_shifts))
         # Validate full matrix and coordinate geometry immediately.
         self.build()
 
@@ -144,6 +159,7 @@ class SwaptionVolRecipe:
             volatilities=self.volatilities,
             quote_type=self.quote_type,
             flat_extrapolation=self.extrapolate,
+            tenor_shifts=self.tenor_shifts,
         )
 
 

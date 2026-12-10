@@ -80,6 +80,41 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
     )
 
 
+def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
+                                       assignments: NettingAssignments,
+                                       active_exposures) -> ReportChunks:
+    """Stream ORE's netted cube, substituting computed active-CSA exposure.
+
+    The native netted cube contains the post-VM, post-MPOR net exposure for
+    active agreements and the ordinary summed NPVs for inactive agreements.
+    Its as-of values remain the uncollateralised net NPV.
+    """
+    values = _stored_matrix(cube)
+    if assignments.trade_ids != cube.trade_ids:
+        raise ValueError("cube netting assignments differ from stored trade identities")
+    nets = tuple(sorted(set(assignments.netting_sets)))
+    net_values = []
+    for net in nets:
+        members = [i for i, label in enumerate(assignments.netting_sets) if label == net]
+        raw = np.sum(values[members], axis=0, dtype=float).astype(np.float32)
+        active = active_exposures.get(net)
+        if active is not None:
+            path_values = np.asarray(active.stored_exposure, dtype=np.float32).T
+            if path_values.shape != (len(cube.path_ids), len(cube.dates) - 1):
+                raise ValueError("active net exposure does not match the source cube axes")
+            raw[:, 1:] = path_values
+        net_values.append(raw)
+    net_values = np.frombuffer(np.stack(net_values).tobytes(), dtype=np.float32).reshape(
+        len(nets), len(cube.path_ids), len(cube.dates))
+    net_cube = DiscountedMarkCube(
+        nets, cube.dates, net_values, cube.currency, cube.clock_id,
+        cube.path_ids, cube.identity,
+    )
+    _raw, net = stream_ore_cube_reports(
+        net_cube, NettingAssignments(nets, nets))
+    return net
+
+
 def render_ore_cube_reports(cube: DiscountedMarkCube,
                             assignments: NettingAssignments) -> tuple[str, str]:
     """Materialize ReportWriter rawcube/netcube for in-memory consumers."""

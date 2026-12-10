@@ -4,7 +4,9 @@ from __future__ import annotations
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import ExposureLinearLgmXvaRun
-from ingot.adapters.report_inputs.exposure_linear_xva_controls import require_requested_adjustments_computed
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
+    read_allocation_controls, require_requested_adjustments_computed,
+)
 from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
@@ -16,18 +18,30 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
     if not isinstance(run, ExposureLinearLgmXvaRun):
         raise TypeError("resolved original linear LGM XVA run is required")
     require_requested_adjustments_computed(run.requested_adjustments,run.computed_adjustments)
-    if run.active_exposure_by_netting_set:
-        raise ValueError("native linear XVA reports require inactive CSA; use the scoped active diagnostic")
     funding_fields = set(run.computed_adjustments) - {"CVA", "DVA"}
+    report_adjustments = tuple(run.computed_adjustments)
+    net_adjustments = {net: {name: values[name] for name in funding_fields}
+                       for net, values in run.funding_by_netting_set.items()}
+    trade_adjustments = {trade: {name: values[name] for name in funding_fields}
+                         for trade, values in run.funding_by_trade.items()}
+    if run.active_exposure_by_netting_set:
+        report_adjustments = (*report_adjustments, "COLVA", "CollateralFloor")
+        for net in run.profiles_by_netting_set:
+            net_adjustments.setdefault(net, {}).update(
+                run.active_collateral_adjustments_by_netting_set.get(
+                    net, {"COLVA": 0.0, "CollateralFloor": 0.0}))
+    allocation_method, allocation_limit = read_allocation_controls(run.source.assembly.entrypoint)
     native_inputs = NativeInactiveCsaXvaReportInputs(
         run.discounted_cube, run.assignments, run.profiles_by_netting_set, run.profiles_by_trade,
         run.netting_maturities, run.maturity_by_trade,
         run.base_currency_discount_factors, run.base_currency_discount_reference,
-        run.credit_by_netting_set, run.computed_adjustments,
-        {net: {name: values[name] for name in funding_fields}
-         for net, values in run.funding_by_netting_set.items()},
-        {trade: {name: values[name] for name in funding_fields}
-         for trade, values in run.funding_by_trade.items()},
+        run.credit_by_netting_set, report_adjustments,
+        net_adjustments, trade_adjustments,
+        {net: active.expected_collateral
+         for net, active in run.active_exposure_by_netting_set.items()},
+        allocation_method=allocation_method,
+        active_exposure_by_netting_set=run.active_exposure_by_netting_set,
+        marginal_allocation_limit=allocation_limit,
     )
     return render_native_inactive_csa_xva_reports(native_inputs)
 

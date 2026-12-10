@@ -104,3 +104,16 @@ __all__ += [
     "resolve_native_overnight_observations", "SwaptionVolRecipe", "SwapIndexCalibrationConvention",
     "SwaptionCalibrationTarget", "LgmFitRecipe",
 ]
+
+from .domain.exposure_request import (
+    ExposureRequest, EPE, ENE, PFE, CVA, DVA, DigitalCV, EmpiricalCDF,
+    NominalMonteCarlo, DefensiveImportanceSampling,
+)
+from .native_exposure_sampling import (
+    ExposureResult, ExposureSamplingReceipt, ExposureMeasureResult, PFEResult, run_exposure,
+)
+__all__ += [
+    "ExposureRequest", "EPE", "ENE", "PFE", "CVA", "DVA", "DigitalCV", "EmpiricalCDF",
+    "NominalMonteCarlo", "DefensiveImportanceSampling", "ExposureResult",
+    "ExposureSamplingReceipt", "ExposureMeasureResult", "PFEResult", "run_exposure",
+]

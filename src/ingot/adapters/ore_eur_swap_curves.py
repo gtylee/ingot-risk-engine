@@ -20,6 +20,7 @@ from ingot.market_builders.eur_swap_bootstrap import (
 )
 from ingot.market_graph import DependencyEdge, DependencyNode, MarketDependencyGraph
 from ingot.market_types import ResolvedMarketRole
+from ingot.conventions.calendar_adjustments import CalendarAdjustment, applied_calendar_adjustments
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,7 @@ class EurSwapMarketSources:
     conventions: Path
     market_data: Path
     market_config: Path
+    calendar_adjustments: tuple[CalendarAdjustment, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +174,17 @@ def _bootstrap_quotes(quotes: tuple[tuple[str, str], ...], rates: dict[str, floa
 
 def _build_internal(asof: date, curve_bytes: bytes, convention_bytes: bytes,
                     market_bytes: bytes, mapping_bytes: bytes,
+                    role_data: tuple[str, ...], required_indices: tuple[str, ...],
+                    calendar_adjustments: tuple[CalendarAdjustment, ...] = ()
+                    ) -> EurSwapCurveClosure:
+    with applied_calendar_adjustments(calendar_adjustments):
+        return _build_internal_adjusted(asof, curve_bytes, convention_bytes,
+                                        market_bytes, mapping_bytes, role_data,
+                                        required_indices)
+
+
+def _build_internal_adjusted(asof: date, curve_bytes: bytes, convention_bytes: bytes,
+                    market_bytes: bytes, mapping_bytes: bytes,
                     role_data: tuple[str, ...], required_indices: tuple[str, ...]
                     ) -> EurSwapCurveClosure:
     config = ET.fromstring(curve_bytes)
@@ -253,10 +266,11 @@ def _worker() -> None:
 @lru_cache(maxsize=8)
 def _build(asof: date, curve_bytes: bytes, convention_bytes: bytes,
            market_bytes: bytes, mapping_bytes: bytes, role_data: tuple[str, ...],
-           required_indices: tuple[str, ...]) -> EurSwapCurveClosure:
+           required_indices: tuple[str, ...],
+           calendar_adjustments: tuple[CalendarAdjustment, ...] = ()) -> EurSwapCurveClosure:
     command = (sys.executable, "-c", "from ingot.adapters.ore_eur_swap_curves import _worker; _worker()")
     arguments = (asof, curve_bytes, convention_bytes, market_bytes, mapping_bytes,
-                 role_data, required_indices)
+                 role_data, required_indices, calendar_adjustments)
     child = subprocess.run(command, input=pickle.dumps(arguments), capture_output=True, check=False)
     if child.returncode:
         raise UnsupportedInputError(
@@ -325,7 +339,8 @@ def build_eur_swap_curve_closure(
         discounting.selected_id, forwarding.selected_id,
         discount_curve_id, overnight_curve_id, projection_curve_id,
     )
-    return _build(asof, *raw, role_data, tuple(sorted(set(required_indices))))
+    return _build(asof, *raw, role_data, tuple(sorted(set(required_indices))),
+                  sources.calendar_adjustments)
 
 
 __all__ = ["EurCurveSnapshot", "EurSwapMarketSources", "EurSwapCurveClosure",

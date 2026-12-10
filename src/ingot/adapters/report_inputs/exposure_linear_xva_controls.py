@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -13,6 +14,34 @@ from ingot.errors import UnsupportedInputError
 
 FUNDING_FIELDS = ("FBA","FCA","FBAexOwnSP","FCAexOwnSP","FBAexAllSP","FCAexAllSP")
 _ADJUSTMENT_FIELDS = {"CVA":("CVA",),"DVA":("DVA",),"FVA":FUNDING_FIELDS}
+
+
+def allocation_controls(params: Mapping[str, str]) -> tuple[str, float]:
+    """Resolve the represented ORE native allocation method and limit."""
+    method = params.get("allocationMethod", "None") or "None"
+    if method not in {"None", "Marginal"}:
+        raise UnsupportedInputError("source XVA allocation method is unsupported")
+    try:
+        limit = float(params.get("marginalAllocationLimit", "1.0"))
+    except (TypeError, ValueError) as exc:
+        raise UnsupportedInputError("invalid source marginalAllocationLimit") from exc
+    if method == "Marginal" and (not isfinite(limit) or limit <= 0):
+        raise UnsupportedInputError("Marginal allocation requires a positive finite limit")
+    if method == "Marginal" and params.get("calculationType", "Symmetric") != "Symmetric":
+        raise UnsupportedInputError("Marginal allocation is supported for Symmetric XVA only")
+    return method, limit
+
+
+def read_allocation_controls(ore_xml: str | Path) -> tuple[str, float]:
+    root = ET.parse(Path(ore_xml)).getroot()
+    analytics = root.findall("./Analytics/Analytic[@type='xva']")
+    if root.tag != "ORE" or len(analytics) != 1:
+        raise UnsupportedInputError("source XVA allocation requires a single ordinary ORE analytic")
+    nodes = analytics[0].findall("./Parameter")
+    params = {node.get("name"): (node.text or "").strip() for node in nodes}
+    if len(params) != len(nodes) or None in params:
+        raise UnsupportedInputError("source XVA allocation parameters are ambiguous")
+    return allocation_controls(params)
 
 
 def _flag(params: Mapping[str,str], name: str, *, default=False) -> bool:
@@ -73,14 +102,14 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
     params={node.get("name"):(node.text or "").strip() for node in nodes}
     if (len(params)!=len(nodes) or None in params or params.get("active")!="Y"
             or not params.get("baseCurrency") or params.get("cva")!="Y"
-            or params.get("allocationMethod","None")!="None"
-            or params.get("calculationType","Symmetric")!="Symmetric"):
+            or params.get("calculationType","Symmetric") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}):
         raise UnsupportedInputError("unsupported source static credit analytic")
+    allocation_controls(params)
     # Native oreapp.cpp parses these independently. Reject active mechanisms
     # whose economic/report semantics are not represented by static credit.
     unsupported=tuple(name for name in (
         "mva","kva","dim","colva","collateralFloor","dynamicCredit",
-        "cvaSensi","creditMigration","flipViewXVA","exerciseNextBreak",
+        "creditMigration","flipViewXVA","exerciseNextBreak",
         "fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
         "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner","useDoublePrecisionCubes",
     ) if _flag(params,name))
@@ -93,6 +122,8 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
         "correlationInputFile","timeAveragedNettedExposureOutputFile",
     )):
         raise UnsupportedInputError("unsupported source XVA margin/credit/output input")
+    if params.get("collateralBalancesFile"):
+        raise UnsupportedInputError("active source XVA opening collateral balances are unsupported")
     for name in ("exposureProfiles","exposureProfilesByTrade","writeIndividualExposureReports"):
         if not _flag(params,name,default=True):
             raise UnsupportedInputError(f"unsupported disabled static exposure report control {name}")

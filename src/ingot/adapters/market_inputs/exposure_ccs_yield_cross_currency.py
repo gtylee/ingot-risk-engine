@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
@@ -18,6 +19,10 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fx import (
 from ingot.errors import UnsupportedInputError
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
+from ingot.adapters.risk_inputs.ore_cross_currency_curve import (
+    ConfiguredCrossCurrencySegment, build_cross_currency_curve,
+)
+from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import _convention
 
 
 def build_ccs_cross_currency_curve(
@@ -25,12 +30,40 @@ def build_ccs_cross_currency_curve(
     currency: str, curve_id: str, asof: date, day_counter: ql.DayCounter,
     extrapolate: bool, available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    curve_config_file=None,
+    conventions_file=None,
     cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     segments = curve_node.findall("./Segments/*")
     if not segments or any(segment.tag != "CrossCurrency" for segment in segments):
         raise UnsupportedInputError(
             "selected cross-currency recipe cannot mix domestic and cross-currency segments")
+    fx_segments = [segment for segment in segments if _one(segment, "Type") == "FX Forward"]
+    basis_segments = [segment for segment in segments
+                      if _one(segment, "Type") == "Cross Currency Basis Swap"]
+    if len(fx_segments) == len(basis_segments) == 1:
+        fx_segment, basis_segment = fx_segments[0], basis_segments[0]
+        fx_convention_id = _one(fx_segment, "Conventions")
+        basis_convention_id = _one(basis_segment, "Conventions")
+        basis_convention = _convention(conventions, "CrossCurrencyBasis", basis_convention_id)
+        if (_one(basis_convention, "IsResettable", optional=True) or "N").casefold() in {
+                "y", "yes", "true", "1"}:
+            if (_one(basis_convention, "FlatIndexIsResettable", optional=True) or "N").casefold() not in {
+                    "y", "yes", "true", "1"}:
+                raise UnsupportedInputError(
+                    "resettable cross-currency basis requires a resettable flat index")
+            if curve_config_file is None or conventions_file is None:
+                raise UnsupportedInputError("resettable cross-currency recipe needs selected source files")
+            return _build_resettable_curve(
+                curve_node=curve_node, conventions=conventions,
+                quote_values=quote_values, currency=currency, curve_id=curve_id,
+                asof=asof, day_counter=day_counter, extrapolate=extrapolate,
+                available_curves=available_curves, fx_segment=fx_segment,
+                basis_segment=basis_segment, fx_convention_id=fx_convention_id,
+                basis_convention_id=basis_convention_id,
+                selected_spots=selected_spots,
+                curve_config_file=curve_config_file, conventions_file=conventions_file,
+            )
     curve = None
     all_pillars: list[HelperPillar] = []
     selected_spot = None
@@ -68,6 +101,84 @@ def build_ccs_cross_currency_curve(
     if curve is None or not all_pillars:
         raise UnsupportedInputError("selected cross-currency curve has no supported quote pillars")
     return curve, tuple(all_pillars)
+
+
+def _build_resettable_curve(
+    *, curve_node: ET.Element, conventions: ET.Element,
+    quote_values: Mapping[str, float], currency: str, curve_id: str,
+    asof: date, day_counter: ql.DayCounter, extrapolate: bool,
+    available_curves: Mapping[str, ql.YieldTermStructure],
+    fx_segment: ET.Element, basis_segment: ET.Element,
+    fx_convention_id: str, basis_convention_id: str,
+    selected_spots: Mapping[str, CcsFxSpot],
+    curve_config_file, conventions_file,
+) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
+    """Use the shared resettable basis kernel for the source-selected roles."""
+    from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+
+    def config_fields(tag: str, identifier: str) -> dict[str, str]:
+        node = _convention(conventions, tag, identifier)
+        return {child.tag: (child.text or "").strip() for child in node}
+
+    selected_ids = {
+        _one(fx_segment, "DiscountCurve"),
+        _one(basis_segment, "DiscountCurve"),
+        _one(basis_segment, "ProjectionCurveDomestic"),
+        _one(basis_segment, "ProjectionCurveForeign"),
+    }
+    selected_ids.discard("")
+    source_request = SimpleNamespace(curve_config_file=curve_config_file,
+                                     conventions_file=conventions_file)
+    selected_specs = resolve_curve_specs(source_request, selected_ids)
+    # The resettable kernel also needs each selected projection index's own
+    # discount curve. Resolve precisely those dependencies; parsing unrelated
+    # selected market curves can fail because they use another valid recipe.
+    discount_ids = {item.discount_curve_id for item in selected_specs.values()
+                    if item.discount_curve_id and item.discount_curve_id not in selected_ids}
+    if discount_ids:
+        selected_specs.update(resolve_curve_specs(source_request, discount_ids))
+    curve_currencies = {}
+    # The full configured mapping is needed to validate both sides of the FX
+    # pair; roles and dependencies still supply the actual curve objects.
+    from xml.etree import ElementTree as ET
+    root = ET.parse(curve_config_file).getroot()
+    for node in root.findall("./YieldCurves/YieldCurve"):
+        configured_id = (node.findtext("./CurveId") or "").strip()
+        configured_currency = (node.findtext("./Currency") or "").strip().upper()
+        if configured_id and configured_currency:
+            curve_currencies[configured_id] = configured_currency
+
+    fx = ConfiguredCrossCurrencySegment(
+        "FX Forward", fx_convention_id,
+        tuple((item.text or "").strip() for item in fx_segment.findall("./Quotes/Quote")),
+        _one(fx_segment, "DiscountCurve"), _one(fx_segment, "SpotRate"),
+    )
+    basis = ConfiguredCrossCurrencySegment(
+        "Cross Currency Basis Swap", basis_convention_id,
+        tuple((item.text or "").strip() for item in basis_segment.findall("./Quotes/Quote")),
+        _one(basis_segment, "DiscountCurve"), _one(basis_segment, "SpotRate"),
+        _one(basis_segment, "ProjectionCurveDomestic"),
+        _one(basis_segment, "ProjectionCurveForeign"),
+    )
+    dependencies = {reference.rsplit("/", 1)[-1]: curve
+                    for reference, curve in available_curves.items()}
+    raw_quotes = dict(quote_values)
+    selected_spot = _spot_for(selected_spots, _one(fx_segment, "SpotRate"))
+    raw_quotes[selected_spot.quote_id] = selected_spot.value
+    fx_curve, fx_pillars, resettable_pillars = build_cross_currency_curve(
+        asof=asof, curve_id=curve_id, curve_currency=currency,
+        fx_segment=fx, basis_segment=basis,
+        fx_fields=config_fields("FX", fx_convention_id),
+        basis_fields=config_fields("CrossCurrencyBasis", basis_convention_id),
+        quote_values=raw_quotes, curve_currencies=curve_currencies,
+        dependencies=dependencies, specs=selected_specs,
+        day_counter_name=(curve_node.findtext("./YieldCurveDayCounter") or "A365").strip(),
+        extrapolate=extrapolate,
+    )
+    pillars = (*fx_pillars, *(HelperPillar(
+        item.key, item.quote, item.maturity, item.implied_quote, item.residual,
+    ) for item in resettable_pillars))
+    return fx_curve, tuple(pillars)
 
 
 __all__ = ["build_ccs_cross_currency_curve"]

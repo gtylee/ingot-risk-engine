@@ -175,7 +175,9 @@ def test_batched_same_asof_mixed_book_matches_independent_native_oracles(at_par)
     assert len(plan.factor_keys) == 17  # 5 physical curves × 3 nodes + 2 oriented spots.
     assert plan.trade_ids == tuple(t.trade_id for t in source["portfolio"].trades)
     expected = np.stack([_oracle(source, plan, row) for row in scenarios])
-    base = _oracle(source, plan, plan.base_values)
+    # Scenario 5 is explicitly the base market, so its independent oracle
+    # valuation is also the independent base result.
+    base = expected[5]
     np.testing.assert_allclose(result.trade_npvs.array, expected, atol=5e-7, rtol=1e-12)
     np.testing.assert_allclose(result.base_trade_npvs.array, base, atol=5e-7, rtol=1e-12)
     np.testing.assert_allclose(result.portfolio_npvs.array, expected.sum(1), atol=8e-7, rtol=1e-12)

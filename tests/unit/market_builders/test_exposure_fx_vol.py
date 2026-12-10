@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import QuantLib as ql
 import pytest
 
 from ingot.adapters.market_inputs.exposure_fx_vol import (
@@ -88,6 +89,8 @@ def test_resolved_role_and_renamed_entrypoint_and_dimension_guard(tmp_path):
         p = shared/getattr(SOURCES,field).name
         p.write_bytes(getattr(SOURCES,field).read_bytes())
         paths[field] = p
+    conventions = SOURCES.ore.parent.parent.parent/'Input/conventions.xml'
+    (shared/'conventions.xml').write_bytes(conventions.read_bytes())
     local = ExposureFxVolSources(ore,paths['curveconfig'],paths['todaysmarket'],paths['market'])
     tree = ET.parse(ore)
     tree.getroot().find("./Markets/Parameter[@name='pricing']").text = 'collateral_inccy'
@@ -105,5 +108,9 @@ def test_resolved_role_and_renamed_entrypoint_and_dimension_guard(tmp_path):
                 if n.findtext('CurveId') == 'EURUSD')
     node.find('Dimension').text = 'Smile'
     tree.write(paths['curveconfig'])
-    with pytest.raises(ExposureFxVolSourceError, match='must be ATM'):
-        build_exposure_fx_vol(local, "EURUSD")
+    references = {node.findtext("FXForeignCurveID"), node.findtext("FXDomesticCurveID")}
+    asof = date(2016, 2, 5)
+    curve = ql.FlatForward(ql.Date.from_date(asof), 0.01, ql.Actual365Fixed())
+    curves = {reference: curve for reference in references}
+    with pytest.raises(ExposureFxVolSourceError, match='only ORE BFRR smile quotes are supported'):
+        build_exposure_fx_vol(local, "EURUSD", curve_objects=curves)

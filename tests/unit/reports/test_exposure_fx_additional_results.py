@@ -14,6 +14,11 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.ore_trade_input import _parse_portfolio
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.report_inputs.exposure_fx_market import (
+    _resolve_selected_market, _validate_source_engine,
+)
+from ingot.adapters.report_inputs.exposure_fx_source import _validate_source_portfolio
 from ingot.adapters.report_inputs import exposure_fx_market
 from ingot.errors import UnsupportedInputError
 from ingot.domain import RunRequest, ValuationContext
@@ -259,8 +264,41 @@ def test_original_fx_option_adapter_rejects_changed_pricing_engine(tmp_path):
         input_dir=source_exposure,
         market_config_file=source_input / "todaysmarket.xml",
     )
-    with pytest.raises(ExposureFxAdditionalResultsError, match="pricingengine.xml differs from pinned"):
+    with pytest.raises(ExposureFxAdditionalResultsError, match="pricing engine is outside supported"):
         populate_exposure_fx_option_additional_results(request)
+
+
+def test_fx_source_dispatch_is_invariant_to_entrypoint_portfolio_and_engine_filenames(tmp_path):
+    examples = tmp_path / "Examples"
+    shutil.copytree(PYTHONORE_ROOT / "Examples/Input", examples / "Input")
+    shutil.copytree(RAW_EXPOSURE, examples / "Exposure/Input")
+    input_dir = examples / "Exposure/Input"
+    entrypoint = input_dir / "request-renamed.xml"
+    root = ET.parse(input_dir / "ore_fx.xml").getroot()
+    root.find("./Setup/Parameter[@name='portfolioFile']").text = "contracts-b.xml"
+    root.find("./Setup/Parameter[@name='pricingEnginesFile']").text = "engine-b.xml"
+    root.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='pricingEnginesFile']").text = "engine-b.xml"
+    shutil.move(input_dir / "portfolio_fx.xml", input_dir / "contracts-b.xml")
+    shutil.copyfile(examples / "Input/pricingengine.xml", input_dir / "engine-b.xml")
+    ET.ElementTree(root).write(entrypoint, encoding="utf-8", xml_declaration=True)
+
+    assembly = assemble_exposure_market(entrypoint)
+    trades = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})
+    request = replace(
+        _request(tmp_path, trades, input_dir=input_dir,
+                 market_config_file=assembly.source_files["marketConfigFile"]),
+        market_data_file=assembly.source_files["marketDataFile"],
+        fixing_data_file=assembly.source_files["fixingDataFile"],
+        curve_config_file=assembly.source_files["curveConfigFile"],
+        conventions_file=assembly.source_files["conventionsFile"],
+        ore_file=entrypoint, source_files=assembly.source_files)
+    ore_hash, engine_hash = _validate_source_engine(request)
+    forwards, portfolio_hash = _validate_source_portfolio(request)
+    resolved, _, _ = _resolve_selected_market(request, assembly)
+
+    assert resolved.entrypoint == entrypoint.resolve()
+    assert tuple(forwards) == ("FXFWD_EURUSD_10Y", "FXFWD_MATURING")
+    assert len(ore_hash) == len(engine_hash) == len(portfolio_hash) == 64
 
 
 def test_same_day_source_fx_forward_has_native_expired_engine_results_and_zero_npv(tmp_path):
@@ -366,12 +404,147 @@ def test_fx_option_adapter_restores_quantlib_global_settings(tmp_path):
         settings.includeTodaysCashFlows = previous_cashflows
 
 
+def test_fx_option_source_uses_product_terms_and_not_fixture_membership(tmp_path):
+    from ingot.adapters.report_inputs.exposure_fx_source import _source_fx_options
+
+    source = ET.parse(RAW_EXPOSURE / "portfolio_fx.xml").getroot()
+    options = [node for node in source.findall("./Trade")
+               if node.findtext("./TradeType") == "FxOption"]
+    for number, node in enumerate(options, start=1):
+        node.set("id", f"arbitrary-option-{number}")
+    extra = deepcopy(options[0])
+    extra.set("id", "short-option-with-premium")
+    extra.find("./FxOptionData/OptionData/LongShort").text = "Short"
+    premium = ET.SubElement(extra.find("./FxOptionData/OptionData"), "Premiums")
+    item = ET.SubElement(premium, "Premium")
+    ET.SubElement(item, "Amount").text = "2500"
+    ET.SubElement(item, "Currency").text = "USD"
+    ET.SubElement(item, "PayDate").text = "2016-03-01"
+    source.append(extra)
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    ET.ElementTree(source).write(input_dir / "portfolio_fx.xml", encoding="utf-8")
+
+    request = replace(_empty_request(tmp_path), input_dir=input_dir)
+    contracts, digest = _source_fx_options(request)
+    assert len(digest) == 64
+    assert tuple(item.trade_id for item in contracts) == (
+        "arbitrary-option-1", "arbitrary-option-2", "arbitrary-option-3",
+        "short-option-with-premium",
+    )
+    short = contracts[-1]
+    assert short.position == -1
+    assert (short.premium_amount, short.premium_currency, short.premium_pay_date) == (
+        2500.0, "USD", date(2016, 3, 1),
+    )
+    assert (short.exercise_dates, short.expiry, short.strike) == (
+        (date(2026, 3, 1),), date(2026, 3, 1), 1.1,
+    )
+
+
+@pytest.mark.parametrize("mutation", ("physical", "method", "delayed"))
+def test_fx_option_source_rejects_unimplemented_settlement_contracts(tmp_path, mutation):
+    from ingot.adapters.report_inputs.exposure_fx_source import _source_fx_options
+
+    source = ET.parse(RAW_EXPOSURE / "portfolio_fx.xml").getroot()
+    option = next(node for node in source.findall("./Trade")
+                  if node.findtext("./TradeType") == "FxOption")
+    data = option.find("./FxOptionData/OptionData")
+    if mutation == "physical":
+        data.find("./Settlement").text = "Physical"
+    elif mutation == "method":
+        ET.SubElement(data, "SettlementMethod").text = "Cash"
+    else:
+        payment = ET.SubElement(data, "PaymentData")
+        dates = ET.SubElement(payment, "Dates")
+        ET.SubElement(dates, "Date").text = "2026-03-02"
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    ET.ElementTree(source).write(input_dir / "portfolio_fx.xml", encoding="utf-8")
+
+    request = replace(_empty_request(tmp_path), input_dir=input_dir)
+    with pytest.raises(ExposureFxAdditionalResultsError, match="cash-at-expiry"):
+        _source_fx_options(request)
+
+
+def test_fx_option_adapter_prices_dynamic_ids_short_positions_and_premiums(tmp_path):
+    source = ET.parse(RAW_EXPOSURE / "portfolio_fx.xml").getroot()
+    options = [node for node in source.findall("./Trade")
+               if node.findtext("./TradeType") == "FxOption"]
+    for number, node in enumerate(options, start=1):
+        node.set("id", f"arbitrary-option-{number}")
+    extra = deepcopy(options[0])
+    extra.set("id", "short-option-with-premium")
+    extra.find("./FxOptionData/OptionData/LongShort").text = "Short"
+    premium = ET.SubElement(extra.find("./FxOptionData/OptionData"), "Premiums")
+    item = ET.SubElement(premium, "Premium")
+    ET.SubElement(item, "Amount").text = "2500"
+    ET.SubElement(item, "Currency").text = "EUR"
+    ET.SubElement(item, "PayDate").text = "2016-03-01"
+    source.append(extra)
+
+    case = tmp_path / "Examples"
+    input_dir = case / "Exposure" / "Input"
+    input_dir.mkdir(parents=True)
+    market_dir = case / "Input"
+    shutil.copytree(RAW_INPUT, market_dir)
+    for path in RAW_EXPOSURE.iterdir():
+        if path.is_file():
+            shutil.copyfile(path, input_dir / path.name)
+    ET.ElementTree(source).write(input_dir / "portfolio_fx.xml", encoding="utf-8")
+
+    request = _request(
+        tmp_path, (), input_dir=input_dir,
+        market_config_file=market_dir / "todaysmarket.xml",
+    )
+    request = replace(
+        request,
+        market_data_file=market_dir / "market_20160205.txt",
+        fixing_data_file=market_dir / "fixings_20160205.txt",
+        curve_config_file=market_dir / "curveconfig.xml",
+        conventions_file=market_dir / "conventions.xml",
+    )
+    population = populate_exposure_fx_option_additional_results(request)
+    assert tuple(item.trade_id for item in population.evaluations) == (
+        "arbitrary-option-1", "arbitrary-option-2", "arbitrary-option-3",
+        "short-option-with-premium",
+    )
+    assert population.evaluations[-1].npv_local < 0.0
+    assert population.rows[-1].multiplier == -1_000_000.0
+    premium_date = ql.Date(1, 3, 2016)
+    premium_pv = (
+        2500.0 * population.market.discount_curves["EUR"].discount(premium_date)
+        * population.market.fx_spots_asof[("EUR", "USD")]
+    )
+    assert population.evaluations[-1].npv_local == pytest.approx(
+        -population.evaluations[0].npv_local + premium_pv, abs=1e-8,
+    )
+
+
+def test_fx_option_adapter_explicitly_rejects_bfrr_without_native_option_gate(
+    tmp_path, monkeypatch,
+):
+    from dataclasses import replace as dataclass_replace
+    from ingot.adapters.report_inputs import exposure_fx_option
+
+    request = _request(tmp_path, ())
+    original_assembly, market, volatilities = exposure_fx_option._resolve_selected_market(request)
+    selected = dict(volatilities)
+    selected["EURUSD"] = dataclass_replace(selected["EURUSD"], dimension="Smile")
+    monkeypatch.setattr(
+        exposure_fx_option, "_resolve_selected_market",
+        lambda _request, assembly=None: (assembly or original_assembly, market, selected),
+    )
+    with pytest.raises(ExposureFxAdditionalResultsError, match="BFRR FX volatility is not enabled"):
+        populate_exposure_fx_option_additional_results(request, assembly=original_assembly)
+
+
 def test_caller_mutated_original_trade_terms_are_rejected_before_market_build(tmp_path):
     from dataclasses import replace
 
     trade = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})[0]
     mutated = replace(trade, bought_amount=trade.bought_amount + 1.0)
-    with pytest.raises(ExposureFxAdditionalResultsError, match="does not exactly match portfolio_fx.xml"):
+    with pytest.raises(ExposureFxAdditionalResultsError, match="does not exactly match"):
         populate_exposure_fx_forward_additional_results(_request(tmp_path, (mutated,)))
 
 
@@ -395,7 +568,7 @@ def test_caller_mutated_original_fx_engine_is_rejected(tmp_path):
         input_dir=source_exposure,
         market_config_file=source_input / "todaysmarket.xml",
     )
-    with pytest.raises(ExposureFxAdditionalResultsError, match="pricingengine.xml differs from pinned"):
+    with pytest.raises(ExposureFxAdditionalResultsError, match="pricing engine is outside supported"):
         populate_exposure_fx_forward_additional_results(request)
 
 

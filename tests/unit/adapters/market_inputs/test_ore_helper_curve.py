@@ -73,6 +73,35 @@ def test_resolves_usd_currency_and_index_from_the_selected_raw_recipe():
     assert max(abs(item.residual) for item in result.pillars) < 6e-12
 
 
+def test_selected_ois_helper_accepts_explicit_overnight_index_override():
+    """ORE OvernightIndex declarations are valid selected OIS dependencies."""
+    from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import _ois_helper
+
+    raw = Path(__file__).resolve().parents[4] / "tests/fixtures/ten_currency_curves/Input"
+    curve_config = ET.parse(raw / "curveconfig.xml").getroot()
+    conventions = ET.parse(raw / "conventions.xml").getroot()
+    curve = next(node for node in curve_config.findall("./YieldCurves/YieldCurve")
+                 if node.findtext("./Currency") == "CAD"
+                 and node.findtext("./CurveId") == "discount-CAD")
+    segment = next(node for node in curve.findall("./Segments/*")
+                   if node.findtext("./Type") == "OIS")
+    convention = next(node for node in conventions.findall("./OIS")
+                      if node.findtext("./Id") == segment.findtext("./Conventions"))
+    index_id = convention.findtext("./Index")
+    override = ET.SubElement(conventions, "OvernightIndex")
+    for name, value in (("Id", index_id), ("DayCounter", "ACT/365F"),
+                        ("FixingCalendar", "Canada"), ("SettlementDays", "0")):
+        ET.SubElement(override, name).text = value
+    quote = segment.findtext("./Quotes/Quote")
+    assert quote
+    helper = _ois_helper(
+        segment, conventions, quote, 0.02, asof=date(2020, 2, 10),
+        curve_id="discount-CAD", currency="CAD", discount_id="discount-CAD",
+        available_curves={},
+    )
+    assert helper.pillarDate() > ql.Date(10, 2, 2020)
+
+
 def test_resolves_renamed_term_curve_and_discount_dependency(tmp_path):
     if not all((RAW / name).is_file() for name in (
             "curveconfig.xml", "conventions.xml", "market_20160205.txt")):

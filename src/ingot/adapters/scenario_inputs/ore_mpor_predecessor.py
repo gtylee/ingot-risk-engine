@@ -323,6 +323,7 @@ def build_ore_mpor_predecessor_run(
     fx_inputs = build_exposure_ccs_fx_calibration_inputs(
         market=calibration_market, source_files=source_files,
         ir_inputs=ir_inputs, ir_results=ir_results,
+        available_curves=calibration_market.curve_objects,
     )
     fx_results: dict[str, GaussianFxCalibrationFit] = {
         key: fit_exposure_ccs_fx_basket(basket, max_sigma=max_fx_sigma)

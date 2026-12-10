@@ -309,3 +309,76 @@ def test_native_direct_black_rejects_negative_shifted_strike(model,shift,strike)
         recipe(quote_kind="OptionletVolatilities",input_model=model,output_model=model,
                input_displacement=shift,output_displacement=shift,
                quotes=(CapFloorVolQuote(quote_id="bad",expiry="1Y",strike=strike,volatility=.007),))
+
+
+def test_native_started_overnight_optionlet_uses_exact_daily_fixings_and_restores_history():
+    sources = curves("GBP")
+    spec = recipe(index="GBP-SONIA", quote_kind="OptionletVolatilities", calendar="UK",
+                  settlement_days=2, rate_computation_period="6M", allow_extrapolation=True)
+    calibrated = calibrate_capfloor(asof=ASOF, recipe=spec, curves=sources)
+    start, end = date(2016, 2, 1), date(2016, 8, 1)
+    last_fixing = date(2016, 7, 29)
+    tau = (end - start).days / 365
+    row = CapFloorOptionlet(first_fixing_date=start, fixing_date=last_fixing,
+                          pay_date=end, coupon_start=start, coupon_end=end,
+                          index_accrual=tau, coupon_accrual=tau,
+                          notional=1e6, strike=.025)
+    contract = CapFloorContract(trade_id="started-sonia", currency="GBP", index="GBP-SONIA",
+                                option_type="cap", position=1., optionlets=(row,),
+                                index_day_count="ACT/365F", coupon_day_count="ACT/365F",
+                                index_period="1D", fixing_days=0)
+    histories = {date(2016, 2, i): fixing for i, fixing in
+                 enumerate((.04, .03, .025, .018), start=1)}
+    assert calibrated.surface.calibration_input_quote_ids == tuple(q.quote_id for q in spec.quotes)
+    qasof = ql.Date.from_date(ASOF)
+    # Independent ORE QuantExt global pricer formula: compound the realised
+    # daily fixings, then telescope all future observations.
+    from math import prod
+    historical_growth = prod(1 + rate/365 for rate in histories.values())
+    growth = historical_growth / qcurve(sources["projection"]).discount(ql.Date.from_date(end))
+    forward = (growth - 1) / tau
+    t0, t1 = ((d - ASOF).days / 365 for d in (start, last_fixing))
+    sigma = calibrated.surface.volatility(date(2016, 2, 6), .025)
+    stddev = sigma * sqrt(t1**3 / (t1 - t0)**2 / 3)
+    expected = 1e6 * tau * qcurve(sources["pricing"]).discount(ql.Date.from_date(end)) * ql.bachelierBlackFormula(
+        ql.Option.Call, .025, forward, stddev)
+    # Polluted ambient history must not fill a missing contractual source
+    # observation, and it must be restored whether valuation succeeds or fails.
+    index = ql.Sonia()
+    original = index.timeSeries()
+    saved = tuple(zip(original.dates(), original.values()))
+    today = ql.Settings.instance().enforcesTodaysHistoricFixings
+    try:
+        index.clearFixings()
+        index.addFixing(ql.Date.from_date(start), .99)
+        ql.Settings.instance().enforcesTodaysHistoricFixings = True
+        with pytest.raises(UnsupportedInputError, match="missing historical fixing"):
+            native_overnight_optionlet_diagnostic(calibration=calibrated, curves=sources,
+                contract=contract, optionlet=row, historical_fixings={})
+        assert index.timeSeries()[ql.Date.from_date(start)] == .99
+        assert ql.Settings.instance().enforcesTodaysHistoricFixings
+        value = native_overnight_optionlet_diagnostic(calibration=calibrated, curves=sources,
+            contract=contract, optionlet=row, historical_fixings=histories)
+        assert value.forward_rate == pytest.approx(forward, abs=2e-14)
+        assert value.quote_volatility == sigma
+        assert value.effective_volatility == pytest.approx(stddev / sqrt(t1), abs=2e-14)
+        assert value.signed_pv == pytest.approx(expected, abs=2e-8)
+        assert index.timeSeries()[ql.Date.from_date(start)] == .99
+        assert ql.Settings.instance().enforcesTodaysHistoricFixings
+        # A fully fixed coupon whose last fixing is yesterday is now an
+        # intrinsic payoff, not a request for historical volatility.
+        fixed_end = date(2016, 2, 5)
+        fixed = replace(
+            row, fixing_date=date(2016, 2, 4), coupon_end=fixed_end,
+            pay_date=date(2016, 2, 8), index_accrual=4 / 365, coupon_accrual=4 / 365)
+        fixed_contract = replace(contract, optionlets=(fixed,))
+        fixed_value = native_overnight_optionlet_diagnostic(calibration=calibrated, curves=sources,
+            contract=fixed_contract, optionlet=fixed, historical_fixings=histories)
+        assert fixed_value.quote_volatility == fixed_value.effective_volatility == 0
+        assert fixed_value.forward_rate == pytest.approx((historical_growth-1)/(4/365), abs=2e-14)
+        assert fixed_value.option_rate == pytest.approx(max(fixed_value.forward_rate-.025, 0.))
+    finally:
+        index.clearFixings()
+        if saved:
+            index.addFixings([day for day, _ in saved], [v for _, v in saved])
+        ql.Settings.instance().enforcesTodaysHistoricFixings = today

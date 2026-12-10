@@ -60,7 +60,9 @@ raw input it emits:
 | `additional_results.csv` | 83 | Complete |
 
 Rows preserve raw portfolio order and include the two event-date trades. The
-settled forward and expired option have zero NPV and remain in both reports.
+settled forward and expired option with no unpaid premium have zero NPV and
+remain in both reports. An expired option with a future premium retains the
+premium NPV, cashflow and premium payment date as its contractual maturity.
 The existing result maps contain four embedded `cashFlowResults` entries:
 two physical forward legs and one unit option result for each live option.
 Those engine diagnostics are included with `additional_results.csv`; they are

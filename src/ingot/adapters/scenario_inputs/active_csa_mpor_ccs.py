@@ -15,6 +15,9 @@ import json
 import xml.etree.ElementTree as ET
 
 from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.adapters.scenario_inputs.active_csa_mpor_types import (
+    ActiveCsaMporNettingResult, ActiveCsaMporSourceRun,
+)
 from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
 from ingot.collateral.remuneration import PathwiseFixingLedger, CollateralFxPaths
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
@@ -27,6 +30,7 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
 )
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import _next_fixing, _pydate
 from ingot.conventions.indices import make_overnight_index
+from ingot.collateral.active_adjustments import active_collateral_adjustments
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, NettingAssignments, XvaResult, compute_cva_dva,
@@ -34,47 +38,6 @@ from ingot.exposure.kernels import (
 from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure
 from ingot.reports.xva import XVA_FIELDS, XvaRow, render_xva
 import QuantLib as ql
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveCsaMporNettingResult:
-    """One netting set's source-style collateralized profile and credit result."""
-
-    netting_set_id: str
-    exposure: OreSymmetricDefaultExposure
-    credit: CreditInputs
-    adjustments: XvaResult
-
-    def __post_init__(self) -> None:
-        if (not self.netting_set_id
-                or self.exposure.netting_set != self.netting_set_id
-                or self.credit.dates != self.exposure.profiles.dates
-                or self.credit.clock_id != self.exposure.profiles.clock_id
-                or not isinstance(self.adjustments, XvaResult)):
-            raise ValueError("active-CSA MPOR result must share one netting, date and scenario identity")
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveCsaMporSourceRun:
-    """Source-bound collateralized valuation for one active mixed-product net."""
-
-    result: ActiveCsaMporNettingResult
-    assignments: NettingAssignments
-    counterparty: str
-    own_obligor: str | None
-    maturity: date
-    source_sha256: tuple[tuple[str, str], ...]
-    csa_sha256: str
-    credit_provenance: str
-
-    def __post_init__(self) -> None:
-        if (self.result.netting_set_id not in self.assignments.netting_sets
-                or not self.counterparty
-                or self.counterparty == self.own_obligor
-                or self.maturity < self.result.exposure.profiles.dates[0]
-                or len(self.csa_sha256) != 64 or not self.credit_provenance
-                or not self.source_sha256):
-            raise ValueError("source active-CSA result must retain its selected legal and input lineage")
 
 
 def build_active_csa_mpor_netting_result(
@@ -86,6 +49,7 @@ def build_active_csa_mpor_netting_result(
     *,
     maturity,
     quantile: float,
+    calculation_type: str = "Symmetric",
 ) -> ActiveCsaMporNettingResult:
     """Apply source Symmetric default-cube/lagged-VM semantics to one net.
 
@@ -116,7 +80,7 @@ def build_active_csa_mpor_netting_result(
 
     exposure = ore_symmetric_default_exposure(
         cube, assignments, terms, remuneration,
-        maturity=maturity, quantile=quantile,
+        maturity=maturity, quantile=quantile, calculation_type=calculation_type,
     )
     # The stored symmetric exposure is already deflated at each default date.
     # Use the common credit kernel without applying another numeraire factor.
@@ -142,8 +106,8 @@ def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:
         raise UnsupportedInputError("active CSA route requires writeIndividualExposureReports enabled")
     if params.get("firstMporCollateralAdjustment", "N").strip().casefold() not in {"n", "no", "false", "0"}:
         raise UnsupportedInputError("active CSA firstMporCollateralAdjustment is unsupported")
-    if params.get("calculationType") != "Symmetric" or params.get("cva") != "Y":
-        raise UnsupportedInputError("active CSA route requires requested CVA and calculationType=Symmetric")
+    if params.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"} or params.get("cva") != "Y":
+        raise UnsupportedInputError("active CSA route requires requested CVA and calculationType=Symmetric, AsymmetricCVA or AsymmetricDVA")
     if (params.get("MporMode", "ActualDate") != "ActualDate" or params.get("MporCashFlowMode", "BothPay") != "BothPay"
             or params.get("mporCashFlowMode", "BothPay") != "BothPay"):
         raise UnsupportedInputError("active CSA route supports ORE ActualDate/BothPay conventions only")
@@ -313,6 +277,7 @@ def build_active_csa_mpor_source_run(
     result = build_active_csa_mpor_netting_result(
         stored, assignments, terms, remuneration, credit,
         maturity=maturity, quantile=float(params.get("quantile", "0.95")),
+        calculation_type=params["calculationType"],
     )
     assembly.assert_sources_unchanged()
     return ActiveCsaMporSourceRun(

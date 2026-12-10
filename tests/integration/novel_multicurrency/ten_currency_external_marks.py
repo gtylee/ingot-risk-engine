@@ -26,6 +26,8 @@ from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_fx_conventions import resolve_fx_value_date
 from ingot.domain import FXForward
 from ingot.market.contracts import compile_cashflow_specs
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
+from ingot.conventions.registry import IndexConventionRegistry
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,18 @@ def reprice_external_market(case: Path, market_dump: Path, fixing_dump: Path) ->
     times={key:np.array([0.]+[dc.yearFraction(q_asof,q_asof+t) for t in tenors])
            for key,dc in curves.items()}
     flows=compile_cashflow_specs(source,index_overrides=snapshot.index_overrides)
+    registry=IndexConventionRegistry(snapshot.index_overrides)
+    coupon_periods={}
+    trade_map={trade.trade_id:trade for trade in source.portfolio}
+    for flow in flows:
+        if flow.index is None:continue
+        index=registry.make(flow.index)
+        leg=trade_map[flow.trade_id].legs[flow.leg_no]
+        days=leg.fixing_days if leg.fixing_days_explicit else index.fixingDays()
+        value,end,accrual=ql_ibor_coupon_projection_period(index,
+            ql.Date.from_date(flow.fixing_date),ql.Date.from_date(flow.accrual_end),
+            fixing_days=days,at_par=source.use_at_par_coupons_trades)
+        coupon_periods[flow.trade_id,flow.leg_no,flow.cashflow_no]=(value.to_date(),end.to_date(),accrual)
     trade_ids=tuple(t.trade_id for t in source.portfolio)
     trade_axis={tid:i for i,tid in enumerate(trade_ids)}
     marks=np.zeros((len(trade_ids),len(paths),len(dates)))
@@ -107,8 +121,9 @@ def reprice_external_market(case: Path, market_dump: Path, fixing_dump: Path) ->
                         fixing_row=bisect_right(dates,flow.fixing_date)+1
                         rate=observations[fixing_row,path,(0,flow.index)]
                     else:
-                        rate=(discount("IndexCurve",flow.index,flow.index_value_date)/
-                              discount("IndexCurve",flow.index,flow.index_maturity_date)-1)/flow.index_accrual
+                        value,end,accrual=coupon_periods[flow.trade_id,flow.leg_no,flow.cashflow_no]
+                        rate=(discount("IndexCurve",flow.index,value)/
+                              discount("IndexCurve",flow.index,end)-1)/accrual
                     rate+=flow.spread
                 amount=(-1 if flow.payer else 1)*flow.notional*flow.accrual*rate
                 marks[trade_axis[flow.trade_id],path_i,date_i]+=(

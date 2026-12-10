@@ -3,7 +3,7 @@ import numpy as np
 
 from ingot.native_ccs_scenarios import run_native_ccs_composition
 from ingot.domain.trades import FXForward, Swap
-from tests.fixtures.ten_currency_calibrated_book import calibrated_book
+from examples.native_ten_currency_calibrated_book import calibrated_book
 
 
 def test_actual_curve_source_and_all_four_products_on_one_exact_event_grid():

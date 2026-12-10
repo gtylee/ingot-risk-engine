@@ -152,8 +152,6 @@ def compile_capfloor_contracts(context: ValuationContext, trades: tuple[CapFloor
                 coupon=overnight_coupon(index,start,end,pay,trade.notional,coupon_dc)
                 first_fixing=_pydate(coupon.fixingDates()[0])
                 fixing=_pydate(coupon.fixingDates()[-1])
-                if first_fixing<=context.asof:
-                    raise UnsupportedInputError("started or historical overnight cap/floor coupons are unsupported")
             else:
                 fixing_qld = (index.fixingDate(start_date)
                               if fixing_days == index.fixingDays()

@@ -1,7 +1,6 @@
 """Source-bound QuantLib recipes for selected CCS yield curves."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 from math import isfinite
 from pathlib import Path
@@ -25,6 +24,10 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency import (
     build_ccs_cross_currency_curve,
 )
+from ingot.adapters.market_inputs.exposure_ccs_yield_validation import (
+    validate_resettable_ccs_source_declarations,
+)
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import CcsYieldRecipe
 from ingot.adapters.market_inputs.exposure_ccs_yield_basis_two import (
     build_ccs_tenor_basis_two_curve,
 )
@@ -34,13 +37,6 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_bma import (
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup, rate_helper_cashflows
-
-
-@dataclass(frozen=True, slots=True)
-class CcsYieldRecipe:
-    curve: ql.YieldTermStructure
-    pillars: tuple[HelperPillar, ...]
-    cashflows: tuple[RateHelperCashflowGroup, ...] = ()
 
 
 def _read_quotes(path: Path, asof: date, required: set[str], optional: set[str]) -> dict[str, float]:
@@ -125,6 +121,8 @@ def _build_ccs_source_yield_curve_impl(
         if segment_type not in supported:
             raise UnsupportedInputError(
                 f"selected curve {curve_id!r} has unsupported segment {segment_type!r}")
+    if has_cross_currency:
+        validate_resettable_ccs_source_declarations(curve_node, conventions, asof)
     if not segments:
         raise UnsupportedInputError(f"selected curve {curve_id!r} has no helper segments")
     interpolation = (curve_node.findtext("./InterpolationMethod") or "LogLinear").strip()
@@ -209,13 +207,13 @@ def _build_ccs_source_yield_curve_impl(
             currency=currency, curve_id=curve_id, asof=asof, day_counter=day_counter,
             extrapolate=extrapolation in {"true", "yes", "1", "y"},
             available_curves=available_curves, selected_spots=selected_spots,
+            curve_config_file=curve_config_file,
+            conventions_file=conventions_file,
             cashflows=cashflows,
         )
         return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
 
     discount_id = (curve_node.findtext("./DiscountCurve") or "").strip()
-    # Use the same typed subperiod scalar closure, not an independent CCS
-    # approximation or a vanilla helper with a changed floating frequency.
     if "Future" in segment_types or any(segment.findtext("Type") == "Swap" and
            (_convention(conventions, "Swap", _one(segment, "Conventions"))
             .findtext("FloatFrequency") or "").strip() for segment in segments):
@@ -270,7 +268,7 @@ def _build_ccs_source_yield_curve_impl(
                     helper = _ois_helper(
                         segment, conventions, quote_id, value, asof=asof,
                         curve_id=curve_id, currency=currency, discount_id=discount_id,
-                        available_curves=available_curves,
+                        available_curves=available_curves, allow_overnight_override=False,
                     )
                 elif segment_type == "FRA":
                     helper = _fra_helper(segment, conventions, quote_id, value, forward)

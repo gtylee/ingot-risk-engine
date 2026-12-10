@@ -110,15 +110,12 @@ def _validate(book: CCSContractBook, paths: DomesticGaussianPaths,
     except ExposureMarketAssemblyError as exc:
         raise ExposureCCSPathError("Exposure CCS source market is stale") from exc
     pricing = source_market.roles["pricing"]
-    usd6m = source_market.usd6m_projection_closure
     selector = pricing.selector.objects["IndexForwardingCurves"].values.get("USD-LIBOR-6M")
-    if (pricing.missing or selector != "Yield/USD/USD6M" or usd6m is None
-            or source_market.available_curves.get(selector) is not usd6m.usd6m
-            or pricing.index_curves.get("USD-LIBOR-6M") is not usd6m.usd6m
-            or usd6m.usd1d is not source_market.available_curves.get("Yield/USD/USD1D")
-            or usd6m.usd3m is not source_market.available_curves.get("Yield/USD/USD3M")
-            or source_market.curve_quote_key_sha256.get("USD6M") != usd6m.quote_key_sha256):
-        raise ExposureCCSPathError("Exposure CCS selected USD6M projection dependencies differ")
+    if (pricing.missing or not selector
+            or source_market.available_curves.get(selector) is None
+            or pricing.index_curves.get("USD-LIBOR-6M") is not source_market.available_curves.get(selector)
+            or selector not in source_market.curve_quote_evidence):
+        raise ExposureCCSPathError("Exposure CCS selected projection helper curve is unavailable")
     observed_fixings, fixing_source_sha256, _ = _source_fixings(source_market, book)
     if (paths.model_spec_fingerprint != model_spec_fingerprint(models)
             or paths.model_fingerprints != tuple(parameter_fingerprint(models.ir_params[c])

@@ -238,6 +238,23 @@ def surface_target_volatility(
     return float(vol)
 
 
+def surface_target_shift(
+    surface: ql.SwaptionVolatilityStructure, coordinates: HelperCoordinates,
+    *, term: date | str,
+) -> float:
+    """Use the same source coordinates as volatility selection."""
+    if surface.volatilityType() == ql.Normal:
+        return 0.0
+    if coordinates.dated_term:
+        shift = surface.shift(surface.timeFromReference(coordinates.surface_expiry),
+                              coordinates.surface_term_years)
+    else:
+        shift = surface.shift(coordinates.surface_expiry, _period(term))
+    if not isfinite(shift) or shift < 0:
+        raise ValueError("selected surface shift must be finite and nonnegative")
+    return float(shift)
+
+
 def resolve_swaption_instrument(
     *,
     target: SwaptionCalibrationTarget,
@@ -252,6 +269,7 @@ def resolve_swaption_instrument(
     discount_curve: DateDiscountCurve,
     projection_curve: DateDiscountCurve,
     quote_provenance: str,
+    source_shift: float = 0.0,
 ) -> SwaptionInstrument:
     """Compile one dated helper using the common coupon and pricing kernels."""
     index = coordinates.terms.index
@@ -298,14 +316,16 @@ def resolve_swaption_instrument(
                                     projection_curve=projection_curve)
     if quote_type == "Normal":
         return instrument
-    if quote_type != "Lognormal":
+    if quote_type not in {"Lognormal", "ShiftedLognormal"}:
         raise ValueError("unsupported source quote type")
     strike = instrument.quote.strike
-    if instrument.forward <= 0 or strike <= 0:
-        raise ValueError("unshifted Black target requires positive forward and strike")
+    if not isfinite(source_shift) or source_shift < 0 or (quote_type == "Lognormal" and source_shift):
+        raise ValueError("Black target shift differs from its source quote type")
+    if instrument.forward + source_shift <= 0 or strike + source_shift <= 0:
+        raise ValueError("Black target requires positive shifted forward and strike")
     price = float(ql.blackFormula(
         ql.Option.Call if target.payer else ql.Option.Put, strike, instrument.forward,
-        source_volatility * sqrt(instrument.quote_expiry_time), instrument.annuity,
+        source_volatility * sqrt(instrument.quote_expiry_time), instrument.annuity, source_shift,
     ))
     equivalent = normal_vol_from_price(
         price, instrument.forward, strike, instrument.quote_expiry_time,
@@ -319,4 +339,4 @@ def resolve_swaption_instrument(
 
 __all__ = ["SwapIndexCalibrationConvention", "SwaptionCalibrationTarget",
            "HelperCoordinates", "SwapIndexTerms", "resolve_helper_geometry",
-           "surface_target_volatility", "resolve_swaption_instrument"]
+           "surface_target_volatility", "surface_target_shift", "resolve_swaption_instrument"]

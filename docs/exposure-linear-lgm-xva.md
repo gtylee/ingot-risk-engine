@@ -56,9 +56,13 @@ accrual. The exact original path grid is not augmented by product dates.
 Results expose the typed raw and float32-stored deflated cubes, netting and
 trade exposure profiles, CVA/DVA and all six FBA/FCA funding variants, and
 source and path identities. Netting is applied before positive/negative exposure.
-The source inactive CSA permits uncollateralized endpoint valuation only;
-active CSA, MPOR closeout, other mixed-asset products and active CVA sensitivity/
-COLVA/collateral-floor calculations are not supported by this route. The two original FX trades that
+Inactive CSA uses uncollateralized endpoint valuation. Source-bounded active
+bilateral cash CSA supports native Symmetric/Asymmetric MPOR exposure, settled
+VM, ExpectedCollateral, COLVA/collateral floor, named own-credit and named
+funding calculations, ordinary trade/netting reports and the post-collateral
+net cube. Symmetric `Marginal` allocation publishes native signed allocated
+trade exposures and XVA. Opening balances, IM, active sensitivities, dynamic
+credit and non-BothPay gap-flow modes remain outside this path. The two original FX trades that
 mature on the reference date are excluded from the source cube as in ORE.
 Native's static credit and funding calculators use the explicit own-default
 and funding names even when the corresponding FRA analytic flags are N.
@@ -106,7 +110,7 @@ FX NPV and expected-flow metadata follows the source notional/settlement
 contract, and averaged overnight cashflows publish the final daily fixing
 date in the native projected-interest row.
 
-The three original raw-only CLI runs still return incomplete status with
+The three original inactive-CSA raw-only CLI runs still return incomplete status with
 `ingot_original_report_manifest.json`: the full requested curves and
 today's-market calibration reports remain outstanding. The native side
 reports for source-inactive CVA sensitivity and inactive CSA COLVA/floor are

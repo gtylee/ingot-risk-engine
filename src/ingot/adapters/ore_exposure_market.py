@@ -128,7 +128,6 @@ def assemble_exposure_market(
         include_simulation_index_curves=include_simulation_index_curves)
     available = dict(selected_market.curves)
     quote_key_digests = dict(selected_market.curve_quote_hashes)
-    usd6m_projection_closure = selected_market.source_usd6m
     spots = {ref: spot.value for ref, spot in selected_market.spots.items()}
     volatilities = {}
     vol_pairs = (required_pairs if "CapFloor" in kinds else requirements.option_pairs)
@@ -141,7 +140,8 @@ def assemble_exposure_market(
                 key = selected_pair_key(mapping, pair)
                 if key is None or mapping[key] in volatilities:
                     continue
-                fx_vol = build_exposure_fx_vol(vol_sources, key, role_name=role_name)
+                fx_vol = build_exposure_fx_vol(
+                    vol_sources, key, role_name=role_name, curve_objects=available)
                 spot_key = selected_pair_key(role.objects["FxSpots"].values, key)
                 if spot_key is None or spots.get(role.objects["FxSpots"].values[spot_key]) != fx_vol.spot:
                     raise ExposureMarketAssemblyError("FX volatility and configured spot sources differ")
@@ -245,7 +245,6 @@ def assemble_exposure_market(
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
         curve_quote_evidence=selected_market.curve_quote_evidence,
         cubic_optionlet_diagnostic=cubic_optionlets,
-        usd6m_projection_closure=usd6m_projection_closure,
         ccs_calibration_market=ccs_calibration_market)
     assembly.assert_sources_unchanged()
     return assembly

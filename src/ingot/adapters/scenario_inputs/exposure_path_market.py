@@ -157,6 +157,8 @@ def build_exposure_path_market(
         "fxvol:market": files["marketDataFile"],
         "simulation.xml": files["simulationFile"],
     }
+    if "calendarAdjustment" in files:
+        source_paths["calendarAdjustment"] = files["calendarAdjustment"]
     return ExposurePathMarket(assembly, model_curves, projection, fxvol,
                               files["simulationFile"], source_paths, "ConstantVariance",
                               capfloor_decay, hashes)

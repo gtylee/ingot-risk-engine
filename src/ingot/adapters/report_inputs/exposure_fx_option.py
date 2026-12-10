@@ -13,6 +13,7 @@ from ingot.adapters.report_inputs.exposure_fx_market import (
 from ingot.adapters.report_inputs.exposure_fx_source import (
     _market_fx_to_base, _require_supported_base_currency, _source_fx_options,
 )
+from ingot.market.fx import fx_spot_conversion_factor
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, ExposureFxOptionEvaluation, ExposureFxOptionPopulation
 
 def populate_exposure_fx_option_additional_results(
@@ -20,14 +21,11 @@ def populate_exposure_fx_option_additional_results(
     *,
     assembly: ExposureMarketAssembly | None = None,
 ) -> ExposureFxOptionPopulation:
-    """Price the three pinned FX options with QL and emit native result rows.
+    """Price source FX options with QL and emit native result rows.
 
-    This source adapter reads the original option contracts from
-    ``portfolio_fx.xml``; the typed INGOT request must have an empty portfolio
-    because FXOption is not part of the general domain model. It supports the
-    two live long cash-settled European options and the source option expiring
-    exactly on the valuation date. The ATM curve, curve roles, dates, and
-    result fields are pinned to the original Exposure input and ORE source.
+    The source adapter supports European cash-settled options, long or short,
+    with at most one premium in the sold currency. Unsupported exercise or
+    settlement semantics fail closed in the source-term adapter.
     """
     if not isinstance(request, RunRequest):
         raise ExposureFxAdditionalResultsError("request must be a typed RunRequest")
@@ -43,31 +41,14 @@ def populate_exposure_fx_option_additional_results(
             or ore_digest != assembly.source_sha256.get("oreXml")
             or engine_digest != assembly.source_sha256.get("pricingEnginesFile")):
         raise ExposureFxAdditionalResultsError("FX option source hashes differ from the market assembly")
-    volatility = fx_volatility.surface
-    source_sha256 = tuple(sorted((*market.provenance["discount:USD"]["source_sha256"],
+    source_sha256 = tuple(sorted((("curveconfig", assembly.source_sha256["curveConfigFile"]),
+                                  ("conventions", assembly.source_sha256["conventionsFile"]),
+                                  ("market", assembly.source_sha256["marketDataFile"]),
                                   ("portfolio", portfolio_digest),
                                   ("ore_fx", ore_digest),
                                   ("pricingengine", engine_digest))))
 
-    try:
-        eur_curve, usd_curve = market.discount_curves["EUR"], market.discount_curves["USD"]
-    except KeyError as exc:
-        raise ExposureFxAdditionalResultsError("FX option source curves must include EUR1D and USD-IN-EUR") from exc
-    if (eur_curve.referenceDate().to_date() != market.asof
-            or usd_curve.referenceDate().to_date() != market.asof):
-        raise ExposureFxAdditionalResultsError("FX option curve reference dates must match valuation date")
-    spot_value = market.fx_spots_asof.get(("EUR", "USD"))
-    if spot_value is None or not isfinite(spot_value) or spot_value <= 0:
-        raise ExposureFxAdditionalResultsError("FX option valuation requires the source EUR/USD spot")
-
     ql_asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
-    spot = ql.QuoteHandle(ql.SimpleQuote(float(spot_value)))
-    process = ql.BlackScholesMertonProcess(
-        spot,
-        ql.YieldTermStructureHandle(eur_curve),
-        ql.YieldTermStructureHandle(usd_curve),
-        ql.BlackVolTermStructureHandle(volatility),
-    )
     settings = ql.Settings.instance()
     previous_eval_date = settings.evaluationDate
     previous_reference_date_events = settings.includeReferenceDateEvents
@@ -80,28 +61,60 @@ def populate_exposure_fx_option_additional_results(
     rows: list[AdditionalTradeResults] = []
     try:
         for terms in option_terms:
+            pair = terms.bought_currency + terms.sold_currency
+            volatility = fx_volatility.get(pair)
+            spot_value = market.fx_spots_asof.get((terms.bought_currency, terms.sold_currency))
+            try:
+                bought_curve = market.discount_curves[terms.bought_currency]
+                sold_curve = market.discount_curves[terms.sold_currency]
+            except KeyError as exc:
+                raise ExposureFxAdditionalResultsError(
+                    f"FX option {terms.trade_id} is missing a selected currency discount curve"
+                ) from exc
+            if volatility is None or spot_value is None or not isfinite(spot_value) or spot_value <= 0:
+                raise ExposureFxAdditionalResultsError(
+                    f"FX option {terms.trade_id} requires a selected {pair} spot and volatility surface"
+                )
+            if volatility.dimension.casefold() == "smile":
+                raise ExposureFxAdditionalResultsError(
+                    "selected BFRR FX volatility is not enabled for option pricing until a native "
+                    "end-to-end raw-source/option regression is available"
+                )
+            if (bought_curve.referenceDate().to_date() != market.asof
+                    or sold_curve.referenceDate().to_date() != market.asof):
+                raise ExposureFxAdditionalResultsError("FX option curve reference dates must match valuation date")
             expiry = ql.Date(terms.expiry.day, terms.expiry.month, terms.expiry.year)
             payoff_type = ql.Option.Call if terms.call_put == "Call" else ql.Option.Put
-            instrument = ql.VanillaOption(
-                ql.PlainVanillaPayoff(payoff_type, terms.strike),
-                ql.EuropeanExercise(expiry),
-            )
-            instrument.setPricingEngine(ql.AnalyticEuropeanEngine(process))
-            unit_npv = float(instrument.NPV())
             is_expired = terms.expiry <= request.context.asof
+            if not is_expired:
+                payment = ql.Date.from_date(terms.settlement_date or terms.expiry)
+                payment_forward = (float(spot_value) * float(bought_curve.discount(payment))
+                                   / float(sold_curve.discount(payment)))
+                variance = float(volatility.black_variance(terms.expiry, terms.strike))
+                if variance < 0 or not isfinite(variance):
+                    raise ExposureFxAdditionalResultsError(
+                        f"selected FX volatility produced invalid variance for {terms.trade_id}"
+                    )
+                payoff = ql.PlainVanillaPayoff(payoff_type, terms.strike)
+                unit_npv = float(ql.BlackCalculator(
+                    payoff, payment_forward, sqrt(variance), float(sold_curve.discount(payment)),
+                ).value())
+            else:
+                unit_npv = 0.0
             if is_expired:
                 # QuantLib setupExpired() returns zero and no additional map
                 # when the exercise date has occurred under these settings.
                 unit_npv = 0.0
                 instrument_results: dict[str, object] = {}
-                multiplier = terms.bought_amount
+                multiplier = terms.bought_amount * terms.position
             else:
-                ql_vol = float(volatility.blackVol(expiry, terms.strike))
-                tte = float(volatility.timeFromReference(expiry))
-                variance = float(volatility.blackVariance(expiry, terms.strike))
-                dividend_discount = float(eur_curve.discount(expiry))
-                risk_free_discount = float(usd_curve.discount(expiry))
-                discount_factor = float(usd_curve.discount(expiry))
+                ql_vol = float(volatility.black_vol(terms.expiry, terms.strike))
+                tte = float(volatility.time_from_reference(terms.expiry))
+                variance = float(volatility.black_variance(terms.expiry, terms.strike))
+                dividend_discount = float(bought_curve.discount(expiry))
+                risk_free_discount = float(sold_curve.discount(expiry))
+                payment = ql.Date.from_date(terms.settlement_date or terms.expiry)
+                discount_factor = float(sold_curve.discount(payment))
                 if (not isfinite(tte) or tte <= 0 or not isfinite(variance) or variance < 0
                         or not isfinite(ql_vol) or ql_vol <= 0
                         or not isfinite(unit_npv) or unit_npv < 0):
@@ -120,10 +133,31 @@ def populate_exposure_fx_option_additional_results(
                         AdditionalCashflowResult(unit_npv / discount_factor, "", terms.expiry),
                     ),
                 }
-                multiplier = terms.bought_amount
+                multiplier = terms.bought_amount * terms.position
 
-            signed_multiplier = multiplier  # All pinned source options are Long.
-            npv_local = unit_npv * signed_multiplier
+            signed_multiplier = multiplier
+            premium_pv = 0.0
+            if terms.premium_amount and terms.premium_pay_date is not None:
+                if terms.premium_pay_date > request.context.asof:
+                    premium_qdate = ql.Date(
+                        terms.premium_pay_date.day, terms.premium_pay_date.month,
+                        terms.premium_pay_date.year,
+                    )
+                    premium_pv = terms.premium_amount * float(
+                        market.discount_curves[terms.premium_currency].discount(premium_qdate)
+                    )
+            if (premium_pv and terms.premium_currency is not None
+                    and terms.premium_currency != terms.sold_currency):
+                try:
+                    premium_pv *= fx_spot_conversion_factor(
+                        market.fx_spots_asof, terms.premium_currency, terms.sold_currency,
+                    )
+                except ValueError as exc:
+                    raise ExposureFxAdditionalResultsError(
+                        f"source FX spot from premium currency {terms.premium_currency} "
+                        f"to sold currency {terms.sold_currency} is unavailable: {exc}"
+                    ) from exc
+            npv_local = unit_npv * signed_multiplier - premium_pv * terms.position
             npv_base = npv_local * _market_fx_to_base(market, terms.sold_currency)
             evaluations.append(ExposureFxOptionEvaluation(
                 terms.trade_id, terms.expiry, terms.strike, terms.sold_currency,

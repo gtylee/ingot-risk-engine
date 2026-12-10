@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 import shutil
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -16,7 +17,9 @@ from ingot.adapters.product_inputs.raw_capfloor_pricing import (
 )
 from ingot.adapters.report_inputs.exposure_fx_forward import populate_exposure_fx_forward_additional_results
 from ingot.adapters.report_inputs.exposure_fx_option import populate_exposure_fx_option_additional_results
-from ingot.adapters.report_inputs.exposure_fx_source import _validate_source_portfolio
+from ingot.adapters.report_inputs.exposure_fx_source import (
+    _source_fx_options, _validate_source_portfolio,
+)
 from ingot.adapters.scenario_inputs.exposure_path_market import (
     ExposurePathMarketError, build_exposure_path_market,
 )
@@ -109,12 +112,36 @@ def _fx_dates(market):
         replace(request, portfolio=tuple(forwards.values())), assembly=market.assembly)
     option_source = populate_exposure_fx_option_additional_results(
         request, assembly=market.assembly)
+    option_terms, _ = _source_fx_options(request)
     dates = {market.assembly.asof}
     dates.update(item.maturity for item in forward_source.evaluations
                  if item.maturity and item.maturity > market.assembly.asof)
-    dates.update(item.expiry for item in option_source.evaluations
-                 if item.expiry > market.assembly.asof)
+    dates.update(item.maturity for item in option_terms
+                 if item.maturity > market.assembly.asof)
     return request, forward_source, option_source, dates
+
+
+def _stage_fx_lifecycle_case(tmp_path, trade_id, *, position=None, premium=None):
+    examples = tmp_path / "Examples"
+    input_dir = examples / "Exposure" / "Input"
+    input_dir.parent.mkdir(parents=True)
+    from shutil import copytree
+    copytree(SOURCE.parent.parent / "Input", examples / "Input")
+    copytree(SOURCE, input_dir)
+    portfolio = input_dir / "portfolio_fx.xml"
+    root = ET.parse(portfolio).getroot()
+    trade = next(node for node in root.findall("./Trade") if node.get("id") == trade_id)
+    option_data = trade.find("./FxOptionData/OptionData")
+    if position is not None:
+        option_data.find("./LongShort").text = "Long" if position == 1 else "Short"
+    if premium is not None:
+        group = ET.SubElement(option_data, "Premiums")
+        node = ET.SubElement(group, "Premium")
+        ET.SubElement(node, "Amount").text = str(premium[0])
+        ET.SubElement(node, "Currency").text = premium[1]
+        ET.SubElement(node, "PayDate").text = premium[2].isoformat()
+    ET.ElementTree(root).write(portfolio, encoding="utf-8", xml_declaration=True)
+    return input_dir / "ore_fx.xml"
 
 
 @pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
@@ -332,6 +359,45 @@ def test_original_fx_forward_options_and_matured_rows():
     assert np.count_nonzero(result.marks_eur["FX_CALL_OPTION_EURUSD_10Y"][expiry_row]) == 0
     assert np.any(result.paid_eur["FX_CALL_OPTION_EURUSD_10Y"][expiry_row] > 0)
     assert np.any(result.paid_eur["FX_PUT_OPTION_EURUSD_10Y"][expiry_row] > 0)
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_short_fx_option_position_is_preserved_on_domestic_paths(tmp_path):
+    market = build_exposure_path_market(_stage_fx_lifecycle_case(
+        tmp_path, "FX_CALL_OPTION_EURUSD_10Y", position=-1))
+    _, _forwards, option_source, dates = _fx_dates(market)
+    models, paths = _paths(market, dates, count=8)
+    result = _price(market, paths, models)
+    valuation = next(item for item in option_source.evaluations
+                     if item.trade_id == "FX_CALL_OPTION_EURUSD_10Y")
+    assert valuation.npv_base < 0
+    assert result.marks_eur[valuation.trade_id][0] == pytest.approx(
+        valuation.npv_base, abs=1e-7)
+    assert np.all(result.marks_eur[valuation.trade_id][0] < 0)
+    initial_marks = result.marks_eur[valuation.trade_id][0]
+    epe0 = float(np.maximum(initial_marks, 0.0).mean())
+    ene0 = float(np.maximum(-initial_marks, 0.0).mean())
+    assert epe0 == 0.0
+    assert ene0 == pytest.approx(-valuation.npv_base, abs=1e-7)
+
+
+@pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")
+def test_expired_fx_option_keeps_outstanding_premium_on_domestic_paths(tmp_path):
+    payment_date = date(2016, 3, 1)
+    market = build_exposure_path_market(_stage_fx_lifecycle_case(
+        tmp_path, "FX_CALL_MATURING", premium=(10_000, "EUR", payment_date)))
+    _, _forwards, option_source, dates = _fx_dates(market)
+    models, paths = _paths(market, dates, count=8)
+    result = _price(market, paths, models)
+    valuation = next(item for item in option_source.evaluations
+                     if item.trade_id == "FX_CALL_MATURING")
+    pay_row = result.dates.index(payment_date)
+    assert valuation.expired and valuation.npv_base < 0
+    assert result.marks_eur[valuation.trade_id][0] == pytest.approx(
+        valuation.npv_base, abs=1e-7)
+    assert valuation.trade_id in result.expired_trade_ids
+    assert np.count_nonzero(result.marks_eur[valuation.trade_id][pay_row]) == 0
+    assert np.all(result.paid_eur[valuation.trade_id][pay_row] == -10_000.0)
 
 
 @pytest.mark.skipif(not SOURCE.is_dir(), reason="pinned original Exposure snapshot unavailable")

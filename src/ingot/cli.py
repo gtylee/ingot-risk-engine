@@ -252,6 +252,14 @@ def _write_cli_log(
         temporary_path.unlink(missing_ok=True)
 
 
+def _missing_publications(configuration: CliPublicationPlan) -> tuple[str, ...]:
+    """Return planned reports that did not reach their configured destination."""
+    return tuple(
+        name for name, path in zip(configuration.report_names, configuration.report_paths, strict=True)
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0
+    )
+
+
 def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
     try:
         backend_options = {} if scenario_backend == "numpy" else {"scenario_backend": scenario_backend}
@@ -266,6 +274,12 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
 
                 manifest = publish_original_cli_reports(
                     dispatch.prepared_result, configuration.output_dir)
+                missing = _missing_publications(configuration)
+                if missing:
+                    message = f"Planned reports were not published: {', '.join(missing)}."
+                    _write_cli_log(ore_xml, status="incomplete", message=message,
+                                   configuration=configuration)
+                    return _error(message)
                 if manifest.get("ordinary_request_complete") is True:
                     message = "Computed all requested deterministic analytics."
                     _write_cli_log(ore_xml, status="complete", message=message,
@@ -285,6 +299,12 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
 
                 manifest = run_discountratio_reports(
                     dispatch.prepared_result, configuration.output_dir)
+                missing = _missing_publications(configuration)
+                if missing:
+                    message = f"Planned reports were not published: {', '.join(missing)}."
+                    _write_cli_log(ore_xml, status="incomplete", message=message,
+                                   configuration=configuration)
+                    return _error(message)
                 if manifest.get("ordinary_request_complete") is True:
                     message = "Computed requested deterministic analytics."
                     _write_cli_log(ore_xml, status="complete", message=message,
@@ -302,6 +322,12 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
             from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
 
             manifest = run_original_minimal_setup_cli(ore_xml, request=dispatch.request)
+            missing = _missing_publications(configuration)
+            if missing:
+                message = f"Planned reports were not published: {', '.join(missing)}."
+                _write_cli_log(ore_xml, status="incomplete", message=message,
+                               configuration=configuration)
+                return _error(message)
             if manifest.get("ordinary_request_complete") is True:
                 message = "Computed requested deterministic analytics."
                 _write_cli_log(ore_xml, status="complete", message=message,
@@ -318,6 +344,12 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
             return _error(f"INGOT computed bounded diagnostics; {message}")
 
         result = run(ore_xml)
+        missing = _missing_publications(configuration)
+        if missing:
+            message = f"Planned reports were not published: {', '.join(missing)}."
+            _write_cli_log(ore_xml, status="incomplete", message=message,
+                           configuration=configuration)
+            return _error(message)
         message = f"Priced {len(result.trades)} trade(s); wrote requested reports."
         _write_cli_log(ore_xml, status="complete", message=message,
                        configuration=configuration)
