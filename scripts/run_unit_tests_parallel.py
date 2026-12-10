@@ -109,6 +109,21 @@ def _module_order(groups: dict[str, tuple[str, ...]],
     ))
 
 
+def _partition_modules(groups: dict[str, tuple[str, ...]],
+                       measured_seconds: dict[str, float], count: int
+                       ) -> list[list[str]]:
+    """Assign whole modules once, using longest-processing-time-first bins."""
+    if count < 1:
+        raise ValueError("partition count must be positive")
+    bins: list[list[str]] = [[] for _ in range(count)]
+    weights = [0.0] * count
+    for module in _module_order(groups, measured_seconds):
+        target = min(range(count), key=lambda index: (weights[index], index))
+        bins[target].append(module)
+        weights[target] += measured_seconds.get(module, float(len(groups[module])))
+    return bins
+
+
 def _module_durations(text: str) -> dict[str, float]:
     totals: Counter[str] = Counter()
     event_counts: Counter[str] = Counter()
@@ -184,6 +199,10 @@ def main() -> int:
     parser.add_argument("--workers", "--shards", dest="workers", type=int,
                         default=min(24, os.cpu_count() or 1),
                         help="maximum isolated pytest processes (default: up to 24 logical CPUs)")
+    parser.add_argument("--partition-count", type=int, default=1,
+                        help="number of deterministic module partitions across independent runners")
+    parser.add_argument("--partition-index", type=int, default=0,
+                        help="zero-based partition index for this runner")
     parser.add_argument("--output-dir", type=Path,
                         help="new directory for module logs and isolated temporary files")
     parser.add_argument("--profile-in", type=Path,
@@ -191,6 +210,8 @@ def main() -> int:
     args = parser.parse_args()
     if not 1 <= args.workers <= 24:
         parser.error("--workers must be in 1..24")
+    if args.partition_count < 1 or not 0 <= args.partition_index < args.partition_count:
+        parser.error("partition index must be in 0..partition-count-1")
 
     root = Path(__file__).resolve().parents[1]
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -205,7 +226,13 @@ def main() -> int:
         print(f"test-shard setup failed: {error}", file=sys.stderr)
         return 2
     collection_seconds = round(monotonic() - collection_started, 3)
-    modules = _module_order(groups, measured_seconds)
+    partitions = _partition_modules(groups, measured_seconds, args.partition_count)
+    modules = partitions[args.partition_index]
+    if not modules:
+        print(f"test-shard setup failed: partition {args.partition_index} is empty", file=sys.stderr)
+        return 2
+    nodes = [node for module in modules for node in groups[module]]
+    (output / "enumeration.txt").write_text("\n".join(nodes) + "\n", encoding="utf-8")
     records: list[dict[str, Any]] = []
     suite_started = monotonic()
     worker_count = min(args.workers, len(modules))
@@ -257,6 +284,11 @@ def main() -> int:
     dirty_paths = [line[3:] for line in git_status.stdout.splitlines() if len(line) > 3]
     report = {
         "schema_version": 1,
+        "shard_index": args.partition_index,
+        "shard_count": args.partition_count,
+        "suite_module_count": len(groups),
+        "suite_collected_tests": sum(len(nodes) for nodes in groups.values()),
+        "suite_modules": sorted(groups),
         "source_commit": source_commit or None,
         "working_tree_dirty": bool(dirty_paths),
         "dirty_paths": dirty_paths,
@@ -264,7 +296,7 @@ def main() -> int:
         "python": sys.version,
         "platform": f"{sys.platform}/{os.uname().machine}",
         "logical_cpu_count": os.cpu_count(),
-        "collected_tests": sum(len(nodes) for nodes in groups.values()),
+        "collected_tests": sum(len(groups[module]) for module in modules),
         "outcome_tests": total,
         "outcomes": dict(aggregate),
         "warning_count": sum(int(row["warning_count"]) for row in records),
@@ -274,7 +306,7 @@ def main() -> int:
         "workers_used": worker_count,
         "thread_limits": {name: "1" for name in THREAD_VARS},
         "native_enabled": False,
-        "module_count": len(groups),
+        "module_count": len(modules),
         "module_seconds": module_seconds,
         "module_test_counts": module_test_counts,
         "modules": records,

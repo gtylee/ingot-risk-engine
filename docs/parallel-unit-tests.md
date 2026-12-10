@@ -112,6 +112,33 @@ its own temporary/output directory, and BLAS/OpenMP libraries are limited to
 one thread per process. The default worker limit is the smaller of 24 and the
 detected logical CPU count.
 
+Hosted CI splits the unit suite into four deterministic module partitions.
+Each independent Ubuntu runner uses at most two module workers, matching that
+runner's available CPU allocation. The partitioner uses longest-processing-time
+first bins from a duration profile when one is supplied, then uses collected
+test-node counts for modules without a profile entry. Every runner collects the
+same suite, but executes only its assigned modules; the stable `fast-unit`
+required check validates all four receipts, unique module and test-node
+coverage, and successful outcomes before reporting success. Missing, failed or
+cancelled shard receipts fail the aggregate check. Integration now runs beside
+the unit shards after classification; it has its own unchanged required check
+and uses isolated runner state, so it does not rely on unit test results.
+
+Four two-worker runners raise the unit lane's maximum concurrent allocation
+from two to eight vCPUs and can approach four times the unit runner-minute cost,
+plus repeated dependency and fixture setup. The expected critical path depends
+on the heaviest partition and the slowest indivisible test module. Saved PR #24
+per-module receipts were not available in this checkout; until a hosted receipt
+is available, partition balance uses collected test counts as its duration
+estimate. The existing 24-worker Mac run in this document shows several
+single-module tests over 180 seconds, so this change does not promise that the
+whole suite will fit under a 180-second critical-path target. If execution were
+CPU-bound and partitions had equal duration, the unit execution phase could
+approach one quarter of the prior two-worker lane; module-level floors and
+repeated setup make the real reduction smaller. Compare the first hosted
+four-shard receipts with the previous required-check duration before treating
+that ideal ratio as an observed speedup.
+
 Run the unit gate with 24 workers on the 24-logical-core Mac Studio:
 
 ```sh
