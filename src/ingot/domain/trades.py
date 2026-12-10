@@ -159,7 +159,7 @@ class FXForward:
                 _date(value, name)
         if settlement == "Physical":
             if any(value is not None for value in
-                   (self.settlement_currency, self.fixing_index, self.fixing_date, self.payment_date)):
+                   (self.settlement_currency, self.fixing_index, self.fixing_date)):
                 raise ValueError("physical FX forwards cannot carry cash settlement terms")
         else:
             if (self.settlement_currency is None or self.fixing_index is None or self.fixing_date is None

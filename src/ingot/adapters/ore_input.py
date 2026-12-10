@@ -10,7 +10,7 @@ from ingot.errors import UnsupportedInputError
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_market_selection import resolve_pricing_configuration
-from .ore_fx_conventions import resolve_fx_trade_settlements
+from .ore_fx_conventions import resolve_fx_trade_conventions, resolve_fx_trade_settlements
 from .ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades, _use_at_par_coupons_curves
 from .ore_xml import _active, _date_ore, _param, _resolve, _xml
 
@@ -95,7 +95,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
             configured_base_currency = _param(analytic, "baseCurrency", "").upper() or None
     if not reports:
         raise ValueError("at least one supported active analytic is required")
-    portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids)
+    portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids,
+                                 conventions_file=conventions)
     try:
         validate_pricing_engines(setup, input_dir,
                                  {("CapFlooredOvernightIndexedCouponLeg" if t.in_arrears else "CapFloor")
@@ -140,6 +141,7 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         raise ValueError("implyTodaysFixings must be Y or N")
     use_at_par_coupons_trades = _use_at_par_coupons_trades(setup)
     fx_settlement_dates = resolve_fx_trade_settlements(conventions, portfolio)
+    fx_spot_conventions = resolve_fx_trade_conventions(conventions, portfolio)
     return RunRequest(ValuationContext(asof, base_currency),
                       portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
@@ -147,4 +149,5 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                       imply_today_text == "Y", fx_settlement_dates,
                       use_at_par_coupons_trades=use_at_par_coupons_trades,
                       use_at_par_coupons_curves=_use_at_par_coupons_curves(setup),
-                      ore_file=ore_xml, source_files=source_files)
+                      ore_file=ore_xml, source_files=source_files,
+                      fx_spot_conventions=fx_spot_conventions)

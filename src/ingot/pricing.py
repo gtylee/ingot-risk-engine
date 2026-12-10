@@ -91,11 +91,7 @@ def price(
                 raise ValueError(f"FX valuation supplied for non-FX trade {evaluated.trade_id!r}")
             if evaluated.trade_id in fx_valuations:
                 raise ValueError(f"duplicate FX valuation for {evaluated.trade_id!r}")
-            # These factors map one unit of each currency into base currency.
-            base_npv = deliverable_fx_forward_value(
-                trade.bought_amount, evaluated.bought_discount_factor, evaluated.bought_fx_to_base,
-                trade.sold_amount, evaluated.sold_discount_factor, evaluated.sold_fx_to_base,
-            )
+            # These factors map one unit of each contract currency into base.
             factors = {
                 trade.bought_currency: evaluated.bought_fx_to_base,
                 trade.sold_currency: evaluated.sold_fx_to_base,
@@ -105,14 +101,33 @@ def price(
                 notional_factor = factors[evaluated.notional_currency]
             except KeyError as exc:
                 raise ValueError("FX report currencies must match one of the forward currencies") from exc
-            local_npv = base_npv / local_factor
+            if trade.settlement == "Cash":
+                fixing_forward = evaluated.cash_fixing_forward
+                if fixing_forward is None:
+                    raise ValueError("cash FX valuation requires an evaluated FX fixing forward")
+                local_amount = (
+                    trade.bought_amount - trade.sold_amount / fixing_forward
+                    if evaluated.npv_currency == trade.bought_currency else
+                    trade.bought_amount * fixing_forward - trade.sold_amount
+                )
+                payment_discount = (evaluated.bought_discount_factor
+                                    if evaluated.npv_currency == trade.bought_currency
+                                    else evaluated.sold_discount_factor)
+                local_npv = local_amount * payment_discount
+                base_npv = local_npv * local_factor
+            else:
+                base_npv = deliverable_fx_forward_value(
+                    trade.bought_amount, evaluated.bought_discount_factor, evaluated.bought_fx_to_base,
+                    trade.sold_amount, evaluated.sold_discount_factor, evaluated.sold_fx_to_base,
+                )
+                local_npv = base_npv / local_factor
             if (evaluated.bought_fx_to_sold is not None
                     and context.base_currency in (trade.bought_currency, trade.sold_currency)
                     and not isclose(evaluated.traded_fx_spot,
                                     evaluated.bought_fx_to_base / evaluated.sold_fx_to_base,
                                     rel_tol=1e-12, abs_tol=0.0)):
                 raise UnsupportedConfiguration("traded FX spot differs from the same-pair reporting conversion")
-            if (evaluated.bought_fx_to_sold is not None
+            if (trade.settlement != "Cash" and evaluated.bought_fx_to_sold is not None
                     and context.base_currency not in (trade.bought_currency, trade.sold_currency)):
                 # Native DiscountingFxForwardEngine values the exchange in
                 # sold currency using the actual traded pair, not two

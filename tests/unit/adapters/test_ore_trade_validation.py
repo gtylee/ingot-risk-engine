@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -40,6 +41,87 @@ def _mutated_case(tmp_path, fixture, portfolio_edit=None, ore_edit=None):
 @pytest.mark.parametrize("fixture", ["minimal_eur_swap", "eur_cap_floor", "fx_gbp_usd"])
 def test_supported_raw_fixtures_still_parse(fixture):
     read_request(ROOT / fixture / "Input" / "ore.xml")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cash_fx_forward_source_terms_resolve_index_orientation_and_payment_date(
+        tmp_path, reverse):
+    def edit(root):
+        data = root.find("./Trade/FxForwardData")
+        assert data is not None
+        bought, sold = (data.find("BoughtCurrency"), data.find("SoldCurrency"))
+        if reverse:
+            bought.text, sold.text = sold.text, bought.text
+            bought_amount, sold_amount = data.find("BoughtAmount"), data.find("SoldAmount")
+            bought_amount.text, sold_amount.text = sold_amount.text, bought_amount.text
+        ET.SubElement(data, "Settlement").text = "Cash"
+        settlement = ET.SubElement(data, "SettlementData")
+        ET.SubElement(settlement, "Currency").text = "GBP" if reverse else "USD"
+        ET.SubElement(settlement, "FXIndex").text = (
+            "FX-TR20H-USD-GBP" if reverse else "FX-TR20H-GBP-USD")
+        # ORE's explicit Date takes precedence over the populated Rules node.
+        ET.SubElement(settlement, "Date").text = "2017-02-10"
+        rules = ET.SubElement(settlement, "Rules")
+        ET.SubElement(rules, "PaymentLag").text = "9M"
+        ET.SubElement(rules, "PaymentCalendar").text = "USD"
+        ET.SubElement(rules, "PaymentConvention").text = "Following"
+
+    ore = _mutated(tmp_path, "fx_gbp_usd", edit)
+    request = read_request(ore)
+    trade = request.portfolio[0]
+    assert trade.settlement == "Cash"
+    assert trade.settlement_currency == ("GBP" if reverse else "USD")
+    assert trade.fixing_index == ("FX-TR20H-USD-GBP" if reverse else "FX-TR20H-GBP-USD")
+    assert trade.fixing_date == date(2017, 2, 6)
+    assert trade.payment_date == date(2017, 2, 10)
+    assert request.fx_settlement_dates[trade.trade_id] == date(2017, 2, 10)
+    assert request.context.base_currency == "EUR"  # reporting currency is outside the FX pair
+
+
+def test_cash_fx_payment_date_uses_rules_only_when_explicit_date_is_absent(tmp_path):
+    def edit(root):
+        data = root.find("./Trade/FxForwardData")
+        assert data is not None
+        ET.SubElement(data, "Settlement").text = "Cash"
+        settlement = ET.SubElement(data, "SettlementData")
+        ET.SubElement(settlement, "Currency").text = "USD"
+        ET.SubElement(settlement, "FXIndex").text = "FX-ECB-GBP-USD"
+        rules = ET.SubElement(settlement, "Rules")
+        ET.SubElement(rules, "PaymentLag").text = "2D"
+        ET.SubElement(rules, "PaymentCalendar").text = "US"
+        ET.SubElement(rules, "PaymentConvention").text = "Following"
+
+    request = read_request(_mutated(tmp_path, "fx_gbp_usd", edit))
+    trade = request.portfolio[0]
+    assert trade.payment_date == date(2017, 2, 8)
+    assert request.fx_settlement_dates[trade.trade_id] == date(2017, 2, 8)
+
+
+def test_ore_fx_swap_raw_terms_expand_to_signed_near_far_cash_exposures(tmp_path):
+    def edit(root):
+        trade = ET.SubElement(root, "Trade", id="FXSWP_EURUSD")
+        ET.SubElement(trade, "TradeType").text = "FxSwap"
+        envelope = ET.SubElement(trade, "Envelope")
+        ET.SubElement(envelope, "CounterParty").text = "CPTY_A"
+        ET.SubElement(envelope, "NettingSetId").text = "CPTY_A"
+        data = ET.SubElement(trade, "FxSwapData")
+        for name, value in (("NearDate", "2017-02-08"), ("NearBoughtCurrency", "EUR"),
+                            ("NearBoughtAmount", "1000000"), ("NearSoldCurrency", "USD"),
+                            ("NearSoldAmount", "1400000"), ("FarDate", "2018-02-08"),
+                            ("FarBoughtAmount", "1350000"), ("FarSoldAmount", "1000000"),
+                            ("Settlement", "Cash")):
+            ET.SubElement(data, name).text = value
+
+    request = read_request(_mutated(tmp_path, "fx_gbp_usd", edit))
+    near, far = request.portfolio[-2:]
+    assert (near.trade_id, near.maturity, near.bought_currency, near.bought_amount,
+            near.sold_currency, near.sold_amount) == (
+                "FXSWP_EURUSD.near", date(2017, 2, 8), "EUR", 1_000_000, "USD", 1_400_000)
+    assert (far.trade_id, far.maturity, far.bought_currency, far.bought_amount,
+            far.sold_currency, far.sold_amount) == (
+                "FXSWP_EURUSD.far", date(2018, 2, 8), "USD", 1_350_000, "EUR", 1_000_000)
+    assert request.fx_settlement_dates[near.trade_id] == near.maturity
+    assert request.fx_settlement_dates[far.trade_id] == far.maturity
 
 
 @pytest.mark.parametrize("path,value,match", [
@@ -94,7 +176,7 @@ def test_run_request_rejects_notional_exchange_not_represented_by_swap_domain(tm
         read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
 
 
-def test_cash_settled_fx_with_settlement_terms_fails_closed(tmp_path):
+def test_cash_settled_fx_rejects_malformed_index_contract(tmp_path):
     def edit(root):
         data = root.find("./Trade/FxForwardData")
         assert data is not None
@@ -102,7 +184,7 @@ def test_cash_settled_fx_with_settlement_terms_fails_closed(tmp_path):
         terms = ET.SubElement(data, "SettlementData")
         ET.SubElement(terms, "Currency").text = "USD"
         ET.SubElement(terms, "FXIndex").text = "GBP-USD"
-    with pytest.raises(UnsupportedInputError, match="FX Settlement"):
+    with pytest.raises(UnsupportedInputError, match="invalid FX index name"):
         read_request(_mutated(tmp_path, "fx_gbp_usd", edit))
 
 
@@ -118,15 +200,15 @@ def test_dated_notional_and_rate_fail_closed(tmp_path, field, match):
         read_request(_mutated(tmp_path, "minimal_eur_swap", edit))
 
 
-def test_physical_fx_with_settlement_data_fails_closed(tmp_path):
+def test_physical_fx_settlement_data_explicit_date_is_respected(tmp_path):
     def edit(root):
         data = root.find("./Trade/FxForwardData")
         assert data is not None
         ET.SubElement(data, "Settlement").text = "Physical"
         terms = ET.SubElement(data, "SettlementData")
         ET.SubElement(terms, "Date").text = "2017-02-07"
-    with pytest.raises(UnsupportedInputError, match="FX SettlementData"):
-        read_request(_mutated(tmp_path, "fx_gbp_usd", edit))
+    request = read_request(_mutated(tmp_path, "fx_gbp_usd", edit))
+    assert request.fx_settlement_dates[request.portfolio[0].trade_id] == date(2017, 2, 7)
 
 
 def test_explicit_physical_fx_and_zero_payment_lag_are_accepted(tmp_path):

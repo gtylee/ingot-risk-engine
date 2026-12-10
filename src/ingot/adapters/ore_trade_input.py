@@ -4,10 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from ingot.domain import CapFloorTrade, FXForward, Swap, SwapLeg, Trade
+from ingot.domain import CapFloorTrade, Swap, SwapLeg, Trade
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
-from .ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward, validate_leg
+from .ore_trade_validation import UnsupportedTradeTerm, validate_leg
+from .product_inputs.ore_fx_forward import parse_fx_forward_data
+from .product_inputs.ore_fx_swap import parse_fx_swap_data
 from .ore_xml import _date_ore, _single_text, _xml
 
 def _use_at_par_coupons(setup: ET.Element, name: str) -> bool:
@@ -189,7 +191,8 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
     return components[0]
 
 
-def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None) -> tuple[Trade, ...]:
+def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
+                     conventions_file: Path | None = None) -> tuple[Trade, ...]:
     root = _xml(path)
     if root.tag != "Portfolio":
         raise UnsupportedInputError("portfolio root must be <Portfolio>")
@@ -228,22 +231,23 @@ def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None) ->
             data = trade.find("./FxForwardData")
             if data is None:
                 raise ValueError("FxForward trade is missing FxForwardData")
-            try:
-                validate_fx_forward(data)
-            except UnsupportedTradeTerm as exc:
-                raise UnsupportedInputError(str(exc)) from exc
-            trades.append(FXForward(
-                trade_id, cp, ns,
-                _date_ore(_single_text(data, "./ValueDate", "FX forward value date"), "FX forward value"),
-                _single_text(data, "./BoughtCurrency", "bought currency"),
-                float(_single_text(data, "./BoughtAmount", "bought amount")),
-                _single_text(data, "./SoldCurrency", "sold currency"),
-                float(_single_text(data, "./SoldAmount", "sold amount")),
-            ))
+            trades.append(parse_fx_forward_data(
+                data, trade_id=trade_id, counterparty=cp, netting_set=ns,
+                conventions_file=conventions_file))
+        elif kind == "fxswap":
+            data = trade.find("./FxSwapData")
+            if data is None:
+                raise ValueError("FxSwap trade is missing FxSwapData")
+            trades.extend(parse_fx_swap_data(
+                data, trade_id=trade_id, counterparty=cp, netting_set=ns,
+                conventions_file=conventions_file))
         elif kind == "capfloor":
             trades.append(_parse_capfloor(trade, trade_id, cp, ns))
         else:
-            raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap, FxForward and CapFloor")
-    if selected_ids is not None and {trade.trade_id for trade in trades} != set(selected_ids):
+            raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap, FxForward, FxSwap and CapFloor")
+    parsed_ids = {trade.trade_id.rsplit(".", 1)[0]
+                  if trade.trade_id.endswith((".near", ".far")) else trade.trade_id
+                  for trade in trades}
+    if selected_ids is not None and parsed_ids != set(selected_ids):
         raise UnsupportedInputError("selected portfolio trades could not be parsed")
     return tuple(trades)

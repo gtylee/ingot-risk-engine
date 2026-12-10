@@ -31,6 +31,7 @@ class RunRequest:
     reports: dict[str, str]
     imply_todays_fixings: bool = False
     fx_settlement_dates: dict[str, date] | None = None
+    fx_spot_conventions: dict[str, object] | None = None
     use_at_par_coupons_trades: bool = True
     use_at_par_coupons_curves: bool = True
     ore_file: Path | None = None
@@ -77,6 +78,15 @@ class RunRequest:
         if settlements and set(settlements) != fx_ids:
             raise ValueError("fx_settlement_dates must cover exactly the FX trades")
         object.__setattr__(self, "fx_settlement_dates", MappingProxyType(settlements))
+        fx_conventions = dict(self.fx_spot_conventions or {})
+        if (any(not isinstance(key, str) or not key.strip() for key in fx_conventions)
+                or any(not all(hasattr(value, name) for name in
+                               ("identifier", "pair", "spot_days", "advance_calendar"))
+                       for value in fx_conventions.values())):
+            raise ValueError("fx_spot_conventions must map trade IDs to FX convention specs")
+        if fx_conventions and set(fx_conventions) != fx_ids:
+            raise ValueError("fx_spot_conventions must cover exactly the FX trades")
+        object.__setattr__(self, "fx_spot_conventions", MappingProxyType(fx_conventions))
         if any(isinstance(trade, FXForward) for trade in portfolio) and any(
             "cashflow" in name.lower() or "cashflow" in path.lower()
             for name, path in self.reports.items()

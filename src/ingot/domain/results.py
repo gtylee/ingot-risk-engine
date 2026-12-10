@@ -25,6 +25,7 @@ class EvaluatedFXForward:
     # Direct traded cross (sold units per bought unit), independent of
     # reporting conversions. For pair-only evaluations the ratio suffices.
     bought_fx_to_sold: float | None = None
+    cash_fixing_forward: float | None = None
 
     @property
     def traded_fx_spot(self) -> float:
@@ -40,6 +41,8 @@ class EvaluatedFXForward:
             object.__setattr__(self, name, _currency(getattr(self, name), name))
         if self.bought_fx_to_sold is not None:
             _positive(self.bought_fx_to_sold, "bought_fx_to_sold")
+        if self.cash_fixing_forward is not None:
+            _positive(self.cash_fixing_forward, "cash_fixing_forward")
         if self.maturity is not None:
             _date(self.maturity, "maturity")
 

@@ -13,7 +13,8 @@ from ingot.errors import UnsupportedInputError
 from ingot.market_types import FXSpotConventionSpec
 
 
-def resolve_fx_spot_convention(path: Path, pair: tuple[str, str]) -> FXSpotConventionSpec:
+def resolve_fx_spot_convention(path: Path, pair: tuple[str, str], *,
+                               index_name: str | None = None) -> FXSpotConventionSpec:
     root = ET.parse(path).getroot()
     requested = tuple(ccy.upper() for ccy in pair)
     matches: list[tuple[ET.Element, str, str, str]] = []
@@ -32,7 +33,23 @@ def resolve_fx_spot_convention(path: Path, pair: tuple[str, str]) -> FXSpotConve
     # convention ID, then its inverse. Its pair fallback walks the ordered
     # convention map, so duplicate pair conventions resolve by Id ordering.
     selected = None
-    for source, target in (requested, requested[::-1]):
+    if index_name:
+        tokens = index_name.strip().upper().split("-")
+        if len(tokens) != 4 or tokens[0] != "FX" or any(len(ccy) != 3 for ccy in tokens[2:]):
+            raise UnsupportedInputError(f"invalid FX index name {index_name!r}")
+        family = tokens[1]
+        if {tokens[2], tokens[3]} != set(requested):
+            raise UnsupportedInputError(
+                f"FX index {index_name!r} does not match contract currencies {requested[0]}/{requested[1]}")
+        for source, target in ((tokens[2], tokens[3]), (tokens[3], tokens[2])):
+            identifier = f"FX-{family}-{source}-{target}"
+            named = [entry for entry in matches if entry[3] == identifier]
+            if len(named) > 1:
+                raise UnsupportedInputError(f"duplicate FX convention Id {identifier!r}")
+            if named:
+                selected = named[0]
+                break
+    for source, target in (() if selected is not None else (requested, requested[::-1])):
         identifier = f"FX-GENERIC-{source}-{target}"
         named = [entry for entry in matches if entry[3] == identifier]
         if len(named) > 1:
@@ -57,7 +74,8 @@ def resolve_fx_spot_convention(path: Path, pair: tuple[str, str]) -> FXSpotConve
         raise UnsupportedInputError(
             f"invalid SpotDays or PointsFactor in FX convention {identifier!r}")
     calendar = (node.findtext("./AdvanceCalendar") or "").strip()
-    spec = FXSpotConventionSpec(identifier, requested, spot_days, calendar, points_factor)
+    bdc = (node.findtext("./Convention") or "Following").strip()
+    spec = FXSpotConventionSpec(identifier, requested, spot_days, calendar, points_factor, bdc)
     _calendar(spec.advance_calendar)
     return spec
 
@@ -82,11 +100,25 @@ def resolve_fx_trade_settlements(path: Path, trades: tuple[Trade, ...]) -> dict[
     result = {}
     for trade in trades:
         if isinstance(trade, FXForward):
-            pair = (trade.bought_currency, trade.sold_currency)
-            convention = resolve_fx_spot_convention(path, pair)
-            result[trade.trade_id] = resolve_fx_value_date(trade.maturity, convention)
+            if trade.payment_date is not None:
+                result[trade.trade_id] = trade.payment_date
+            else:
+                pair = (trade.bought_currency, trade.sold_currency)
+                convention = resolve_fx_spot_convention(
+                    path, pair, index_name=trade.fixing_index if trade.settlement == "Cash" else None)
+                result[trade.trade_id] = resolve_fx_value_date(trade.maturity, convention)
     return result
 
 
+def resolve_fx_trade_conventions(path: Path, trades: tuple[Trade, ...]) -> dict[str, FXSpotConventionSpec]:
+    """Resolve source FX convention terms once, before the market kernel runs."""
+    return {
+        trade.trade_id: resolve_fx_spot_convention(
+            path, (trade.bought_currency, trade.sold_currency),
+            index_name=trade.fixing_index if trade.settlement == "Cash" else None)
+        for trade in trades if isinstance(trade, FXForward)
+    }
+
+
 __all__ = ["resolve_fx_spot_convention", "resolve_fx_value_date",
-           "resolve_fx_trade_settlements"]
+           "resolve_fx_trade_settlements", "resolve_fx_trade_conventions"]

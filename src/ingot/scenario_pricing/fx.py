@@ -114,8 +114,9 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
         if (trade.payment_date != settlement or trade.fixing_date not in dates
                 or trade.fixing_date < dates[0] or trade.fixing_date > settlement):
             raise ValueError("cash FX fixing and payment dates must be present on the scenario grid")
-    elif trade.payment_date is not None or trade.fixing_date is not None:
-        raise ValueError("physical FX trade contains cash-settlement dates")
+    elif (trade.fixing_date is not None
+          or (trade.payment_date is not None and trade.payment_date != settlement)):
+        raise ValueError("physical FX payment date differs from evaluated settlement")
     maturity_index = dates.index(settlement)
     maturity_time = paths.grid.model_times[maturity_index]
     spot = paths.fx_spots[pair]

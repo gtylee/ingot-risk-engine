@@ -23,7 +23,7 @@ from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, ql_ibor_coupon_projection_period, raw_fixing
 from ingot.conventions.indices import find_index_override, make_index
-from .ql_conventions import _date, _fx_adjusted_value_date
+from .ql_conventions import _date, _fx_adjusted_value_date, fx_value_date
 
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 NAMED_INDEX_FORWARD = "named-index-forward"
@@ -99,14 +99,37 @@ def evaluate_cashflows(
                 traded_spot = fx_spot_conversion_path_factor(
                     fx_spots_asof, trade.bought_currency, trade.sold_currency)
                 fair_forward = traded_spot * factors[trade.bought_currency] / factors[trade.sold_currency]
-                notional, notional_currency = physical_fx_forward_notional(
-                    trade.bought_currency, trade.bought_amount,
-                    trade.sold_currency, trade.sold_amount, fair_forward)
+                cash_fixing_forward = None
+                if trade.settlement == "Cash":
+                    convention = request.fx_spot_conventions.get(trade.trade_id) if request.fx_spot_conventions else None
+                    if convention is None:
+                        raise UnsupportedInputError(f"FX fixing convention for {trade.trade_id} was not resolved by the ORE adapter")
+                    fixing_value_date = fx_value_date(trade.fixing_date, convention)
+                    reference_value_date = fx_value_date(request.context.asof, convention)
+                    fixing_value_date_ql = _date(fixing_value_date)
+                    reference_value_date_ql = _date(reference_value_date)
+                    cash_fixing_forward = (
+                        traded_spot
+                        * market.discount_curves[trade.bought_currency].discount(fixing_value_date_ql)
+                        / market.discount_curves[trade.sold_currency].discount(fixing_value_date_ql)
+                        * market.discount_curves[trade.sold_currency].discount(reference_value_date_ql)
+                        / market.discount_curves[trade.bought_currency].discount(reference_value_date_ql)
+                    )
+                    notional = (trade.sold_amount if trade.settlement_currency == trade.sold_currency
+                                else trade.bought_amount)
+                    notional_currency = trade.settlement_currency
+                    npv_currency = trade.settlement_currency
+                else:
+                    notional, notional_currency = physical_fx_forward_notional(
+                        trade.bought_currency, trade.bought_amount,
+                        trade.sold_currency, trade.sold_amount, fair_forward)
+                    npv_currency = trade.sold_currency
                 flows.append(EvaluatedFXForward(
                     trade.trade_id, factors[trade.bought_currency], factors[trade.sold_currency],
                     fx_to_base(trade.bought_currency), fx_to_base(trade.sold_currency),
-                    trade.sold_currency, notional_currency, notional, value_date,
+                    npv_currency, notional_currency, notional, value_date,
                     bought_fx_to_sold=traded_spot,
+                    cash_fixing_forward=cash_fixing_forward,
                 ))
                 continue
             for leg_no, leg in enumerate(trade.legs):
