@@ -9,17 +9,9 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
-
-class ExposureFxVolSourceError(ValueError):
-    pass
-
-
-@dataclass(frozen=True, slots=True)
-class ExposureFxVolSources:
-    ore: Path
-    curveconfig: Path
-    todaysmarket: Path
-    market: Path
+from ingot.adapters.market_inputs.exposure_fx_vol_types import (
+    ExposureFxVolSourceError, ExposureFxVolSources,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,24 +39,34 @@ class ExposureFxVolClosure:
     time_extrapolation: str
     pillars: tuple[ExposureFxVolPillar, ...]
     source_sha256: tuple[tuple[str, str], ...]
-    surface: ql.BlackVarianceCurve
+    surface: object
+    dimension: str = "ATM"
 
     def volatility(self, expiry: date) -> float:
+        if self.dimension != "ATM":
+            raise ValueError("BFRR volatility requires an option strike")
         if expiry < self.asof:
             raise ValueError('FX vol expiry precedes valuation date')
         qdate = ql.Date(expiry.day, expiry.month, expiry.year)
         return float(self.surface.blackVol(qdate, 0.0, True))
 
+    def black_vol(self, expiry: date, strike: float) -> float:
+        if expiry < self.asof:
+            raise ValueError('FX vol expiry precedes valuation date')
+        qdate = ql.Date(expiry.day, expiry.month, expiry.year)
+        return float(self.surface.blackVol(qdate, strike, True))
+
 
 
 
 def build_exposure_fx_vol(sources: ExposureFxVolSources, pair: str, *,
-                          role_name: str = "pricing") -> ExposureFxVolClosure:
+                          role_name: str = "pricing",
+                          curve_objects: dict[str, ql.YieldTermStructure] | None = None) -> ExposureFxVolClosure:
     """Build one explicitly selected ATM FX surface from actual raw inputs.
 
-    The source selector is resolved from ORE XML, not filenames or stored
-    fixture digests. Only the verified ATM BlackVarianceCurve convention
-    is supported here; smile/delta-surface variants fail closed.
+    The source selector is resolved from ORE XML and source configuration.
+    ATM surfaces use QuantLib's variance curve; configured BFRR smile surfaces
+    use the source-bound adapter and the selected FX discount curves.
     """
     from ingot.adapters.ore_market_selection import resolve_market_roles
     from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
@@ -90,13 +92,35 @@ def build_exposure_fx_vol(sources: ExposureFxVolSources, pair: str, *,
                                ("todaysmarket", "marketConfigFile"), ("market", "marketDataFile")):
             if _configured_file(input_dir, _parameter(setup, parameter), parameter) != path[key]:
                 raise ValueError(f"{key} differs from the configured raw source path")
-        roles = resolve_market_roles(root, path["todaysmarket"])
-        role = roles[role_name]
+        selectors = [item for item in root.findall("./Markets/Parameter")
+                     if item.get("name") == role_name]
+        if len(selectors) != 1 or not (selectors[0].text or "").strip():
+            raise ValueError(f"requested ORE market role {role_name!r} is missing or duplicated")
+        market_root = ET.fromstring(raw["todaysmarket"])
+        configurations = [item for item in market_root.findall("./Configuration")
+                          if item.get("id") == selectors[0].text.strip()]
+        defaults = [item for item in market_root.findall("./Configuration")
+                    if item.get("id") == "default"]
+        if len(configurations) != 1 or len(defaults) > 1:
+            raise ValueError("selected FX market configuration is missing or duplicated")
+        def selected_section(section):
+            configured = configurations[0].findtext(f"{section}Id")
+            fallback = defaults[0].findtext(f"{section}Id") if defaults else None
+            identifier = (configured or fallback or "default").strip()
+            candidates = [item for item in market_root.findall(f"./{section}")
+                          if item.get("id") == identifier]
+            if len(candidates) != 1:
+                raise ValueError(f"selected {section} configuration {identifier!r} is missing or duplicated")
+            return candidates[0]
         pair = pair.strip().upper()
         if len(pair) != 6 or not pair.isalpha() or pair[:3] == pair[3:]:
             raise ValueError("explicit FX currency pair is required")
-        surface_ref = role.objects["FxVolatilities"].values.get(pair)
-        spot_ref = role.objects["FxSpots"].values.get(pair)
+        fx_volatilities = {item.get("pair", "").strip().upper(): (item.text or "").strip()
+                           for item in selected_section("FxVolatilities").findall("./FxVolatility")}
+        fx_spots = {item.get("pair", "").strip().upper(): (item.text or "").strip()
+                    for item in selected_section("FxSpots").findall("./FxSpot")}
+        surface_ref = fx_volatilities.get(pair)
+        spot_ref = fx_spots.get(pair)
         if not surface_ref or not spot_ref:
             raise ValueError("selected FX volatility or spot mapping is absent")
         if spot_ref != f"FX/{pair[:3]}/{pair[3:]}":
@@ -112,16 +136,49 @@ def build_exposure_fx_vol(sources: ExposureFxVolSources, pair: str, *,
         node = nodes[0]
         tags = [child.tag for child in node]
         allowed = {"CurveId", "CurveDescription", "Dimension", "Expiries", "FXSpotID",
-                   "FXForeignCurveID", "FXDomesticCurveID", "Calendar", "DayCounter"}
+                   "FXForeignCurveID", "FXDomesticCurveID", "Calendar", "DayCounter",
+                   "SmileType", "SmileInterpolation", "SmileDelta", "Conventions",
+                   "AtmType", "DeltaType", "TimeInterpolation", "TimeWeighting",
+                   "ButterflyErrorTolerance", "Report"}
         if len(tags) != len(set(tags)) or set(tags) - allowed:
             raise ValueError("unsupported or duplicate selected FX volatility field")
-        if _one(node, "Dimension").casefold() != "atm":
-            raise ValueError("selected FX volatility must be ATM")
+        dimension = _one(node, "Dimension").strip()
         spot_quote = f"FX/RATE/{pair[:3]}/{pair[3:]}"
+        hashes = {name: sha256(data).hexdigest() for name, data in raw.items()}
+        if dimension.casefold() == "smile":
+            if curve_objects is None:
+                raise ValueError("selected BFRR surface requires source-built selected FX discount curves")
+            from ingot.adapters.market_inputs.exposure_fx_smile import build_exposure_fx_bfrr_surface
+            foreign_ref = _one(node, "FXForeignCurveID")
+            domestic_ref = _one(node, "FXDomesticCurveID")
+            if foreign_ref not in curve_objects or domestic_ref not in curve_objects:
+                raise ValueError("selected BFRR foreign/domestic curves are not source-built")
+            surface = build_exposure_fx_bfrr_surface(
+                sources, pair, domestic_curve=curve_objects[domestic_ref],
+                foreign_curve=curve_objects[foreign_ref],
+                domestic_discount_reference=domestic_ref,
+                foreign_discount_reference=foreign_ref, role_name=role_name)
+            for name, target in path.items():
+                if sha256(target.read_bytes()).hexdigest() != hashes[name]:
+                    raise ValueError(f"{name} changed during FX BFRR assembly")
+            return ExposureFxVolClosure(
+                asof, pair, surface_ref.rsplit("/", 1)[-1], spot_quote, surface.spot,
+                _one(node, "Calendar", required=False) or f"{pair[:3]},{pair[3:]} joint (implicit)",
+                _one(node, "DayCounter", required=False) or "A365 (implicit)",
+                _one(node, "AtmType", required=False) or "BFRR",
+                _one(node, "DeltaType", required=False) or "BFRR",
+                _one(node, "TimeInterpolation", required=False) or "V",
+                "source-configured", (), tuple(sorted(hashes.items())), surface, "Smile")
+        if dimension.casefold() != "atm":
+            raise ValueError(f"unsupported selected FX volatility dimension {dimension!r}")
         spot_value = _market_quotes(path["market"], asof, {spot_quote})[spot_quote]
         selected_spot = CcsFxSpot(spot_ref, pair, spot_quote, spot_value)
+        roles = resolve_market_roles(root, path["todaysmarket"])
+        role = roles[role_name]
+        if (role.objects["FxVolatilities"].values.get(pair) != surface_ref
+                or role.objects["FxSpots"].values.get(pair) != spot_ref):
+            raise ValueError("selected ATM FX objects differ from resolved market role")
         discount = role.objects["DiscountingCurves"].values
-        hashes = {name: sha256(data).hexdigest() for name, data in raw.items()}
         source_hashes = {"curveConfigFile": hashes["curveconfig"],
                          "marketConfigFile": hashes["todaysmarket"],
                          "marketDataFile": hashes["market"]}
@@ -149,7 +206,7 @@ def build_exposure_fx_vol(sources: ExposureFxVolSources, pair: str, *,
             surface.surface.dayCounter().name() + ("" if node.find("DayCounter") is not None else " (implicit)"),
             "AtmDeltaNeutral (default, unused for ATM quotes)",
             "Spot (default, unused for ATM quotes)", "linear total variance", "flat volatility",
-            tuple(pillars), tuple(hashes.items()), surface.surface,
+            tuple(pillars), tuple(hashes.items()), surface.surface, "ATM",
         )
     except (OSError, ET.ParseError, KeyError, ValueError, RuntimeError, ArithmeticError) as exc:
         raise ExposureFxVolSourceError(str(exc)) from exc

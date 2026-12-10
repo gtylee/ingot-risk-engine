@@ -96,6 +96,35 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     report_refs = {ref for role, _, ref in report_columns if role in {"discount", "index"}}
     definitions = {node.findtext("CurveId"): node.findtext("Currency")
                    for node in config.findall("./YieldCurves/YieldCurve")}
+    # A selected cross-currency discount curve may depend on an unreferenced
+    # projection curve (for example GBP3M) in addition to mapped discount and
+    # index curves. Include these source-declared dependencies before the
+    # topological curve closure runs.
+    pending = list(refs)
+    seen = set()
+    while pending:
+        reference = pending.pop()
+        if reference in seen:
+            continue
+        seen.add(reference)
+        curve_id = reference.rsplit("/", 1)[-1]
+        nodes = [node for node in config.findall("./YieldCurves/YieldCurve")
+                 if node.findtext("CurveId") == curve_id]
+        if len(nodes) != 1:
+            continue
+        for segment in nodes[0].findall("./Segments/CrossCurrency"):
+            dependency_ids = {
+                (segment.findtext(name) or "").strip()
+                for name in ("DiscountCurve", "ProjectionCurveDomestic", "ProjectionCurveForeign")
+            }
+            for dependency_id in dependency_ids - {"", curve_id}:
+                dependency_currency = definitions.get(dependency_id)
+                if not dependency_currency:
+                    continue
+                dependency = f"Yield/{dependency_currency}/{dependency_id}"
+                if dependency not in refs:
+                    refs.add(dependency)
+                    pending.append(dependency)
     for reference in report_refs:
         parts = reference.split("/")
         if len(parts) != 3 or parts[0] != "Yield" or definitions.get(parts[2]) != parts[1]:
@@ -130,6 +159,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         spec = resolve_curve_specs(request, {curve_id})[curve_id]
         if any(segment.segment_type == "Tenor Basis Swap" and segment.tenor_basis is not None
                and segment.tenor_basis.subperiod_coupon_type.casefold() == "compounding"
+               and segment.projection_curve_pay == spec.curve_id
+               and segment.projection_curve_receive is not None
                for segment in spec.helper_segments):
             basis_specs.append((reference, spec))
     if basis_specs:

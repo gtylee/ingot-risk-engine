@@ -49,7 +49,8 @@ or missing configured quote axes, and nonempty `TimeWeighting`. Surface time
 interpolation currently supports ORE `V` and `V2T`. Do not route another ORE
 surface convention through this adapter until it has its own native comparison.
 
-The lane intentionally adds a source adapter rather than changing central
-market dispatch. A consuming pricing lane should call this builder after its
-existing ORE-selected yield curves are available, retain the result for that
-market configuration, and pass its `blackVol` interface to FX option pricing.
+The source market dispatcher now routes selected `Dimension=Smile` FX
+volatilities through this builder after the source-selected yield curves are
+available. The resulting surface is retained under the configured FX volatility
+reference and passed by currency pair to source FX option pricing. ATM
+`BlackVarianceCurve` handling remains in the same dispatcher.

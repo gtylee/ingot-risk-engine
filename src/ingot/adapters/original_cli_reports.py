@@ -27,7 +27,7 @@ _LEGACY_SCHEMA = "ingot-original-cli-report-manifest-v1"
 
 @dataclass(frozen=True, slots=True)
 class OriginalCliReportBundle:
-    """Computed files and explicit request coverage for one bounded CLI route."""
+    """One bounded report bundle."""
 
     capability: str
     entrypoint: Path

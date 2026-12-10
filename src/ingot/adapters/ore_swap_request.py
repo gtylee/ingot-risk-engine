@@ -14,7 +14,8 @@ from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec, parse_ore_swap_portfolio
 from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources
 from ingot.market_types import ResolvedMarketRole
-from ingot.conventions.calendar_adjustments import CalendarAdjustment, read_calendar_adjustments
+from ingot.conventions.calendar_adjustments import CalendarAdjustment
+from ingot.adapters.ore_calendar_adjustments import read_calendar_adjustments
 
 
 _SUPPORTED_SETUP_PARAMETERS = frozenset({

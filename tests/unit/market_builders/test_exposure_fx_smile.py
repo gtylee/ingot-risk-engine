@@ -1,10 +1,12 @@
 from datetime import date
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
 from tests.fixtures.test_source_roots import PYTHONORE_EXAMPLES
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolSources
+from ingot.adapters.market_inputs.exposure_fx_vol import build_exposure_fx_vol
 from ingot.adapters.market_inputs.exposure_fx_smile import (
     ExposureFxVolSourceError, build_exposure_fx_bfrr_surface,
     build_exposure_fx_smile_quote,
@@ -113,6 +115,23 @@ def test_full_configured_surface_interpolates_strikes_and_expiries():
     assert len(set(round(v, 8) for v in vols)) == 3
     assert 0 < off_pillar < 1
 
+
+
+def test_selected_bfrr_dispatch_returns_market_pricing_surface():
+    if not SOURCES.ore.exists():
+        pytest.skip("staged pinned Products example unavailable")
+    config = ET.parse(SOURCES.curveconfig).getroot()
+    node = next(row for row in config.findall("./FXVolatilities/FXVolatility")
+                if row.findtext("CurveId") == "EURCHF")
+    foreign, domestic = node.findtext("FXForeignCurveID"), node.findtext("FXDomesticCurveID")
+    asof = ql.Date(10, 2, 2025)
+    curve = ql.FlatForward(asof, 0.01, ql.Actual365Fixed())
+    volatility = build_exposure_fx_vol(
+        SOURCES, "EURCHF", curve_objects={foreign: curve, domestic: curve})
+    assert volatility.dimension == "Smile"
+    assert len(volatility.surface.pillars) > 3
+    expiry = volatility.surface.pillars[2].expiry
+    assert 0 < volatility.black_vol(expiry, 0.94) < 1
 
 def test_full_surface_rejects_unsupported_time_weighting():
     from ingot.market.fx_bfrr import FxBfrrPillar, FxBfrrSurface

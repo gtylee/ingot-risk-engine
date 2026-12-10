@@ -140,7 +140,8 @@ def assemble_exposure_market(
                 key = selected_pair_key(mapping, pair)
                 if key is None or mapping[key] in volatilities:
                     continue
-                fx_vol = build_exposure_fx_vol(vol_sources, key, role_name=role_name)
+                fx_vol = build_exposure_fx_vol(
+                    vol_sources, key, role_name=role_name, curve_objects=available)
                 spot_key = selected_pair_key(role.objects["FxSpots"].values, key)
                 if spot_key is None or spots.get(role.objects["FxSpots"].values[spot_key]) != fx_vol.spot:
                     raise ExposureMarketAssemblyError("FX volatility and configured spot sources differ")
