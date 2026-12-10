@@ -129,6 +129,51 @@ def test_native_mixed_exercise_stretch_is_not_claimed_by_linear_route(original_s
     assert not (case/"Output/rawcube.csv").exists()
 
 
+def test_native_sticky_nonepay_nolag_has_paired_closeout_depth(original_sources,tmp_path):
+    root=tmp_path/"raw"
+    case,trades=stage_active_mixed(original_sources,root,variant="exercise32",samples=4)
+    simulation=ET.parse(case/"Input/simulation.xml")
+    params=simulation.getroot().find("./Parameters")
+    ET.SubElement(params,"CloseOutLag").text="2W"
+    ET.SubElement(params,"MporMode").text="StickyDate"
+    ET.ElementTree(simulation.getroot()).write(case/"Input/simulation.xml")
+    ore=ET.parse(case/"Input/ore.xml")
+    xva=ore.getroot().find("./Analytics/Analytic[@type='xva']")
+    xva.find("./Parameter[@name='calculationType']").text="NoLag"
+    cash_mode=xva.find("./Parameter[@name='mporCashFlowMode']")
+    if cash_mode is None:
+        cash_mode=ET.SubElement(xva,"Parameter",name="mporCashFlowMode")
+    cash_mode.text="NonePay"
+    ET.ElementTree(ore.getroot()).write(case/"Input/ore.xml")
+    native_root=tmp_path/"native"
+    shutil.copytree(root,native_root)
+    native=native_root/"Examples/Case"
+    result=_execute(native,native=True)
+    assert result.returncode==0,result.stdout+result.stderr
+    raw=_rows(native,"rawcube.csv",("#Id","DateIndex","Sample","Depth"))
+    ids={trade.get("id") for trade in trades}
+    assert {key[0] for key in raw}==ids
+    depths={key[3] for key in raw}
+    assert depths=={"0","1"}
+    pairs={(key[0],key[1],key[2]) for key in raw if key[3]=="0" and key[1]!="0"}
+    closeouts={(key[0],key[1],key[2]) for key in raw if key[3]=="1"}
+    assert pairs==closeouts
+    assert len(pairs)==len(ids)*81*4
+    for trade,date_index,sample in pairs:
+        assert raw[(trade,date_index,sample,"0")]["Date"]==raw[(trade,date_index,sample,"1")]["Date"]
+    xva_rows=_rows(native,"xva.csv",("#TradeId","NettingSetId"))
+    net_ids={net for _,net,_,_ in NETS}
+    assert {net for trade_id,net in xva_rows if trade_id==""}==net_ids
+    assert all(float(row["DVA"])==0 for (trade_id,_),row in xva_rows.items() if trade_id=="")
+    active_profiles=[]
+    for _,net,_,_ in NETS[:4]:
+        profile=_rows(native,f"exposure_nettingset_{net}.csv",("Date",))
+        assert len(profile)==82
+        active_profiles.extend(float(row["ExpectedCollateral"]) for day,row in profile.items()
+                               if day!="2016-02-05")
+    assert any(value!=0 for value in active_profiles)
+
+
 def test_native_active_linear_own_credit_and_funding_match(original_sources,tmp_path):
     case,_=stage_active_mixed(original_sources,tmp_path/"ingot",variant="linear16",samples=4)
     ore=case/"Input/ore.xml"

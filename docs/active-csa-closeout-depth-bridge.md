@@ -1,8 +1,12 @@
 # Active CSA default/closeout depth bridge design
 
 This is a separate follow-up to the current depth-one `ActualDate/Symmetric`
-route. It does not change the shared scenario-mark lane. Keep it blocked until
-the four-path exercise cube passes its strict native comparison.
+route. It does not change the shared scenario-mark lane. Stage one now proves
+that pinned native ORE publishes paired default/closeout depths for the
+four-path active-CSA exercise book under `StickyDate/NonePay/NoLag`, and adds a
+typed pair plus a NoLag profile kernel. The 32-trade full strict gate still has
+an ordinary NPV residual (about 1.3e-5 against a 2.1e-6 tolerance); the paired
+cube comparison is an independent economic result and does not waive it.
 
 ## Typed boundary
 
@@ -19,7 +23,8 @@ Validate that both cubes have identical trade/path order and model identity,
 that each default/closeout date pair is ordered, and that every requested
 closeout slice exists. A missing or independently generated closeout slice is
 unsupported. Do not infer a depth from an array position or synthesize one by
-shifting a date index.
+shifting a date index. Exercise trades also require a lifecycle-state digest
+covering the default-date decisions reused at closeout.
 
 ## Calculation order
 
@@ -43,6 +48,15 @@ pairs and remain distinct input modes. `StickyDate` keeps the source observation
 date pairing; `ActualDate` uses the legal calendar lag. Native ORE acceptance
 must independently prove which flow modes each mode accepts before the adapter
 claims support.
+
+The first calculation kernel is deliberately restricted to the verified
+`StickyDate/NonePay/NoLag` tuple. It takes margin marks from depth zero, settles
+NoLag calls on valuation dates, reads exposure from explicit depth one, and
+deflates that raw closeout value by the paired default-date numeraire once.
+It does not yet produce closeout marks for the mixed product book or publish
+the full active-CSA XVA report. The report adapter must bind exercise lifecycle
+identity and product-specific closeout marks before the kernel can be used by
+the public entrypoint.
 
 ## Acceptance evidence
 

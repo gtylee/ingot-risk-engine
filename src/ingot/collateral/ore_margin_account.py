@@ -7,6 +7,7 @@ from ingot.collateral.ore_request_types import NettingSetTerms, _period_days
 from ingot.errors import UnsupportedInputError
 
 STORED_DEFAULT_MODES = frozenset(("Symmetric", "AsymmetricCVA", "AsymmetricDVA"))
+MARGIN_REPLAY_MODES = STORED_DEFAULT_MODES | {"NoLag"}
 
 
 def _margin(terms, mark, vm, pending):
@@ -27,10 +28,10 @@ def replay_margin_account(
     when call and post schedules differ. An immediate call is entered AFTER
     account update, so it first appears when a subsequent event processes it.
     """
-    if calculation_type not in STORED_DEFAULT_MODES:
+    if calculation_type not in MARGIN_REPLAY_MODES:
         raise UnsupportedInputError("unsupported stored-default-cube calculation type")
     paths = marks.shape[1]
-    lag = terms.margin_period_days
+    lag = 0 if calculation_type == "NoLag" else terms.margin_period_days
     call = _period_days(terms.call_frequency, "call frequency")
     post = _period_days(terms.post_frequency, "post frequency")
     events = sorted(set(range(0, end_offset + 1, call)) | set(range(0, end_offset + 1, post)))
@@ -75,7 +76,13 @@ def replay_margin_account(
             amount = np.where(transfer > 0. if positive else transfer < 0., transfer, 0.)
             if not np.any(amount):
                 continue
-            pay = offset if calculation_type == immediate_mode else offset + lag
+            pay = offset if calculation_type in {"NoLag", immediate_mode} else offset + lag
+            if pay == offset:
+                pending += amount
+                vm += amount
+                pending -= amount
+                record(offset, amount != 0.)
+                continue
             amounts, present = queue.get(pay, (np.zeros(paths), np.zeros(paths, dtype=bool)))
             amounts += amount
             present |= amount != 0.
