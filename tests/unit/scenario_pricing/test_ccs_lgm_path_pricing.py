@@ -6,6 +6,12 @@ import pytest
 import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
+from ingot.adapters.product_inputs.ore_term_swaps import OreTermSwapPortfolio
+from ingot.adapters.scenario_inputs.exposure_swap_closeout import (
+    term_swap_closeout_inputs, term_swap_paid_cashflow_ledger,
+)
+from ingot.domain.cashflows import CashflowSpec
+from ingot.domain.trades import Swap, SwapLeg
 from ingot.products.ccs import (
     CCSContract, CCSContractBook, CCSCoupon, CCSPrincipalEvent, ResetNotional,
 )
@@ -20,6 +26,9 @@ from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import (
     resolve_ore_fx_fixing_conventions,
 )
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
+from ingot.scenario_pricing.lgm_swap_paths import (
+    build_lgm_swap_path_bindings, price_lgm_swap_path_marks,
+)
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, FxLgmFactor
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint
@@ -363,6 +372,51 @@ def test_resolved_api_t0_fixing_is_not_overwritten_by_ore_update():
             market.cashflow_mark("USD",.5e6*(.05-.03),day,end))
     with pytest.raises(ValueError, match="missing historical swap fixing"):
         replace(api, observed_fixings={})
+
+
+def test_source_term_swap_paid_ledger_uses_signed_coupon_cashflows_and_fx():
+    market = _market()
+    name = "USD-LIBOR-3M"
+    index = ql.IborIndex("TestIndex", ql.Period("3M"), 2, ql.USDCurrency(),
+                         ql.NullCalendar(), ql.ModifiedFollowing, False, ql.Actual360())
+    start, payment = ASOF + timedelta(days=2), ASOF + timedelta(days=60)
+    fixed = CashflowSpec("IRS", 0, 1, payment, start, payment, .5, 1_000_000,
+                         True, "USD", fixed_rate=.03)
+    floating = CashflowSpec("IRS", 1, 1, payment, start, payment, .5, 1_000_000,
+                            False, "USD", index=name, spread=.001, fixing_date=start)
+    book = OreTermSwapPortfolio(
+        (Swap("IRS", "CP", "NS", (
+            SwapLeg(True, "USD", 1_000_000, "fixed", start, payment, "3M", "US", "MF", "MF",
+                    "ACT/360", fixed_rate=.03),
+            SwapLeg(False, "USD", 1_000_000, "float", start, payment, "3M", "US", "MF", "MF",
+                    "ACT/360", index=name, fixing_days=2),
+        )),),
+        (fixed, floating), {name: index}, {("IRS", 1): 2}, {},
+        (("portfolioFile", "a" * 64),), "b" * 64,
+    )
+    bindings = build_lgm_swap_path_bindings(
+        book.cashflows, market, ibor_indices=book.ibor_indices,
+        fixing_days_by_leg=book.fixing_days_by_leg, observed_fixings={},
+    )
+    ledger = term_swap_paid_cashflow_ledger(book, bindings, netting_set="NS")
+
+    assert ledger.payment_dates == (payment, payment)
+    assert ledger.payment_ids == ('["IRS",0,1]', '["IRS",1,1]')
+    np.testing.assert_allclose(ledger.amounts[0], -15000 * market.fx_spot("USD", "EUR", DATES[1]))
+    rate = market.forward_rate(name, DATES[1],
+        bindings.index_backfills[("IRS", 1, 1)].period.value_date,
+        bindings.index_backfills[("IRS", 1, 1)].period.maturity_date,
+        bindings.index_backfills[("IRS", 1, 1)].period.accrual)
+    np.testing.assert_allclose(ledger.amounts[1],
+        500000 * (rate + .001) * market.fx_spot("USD", "EUR", DATES[1]))
+    assert ledger.currency == "EUR" and ledger.identity == market.paths.identity
+    marked = price_lgm_swap_path_marks(bindings)
+    inputs = term_swap_closeout_inputs(
+        book, bindings, marked, netting_set="NS", mark_mpor_mode="StickyDate")
+    assert inputs.marks.trade_ids == ("IRS",)
+    assert inputs.assignments.netting_sets == ("NS",)
+    assert inputs.payments == ledger
+    assert inputs.mark_mpor_mode == "StickyDate"
 
 
 

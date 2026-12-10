@@ -308,8 +308,10 @@ def closeout_with_selected_csa(
     if inputs.mark_mpor_mode != mpor_mode:
         raise ValueError("closeout gap mode must match the valuation mode bound to source marks")
     date_index = {day: index for index, day in enumerate(numeraire_paths.dates)}
-    if any(day not in date_index for day in closeout_schedule.default_dates
-           + closeout_schedule.closeout_dates + inputs.payments.payment_dates):
+    required_dates = closeout_schedule.default_dates + closeout_schedule.closeout_dates
+    if mpor_mode == "ActualDate":
+        required_dates += inputs.payments.payment_dates
+    if any(day not in date_index for day in required_dates):
         raise ValueError("numeraire grid omits a default, payment, or closeout date")
     factors = []
     for default, closeout in zip(closeout_schedule.default_dates,
@@ -317,6 +319,9 @@ def closeout_with_selected_csa(
         event = []
         close_index = date_index[closeout]
         for payment in inputs.payments.payment_dates:
+            if mpor_mode == "StickyDate":
+                event.append((1.0,) * len(numeraire_paths.path_ids))
+                continue
             payment_index = date_index[payment]
             event.append(tuple(
                 numeraire_paths.values[path][close_index]

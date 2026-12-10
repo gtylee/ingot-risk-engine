@@ -106,6 +106,28 @@ def test_sticky_date_closeout_keeps_mpor_flows_in_mark_and_does_not_add_them_aga
         )
 
 
+def test_sticky_date_ledger_can_retain_off_grid_payment_provenance():
+    book, values = _source_values()
+    inputs = ccs_closeout_inputs(book, values, netting_set="ns-a")
+    off_grid_ledger = replace(
+        inputs.payments,
+        payment_dates=(DATES[2] + timedelta(days=1),),
+    )
+    sticky_inputs = replace(inputs, payments=off_grid_ledger, mark_mpor_mode="StickyDate")
+    numeraires = NumerairePaths(
+        DATES, ((1, 2, 4), (1, 3, 6)), "ACT/365F", values.identity.path_ids,
+        values.identity)
+    result = closeout_with_selected_csa(
+        sticky_inputs, MarginEventSchedule(DATES, ()),
+        CloseoutSchedule((DATES[0],), (DATES[2],)), numeraires,
+        CsaTerms(currency="EUR"), cashflow_mode="NonePay", mpor_mode="StickyDate",
+    )
+
+    assert off_grid_ledger.payment_dates == (DATES[2] + timedelta(days=1),)
+    assert result.gap_included_payment_ids == ((),)
+    assert result.raw_exposure == ((40.0, 50.0),)
+
+
 def test_closeout_rejects_nonmatching_numeraire_identity_and_currency():
     book, values = _source_values()
     inputs = ccs_closeout_inputs(book, values, netting_set="ns-a")
