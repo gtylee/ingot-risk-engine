@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_curve_inputs import (
-    _deposit_convention, _source_convention, _source_required, _swap_convention,
+    _deposit_convention, _fra_convention, _source_convention, _source_required, _swap_convention,
 )
 from ingot.conventions.indices import IndexOverrideSpec, make_index
 from ingot.market.ql_conventions import _bday, _source_calendar, _day_counter
@@ -59,7 +59,7 @@ def resolve_par_instruments(sensitivity_file: Path, conventions_file: Path,
             raise UnsupportedSensitivityError("selected par curve configuration is ambiguous")
         entry = entries[0]
         par = entry.find("./ParConversion")
-        if par is None or set(item.tag for item in par) - {"Instruments", "SingleCurve", "Conventions", "OtherCurrency"}:
+        if par is None or set(item.tag for item in par) - {"Instruments", "SingleCurve", "Conventions", "OtherCurrency", "DiscountCurve"}:
             raise UnsupportedSensitivityError("selected par helper has unsupported conversion controls")
         tenors = tuple(t.strip() for t in (entry.findtext("ShiftTenors") or "").split(","))
         instruments = tuple(t.strip() for t in (par.findtext("Instruments") or "").split(","))
@@ -74,6 +74,15 @@ def resolve_par_instruments(sensitivity_file: Path, conventions_file: Path,
             raise UnsupportedSensitivityError("selected par instrument has no unique convention")
         convention_id = convention_ids[0]
         single_curve = _boolean(par.findtext("SingleCurve") or "", "par SingleCurve")
+        discount_curve_names = [node.text.strip() for node in par.findall("DiscountCurve")
+                                if node.text and node.text.strip()]
+        if len(discount_curve_names) > 1 or (
+                par.findall("DiscountCurve") and len(discount_curve_names) != 1):
+            raise UnsupportedSensitivityError("selected par helper has invalid discount curve binding")
+        discount_curve_name = discount_curve_names[0] if discount_curve_names else None
+        if discount_curve_name is not None and (discount or single_curve):
+            raise UnsupportedSensitivityError(
+                "named par discount curves are only supported for two-curve index helpers")
         currency = shift.currency
         if not currency:
             raise UnsupportedSensitivityError("selected par factor has no currency")
@@ -125,18 +134,25 @@ def resolve_par_instruments(sensitivity_file: Path, conventions_file: Path,
                           fixed_day_count=_day_counter(conv.fixed_day_counter))
             if discount and not single_curve:
                 raise UnsupportedSensitivityError("discount par IRS requires single-curve scope")
+        elif kind == "FRA":
+            conv = _fra_convention(conventions, convention_id)
+            index_name = index_name or conv.index_name
+            if index_name != conv.index_name:
+                raise UnsupportedSensitivityError("par FRA convention index differs from selected index")
         else:
             raise UnsupportedSensitivityError(f"unsupported selected par instrument {kind!r}")
         if not discount and not index_name:
             raise UnsupportedSensitivityError("par index curve lacks its projection index")
         result.append(RateParInstrument(key, tenor, kind, convention_id, currency,
                                         index_name, single_curve,
-                                        index_override=overrides.get(index_name.upper()), **kwargs))
+                                        index_override=overrides.get(index_name.upper()),
+                                        discount_curve_name=discount_curve_name, **kwargs))
     return tuple(result)
 
 
 def par_quotes_and_pillars(instruments: Sequence[RateParInstrument | CrossCurrencyParInstrument], market: BuiltMarket,
-                           *, at_par: bool, value: bool = True
+                           *, at_par: bool, value: bool = True,
+                           discount_index_curves: Mapping[str, ql.YieldTermStructure] | None = None
                            ) -> tuple[dict[RiskFactorKey, float], dict[RiskFactorKey, ql.Date]]:
     """Create helpers on the selected simulated market, or resolve dates only."""
     asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
@@ -158,6 +174,12 @@ def par_quotes_and_pillars(instruments: Sequence[RateParInstrument | CrossCurren
                     forward = discount
                 else:
                     forward = market.forwarding_curves.get(spec.key.qualifier)
+                    if spec.discount_curve_name is not None:
+                        named = (discount_index_curves or {}).get(spec.discount_curve_name)
+                        if named is None:
+                            raise UnsupportedSensitivityError(
+                                f"selected par helper discount index {spec.discount_curve_name} is unresolved")
+                        discount = named
                 if discount is None or forward is None:
                     raise UnsupportedSensitivityError("selected par helper has an unresolved curve")
                 if spec.single_curve:

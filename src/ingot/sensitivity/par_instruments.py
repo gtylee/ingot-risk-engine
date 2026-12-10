@@ -17,7 +17,7 @@ from ingot.risk_factors import RiskFactorKey
 class RateParInstrument:
     key: RiskFactorKey
     tenor: str
-    instrument: Literal["DEP", "OIS", "IRS"]
+    instrument: Literal["DEP", "FRA", "OIS", "IRS"]
     convention_id: str
     currency: str
     index_name: str
@@ -32,6 +32,10 @@ class RateParInstrument:
     deposit_convention: int | None = None
     deposit_settlement_days: int | None = None
     deposit_eom: bool | None = None
+    # ORE ParConversion may select a named discount index for a term curve
+    # helper (e.g. USD-FedFunds for USD-LIBOR).  Keep this distinct from the
+    # CAM discount curve selected by the helper currency.
+    discount_curve_name: str | None = None
 
 
 @contextmanager
@@ -95,6 +99,23 @@ def par_rate_and_pillar(spec: RateParInstrument, asof: ql.Date,
         return quote, end
     if index is None:
         raise ParConversionError("par swap has no resolved index")
+    if spec.instrument == "FRA":
+        # ORE's FRA par helper takes the configured tenor as the FRA end
+        # date, so a 1Y quote on a 3M index is a 9M x 12M FRA.
+        if term.units() not in (ql.Months, ql.Years) or index.tenor().units() != ql.Months:
+            raise ParConversionError("par FRA requires month/year term and monthly index tenor")
+        if term <= index.tenor():
+            raise ParConversionError("par FRA tenor must exceed its index tenor")
+        calendar = index.fixingCalendar()
+        adjusted_asof = calendar.adjust(asof)
+        spot = index.valueDate(adjusted_asof)
+        start = calendar.advance(spot, term - index.tenor(),
+                                 index.businessDayConvention(), index.endOfMonth())
+        pillar = index.maturityDate(start)
+        if not value:
+            return 0.0, pillar
+        with _without_todays_fixing(index, asof):
+            return float(index.fixing(index.fixingDate(start))), pillar
     if spec.instrument == "OIS":
         if not isinstance(index, ql.OvernightIndex):
             raise ParConversionError("par OIS requires a configured overnight index")
