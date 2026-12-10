@@ -20,7 +20,10 @@ from ingot.exposure.weighted_estimation import (
     PFEDiagnostic, defensive_draws, estimate_pfe, fit_direction,
 )
 from ingot.market.native_recipes import resolve_native_curves
-from ingot.native_scenarios import prepare_native_lgm_market, _netting, native_credit_inputs
+from ingot.native_scenarios import (
+    prepare_native_lgm_market, _bindings, _netting, native_credit_inputs,
+)
+from ingot.products.swap_capability import SWAP
 from ingot.simulation.explicit_gaussian_stream import ExplicitGaussianStream
 from ingot.simulation.paths import ScenarioPaths
 
@@ -114,10 +117,9 @@ def _exact_marks(prepared, native, flows, normals, *, start, algorithm):
     identity=replace(prepared.paths_identity,run_id=f"native-lgm:{fingerprint}",path_ids=ids)
     plan=replace(prepared,stream=stream,paths_identity=identity,model_spec_fingerprint=fingerprint)
     market,_=plan.generate()
-    # Keep the request-based compatibility path on the same staged exact
-    # valuation helper without changing its IID draws or path identity.
-    from ingot.staged_api import _price_swap_marks
-    marks=_price_swap_marks(native,flows,market)
+    # Use the same product capability and resolved bindings as the public
+    # staged API, without making the sampling kernel depend on its façade.
+    marks=SWAP.invoke("value_on_states", _bindings(native, flows, market)).marks
     return market.paths, marks
 
 
