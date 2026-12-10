@@ -190,6 +190,7 @@ def _resolve_exposure_ccs_model_market(
         selected_fx_inputs = build_exposure_ccs_fx_calibration_inputs(
             market=market, source_files=assembly.source_files,
             ir_inputs=ir_inputs, ir_results=ir_results,
+            available_curves=assembly.available_curves,
         )
         if set(fx_results) != set(selected_fx_inputs.baskets):
             raise UnsupportedInputError("CCS FX fits must cover every selected FX factor")

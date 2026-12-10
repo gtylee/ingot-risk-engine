@@ -115,13 +115,17 @@ def build_exposure_ccs_fx_calibration_inputs(
     source_files: Mapping[str, Path],
     ir_inputs: CcsIrCalibrationInputs,
     ir_results: Mapping[str, CalibrationResult],
+    available_curves: Mapping[str, ql.YieldTermStructure] | None = None,
 ) -> CcsFxCalibrationInputs:
     """Resolve all configured FX targets from the selected CCS source market.
 
     FX quotes are the source ATM lognormal volatilities. Their domestic option
     premiums are computed with QuantLib Black using the selected FX spot and
     selected domestic/foreign discount curves. Sigma bounds remain a caller
-    solver setting because the ORE input contains no sigma maximum.
+    solver setting because the ORE input contains no sigma maximum. The
+    optional supplemental objects must come from the same explicitly selected
+    source market; they complete the calibration closure without changing the
+    requested curve reference.
     """
     if not isinstance(ir_inputs, CcsIrCalibrationInputs):
         raise TypeError("source-bound CCS IR inputs are required for FX fitting")
@@ -155,6 +159,9 @@ def build_exposure_ccs_fx_calibration_inputs(
         for factor, result in ir_results.items()
     }
     source_hashes = tuple(sorted(market.source_sha256.items()))
+    curves = dict(market.curve_objects)
+    for reference, curve in (available_curves or {}).items():
+        curves.setdefault(reference, curve)
     asof = market.requests.clock.asof
     baskets: dict[str, CcsFxCalibrationBasket] = {}
     with source_curve_ql_state(asof, at_par_coupons=True):
@@ -184,11 +191,25 @@ def build_exposure_ccs_fx_calibration_inputs(
                                 for item in request.discount_curves}
             if set(curve_references) != {domestic, foreign}:
                 raise ExposureCcsMarketError(f"selected FX curve currencies differ for {request.factor}")
+            domestic_reference = curve_references[domestic]
+            foreign_reference = curve_references[foreign]
+            missing_curves = tuple(
+                reference for reference in (domestic_reference, foreign_reference)
+                if reference not in curves
+            )
+            if missing_curves:
+                details = tuple(
+                    f"{reference}: {market.curve_blockers.get(reference, 'not selected or unavailable')}"
+                    for reference in missing_curves
+                )
+                raise ExposureCcsMarketError(
+                    f"selected FX discount curves are unavailable for {request.factor}: "
+                    + "; ".join(details))
             domestic_curve = _curve_view(
-                market.curve_objects[curve_references[domestic]], curve_references[domestic],
+                curves[domestic_reference], domestic_reference,
                 source_hashes, role="discount")
             foreign_curve = _curve_view(
-                market.curve_objects[curve_references[foreign]], curve_references[foreign],
+                curves[foreign_reference], foreign_reference,
                 source_hashes, role="discount")
             domestic_factor, foreign_factor = f"IR:{domestic}", f"IR:{foreign}"
             if domestic_factor not in fitted_params or foreign_factor not in fitted_params:

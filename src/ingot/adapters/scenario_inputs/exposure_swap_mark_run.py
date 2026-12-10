@@ -59,6 +59,7 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
     fx_inputs = build_exposure_ccs_fx_calibration_inputs(
         market=ccs_market, source_files=assembly.source_files,
         ir_inputs=ir_inputs, ir_results=ir_results,
+        available_curves=assembly.available_curves,
     )
     fx_results = {name: fit_exposure_ccs_fx_basket(basket, max_sigma=0.5)
                   for name, basket in fx_inputs.baskets.items()}

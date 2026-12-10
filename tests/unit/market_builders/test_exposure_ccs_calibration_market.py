@@ -133,8 +133,8 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert all(value < 1e-8 for value in market.curve_max_abs_quote_residual.values())
     assert len(market.curve_objects) == 20
     assert len(market.curve_blockers) == 0
-    # Resettable FX-basis helper quotes are now captured by the shared source
-    # recipe alongside the ordinary market-builder closure.
+    # Resettable basis helpers use the shared source recipe and remain in the
+    # selected market closure with their quote evidence.
     assert len(market.curve_max_abs_quote_residual) == 17
     assert set(assembly.curve_quote_evidence) == set(market.curve_quote_key_sha256)
     assert all(assembly.curve_quote_evidence[reference] == (
@@ -433,7 +433,7 @@ def test_cross_currency_recipe_rejects_resettable_basis_conventions(assembly, tm
     ET.SubElement(node, "IsResettable").text = "Y"
     conventions_file = tmp_path / "conventions.xml"
     conventions.write(conventions_file, encoding="utf-8", xml_declaration=True)
-    with pytest.raises(UnsupportedInputError, match="resettable cross-currency basis"):
+    with pytest.raises(UnsupportedInputError, match="resettable CCS requires a target-currency curve"):
         build_ccs_source_yield_curve(
             reference="Yield/CHF/CHF-IN-EUR", asof=assembly.asof,
             curve_config_file=assembly.source_files["curveConfigFile"],
