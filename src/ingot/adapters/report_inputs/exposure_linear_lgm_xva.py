@@ -13,6 +13,8 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
+from ingot.adapters.report_inputs.exposure_fx_source import _source_fx_options
+from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
     FUNDING_FIELDS, read_linear_xva_source_controls, requested_linear_adjustments,
     require_requested_adjustments_computed,
@@ -29,6 +31,7 @@ from ingot.adapters.report_inputs.exposure_linear_active_csa import (
     select_linear_active_terms, build_linear_active_exposures,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
+from ingot.domain import RunRequest, ValuationContext
 from ingot.errors import UnsupportedInputError
 from ingot.exposure import (
     CreditInputs, DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments,
@@ -135,6 +138,22 @@ def _source_binding(source: ExposureLinearCalibratedRun):
         raise UnsupportedInputError("source static credit base differs from calibrated measure")
     path,csa=controls.csa_path,controls.csa_active_flags
     portfolio = ET.fromstring(assembly.source_files["portfolioFile"].read_bytes())
+    option_maturities = {}
+    if "FxOption" in assembly.product_types:
+        files = assembly.source_files
+        option_request = RunRequest(
+            ValuationContext(assembly.asof, market.measure_currency), (),
+            assembly.entrypoint.parent, assembly.entrypoint.parent.parent / "Output",
+            files["marketDataFile"], files["fixingDataFile"], files["curveConfigFile"],
+            files["conventionsFile"], files["marketConfigFile"],
+            assembly.roles["pricing"].selector.selected_configuration, {},
+            source_files={"portfolioFile": files["portfolioFile"]},
+        )
+        try:
+            options, _ = _source_fx_options(option_request)
+        except ExposureFxAdditionalResultsError as exc:
+            raise UnsupportedInputError(str(exc)) from exc
+        option_maturities = {option.trade_id: option.maturity for option in options}
     bindings = {}
     expired = []
     asof = assembly.asof
@@ -145,10 +164,16 @@ def _source_binding(source: ExposureLinearCalibratedRun):
         if not key or not cp or not net or key in bindings or csa.get(net) not in {"false", "true"}:
             raise UnsupportedInputError("source static credit requires unique configured CSA trade binding")
         bindings[key] = (net, cp)
-        # FX trade source expired on as-of is excluded by ORE's portfolio build.
-        expiry = trade.findtext("./FxForwardData/ValueDate") or trade.findtext(
-            "./FxOptionData/OptionData/ExerciseDates/ExerciseDate")
-        if expiry and date.fromisoformat(expiry) <= asof:
+        # Keep an option live through its unresolved premium cashflow, using
+        # the shared parsed contract's effective maturity rather than expiry.
+        kind = (trade.findtext("./TradeType") or "").strip().casefold()
+        if kind == "fxforward":
+            maturity = date.fromisoformat(trade.findtext("./FxForwardData/ValueDate"))
+        elif kind == "fxoption":
+            maturity = option_maturities.get(key)
+        else:
+            maturity = None
+        if maturity is not None and maturity <= asof:
             expired.append(key)
     cp_by_net = {}
     for net, cp in bindings.values():

@@ -160,3 +160,72 @@ def test_native_fx_option_position_and_premium_lifecycle(tmp_path, scenario):
             assert premium["PayDate"] == "2016-03-01"
             assert float(premium["PresentValue(Base)"]) == pytest.approx(
                 -10001.04978364, abs=1e-8)
+
+
+@pytest.mark.skipif(
+    os.environ.get("INGOT_NATIVE_ORACLE") != "1" or not ORACLE.is_file(),
+    reason="fresh native ORE FX XVA lifecycle regression is opt-in",
+)
+def test_native_lgm_xva_retains_expired_fx_option_with_unpaid_premium(tmp_path):
+    from datetime import date
+
+    from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
+        build_original_exposure_linear_lgm_xva,
+    )
+
+    source = PYTHONORE_ROOT / "Examples"
+    candidate_root, native_root = tmp_path / "Candidate", tmp_path / "Native"
+    payment_date = "2016-05-06"
+    for root in (candidate_root, native_root):
+        examples = root / "Examples"
+        shutil.copytree(source / "Input", examples / "Input")
+        shutil.copytree(source / "Exposure/Input", examples / "Exposure/Input")
+        portfolio = examples / "Exposure/Input/portfolio_fx.xml"
+        tree = ET.parse(portfolio)
+        trade = next(node for node in tree.getroot().findall("./Trade")
+                     if node.get("id") == "FX_CALL_MATURING")
+        option = trade.find("./FxOptionData/OptionData")
+        premiums = ET.SubElement(option, "Premiums")
+        premium = ET.SubElement(premiums, "Premium")
+        ET.SubElement(premium, "Amount").text = "10000"
+        ET.SubElement(premium, "Currency").text = "EUR"
+        ET.SubElement(premium, "PayDate").text = payment_date
+        tree.write(portfolio, encoding="utf-8", xml_declaration=True)
+
+    native_case = native_root / "Examples/Exposure"
+    native = subprocess.run(
+        [str(ORACLE), "Input/ore_fx.xml"], cwd=native_case,
+        capture_output=True, text=True, check=False,
+    )
+    assert native.returncode == 0, native.stdout + native.stderr
+
+    candidate_case = candidate_root / "Examples/Exposure"
+    run = build_original_exposure_linear_lgm_xva(
+        candidate_case / "Input/ore_fx.xml", path_count=8)
+    trade_id = "FX_CALL_MATURING"
+    payment = date.fromisoformat(payment_date)
+    assert trade_id in run.raw_cube.trade_ids
+    assert trade_id not in run.excluded_expired_trades
+    assert run.maturity_by_trade[trade_id] == payment
+    profile = run.profiles_by_trade[trade_id]
+    trade_index = run.raw_cube.trade_ids.index(trade_id)
+    initial_marks = run.raw_cube.marks.array[trade_index, :, 0]
+    assert all(value == pytest.approx(-10005.74008307, abs=1e-8)
+               for value in initial_marks)
+    assert round(profile.ene[0]) == 10006
+    assert profile.ene[run.raw_cube.dates.index(payment)] == 0.0
+    assert trade_id in run.adjustments_by_trade
+
+    native_output = native_case / "Output/fx"
+    native_trade = native_output / f"exposure_trade_{trade_id}.csv"
+    assert native_trade.is_file()
+    with native_trade.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    t0 = next(row for row in rows if row.get("Date") == "2016-02-05")
+    assert float(t0["ENE"]) == pytest.approx(10006.0, abs=1.0)
+    with (native_output / "xva.csv").open(newline="") as stream:
+        xva_rows = list(csv.DictReader(stream))
+    assert any(row["#TradeId"] == trade_id for row in xva_rows)
+    net_row = next(row for row in xva_rows
+                   if row["NettingSetId"] == "CPTY_A" and not row["#TradeId"])
+    assert float(net_row["CVA"]) > 0
