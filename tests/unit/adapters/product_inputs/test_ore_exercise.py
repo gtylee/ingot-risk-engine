@@ -141,6 +141,37 @@ def test_bermudan_contractual_dates_are_sorted_like_native_exercisebuilder():
     assert item.notice_dates == item.exercise_dates
 
 
+def test_rules_based_exercise_schedule_and_payment_dates_resolve_through_quantlib():
+    xml = ("<OptionData><Style>Bermudan</Style><ExerciseSchedule><Rules>"
+           "<StartDate>2030-01-31</StartDate><EndDate>2030-07-31</EndDate><Tenor>3M</Tenor>"
+           "<Calendar>TARGET</Calendar><Convention>Unadjusted</Convention><TermConvention>F</TermConvention>"
+           "<Rule>Forward</Rule><EndOfMonth>Y</EndOfMonth></Rules></ExerciseSchedule>"
+           "<PaymentData><Rules><Lag>2</Lag><Calendar>TARGET</Calendar><Convention>MF</Convention>"
+           "<RelativeTo>Expiry</RelativeTo></Rules></PaymentData></OptionData>")
+    item = resolve(xml)
+    expected = ql.Schedule(ql.Date(31, 1, 2030), ql.Date(31, 7, 2030), ql.Period("3M"), ql.TARGET(),
+                           ql.Unadjusted, ql.Following, ql.DateGeneration.Forward, True)
+    expected_dates = tuple(date.fromisoformat(_iso(day)) for day in expected)
+    assert item.exercise_dates == expected_dates
+    assert item.option_payment_dates == tuple(
+        date.fromisoformat(_iso(ql.TARGET().advance(ql.Date(day.day, day.month, day.year), 2,
+                                                      ql.Days, ql.ModifiedFollowing)))
+        for day in expected_dates)
+    assert item.payment_relative_to.value == "Expiry"
+
+
+def test_explicit_payments_and_historical_exercise_cash_obligation_are_resolved():
+    xml = _option("Bermudan", ["2030-01-01", "2031-01-01"],
+                  "<PaymentData><Dates><Date>2030-01-05</Date><Date>2031-01-05</Date></Dates></PaymentData>"
+                  "<ExerciseData><Date>2030-02-01</Date><Price>125.5</Price></ExerciseData>")
+    item = resolve(xml)
+    assert item.option_payment_dates == (date(2030, 1, 5), date(2031, 1, 5))
+    assert item.historical_exercise.recorded_date == date(2030, 2, 1)
+    assert item.historical_exercise.matched_exercise_date == date(2031, 1, 1)
+    assert item.historical_exercise.cash_amount == 125.5
+    assert item.historical_exercise.cash_payment_date == date(2031, 1, 5)
+
+
 def test_american_two_endpoint_interval_applies_native_asof_clamp_and_notice_fee_clock():
     asof = date(2021, 1, 1)
     extra = ("<NoticePeriod>45D</NoticePeriod><NoticeCalendar>TARGET</NoticeCalendar>"
@@ -165,7 +196,7 @@ def test_american_two_endpoint_interval_applies_native_asof_clamp_and_notice_fee
 
 
 @pytest.mark.parametrize("field", [
-    "ExerciseSchedule", "ExercisePrices", "ExerciseData", "PaymentData", "SettlementData",
+    "ExercisePrices", "SettlementData",
 ])
 def test_unrepresented_ore_exercise_fields_fail_closed(field):
     extra = f"<{field}><Unsupported>1</Unsupported></{field}>"
@@ -203,3 +234,12 @@ def test_unresolved_calendar_and_malformed_xml_fail_closed():
         resolve(_option("Bermudan", ["2030-01-01"], "<NoticeCalendar>NO_SUCH_CALENDAR</NoticeCalendar>"))
     with pytest.raises(ValueError, match="malformed"):
         resolve("<OptionData>")
+
+
+def test_payment_date_mismatch_and_unmatched_historical_exercise_fail_closed():
+    with pytest.raises(ValueError, match="align"):
+        resolve(_option("Bermudan", ["2030-01-01", "2031-01-01"],
+                        "<PaymentData><Dates><Date>2030-01-05</Date></Dates></PaymentData>"))
+    with pytest.raises(ValueError, match="does not match"):
+        resolve(_option("European", ["2030-01-01"],
+                        "<ExerciseData><Date>2031-01-01</Date></ExerciseData>"))

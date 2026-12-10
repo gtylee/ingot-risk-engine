@@ -16,6 +16,7 @@ from ingot.lifecycle.exercise import (
     ExerciseSettlement,
     ExerciseStyle,
     FeeSettlementReference,
+    PaymentRelativeTo,
     SettlementMethod,
 )
 
@@ -142,23 +143,6 @@ def _option_data(value: ET.Element | str | bytes) -> ET.Element:
     return matches[0]
 
 
-def _exercise_dates(option: ET.Element) -> tuple[date, ...]:
-    unsupported = option.find("ExerciseSchedule")
-    if unsupported is not None:
-        raise ValueError("ORE ExerciseSchedule is not yet resolved; provide explicit ExerciseDates")
-    node = _single(option, "ExerciseDates", required=True)
-    assert node is not None
-    if node.attrib:
-        raise ValueError("ORE ExerciseDates attributes are unsupported")
-    children = list(node)
-    if not children or any(child.tag != "ExerciseDate" or child.attrib or list(child) for child in children):
-        raise ValueError("ORE ExerciseDates must contain explicit ExerciseDate values only")
-    dates = tuple(sorted(_parse_date(child.text or "", "ExerciseDate") for child in children))
-    if any(a == b for a, b in zip(dates, dates[1:])):
-        raise ValueError("ORE exercise dates must be unique")
-    return dates
-
-
 def _fee_terms(option: ET.Element) -> tuple[ExerciseFeeTerm, ...]:
     container = _single(option, "ExerciseFees")
     if container is None:
@@ -182,6 +166,7 @@ def _fee_terms(option: ET.Element) -> tuple[ExerciseFeeTerm, ...]:
     return tuple(terms)
 
 
+
 def resolve_ore_exercise_terms(
     value: ET.Element | str | bytes,
     *,
@@ -200,7 +185,7 @@ def resolve_ore_exercise_terms(
         raise ValueError(f"unsupported ORE OptionData fields: {', '.join(unknown)}")
     if _single(option, "ExerciseFraction") is not None:
         raise ValueError("ORE partial exercise rights are unsupported")
-    for name in ("ExercisePrices", "ExerciseData", "PaymentData", "SettlementData"):
+    for name in ("ExercisePrices", "SettlementData"):
         if _single(option, name) is not None:
             raise ValueError(f"ORE {name} is not represented by ExerciseLifecycleTerms")
     for field in ("PayoffType", "PayoffType2"):
@@ -212,7 +197,10 @@ def resolve_ore_exercise_terms(
         style = ExerciseStyle(style_text)
     except ValueError as exc:
         raise ValueError(f"unsupported ORE exercise style {style_text!r}") from exc
-    dates = _exercise_dates(option)
+    from ingot.adapters.product_inputs.ore_exercise_schedule import (
+        resolve_exercise_dates, resolve_historical_exercise, resolve_option_payment_dates,
+    )
+    dates = resolve_exercise_dates(option, calendar_resolver)
     if style == ExerciseStyle.EUROPEAN and len(dates) != 1:
         raise ValueError("ORE European exercise requires exactly one date")
     if style == ExerciseStyle.AMERICAN and len(dates) != 2:
@@ -268,13 +256,19 @@ def resolve_ore_exercise_terms(
     payoff = _bool(_text(option, "PayOffAtExpiry"), default=True)
     automatic = _bool(_text(option, "AutomaticExercise"), default=False)
     mid_coupon = _bool(_text(option, "MidCouponExercise"), default=style == ExerciseStyle.AMERICAN)
+    payments = resolve_option_payment_dates(option, dates, calendar_resolver)
+    history = resolve_historical_exercise(option, dates, calendar_resolver)
     return ExerciseLifecycleTerms(
         style=style, exercise_dates=dates, effective_exercise_dates=tuple(effective),
         notice_dates=tuple(notices), notice_period=notice_period,
         notice_calendar=notice_calendar_name, notice_convention=notice_bdc_name,
-        settlement=settlement, settlement_method=method, option_payment_dates=dates,
+        settlement=settlement, settlement_method=method, option_payment_dates=payments,
         payoff_at_expiry=payoff, mid_coupon_exercise=mid_coupon, automatic_exercise=automatic,
         exercise_fees=fees, fee_settlement_period=fee_period,
         fee_settlement_calendar=fee_calendar_name, fee_settlement_convention=fee_bdc_name,
         fee_settlement_reference=fee_reference, fee_payment_dates=fee_dates,
+        payment_relative_to=(PaymentRelativeTo(_text(_single(option, "PaymentData")[0], "RelativeTo", "Expiry"))
+                             if _single(option, "PaymentData") is not None
+                             and _single(option, "PaymentData")[0].tag == "Rules" else PaymentRelativeTo.EXPIRY),
+        historical_exercise=history,
     )
