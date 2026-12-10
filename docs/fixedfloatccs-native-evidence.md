@@ -1,0 +1,88 @@
+# Fixed/float cross-currency curve source evidence
+
+This note records the pinned ORE economics, a fresh native run for
+`ore_fixedfloatccs.xml`, and the standalone INGOT source-term kernel at
+`ingot.market_builders.fixed_float_cross_currency`. The kernel is callable
+once an XML adapter has resolved the quote terms, index, curves, currencies,
+and conventions. It is not wired into common dispatcher planning.
+
+## Source-selected roles
+
+The raw curve configuration selects `TRY-IN-USD` as a TRY curve with an empty
+same-currency discount dependency. Its sole `CrossCurrency` segment is
+`Cross Currency Fix Float Swap`; its convention selects TRY fixed annual
+coupons and `USD-LIBOR-3M` floating coupons, and its FX spot is
+`FX/RATE/USD/TRY`. The helper uses `USD1D` as the USD discount curve and
+`USD3M` as the USD projection curve. The configured pricing market maps USD
+discounting and FedFunds to `USD1D`, USD 3M forwarding to `USD3M`, TRY
+discounting to `TRY-IN-USD`, and `USDTRY` to the same raw spot quote. The
+native helper is `QuantExt::CrossCcyFixFloatSwapHelper`; its source is
+`OREData/ored/marketdata/yieldcurve.cpp` and
+`QuantExt/qle/termstructures/crossccyfixfloatswaphelper.cpp` at ORE commit
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`.
+
+The helper starts on 2016-02-09 after the two-business-day settlement lag and
+builds ten annual maturity pillars from 2017-02-09 through 2026-02-09. ORE
+constructs the fixed and 3M floating schedules from the convention and quote
+terms, includes initial and final notional exchanges on both legs, projects
+USD coupons on `USD3M`, discounts USD flows on `USD1D`, and solves the quoted
+fixed TRY rate against the USD leg using the cross-currency swap engine and
+the explicit USD/TRY spot orientation. A matching builder must preserve those
+roles and helper flows; it must not infer currency or curve names from this
+example's ID.
+
+## Fresh native evidence
+
+ORE 1.8.15.0 was run from a raw-input-only copy with the pinned executable.
+Base inputs produced one `SWAP_TRY_FIXED_USD_FLOAT` NPV of `0 USD`. The
+`TRY-IN-USD` curve report contains 240 sample dates; native helper output
+contains ten quote pillars and 315 helper cashflow rows. At the 5Y helper
+pillar (2021-02-09), ORE reports discount factor `0.61467548`; its monthly
+curve report sample on 2021-02-05 is `0.615311044763566`. The first 1Y helper
+has a 2017-02-09 pillar, quote `0.1084`, and discount factor `0.90233757`.
+Its captured coupon and exchange flows include four USD floating periods and
+one TRY annual fixed period.
+
+Two separate raw-input perturbations were then run, each in a clean staging
+tree:
+
+- Raising the trade's fixed TRY coupon from `10.47%` to `10.57%` while leaving
+  calibration quotes unchanged changes NPV from zero to `38,107.231579 USD`.
+- Raising only the 5Y `CC_FIX_FLOAT_SWAP` calibration quote from `10.47%` to
+  `10.48%` changes the trade NPV to `-3,810.373903 USD` and the reported TRY
+  discount factor at 2021-02-05 by `-0.0003410487244920324`.
+
+Raw input hashes and native output files are kept outside the repository under
+`/tmp/ingot-ci-staged-v2-1208/next-fixed-float-ccs-native/`,
+`next-fixed-float-coupon-only/`, and `next-fixed-float-quote-only/`. No native
+source checkout files were modified.
+
+## Candidate implementation comparison
+
+The kernel constructs the ORE fixed and floating schedules with QuantLib,
+values each actual coupon and initial/final exchange on its configured
+currency curve, converts the USD leg with the ORE spot-settlement discount
+ratio, and solves one log-linear TRY discount node per quote with the shared
+bisection primitive. It returns a `DiscountCurveNodes` snapshot, helper
+pillars, and typed cashflow groups. This reproduces the first three native
+helper pillar DFs to printed precision. Across the 240 sampled curve dates,
+the maximum absolute candidate/native DF difference is `1.6053e-5` at
+2033-05-05 (candidate `0.2106757202`, native `0.2106596674`). At the 5Y
+pillar, candidate is `0.6146857391` vs native `0.6146754769`; at 2021-02-05
+the candidate is `0.6153213164` vs native `0.6153110448`.
+
+The source-only candidate also responds to independent perturbations. A +1bp
+5Y calibration quote moves the candidate's 2021-02-05 DF by
+`-0.0003410506650`, vs native `-0.0003410487245`. A +10bp receive-fixed
+coupon on the 10m USD 5Y portfolio trade changes candidate PV by
+`+38,107.4485 USD`, vs native `+38,107.2316 USD`. These risk comparisons use
+fresh raw input runs and do not use fitted corrections.
+
+The candidate's remaining curve residual is small but not zero, and the
+reason for the later-tenor projection/interpolation difference is not yet
+isolated. The portable Python runtime (CPython 3.12, QuantLib-Python 1.44)
+does not expose ORE's `CrossCcyFixFloatSwapHelper`; the available ORE SWIG
+binary is CPython 3.13 only. Thus the independent source-term implementation
+is used. The public entrypoint probe still fails closed with
+`cannot safely plan active analytic 'curves'`: the ordinary XML adapter and
+dispatcher capability route remain owned by the integration lane.
