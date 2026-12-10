@@ -7,6 +7,7 @@ configured CDS helpers with their explicit discount curve dependencies.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from math import isfinite
 from typing import Mapping
 from xml.etree import ElementTree as ET
@@ -17,7 +18,6 @@ import QuantLib as ql
 from ingot.adapters.risk_inputs.ore_market_risk_credit_par import (
     CreditParHelper, _fair_spread,
 )
-from ingot.adapters.risk_inputs.ore_credit_risk_source import credit_curve_from_averages
 from ingot.adapters.risk_inputs.ore_par_instruments import (
     par_quotes_and_pillars, resolve_par_instruments,
 )
@@ -30,9 +30,10 @@ from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
     OreXvaSensitivityMarketState, build_xva_offset_scenario_state, _base_built_market,
     _source_curve,
 )
-from ingot.adapters.risk_inputs.ore_xva_sensitivity_scenarios import build_xva_credit_scenario_survival
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_source import resolve_xva_sensitivity_market_file
-from ingot.conventions.daycounts import day_counter
+from ingot.adapters.risk_inputs.ore_xva_sensitivity_par_credit import (
+    aligned_credit_inputs, aligned_survival_curve, credit_helpers,
+)
 from ingot.errors import UnsupportedInputError
 from ingot.risk_factors import RiskFactorKey
 
@@ -48,69 +49,10 @@ class XvaParJacobianDiagnostic:
     condition: float
 
 
-def _credit_helpers(assembly, sensitivity, sensitivity_path):
-    source = ET.parse(sensitivity_path).getroot()
-    conventions = ET.fromstring(assembly.source_files["conventionsFile"].read_bytes())
-    credit_shifts = [s for s in sensitivity.shifts if s.key.kind == "SURVIVAL_PROBABILITY"]
-    if not credit_shifts:
-        return (), ()
-    groups = {}
-    for shift in credit_shifts:
-        groups.setdefault(shift.key.qualifier, []).append(shift)
-    helpers, shifts = [], []
-    for name, group in groups.items():
-        entries = [n for n in source.findall("./CreditCurves/CreditCurve") if n.get("name") == name]
-        if len(entries) != 1:
-            raise UnsupportedInputError("XVA par credit configuration is ambiguous")
-        entry = entries[0]
-        par = entry.find("ParConversion")
-        if par is None or (par.findtext("Instruments") or "").strip() != ", ".join(["CDS"] * len(group)):
-            # XML commonly writes comma-separated values without spaces.
-            instruments = tuple(x.strip() for x in (par.findtext("Instruments") or "").split(",")) if par is not None else ()
-            if instruments != ("CDS",) * len(group):
-                raise UnsupportedInputError("XVA credit par conversion requires one CDS helper per pillar")
-        if (par.findtext("SingleCurve") or "").strip().casefold() not in {"false", "n", "no", "0"}:
-            raise UnsupportedInputError("classic XVA CDS par helpers require configured SingleCurve=false")
-        conventions_nodes = [n for n in par.findall("./Conventions/Convention")
-                             if n.get("id") == "CDS" and n.text]
-        if len(conventions_nodes) != 1:
-            raise UnsupportedInputError("XVA CDS par convention is missing or ambiguous")
-        convention_id = conventions_nodes[0].text.strip()
-        nodes = [n for n in conventions.findall("CDS") if n.findtext("Id") == convention_id]
-        if len(nodes) != 1:
-            raise UnsupportedInputError("XVA CDS par convention source is missing or ambiguous")
-        conv = nodes[0]
-        if conv.findtext("Rule") != "CDS2015" or day_counter(conv.findtext("DayCounter")) != ql.Actual360():
-            raise UnsupportedInputError("unsupported XVA CDS par rule or accrual convention")
-        periods = {"Quarterly": "3M", "Semiannual": "6M", "Annual": "1Y", "Monthly": "1M"}
-        frequency = periods.get(conv.findtext("Frequency"))
-        if frequency is None:
-            raise UnsupportedInputError("unsupported XVA CDS par frequency")
-        currency = (entry.findtext("Currency") or "").strip()
-        if not currency:
-            raise UnsupportedInputError("XVA CDS par helper has no currency")
-        asof = ql.Date.from_date(assembly.asof)
-        for shift in group:
-            maturity = ql.cdsMaturity(asof, ql.Period(shift.key.coordinate_value("pillar")),
-                                      ql.DateGeneration.CDS2015)
-            helpers.append(CreditParHelper(name, shift.key.coordinate_value("pillar"), currency,
-                ql.Period(frequency), (conv.findtext("SettlesAccrual") or "true").casefold() in {"true", "y", "1"},
-                (conv.findtext("PaysAtDefaultTime") or "true").casefold() in {"true", "y", "1"},
-                day_counter(conv.findtext("DayCounter")), maturity))
-            shifts.append(shift)
-    return tuple(helpers), tuple(shifts)
-
-
 def _explicit_helper_discount_curves(assembly, market, sensitivity_path):
-    """Bind named ORE index discounts to their matching selected CAM curve.
-
-    Reuse the state-local discount curve only when the selected ORE object
-    identity is shared. Otherwise keep the named helper curve from its own
-    selected index-forwarding role; this is essential for collateralized USD.
-    """
+    """Bind named helper discounts to the source-selected index-forwarding role."""
     role = assembly.roles["pricing"]
     index_map = role.selector.objects["IndexForwardingCurves"].values
-    discount_map = role.selector.objects["DiscountingCurves"].values
     names = set()
     # Discover explicit bindings from the raw selected sensitivity config.
     root = ET.parse(sensitivity_path).getroot()
@@ -118,14 +60,14 @@ def _explicit_helper_discount_curves(assembly, market, sensitivity_path):
                  if (n.text or "").strip())
     result = {}
     for name in names:
-        currency = name.split("-", 1)[0]
-        index_ref, discount_ref = index_map.get(name), discount_map.get(currency)
+        index_ref = index_map.get(name)
         if not index_ref:
             raise UnsupportedInputError(f"explicit par discount index {name} is not selected")
-        if index_ref == discount_ref and currency in market.discount_curves:
-            result[name] = market.discount_curves[currency]
-        else:
-            result[name] = _source_curve(assembly, index_ref)
+        # A named ORE index is an independent helper role even when it points
+        # at the same source object as a currency discount curve.  In
+        # particular, a DiscountCurve/EUR scenario must not alias the
+        # EUR-EONIA helper discount to its bumped discount object.
+        result[name] = _source_curve(assembly, index_ref)
     return result
 
 
@@ -176,7 +118,61 @@ def _align_par_market(assembly, sensitivity, base_state, rate_specs, sensitivity
         elif key.kind == "INDEX_CURVE":
             values[key] = ore_index_zero_rate(
                 aligned, key.qualifier, key.coordinate_value("tenor"))
+    # `aligned` supplies the node clocks and dates used to calculate ORE
+    # spread ratios. Helper valuation later starts from the untouched source
+    # curves and applies those ratios at the helper dates.
     return replace(base_state, market=aligned, base_values=values)
+
+
+def _grid_dates(grid):
+    return tuple(date(d.year(), d.month(), d.dayOfMonth())
+                 for d in grid.dates)
+
+
+def _materialize_source_helper_market(assembly, sensitivity, state):
+    """Apply role-bound ORE spread ratios to original curves at aligned nodes."""
+    market = _aligned_helper_market(assembly, _base_built_market(assembly, sensitivity))
+    if state.offsets is None:
+        return market
+    all_grids = (*state.coarse_market.curve_grids.values(),
+                 *state.coarse_market.index_curve_grids.values())
+    last = max(day for grid in all_grids for day in _grid_dates(grid))
+    source_dates = tuple(assembly.asof + timedelta(days=i)
+                         for i in range((last - assembly.asof).days + 1))
+    discounts, forwards = dict(market.discount_curves), dict(market.forwarding_curves)
+    role = assembly.roles["pricing"].selector
+    materialized = set()
+    for shift in sensitivity.shifts:
+        key = shift.key
+        if key.kind == "DISCOUNT_CURVE":
+            section, market_key = "DiscountingCurves", key.qualifier
+            reference = role.objects[section].values.get(market_key)
+            grid = state.coarse_market.curve_grids[market_key]
+            target = discounts
+        elif key.kind == "INDEX_CURVE":
+            section, market_key = "IndexForwardingCurves", key.qualifier
+            reference = role.objects[section].values.get(market_key)
+            grid = state.coarse_market.index_curve_grids[market_key]
+            target = forwards
+        else:
+            continue
+        if not reference:
+            raise UnsupportedInputError(f"selected par role omits {section}/{market_key}")
+        binding = (section, market_key, reference)
+        if binding in materialized:
+            continue
+        materialized.add(binding)
+        offset = state.offsets.curves.get((section, market_key, reference))
+        if offset is None:
+            continue
+        source = target.get(market_key)
+        if source is None:
+            raise UnsupportedInputError(f"selected par source curve omits {section}/{market_key}")
+        target[market_key] = offset.materialize_discount_curve(
+            source, (*source_dates, *_grid_dates(grid)),
+            calendar=getattr(grid, "fixing_calendar", None),
+        )
+    return replace(market, discount_curves=discounts, forwarding_curves=forwards)
 
 
 def build_xva_par_jacobian_diagnostic(assembly, sensitivity, base_state: OreXvaSensitivityMarketState,
@@ -195,7 +191,10 @@ def build_xva_par_jacobian_diagnostic(assembly, sensitivity, base_state: OreXvaS
     rate_specs = resolve_par_instruments(sensitivity_path, source_conventions, rate_shifts, {},
                                          base_currency=base_currency)
     base_state = _align_par_market(assembly, sensitivity, base_state, rate_specs, sensitivity_path)
-    credit_helpers, credit_shifts = _credit_helpers(assembly, sensitivity, sensitivity_path)
+    cds_helpers, credit_shifts, credit_pillars = credit_helpers(
+        assembly, sensitivity, sensitivity_path)
+    base_state, credit_inputs = aligned_credit_inputs(
+        assembly, base_state, credit_shifts, credit_pillars)
     shifts = tuple(rate_shifts) + tuple(credit_shifts)
     keys = tuple(s.key for s in shifts)
     if not keys or len(set(keys)) != len(keys):
@@ -205,32 +204,15 @@ def build_xva_par_jacobian_diagnostic(assembly, sensitivity, base_state: OreXvaS
     def vector(values):
         state = build_xva_offset_scenario_state(assembly, sensitivity, base_state, values,
                                                 fine_dates=tuple(fine_dates))
-        market = _aligned_helper_market(assembly, state.coarse_market.market)
+        market = _materialize_source_helper_market(assembly, sensitivity, state)
         explicit = _explicit_helper_discount_curves(assembly, market, sensitivity_path)
         rates, pillars = par_quotes_and_pillars(rate_specs, market, at_par=at_par,
                                                 discount_index_curves=explicit)
         rate_values = [rates[s.key] for s in rate_shifts]
         credit_values = []
-        curves = {}
-        for name in {s.key.qualifier for s in credit_shifts}:
-            source_dates = tuple(sorted(base_state.credit_survival[name]))
-            bumped_survival = build_xva_credit_scenario_survival(
-                assembly, sensitivity, base_state, values,
-                tuple(day for day in source_dates))
-            reference = base_state.credit_reference[name]
-            probabilities = bumped_survival[reference]
-            config = ET.fromstring(assembly.source_files["curveConfigFile"].read_bytes())
-            curve_id = reference.split("/")[-1]
-            node = next(n for n in config.findall("./DefaultCurves/DefaultCurve")
-                        if (n.findtext("CurveId") or "").strip() == curve_id)
-            clock = day_counter((node.findtext("DayCounter") or "").strip())
-            asof = ql.Date.from_date(assembly.asof)
-            qdates = tuple(ql.Date(day.day, day.month, day.year) for day in source_dates)
-            averages = tuple(-np.log(max(float(probability), 1e-12)) /
-                             clock.yearFraction(asof, qdate)
-                             for probability, qdate in zip(probabilities[1:], qdates[1:], strict=True))
-            curves[name] = credit_curve_from_averages(assembly.asof, qdates, clock, averages)
-        for helper, shift in zip(credit_helpers, credit_shifts, strict=True):
+        curves = {name: aligned_survival_curve(assembly, name, values, base_state, source_inputs)
+                  for name, source_inputs in credit_inputs.items()}
+        for helper, shift in zip(cds_helpers, credit_shifts, strict=True):
             curve = curves[shift.key.qualifier]
             discount = market.discount_curves.get(helper.discount_currency)
             if discount is None:
@@ -254,6 +236,6 @@ def build_xva_par_jacobian_diagnostic(assembly, sensitivity, base_state: OreXvaS
         raise UnsupportedInputError("XVA par diagnostic matrix is ill-conditioned")
     labels = {s.key: (pillars.get(s.key).ISO() if pillars.get(s.key) else s.key.coordinate_value("pillar"))
               for s in rate_shifts}
-    labels.update({s.key: s.key.coordinate_value("pillar") for s in credit_shifts})
+    labels.update({s.key: credit_pillars[s.key].ISO() for s in credit_shifts})
     return XvaParJacobianDiagnostic(keys, tuple(tuple(float(x) for x in row) for row in matrix),
                                     tuple(float(x) for x in base), labels, condition)

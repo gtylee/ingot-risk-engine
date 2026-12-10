@@ -19,6 +19,9 @@ from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
     apply_xva_offset_scenario_to_assembly, build_xva_offset_scenario_state,
     build_xva_sensitivity_market,
 )
+from ingot.adapters.risk_inputs.ore_xva_sensitivity_par import (
+    build_xva_par_jacobian_diagnostic,
+)
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
 from ingot.adapters.scenario_inputs.ore_exposure_curve_identity import exposure_curve_fingerprints
@@ -257,6 +260,45 @@ def test_classic_xva_discount_bump_preserves_grid_and_base_bump_base_identity():
     assert base_cva == pytest.approx(60903.11458061968, abs=0.01)
     assert reset_cva == pytest.approx(base_cva, abs=1e-10)
     assert bump_cva != pytest.approx(base_cva, abs=1e-5)
+
+
+@pytest.mark.skipif(not (CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml").is_file(),
+                    reason="pinned classic XVA raw source unavailable")
+def test_classic_xva_par_jacobian_uses_source_helpers_and_adjusted_credit_pillars():
+    entrypoint = CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml"
+    run = build_exposure_linear_calibrated_run(entrypoint, path_count=100)
+    active = run.assembly.report_request.active_by_name["xvaSensitivity"]
+    sensitivity = resolve_xva_sensitivity(
+        parse_sensitivity_xml(run.assembly.entrypoint.parent /
+                              active.parameter("sensitivityConfigFile")),
+        run.assembly, base_currency=run.assembly.report_request.base_currency,
+    )
+    coarse = build_xva_sensitivity_market(run.assembly, sensitivity)
+    diagnostic = build_xva_par_jacobian_diagnostic(
+        run.assembly, sensitivity, coarse,
+        fine_dates=run.calibrated_run.generated_paths.scenarios.grid.calendar_dates,
+        base_currency=run.assembly.report_request.base_currency,
+    )
+    position = {key: index for index, key in enumerate(diagnostic.keys)}
+    eur_5y = next(k for k in diagnostic.keys if k.kind == "DISCOUNT_CURVE"
+                  and k.qualifier == "EUR" and k.coordinate_value("pillar") == "5Y")
+    usd_5y = next(k for k in diagnostic.keys if k.kind == "DISCOUNT_CURVE"
+                  and k.qualifier == "USD" and k.coordinate_value("pillar") == "5Y")
+    credit_1y = next(k for k in diagnostic.keys if k.kind == "SURVIVAL_PROBABILITY"
+                     and k.coordinate_value("pillar") == "1Y")
+    credit_5y = next(k for k in diagnostic.keys if k.kind == "SURVIVAL_PROBABILITY"
+                     and k.coordinate_value("pillar") == "5Y")
+    assert diagnostic.values[position[eur_5y]][position[usd_5y]] == pytest.approx(
+        0.907310360693, abs=5e-11)
+    assert diagnostic.values[position[credit_1y]][position[credit_5y]] == pytest.approx(
+        -0.001575524273, abs=5e-12)
+    assert diagnostic.par_pillars[credit_1y] == "2016-12-20"
+    assert diagnostic.par_pillars[credit_5y] == "2020-12-21"
+    assert diagnostic.base_quotes == pytest.approx((
+        0.02, 0.02, 2.6299828056, -0.006536,
+        0.019465591511, 0.02, 0.009141, 0.012404,
+        0.006690429884, 0.005976423284,
+    ), abs=1e-10)
 
 
 @pytest.mark.parametrize("case,trade_count,net_count", [
