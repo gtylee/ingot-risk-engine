@@ -237,6 +237,6 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
         ))
     result = PricingResult(request.context, request.portfolio, linear_result.cashflows,
                            npvs, tuple(valuations), tuple(capfloor_values),
-                           linear_result.fx_swap_legs)
+                           linear_result.fx_swap_legs, linear_result.fx_swap_cashflows)
     write_reports(result, request.output_dir, request.reports)
     return result

@@ -1,6 +1,7 @@
 from datetime import date
 from pathlib import Path
 import shutil
+import csv
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -245,6 +246,47 @@ def test_fxswap_public_pricing_aggregates_once_and_keeps_leg_valuations(tmp_path
     rows = (tmp_path / "Output" / "npv.csv").read_text().splitlines()
     assert len(rows) == 3
     assert rows[-1].startswith("FXSWP_EURUSD,FxSwap,")
+
+
+def test_fxswap_cashflow_analytic_reports_native_parent_legs_once(tmp_path):
+    def portfolio_edit(root):
+        for trade in root.findall("./Trade"):
+            root.remove(trade)
+        trade = ET.SubElement(root, "Trade", id="FXSWP_EURUSD")
+        ET.SubElement(trade, "TradeType").text = "FxSwap"
+        envelope = ET.SubElement(trade, "Envelope")
+        ET.SubElement(envelope, "CounterParty").text = "CPTY_A"
+        ET.SubElement(envelope, "NettingSetId").text = "NS"
+        data = ET.SubElement(trade, "FxSwapData")
+        for name, value in (("NearDate", "2017-02-08"), ("NearBoughtCurrency", "EUR"),
+                            ("NearBoughtAmount", "1000000"), ("NearSoldCurrency", "USD"),
+                            ("NearSoldAmount", "1400000"), ("FarDate", "2018-02-08"),
+                            ("FarBoughtAmount", "1350000"), ("FarSoldAmount", "1000000"),
+                            ("Settlement", "Cash")):
+            ET.SubElement(data, name).text = value
+
+    def ore_edit(root):
+        root.find("./Analytics/Analytic[@type='cashflow']/Parameter[@name='active']").text = "Y"
+
+    ore = _mutated_case(tmp_path, "fx_gbp_usd", portfolio_edit, ore_edit)
+    from ingot.engine import run
+    result = run(ore)
+    assert set(result.npvs) == {"FXSWP_EURUSD"}
+    report = tmp_path / "Output" / "flows.csv"
+    with report.open(newline="") as handle:
+        rows = [row for row in csv.DictReader(handle) if row["#TradeId"] == "FXSWP_EURUSD"]
+    assert [(row["#TradeId"], row["Type"], row["CashflowNo"], row["LegNo"],
+             row["PayDate"], row["FlowType"], row["Currency"]) for row in rows] == [
+        ("FXSWP_EURUSD", "FxSwap", "1", "0", "2017-02-08", "Notional", "EUR"),
+        ("FXSWP_EURUSD", "FxSwap", "1", "1", "2017-02-08", "Notional", "USD"),
+        ("FXSWP_EURUSD", "FxSwap", "1", "2", "2018-02-08", "Notional", "USD"),
+        ("FXSWP_EURUSD", "FxSwap", "1", "3", "2018-02-08", "Notional", "EUR"),
+    ]
+    assert [float(row["Amount"]) for row in rows] == [1_000_000, -1_400_000,
+                                                       1_350_000, -1_000_000]
+    assert all(row["Coupon"] == "#N/A" and row["Notional"] == "#N/A" for row in rows)
+    assert sum(float(row["PresentValue(Base)"]) for row in rows) == pytest.approx(
+        result.npvs["FXSWP_EURUSD"])
 
 
 @pytest.mark.parametrize("path,value,match", [

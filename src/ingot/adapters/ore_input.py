@@ -105,7 +105,7 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                                   for t in portfolio})
     except UnsupportedRunConfiguration as exc:
         raise UnsupportedInputError(str(exc)) from exc
-    if any(isinstance(trade, (FXForward, FXSwap)) for trade in portfolio) and "cashflow" in reports:
+    if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:
         raise UnsupportedInputError("cashflow analytic is not supported for portfolios containing FX forwards")
     rates_currencies = {
         leg.currency

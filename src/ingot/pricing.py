@@ -9,6 +9,7 @@ from ingot.domain import (
     CapFloorTrade,
     EvaluatedFXForward,
     FXForward,
+    FXSwapCashflow,
     FXSwap,
     FXSwapLegValuation,
     PricedCashflow,
@@ -72,6 +73,8 @@ def price(
         )
         component_result = price(context, components, flows, built_market)
         component_values = {value.trade_id: value for value in component_result.valuations}
+        evaluated_fx = {flow.trade_id: flow for flow in flows
+                        if isinstance(flow, EvaluatedFXForward)}
         grouped_ids = {component.trade_id for trade in portfolio if isinstance(trade, FXSwap)
                        for component in trade.components()}
         npvs = {trade_id: value for trade_id, value in component_result.npvs.items()
@@ -79,6 +82,7 @@ def price(
         valuations = [value for value in component_result.valuations
                       if value.trade_id not in grouped_ids]
         swap_legs = []
+        swap_cashflows = []
         for trade in portfolio:
             if not isinstance(trade, FXSwap):
                 continue
@@ -104,9 +108,25 @@ def price(
                 FXSwapLegValuation(trade.trade_id, "near", near_value),
                 FXSwapLegValuation(trade.trade_id, "far", far_value),
             ))
+            for component, first_leg_no in ((near, 0), (far, 2)):
+                market_value = evaluated_fx.get(component.trade_id)
+                if market_value is None:
+                    raise ValueError(f"missing evaluated FX swap component {component.trade_id!r}")
+                payment_date = component.payment_date or component.maturity
+                for leg_no, amount, currency, discount, fx_to_base in (
+                    (first_leg_no, component.bought_amount, component.bought_currency,
+                     market_value.bought_discount_factor, market_value.bought_fx_to_base),
+                    (first_leg_no + 1, -component.sold_amount, component.sold_currency,
+                     market_value.sold_discount_factor, market_value.sold_fx_to_base),
+                ):
+                    present_value = amount * discount
+                    swap_cashflows.append(FXSwapCashflow(
+                        trade.trade_id, leg_no, payment_date, currency, amount,
+                        discount, present_value, fx_to_base, present_value * fx_to_base,
+                    ))
         return PricingResult(context, tuple(portfolio), component_result.cashflows,
                              npvs, tuple(valuations), component_result.capfloor_valuations,
-                             tuple(swap_legs))
+                             tuple(swap_legs), tuple(swap_cashflows))
 
     trades_by_id = {trade.trade_id: trade for trade in portfolio}
     npvs = {trade_id: 0.0 for trade_id in trades_by_id}

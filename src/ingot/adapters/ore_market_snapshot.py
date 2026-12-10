@@ -53,6 +53,14 @@ def _selected_mappings(request: RunRequest, *,
             for currency in currencies:
                 if currency != request.context.base_currency:
                     required_fx_pairs.add(frozenset((request.context.base_currency, currency)))
+        elif isinstance(trade, FXSwap):
+            currencies = (trade.near_bought_currency.upper(), trade.near_sold_currency.upper())
+            trade_discounts.update(currencies)
+            required_fx_pairs.add(frozenset(currencies))
+            trade_discounts.add(request.context.base_currency)
+            for currency in currencies:
+                if currency != request.context.base_currency:
+                    required_fx_pairs.add(frozenset((request.context.base_currency, currency)))
     for currency in tuple(trade_discounts):
         if currency != request.context.base_currency:
             required_fx_pairs.add(frozenset((request.context.base_currency, currency)))

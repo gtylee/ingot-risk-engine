@@ -105,6 +105,31 @@ class FXSwapLegValuation:
 
 
 @dataclass(frozen=True, slots=True)
+class FXSwapCashflow:
+    """One signed native FXSwap principal flow for report and lifecycle detail."""
+    trade_id: str
+    leg_no: int
+    payment_date: date
+    currency: str
+    amount: float
+    discount_factor: float
+    present_value: float
+    fx_rate_local_to_base: float
+    present_value_base: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        if isinstance(self.leg_no, bool) or not isinstance(self.leg_no, int) or self.leg_no not in range(4):
+            raise ValueError("FX swap cashflow leg_no must be between zero and three")
+        _date(self.payment_date, "payment_date")
+        object.__setattr__(self, "currency", _currency(self.currency, "currency"))
+        for name in ("amount", "present_value", "present_value_base"):
+            _finite(getattr(self, name), name)
+        for name in ("discount_factor", "fx_rate_local_to_base"):
+            _positive(getattr(self, name), name)
+
+
+@dataclass(frozen=True, slots=True)
 class PricingResult:
     """Immutable typed outputs before CSV formatting or external comparison."""
     context: ValuationContext
@@ -114,6 +139,7 @@ class PricingResult:
     valuations: tuple[TradeValuation, ...] = ()
     capfloor_valuations: tuple[object, ...] = ()
     fx_swap_legs: tuple[FXSwapLegValuation, ...] = ()
+    fx_swap_cashflows: tuple[FXSwapCashflow, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -155,3 +181,11 @@ class PricingResult:
         if len({(value.trade_id, value.leg) for value in fx_swap_legs}) != len(fx_swap_legs):
             raise ValueError("duplicate FX swap component valuation")
         object.__setattr__(self, "fx_swap_legs", fx_swap_legs)
+        fx_swap_cashflows = tuple(self.fx_swap_cashflows)
+        if any(not isinstance(value, FXSwapCashflow) for value in fx_swap_cashflows):
+            raise ValueError("fx_swap_cashflows must contain FXSwapCashflow values")
+        if any(value.trade_id not in swap_ids for value in fx_swap_cashflows):
+            raise ValueError("FX swap cashflow refers to unknown parent trade")
+        if len({(value.trade_id, value.leg_no) for value in fx_swap_cashflows}) != len(fx_swap_cashflows):
+            raise ValueError("duplicate FX swap cashflow leg")
+        object.__setattr__(self, "fx_swap_cashflows", fx_swap_cashflows)

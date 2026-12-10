@@ -94,7 +94,7 @@ class RunRequest:
         if fx_conventions and set(fx_conventions) != fx_ids:
             raise ValueError("fx_spot_conventions must cover exactly the FX trades")
         object.__setattr__(self, "fx_spot_conventions", MappingProxyType(fx_conventions))
-        if any(isinstance(trade, (FXForward, FXSwap)) for trade in portfolio) and any(
+        if any(isinstance(trade, FXForward) for trade in portfolio) and any(
             "cashflow" in name.lower() or "cashflow" in path.lower()
             for name, path in self.reports.items()
         ):

@@ -53,7 +53,7 @@ def _render_npv(result: PricingResult) -> str:
 
 def _render_flows(result: PricingResult) -> str:
     """Render evaluated signed swap flows and cap/floor optionlet rows."""
-    if any(isinstance(trade, (FXForward, FXSwap)) for trade in result.trades):
+    if any(isinstance(trade, FXForward) for trade in result.trades):
         raise ValueError("cashflow report for FX forwards is not supported; request NPV only")
     rows: list[OreCashflowReportRow] = []
     trades_by_id = {trade.trade_id: trade for trade in result.trades}
@@ -106,6 +106,18 @@ def _render_flows(result: PricingResult) -> str:
                 effective_floor_volatility=optionlet.effective_volatility if projected and not is_cap else None,
                 effective_cap_volatility=optionlet.effective_volatility if projected and is_cap else None,
             ))
+    for flow in result.fx_swap_cashflows:
+        rows.append(OreCashflowReportRow(
+            trade_id=flow.trade_id, trade_type="FxSwap", cashflow_no=1,
+            leg_no=flow.leg_no, payment_date=flow.payment_date, flow_type="Notional",
+            amount=flow.amount, currency=flow.currency,
+            coupon=None, accrual=None, accrual_start=None, accrual_end=None,
+            accrued_amount=None, fixing_date=None, fixing_value=None, notional=None,
+            discount_factor=flow.discount_factor, present_value=flow.present_value,
+            fx_rate_local_to_base=flow.fx_rate_local_to_base,
+            present_value_base=flow.present_value_base,
+            base_currency=result.context.base_currency,
+        ))
     order = {trade.trade_id: i for i, trade in enumerate(result.trades)}
     rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.cashflow_no))
     return render_ore_cashflow_report(rows, number_format=OreCashflowNumberFormat.CORE)
