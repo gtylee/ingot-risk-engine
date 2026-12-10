@@ -44,10 +44,12 @@ def _cashflow_schedule(plan: LifecyclePlan) -> dict[CashflowId, tuple[date, str,
     for trade in plan.trades:
         if isinstance(trade, FXForward):
             settlement_date = plan.fx_settlement_dates[trade.trade_id]
+            bought_currency = trade.settlement_currency if trade.settlement == "Cash" else trade.bought_currency
+            sold_currency = trade.settlement_currency if trade.settlement == "Cash" else trade.sold_currency
             schedule[CashflowId(trade.trade_id, 0, 0)] = (
-                settlement_date, trade.bought_currency, trade.netting_set, (trade, 0))
+                settlement_date, bought_currency, trade.netting_set, (trade, 0))
             schedule[CashflowId(trade.trade_id, 1, 0)] = (
-                settlement_date, trade.sold_currency, trade.netting_set, (trade, 1))
+                settlement_date, sold_currency, trade.netting_set, (trade, 1))
     for obligation in plan.exercise_settlements:
         schedule[obligation.cashflow_id] = (
             obligation.payment_date, obligation.currency, obligation.netting_set, obligation)
@@ -95,6 +97,12 @@ def _signed_amount(cashflow_id: CashflowId, terms: object,
         return contract.position * row.notional * row.coupon_accrual * option_rate
     if isinstance(terms, tuple) and len(terms) == 2 and isinstance(terms[0], FXForward):
         trade, leg_no = terms
+        if trade.settlement == "Cash":
+            key = FixingKey(trade.fixing_index, trade.fixing_date)
+            rate = _fixing_record(fixings, key, cashflow_id).value
+            if trade.settlement_currency == trade.bought_currency:
+                return trade.bought_amount if leg_no == 0 else -trade.sold_amount / rate
+            return trade.bought_amount * rate if leg_no == 0 else -trade.sold_amount
         return trade.bought_amount if leg_no == 0 else -trade.sold_amount
     if isinstance(terms, ExerciseSettlementObligation):
         return terms.signed_amount

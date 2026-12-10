@@ -217,6 +217,10 @@ def compile_lifecycle(
             sold_id = CashflowId(trade.trade_id, 1, 0)
             events.append(LifecycleEvent(
                 f"MATURITY|{trade.trade_id}", trade.maturity, EventKind.MATURITY, trade.trade_id))
+            if trade.settlement == "Cash":
+                key = FixingKey(trade.fixing_index, trade.fixing_date)
+                requirements.append(FixingRequirement(key, bought_id))
+                requirements_by_key.setdefault(key, []).append(bought_id)
             events.append(LifecycleEvent(
                 f"SETTLEMENT|{trade.trade_id}", settlement_dates[trade.trade_id], EventKind.SETTLEMENT,
                 trade.trade_id, (bought_id, sold_id)))

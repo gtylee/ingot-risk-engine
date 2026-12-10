@@ -157,6 +157,65 @@ def test_signed_fx_settlement_legs_reconcile_t0_and_clear_exposure(buy_foreign):
                                {"GBP": _curve("USD")[0], "USD": curves["USD"]})
 
 
+@pytest.mark.parametrize(
+    "bought_currency,bought_amount,sold_currency,sold_amount,settlement_currency",
+    [("GBP", 1_000_000., "USD", 1_300_000., "USD"),
+     ("USD", 1_300_000., "GBP", 1_000_000., "GBP")],
+)
+def test_cash_settlement_fixes_once_and_pays_in_configured_currency(
+        bought_currency, bought_amount, sold_currency, sold_amount, settlement_currency):
+    paths, curves, _, _ = _run((ASOF, MID, SETTLEMENT, AFTER),
+                                ((), (.08,)), path_count=11, seed=94)
+    fixing = MID
+    value_date = date(2025, 12, 30)
+    trade = FXForward("NDF", "C", "N", value_date,
+                      bought_currency, bought_amount, sold_currency, sold_amount,
+                      "Cash", settlement_currency, "FX-TEST-GBP-USD", fixing, SETTLEMENT)
+    tpay = _time(SETTLEMENT)
+    traded = SPOT if bought_currency == "GBP" else 1. / SPOT
+    evaluated = EvaluatedFXForward(
+        trade.trade_id,
+        curves[bought_currency].discount(tpay), curves[sold_currency].discount(tpay),
+        SPOT if bought_currency == "GBP" else 1.,
+        SPOT if sold_currency == "GBP" else 1.,
+        settlement_currency,
+        settlement_currency,
+        sold_amount if settlement_currency == sold_currency else bought_amount,
+        SETTLEMENT,
+        bought_fx_to_sold=traded,
+    )
+    result = price_fx_forward_paths(trade, evaluated, paths, curves)
+    fix_i, pay_i = result.dates.index(fixing), result.dates.index(SETTLEMENT)
+    fix_rate = paths.fx_spots["GBP/USD"][fix_i]
+    trade_fix_rate = (fix_rate if bought_currency == "GBP" else 1. / fix_rate)
+    expected_fix_payout = (
+        bought_amount - sold_amount / trade_fix_rate
+        if settlement_currency == bought_currency else
+        bought_amount * trade_fix_rate - sold_amount
+    )
+    settlement_to_usd = (np.ones_like(fix_rate) if settlement_currency == "USD"
+                         else paths.fx_spots["GBP/USD"][fix_i])
+    np.testing.assert_allclose(result.values[fix_i],
+        expected_fix_payout * curves[settlement_currency].discount(tpay)
+        / curves[settlement_currency].discount(_time(fixing)) * settlement_to_usd,
+        rtol=1e-12, atol=1e-8)
+    assert np.all(result.values[pay_i:] == 0.)
+    assert np.count_nonzero(result.paid_cashflows[pay_i]) == len(paths.path_ids)
+    np.testing.assert_array_equal(result.paid_cashflows[pay_i],
+                                  result.bought_leg_cashflows[pay_i]
+                                  + result.sold_leg_cashflows[pay_i])
+    assert np.all(result.paid_cashflows[pay_i + 1:] == 0.)
+    traded_asof = SPOT if bought_currency == "GBP" else 1. / SPOT
+    fair_fix = (traded_asof * curves[bought_currency].discount(_time(fixing))
+                / curves[sold_currency].discount(_time(fixing)))
+    asof_payout = (bought_amount - sold_amount / fair_fix
+                   if settlement_currency == bought_currency
+                   else bought_amount * fair_fix - sold_amount)
+    asof_to_usd = (1. if settlement_currency == "USD" else SPOT)
+    expected_t0 = asof_payout * curves[settlement_currency].discount(tpay) * asof_to_usd
+    np.testing.assert_allclose(result.values[0], expected_t0, rtol=1e-12, atol=1e-8)
+
+
 def test_raw_gbp_usd_lifecycle_uses_one_settlement_date_per_pair():
     source = (Path(__file__).resolve().parents[3]
               / "tests/fixtures/fx_gbp_usd/Input/ore.xml")
