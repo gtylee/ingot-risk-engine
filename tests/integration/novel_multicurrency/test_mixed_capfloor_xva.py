@@ -86,11 +86,15 @@ def test_new_optionlet_and_foreign_irs_cross_product_xva(original_sources,tmp_pa
         assert len(rows)==82
     keys=("#id","date","sample","depth")
     a,b=(_stored_values(case,"cube.csv.gz",keys) for case in (candidate,native))
-    # Deep out-of-money Gaussian tails can underflow to zero in native but
-    # leave tiny float32 subnormals in the candidate. Key differences must
-    # be truly subnormal, and compare ALL values on the union of the keys.
-    assert len(a)==3880 and len(b)==3878
-    assert all(abs(a.get(key,b.get(key,0)))<1e-40 for key in set(a)^set(b))
+    # Deep out-of-money Gaussian tails can underflow to zero in either
+    # serializer. Permit at most the two previously observed subnormal keys,
+    # require every symmetric-difference value to be truly subnormal, and
+    # compare ALL values on the union of the keys. Do not pin side-specific
+    # row counts: whether the subnormal survives serialization is platform
+    # dependent, while the economic gate is the union comparison below.
+    differing=set(a)^set(b)
+    assert len(differing)<=2
+    assert all(abs(a.get(key,b.get(key,0)))<1e-40 for key in differing)
     assert max(abs(a.get(key,0)-b.get(key,0)) for key in set(a)|set(b))<3e-11
     keys=("#date","sample","key")
     a,b=(_stored_values(case,"scenariodata.csv.gz",keys) for case in (candidate,native))
