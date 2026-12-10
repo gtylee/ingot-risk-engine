@@ -99,7 +99,8 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
     assert xva.raw_cube.dates == (scenario.grid.calendar_dates[0],
                                   *generated.closeout_grid.valuation_dates)
     assert set(xva.adjustments_by_netting_set) == {"CPTY_A"}
-    assert np.isfinite(xva.adjustments_by_netting_set["CPTY_A"].cva)
+    assert xva.adjustments_by_netting_set["CPTY_A"].cva == pytest.approx(
+        60903.11458061968, abs=0.01)
 
 
 @pytest.mark.parametrize("case,trade_count,net_count", [

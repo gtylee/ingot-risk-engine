@@ -14,7 +14,9 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 )
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view, _pydate
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_model_config import transform_lgm_parameters
 from ingot.adapters.scenario_inputs.ore_exposure_lgm_market import build_ore_lgm_scenario_market
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureGeneratedPaths, OreExposureScenarioMarket, generate_ore_exposure_paths,
@@ -110,6 +112,12 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
     if set(ir_inputs.baskets) != set(ir_results):
         raise UnsupportedInputError("CCS IR results must cover all selected calibration baskets")
     source_hashes = tuple(sorted(market.source_sha256.items()))
+    simulation_model = parse_ore_simulation_model(
+        assembly.source_files["simulationFile"].read_bytes())
+    if simulation_model.source_sha256 != market.source_sha256.get("simulationFile"):
+        raise UnsupportedInputError("CCS LGM transformation source differs from selected simulation")
+    configurations = {model.currency: model
+                      for model in simulation_model.cross_asset.rate_models}
     rate_params = {}
     for factor, basket in ir_inputs.baskets.items():
         result = ir_results[factor]
@@ -156,13 +164,19 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
                             projection_digest_by_reference[reference]]))
             if source_curve_digest(view) != expected:
                 raise UnsupportedInputError(f"selected CCS curve economics differ: {reference}")
-        rate_params[basket.request.currency] = LGMParams(
+        untransformed = LGMParams(
             result.alpha_times, result.alpha_values, (), (result.kappa,),
             model_reference_date=result.model_reference_date,
             model_day_counter=result.model_day_counter,
             provenance=(f"ccs-selected-fit:{result.calibration_digest};"
                         f"simulation={market.source_sha256['simulationFile']}"),
         )
+        try:
+            config = configurations[basket.request.currency]
+        except KeyError as exc:
+            raise UnsupportedInputError(
+                f"CCS LGM source has no rate configuration for {basket.request.currency}") from exc
+        rate_params[basket.request.currency] = transform_lgm_parameters(untransformed, config)
     return rate_params
 
 

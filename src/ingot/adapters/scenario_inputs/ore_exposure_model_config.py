@@ -1,7 +1,7 @@
 """Resolve fixed ORE Exposure model-factor parameters and calibration inputs."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from math import isfinite
 
@@ -42,6 +42,18 @@ def _numbers(config, field: str, *, allow_empty: bool = False) -> tuple[float, .
     if not values or not all(isfinite(item) for item in values):
         raise UnsupportedInputError(f"invalid fixed ORE model number list {field}")
     return values
+
+
+def transform_lgm_parameters(params: LGMParams, config) -> LGMParams:
+    """Apply the source ORE shift-horizon and scaling to untransformed LGM fit."""
+    shift_horizon = float(_config_value(config, "ParameterTransformation/ShiftHorizon", default="0"))
+    scaling = float(_config_value(config, "ParameterTransformation/Scaling", default="1"))
+    if (not isfinite(shift_horizon) or shift_horizon < 0
+            or not isfinite(scaling) or scaling <= 0):
+        raise UnsupportedInputError(f"{config.currency} LGM transformation is invalid")
+    base = replace(params, shift=0.0, scaling=1.0)
+    shift = -LGM1F(base).H(shift_horizon) if shift_horizon else 0.0
+    return replace(params, shift=shift, scaling=scaling)
 
 
 def _strings(config, field: str) -> tuple[str, ...]:
@@ -107,17 +119,10 @@ def fixed_lgm_parameters(
     alpha_values = _numbers(config, "Volatility/InitialValue")
     kappa_times = _numbers(config, "Reversion/TimeGrid", allow_empty=True)
     kappa_values = _numbers(config, "Reversion/InitialValue")
-    shift_horizon = float(_config_value(config, "ParameterTransformation/ShiftHorizon", default="0"))
-    scaling = float(_config_value(config, "ParameterTransformation/Scaling", default="1"))
-    if (not isfinite(shift_horizon) or shift_horizon < 0
-            or not isfinite(scaling) or scaling <= 0):
-        raise UnsupportedInputError(f"{config.currency} LGM transformation is invalid")
     provenance = f"ore-fixed-lgm:v1:{digest}:{config.currency}:{config.qualifier}"
     base = LGMParams(alpha_times, alpha_values, kappa_times, kappa_values,
                      0.0, 1.0, asof, day_counter, provenance)
-    shift = -LGM1F(base).H(shift_horizon) if shift_horizon else 0.0
-    params = LGMParams(alpha_times, alpha_values, kappa_times, kappa_values,
-                       shift, scaling, asof, day_counter, provenance)
+    params = transform_lgm_parameters(base, config)
     return params, descriptor
 
 
@@ -134,5 +139,6 @@ def fixed_fx_parameters(config, digest: str) -> tuple[FxLgmFactor, CalibrationIn
 
 __all__ = [
     "CalibrationInputDescriptor", "fixed_fx_parameters", "fixed_lgm_parameters",
+    "transform_lgm_parameters",
     "fx_calibration_descriptor", "lgm_calibration_descriptor",
 ]

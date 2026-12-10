@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 from datetime import date
+from dataclasses import replace
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -11,6 +12,7 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_model_config import transform_lgm_parameters
 from ingot.adapters.scenario_inputs.ore_exposure_calendar import resolve_process_calendar
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureScenarioMarket, _GridCurveView, generate_ore_exposure_paths,
@@ -107,6 +109,28 @@ def test_original_fixed_exposure_input_resolves_full_model_and_clocks():
     assert {name for name, _ in source.source_sha256} == {
         "ore_xml", "simulation_xml", "market_config_xml", "calendar_adjustments_xml",
     }
+
+
+def test_calibrated_lgm_parameter_transform_supports_zero_shift_and_nonunit_scaling():
+    source = load_ore_exposure_model(_SOURCE)
+    config = source.model.cross_asset.rate_models[0]
+    fields = dict(config.fields)
+    fields["ParameterTransformation/ShiftHorizon"] = "0.0"
+    fields["ParameterTransformation/Scaling"] = "1.35"
+    config = replace(config, fields=tuple(fields.items()))
+    params = replace(dict(source.rate_params)["EUR"], shift=0.0, scaling=1.0)
+
+    transformed = transform_lgm_parameters(params, config)
+
+    assert transformed.shift == 0.0
+    assert transformed.scaling == 1.35
+    assert transformed.alpha_times == params.alpha_times
+    assert transformed.alpha_values == params.alpha_values
+    assert transformed.kappa_values == params.kappa_values
+    fields["ParameterTransformation/ShiftHorizon"] = "5.0"
+    shifted = transform_lgm_parameters(params, replace(config, fields=tuple(fields.items())))
+    assert shifted.shift == pytest.approx(-LGM1F(params).H(5.0), abs=1e-14)
+    assert shifted.scaling == 1.35
 
 
 def test_grid_curve_view_records_native_source_extrapolation_and_grid_bound():
