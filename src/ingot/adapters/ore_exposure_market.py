@@ -128,7 +128,6 @@ def assemble_exposure_market(
         include_simulation_index_curves=include_simulation_index_curves)
     available = dict(selected_market.curves)
     quote_key_digests = dict(selected_market.curve_quote_hashes)
-    usd6m_projection_closure = selected_market.source_usd6m
     spots = {ref: spot.value for ref, spot in selected_market.spots.items()}
     volatilities = {}
     vol_pairs = (required_pairs if "CapFloor" in kinds else requirements.option_pairs)
@@ -245,7 +244,6 @@ def assemble_exposure_market(
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
         curve_quote_evidence=selected_market.curve_quote_evidence,
         cubic_optionlet_diagnostic=cubic_optionlets,
-        usd6m_projection_closure=usd6m_projection_closure,
         ccs_calibration_market=ccs_calibration_market)
     assembly.assert_sources_unchanged()
     return assembly

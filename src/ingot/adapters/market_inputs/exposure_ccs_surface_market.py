@@ -77,7 +77,8 @@ def _one(node: ET.Element, tag: str, *, required: bool = True) -> str:
     return (matches[0].text or "").strip()
 
 
-def _market_quotes(path: Path, asof: date, selected: set[str], *, nonnegative: frozenset[str] = frozenset()) -> dict[str, float]:
+def _market_quotes(path: Path, asof: date, selected: set[str], *, nonnegative: frozenset[str] = frozenset(),
+                   signed: frozenset[str] = frozenset()) -> dict[str, float]:
     result: dict[str, float] = {}
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -94,7 +95,9 @@ def _market_quotes(path: Path, asof: date, selected: set[str], *, nonnegative: f
             value = float(fields[2])
         except ValueError as exc:
             raise ExposureCcsMarketError(f"selected quote {key} is invalid") from exc
-        if not isfinite(value) or (value < 0 if key in nonnegative else value <= 0):
+        invalid = (value < 0 if key in nonnegative else
+                   False if key in signed else value <= 0)
+        if not isfinite(value) or invalid:
             raise ExposureCcsMarketError(f"selected quote {key} must be finite and " +
                                          ("nonnegative" if key in nonnegative else "positive"))
         result[key] = value

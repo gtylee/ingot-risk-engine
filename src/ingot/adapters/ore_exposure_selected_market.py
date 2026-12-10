@@ -15,7 +15,8 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot, 
 from ingot.adapters.market_inputs.exposure_usd import (
     ExposureUsdClosure, ExposureUsdSources, build_exposure_usd_closure,
 )
-from ingot.adapters.market_inputs.exposure_usd6m import ExposureUsd6mClosure, _build_exposure_usd6m_from_source
+from ingot.market_builders.compounded_tenor_basis_curve import build_compounded_tenor_basis_curve
+from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_requirements import ExposurePortfolioRequirements, selected_pair_key
 
@@ -28,7 +29,6 @@ class SelectedExposureMarket:
     blockers: Mapping[str, str]
     curve_quote_evidence: Mapping[str, tuple[str, float]]
     source_usd: ExposureUsdClosure | None = None
-    source_usd6m: ExposureUsd6mClosure | None = None
 
 
 def _selected_spots(roles, paths, asof, refs, required_pairs):
@@ -104,43 +104,89 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     # The legacy multi-payment-period tenor basis helper remains a strictly
     # bounded source recipe. Keep its dependency identities together if selected.
     # The generic role closure handles other currencies and configurations.
-    usd, usd6m = None, None
     existing, evidence = {}, {}
-    special_projection = "Yield/USD/USD6M"
-    # These two configured source recipes still use specialized QuantExt
-    # coupon semantics. Their IDs are role-selected data for this bounded ORE
-    # adapter. Resettable FX basis curves are handled by the generic selected
-    # recipe in exposure_ccs_yield_cross_currency.
-    if special_projection in refs:
-        source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
-                                    paths["marketDataFile"], asof)
-        try:
-            usd = build_exposure_usd_closure(source)
-            existing["Yield/USD/USD1D"] = usd.usd1d
-            existing.setdefault("Yield/USD/USD3M", usd.usd3m)
-            for curve_id in ("USD1D", "USD3M"):
-                evidence[curve_id] = sha256("\n".join(
-                    item.key for item in usd.pillars if item.curve == curve_id).encode()).hexdigest()
-            if special_projection in refs:
-                usd6m = _build_exposure_usd6m_from_source(
-                    source, usd, existing["Yield/USD/USD3M"])
-                existing[special_projection] = usd6m.usd6m
-                evidence["USD6M"] = usd6m.quote_key_sha256
-        except (ValueError, RuntimeError, ArithmeticError):
-            if "CapFloor" in requirements.kinds:
-                raise ExposureMarketAssemblyError("selected cap/floor source curve recipe is unsupported")
-            usd, usd6m = None, None
-            existing, evidence = {}, {}
-    # Include configured dependency references when the bounded special
-    # recipe is active, but not unrelated currencies on alternate markets.
-    refs.update(existing)
+    # Compounded tenor-basis projection curves declare their pay, receive and
+    # discount dependencies in the selected recipe. Build those dependencies
+    # with the ordinary helper path, then pass the selected objects to the
+    # generic basis builder. No curve ID or currency is special-cased here.
+    request = type("CurveRequest", (), {
+        "curve_config_file": paths["curveConfigFile"],
+        "conventions_file": paths["conventionsFile"],
+    })()
     spots = _selected_spots(roles, paths, asof, refs, set(requirements.pairs))
-    curves, blockers, hashes, residuals = _build_curve_closure(
-        tuple(sorted(refs)), paths, asof, existing, spots)
+    basis_refs = []
+    for reference in sorted(refs):
+        curve_id = reference.rsplit("/", 1)[-1]
+        nodes = [node for node in config.findall("./YieldCurves/YieldCurve")
+                 if node.findtext("./CurveId") == curve_id]
+        if len(nodes) == 1 and any(
+            segment.findtext("./Type") == "Tenor Basis Swap"
+            for segment in nodes[0].findall("./Segments/*")
+        ):
+            basis_refs.append(reference)
+    basis_specs = []
+    for reference in basis_refs:
+        curve_id = reference.rsplit("/", 1)[-1]
+        spec = resolve_curve_specs(request, {curve_id})[curve_id]
+        if any(segment.segment_type == "Tenor Basis Swap" and segment.tenor_basis is not None
+               and segment.tenor_basis.subperiod_coupon_type.casefold() == "compounding"
+               for segment in spec.helper_segments):
+            basis_specs.append((reference, spec))
+    if basis_specs:
+        targets = {reference: spec for reference, spec in basis_specs}
+        ordinary_refs = tuple(sorted(ref for ref in refs if ref not in targets))
+        curves, blockers, hashes, residuals = _build_curve_closure(
+            ordinary_refs, paths, asof, existing, spots)
+        pending = dict(targets)
+        while pending:
+            progressed = False
+            for target_ref, target_spec in tuple(pending.items()):
+                target_segment = next(s for s in target_spec.helper_segments
+                                      if s.segment_type == "Tenor Basis Swap")
+                dependency_ids = {target_spec.discount_curve_id,
+                                  target_segment.projection_curve_receive}
+                if None in dependency_ids or target_spec.curve_id in dependency_ids:
+                    blockers[target_ref] = "selected compounded basis dependencies are incomplete"
+                    pending.pop(target_ref)
+                    progressed = True
+                    continue
+                dependency_refs = {ref.rsplit("/", 1)[-1]: ref for ref in refs
+                                   if ref.rsplit("/", 1)[-1] in dependency_ids}
+                dep_curves = {curve_id: curves[reference]
+                              for curve_id, reference in dependency_refs.items()
+                              if reference in curves}
+                if set(dep_curves) != dependency_ids:
+                    continue
+                quote_ids = {item.quote_id for item in target_spec.quote_specs}
+                curve, pillars = build_compounded_tenor_basis_curve(
+                    asof, target_spec,
+                    _market_quotes(paths["marketDataFile"], asof, quote_ids,
+                                   signed=frozenset(quote_ids)), dep_curves)
+                curves[target_ref] = curve
+                hashes[target_ref] = sha256(
+                    "\n".join(p.quote_key for p in pillars).encode()).hexdigest()
+                residuals[target_ref] = max(abs(p.residual) for p in pillars)
+                blockers.pop(target_ref, None)
+                pending.pop(target_ref)
+                progressed = True
+            if not progressed:
+                for target_ref in pending:
+                    blockers[target_ref] = "selected compounded basis dependency curve did not build"
+                break
+    else:
+        curves, blockers, hashes, residuals = _build_curve_closure(
+            tuple(sorted(refs)), paths, asof, existing, spots)
+    # Include configured dependency references selected by the active role.
+    refs.update(existing)
     for reference, digest in hashes.items():
         curve_id = reference.rsplit("/", 1)[-1]
         if curve_id in evidence and evidence[curve_id] != digest:
             raise ExposureMarketAssemblyError(f"ambiguous selected curve id {curve_id}")
         evidence[curve_id] = digest
     by_reference = {reference: (digest, residuals[reference]) for reference, digest in hashes.items()}
-    return SelectedExposureMarket(curves, spots, evidence, blockers, by_reference, usd, usd6m)
+    usd = None
+    if "CapFloor" in requirements.kinds:
+        source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
+                                    paths["marketDataFile"], asof)
+        usd = build_exposure_usd_closure(source)
+    return SelectedExposureMarket(curves, spots, evidence, blockers, by_reference, usd)

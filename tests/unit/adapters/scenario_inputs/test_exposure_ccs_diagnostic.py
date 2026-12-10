@@ -97,7 +97,7 @@ def test_diagnostic_reuses_selected_usd6m_object_and_rejects_alternate_role(monk
     result = price_original_exposure_ccs(ENTRY, market=market)
     assert result.source_sha256["curve_quote_keys:Yield/USD/USD6M"] == market.curve_quote_key_sha256["USD6M"]
     assert market.roles["pricing"].index_curves["USD-LIBOR-6M"] is (
-        market.usd6m_projection_closure.usd6m)
+        market.available_curves["Yield/USD/USD6M"])
 
     pricing = market.roles["pricing"]
     selector = pricing.selector
