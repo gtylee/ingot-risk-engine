@@ -192,13 +192,14 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
 
 
 def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
-                     conventions_file: Path | None = None) -> tuple[Trade, ...]:
+                     conventions_file: Path | None = None,
+                     allow_empty: bool = False) -> tuple[Trade, ...]:
     root = _xml(path)
     if root.tag != "Portfolio":
         raise UnsupportedInputError("portfolio root must be <Portfolio>")
     selected_ids = None if trade_ids is None else tuple(trade_ids)
     if selected_ids is not None:
-        if (not selected_ids or any(not isinstance(item, str) or not item.strip()
+        if ((not selected_ids and not allow_empty) or any(not isinstance(item, str) or not item.strip()
                                     for item in selected_ids)
                 or len(set(selected_ids)) != len(selected_ids)):
             raise UnsupportedInputError("trade_ids must be unique non-empty portfolio identifiers")

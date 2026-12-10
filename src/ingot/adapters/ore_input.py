@@ -16,7 +16,9 @@ from .ore_xml import _active, _date_ore, _param, _resolve, _xml
 
 
 def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
-                 trade_ids: tuple[str, ...] | None = None) -> RunRequest:
+                 trade_ids: tuple[str, ...] | None = None,
+                 allow_empty_portfolio: bool = False,
+                 allow_external_pricing_engines: bool = False) -> RunRequest:
     """Parse raw ORE inputs and reject unsupported active features early.
 
     The input layout is resolved relative to a case root (normally with
@@ -96,13 +98,17 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     if not reports:
         raise ValueError("at least one supported active analytic is required")
     portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids,
-                                 conventions_file=conventions)
+                                 conventions_file=conventions,
+                                 allow_empty=allow_empty_portfolio)
     try:
+        external_engine_root = case_root.parent if case_root.name.casefold() == "marketrisk" else case_root
         validate_pricing_engines(setup, input_dir,
                                  {("CapFlooredOvernightIndexedCouponLeg" if t.in_arrears else "CapFloor")
                                   if isinstance(t, CapFloorTrade) else
                                   "FxForward" if isinstance(t, (FXForward, FXSwap)) else type(t).__name__
-                                  for t in portfolio})
+                                  for t in portfolio},
+                                 allow_external=allow_external_pricing_engines,
+                                 external_root=external_engine_root)
     except UnsupportedRunConfiguration as exc:
         raise UnsupportedInputError(str(exc)) from exc
     if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:

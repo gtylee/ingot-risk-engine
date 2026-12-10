@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from hashlib import sha256
 from typing import Mapping
 from ingot.errors import UnsupportedInputError
-from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.adapters.ore_market_selection import resolve_market_roles, resolve_pricing_configuration
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_index_inputs import resolve_index_overrides, resolve_configured_index
@@ -26,9 +26,18 @@ def _yield_reference(reference: str, label: str) -> tuple[str, str]:
 
 
 def _selected_mappings(request: RunRequest, *,
-                       risk_factor_keys: tuple[RiskFactorKey, ...] | None = None) -> tuple[
+                       risk_factor_keys: tuple[RiskFactorKey, ...] | None = None,
+                       market_role: str = "pricing") -> tuple[
         ResolvedMarketRole, dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
-    pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
+    if market_role == "pricing":
+        pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
+    else:
+        if request.ore_file is None:
+            raise UnsupportedInputError("non-pricing market role needs its source ORE entrypoint")
+        root = ET.parse(request.ore_file).getroot()
+        pricing = resolve_market_roles(root, request.market_config_file).get(market_role)
+        if pricing is None:
+            raise UnsupportedInputError(f"selected source lacks market role {market_role!r}")
     if risk_factor_keys is not None and any(not isinstance(key, RiskFactorKey) for key in risk_factor_keys):
         raise UnsupportedInputError("risk factor keys must be typed RiskFactorKey values")
     trade_discounts: set[str] = set()

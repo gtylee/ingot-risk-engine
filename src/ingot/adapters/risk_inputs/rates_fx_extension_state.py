@@ -90,9 +90,14 @@ def par_risk_trade(aligned: MarketRiskRatesFxValuation, trade_id: str,
     shifts = {s.key: s.size for s in scope.sensitivity.shifts
               if s.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE"}}
     by_key = {factor.shift.key: factor.delta_pnl for factor in raw.factors}
-    par_deltas = convert_zero_to_par(aligned.jacobian, scope.registry,
-        {key: by_key[key] for key in shifts}, shifts, shifts, selected_market=selected)
-    par_deltas.update({key: value for key, value in by_key.items() if key not in shifts})
+    if aligned.jacobian is None:
+        if scope.par_sensitivity:
+            raise UnsupportedSensitivityError("par sensitivity is configured without a conversion Jacobian")
+        par_deltas = dict(by_key)
+    else:
+        par_deltas = convert_zero_to_par(aligned.jacobian, scope.registry,
+            {key: by_key[key] for key in shifts}, shifts, shifts, selected_market=selected)
+        par_deltas.update({key: value for key, value in by_key.items() if key not in shifts})
     market = aligned.market.market
     return MarketRiskRatesFxTrade(trade_id, trade_currency,
         fx_spot_conversion_factor(market.fx_spots_asof, market.base_currency, trade_currency),

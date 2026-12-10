@@ -82,7 +82,9 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
         raise UnsupportedRunConfiguration("observationModel None requires a supported active pricing analytic")
 
 
-def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str]) -> None:
+def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str], *,
+                             allow_external: bool = False,
+                             external_root: Path | None = None) -> None:
     values = _parameters(setup, "Setup")
     if "pricingEnginesFile" not in values:
         if "CapFlooredOvernightIndexedCouponLeg" in trade_types:
@@ -92,7 +94,9 @@ def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: se
     if not configured:
         raise UnsupportedRunConfiguration("pricingEnginesFile cannot be empty")
     path = (input_dir / configured).resolve()
-    if not path.is_relative_to(input_dir):
+    if (not path.is_relative_to(input_dir)
+            and not (allow_external and external_root is not None
+                     and path.is_relative_to(external_root.resolve()))):
         raise UnsupportedRunConfiguration("pricingEnginesFile must stay inside raw Input")
     try:
         root = ET.parse(path).getroot()

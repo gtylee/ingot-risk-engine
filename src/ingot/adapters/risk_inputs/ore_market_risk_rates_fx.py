@@ -47,7 +47,7 @@ class MarketRiskRatesFxValuation:
     market: ORESensitivityMarket
     base_nodes: Mapping[RiskFactorKey, float]
     par_rates: Mapping[RiskFactorKey, float]
-    jacobian: ParJacobian
+    jacobian: ParJacobian | None
     trades: tuple[MarketRiskRatesFxTrade, ...]
     source_sha256: Mapping[str, str]
 
@@ -77,9 +77,9 @@ def reprice_market_risk_rates_fx_scope(
         if any(source_sha256.get(key) != value for key, value in initial.risk_snapshot.source_sha256.items()):
             raise UnsupportedSensitivityError("resolved MarketRisk source identity differs from rebuilt raw market")
         source_market = initial.market
-        instruments = resolve_par_instruments(
+        instruments = (resolve_par_instruments(
             scope.sensitivity_file, request.conventions_file, rates, source_market.index_overrides,
-            base_currency=request.context.base_currency)
+            base_currency=request.context.base_currency) if scope.par_sensitivity else ())
         dates_discount, dates_index = {}, {}
         if scope.align_pillars:
             _, pillars = par_quotes_and_pillars(instruments, source_market, at_par=trade_mode, value=False)
@@ -156,10 +156,14 @@ def reprice_market_risk_rates_fx_scope(
 
     raw_nodes = {shift.key: base_nodes[shift.key] for shift in rates}
     raw_shifts = {shift.key: shift.size for shift in rates}
-    par_rates = par_quotes(raw_nodes)
-    jacobian = extract_par_jacobian(
-        raw_nodes, tuple(raw_nodes), raw_shifts, par_quotes, scope.registry,
-        selected_market=selected, difference_scheme="forward")
+    if scope.par_sensitivity:
+        par_rates = par_quotes(raw_nodes)
+        jacobian = extract_par_jacobian(
+            raw_nodes, tuple(raw_nodes), raw_shifts, par_quotes, scope.registry,
+            selected_market=selected, difference_scheme="forward")
+    else:
+        par_rates = {}
+        jacobian = None
     results = []
     for trade in prepared:
         raw = reprice_factor_sensitivities(

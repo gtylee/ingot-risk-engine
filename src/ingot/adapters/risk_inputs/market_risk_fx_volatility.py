@@ -122,6 +122,12 @@ def _selected_vol_source(scope, node_pair, *, pricing_market=None):
     dimension = _one(row, "Dimension").casefold()
     if len(tags) != len(set(tags)) or set(tags) - allowed or dimension not in {"atm", "smile"}:
         raise UnsupportedSensitivityError("only explicit source ATM or BFRR FX surfaces are supported")
+    smile_fields = {"SmileType", "SmileInterpolation", "SmileDelta", "AtmType", "DeltaType",
+                    "TimeInterpolation", "TimeWeighting", "ButterflyErrorTolerance"}
+    if dimension == "smile" and not (set(tags) & smile_fields):
+        # Legacy ORE FX Dimension=Smile with only ATM quote coordinates uses
+        # a flat moneyness surface. It is not a BFRR quote source.
+        dimension = "atm"
     if _one(row, "FXSpotID") != role.objects["FxSpots"].values.get(key):
         raise UnsupportedSensitivityError("selected FX volatility spot role disagrees with source")
     smile_surface = None
@@ -129,16 +135,21 @@ def _selected_vol_source(scope, node_pair, *, pricing_market=None):
         from ingot.adapters.market_inputs.exposure_fx_vol import build_exposure_fx_vol
         from ingot.adapters.market_inputs.exposure_fx_vol_types import ExposureFxVolSources
 
-        pricing_role = resolve_market_roles(root, request.market_config_file)["pricing"]
-        curve_refs = pricing_role.objects["DiscountingCurves"].values
+        resolved_roles = resolve_market_roles(root, request.market_config_file)
         currencies = {key[:3], key[3:]}
-        if not currencies <= set(curve_refs):
-            raise UnsupportedSensitivityError("selected BFRR FX curves are absent from the pricing market")
-        market = pricing_market
-        if market is None:
-            from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
-            market = build_market_risk_cross_currency_market(
-                scope.entrypoint, request, scope.sensitivity.shifts).market
+        foreign_ref = _one(row, "FXForeignCurveID")
+        domestic_ref = _one(row, "FXDomesticCurveID")
+        expected_curves = {key[:3]: domestic_ref, key[3:]: foreign_ref}
+        source_roles = [name for name, role in resolved_roles.items()
+                        if all(role.objects["DiscountingCurves"].values.get(currency) == reference
+                               for currency, reference in expected_curves.items())]
+        if not source_roles:
+            raise UnsupportedSensitivityError("selected BFRR FX curves are not bound by a source market role")
+        from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
+        market = build_market_risk_cross_currency_market(
+            scope.entrypoint, request, scope.sensitivity.shifts,
+            market_role=sorted(source_roles)[0]).market
+        curve_refs = resolved_roles[sorted(source_roles)[0]].objects["DiscountingCurves"].values
         curve_objects = {curve_refs[currency]: market.discount_curves[currency]
                          for currency in currencies}
         sources = ExposureFxVolSources(scope.entrypoint, request.curve_config_file,
@@ -203,14 +214,17 @@ def build_market_risk_fx_volatility(scope: MarketRiskRatesFxScope, pair: str, *,
     if len(entries) != 1:
         raise UnsupportedSensitivityError("FX vol shift source missing or ambiguous")
     entry = entries[0]
-    if (any(row.attrib for row in entry) or set(row.tag for row in entry) !=
-            {"ShiftType", "ShiftSize", "ShiftScheme", "ShiftExpiries", "ShiftStrikes"}
-            or len(entry) != 5 or (entry.findtext("ShiftStrikes") or "").strip()):
+    required_shifts = {"ShiftType", "ShiftSize", "ShiftExpiries", "ShiftStrikes"}
+    tags = frozenset(row.tag for row in entry)
+    if (any(row.attrib for row in entry) or tags not in
+            {frozenset(required_shifts), frozenset(required_shifts | {"ShiftScheme"})}
+            or (entry.findtext("ShiftStrikes") or "").strip()):
         raise UnsupportedSensitivityError("only ATM single-strike FX sensitivity supported")
     # A single shift strike applies on all moneyness points, so it is exact
     # to carry only the term slice, despite source's explicit 20 strikes.
     kind = _one(entry, "ShiftType").casefold()
-    scheme = _one(entry, "ShiftScheme").casefold()
+    scheme = (_one(entry, "ShiftScheme").casefold()
+              if entry.find("ShiftScheme") is not None else "forward")
     size = float(_one(entry, "ShiftSize"))
     if kind not in {"absolute", "relative"} or scheme not in {"forward", "backward", "central"} or not isfinite(size) or size <= 0:
         raise UnsupportedSensitivityError("invalid configured FX volatility shift")

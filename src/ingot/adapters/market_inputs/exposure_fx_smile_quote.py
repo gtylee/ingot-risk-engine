@@ -95,34 +95,13 @@ def build_exposure_fx_smile_quote(
             input_dir, _parameter(setup, "conventionsFile"), "conventionsFile")
         convention_raw = convention_path.read_bytes()
         conventions = ET.fromstring(convention_raw)
-        market_root = ET.fromstring(raw["todaysmarket"])
-        selectors = [item for item in ore.findall("./Markets/Parameter")
-                     if item.get("name") == role_name]
-        if len(selectors) != 1 or not (selectors[0].text or "").strip():
-            raise ValueError(f"requested ORE market role {role_name!r} is missing or duplicated")
-        configuration = (selectors[0].text or "").strip()
-        configs = [item for item in market_root.findall("./Configuration")
-                   if item.get("id") == configuration]
-        if len(configs) != 1:
-            raise ValueError(f"selected market configuration {configuration!r} is missing or duplicated")
-        default_configs = [item for item in market_root.findall("./Configuration")
-                           if item.get("id") == "default"]
-        if len(default_configs) > 1:
-            raise ValueError("duplicate default market configuration")
-        def selected_section(section):
-            configured = configs[0].findtext(f"{section}Id")
-            fallback = default_configs[0].findtext(f"{section}Id") if default_configs else None
-            identifier = (configured or fallback or "default").strip()
-            candidates = [item for item in market_root.findall(f"./{section}")
-                          if item.get("id") == identifier]
-            if len(candidates) != 1:
-                raise ValueError(f"selected {section} configuration {identifier!r} is missing or duplicated")
-            return candidates[0]
-        fxvol_map = {item.get("pair"): (item.text or "").strip()
-                     for item in selected_section("FxVolatilities").findall("FxVolatility")}
-        spot_map = {item.get("pair"): (item.text or "").strip()
-                    for item in selected_section("FxSpots").findall("FxSpot")}
-        selected_section("DiscountingCurves")  # validate the selected market section exists
+        role = resolve_market_roles(ore, path["todaysmarket"]).get(role_name)
+        if role is None:
+            raise ValueError(f"requested ORE market role {role_name!r} is missing")
+        fxvol_map = role.objects["FxVolatilities"].values
+        spot_map = role.objects["FxSpots"].values
+        if not role.objects["DiscountingCurves"].values:
+            raise ValueError("selected market has no discount curves")
         pair = pair.strip().upper()
         tenor = tenor.strip().upper()
         if len(pair) != 6 or not pair.isalpha() or pair[:3] == pair[3:]:

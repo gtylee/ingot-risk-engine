@@ -20,7 +20,9 @@ from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import (
     MarketRiskRatesFxValuation, MarketRiskRatesFxTrade, reprice_market_risk_rates_fx_scope,
 )
 from ingot.adapters.risk_inputs.rates_fx_extension_state import AlignedRiskStates, par_risk_trade
-from ingot.adapters.risk_inputs.market_risk_source_identity import assert_market_risk_sources_unchanged
+from ingot.adapters.risk_inputs.market_risk_source_identity import (
+    assert_market_risk_sources_unchanged, market_risk_engine_files,
+)
 from ingot.market.fx import fx_spot_conversion_factor
 from ingot.market_graph.cache import stable_digest
 from ingot.products.fx_option import FxOptionContract
@@ -66,23 +68,27 @@ def _read_fx_options(aligned, trade_ids):
     root = ET.parse(scope.entrypoint).getroot()
     setup = _parameters(root.find("./Setup"), "Setup")
     path = _safe_input_file(scope.request.input_dir, setup.get("portfolioFile", ""), "selected portfolio")
-    engine_path = _safe_input_file(scope.request.input_dir, setup.get("pricingEnginesFile", ""), "selected pricing engines")
+    engine_path, sensitivity_engine = market_risk_engine_files(scope)
     portfolio_bytes = path.read_bytes()
     engine_bytes = engine_path.read_bytes()
-    engine_root = ET.fromstring(engine_bytes)
-    engines = engine_root.findall("./Product[@type='FxOption']")
-    if (len(engines) != 1 or engines[0].findtext("Model") != "GarmanKohlhagen"
-            or engines[0].findtext("Engine") != "AnalyticEuropeanEngine"
-            or len(engines[0].findall("./ModelParameters/Parameter"))
-            or any(param.get("name") != "SensitivityTemplate" for param in
-                   engines[0].findall("./EngineParameters/Parameter"))):
-        raise UnsupportedSensitivityError("FX risk requires the source Garman-Kohlhagen analytic engine")
-    # Source sensitivity may specify its own engine configuration. A different
-    # file would change the pricing model; do not silently select setup only.
-    controls = dict(scope.sensitivity_controls)
-    if _safe_input_file(scope.request.input_dir, controls.get("pricingEnginesFile", setup.get("pricingEnginesFile", "")),
-                        "sensitivity pricing engines") != engine_path:
-        raise UnsupportedSensitivityError("FX pricing and sensitivity engine source files differ")
+    sensitivity_engine_bytes = sensitivity_engine.read_bytes()
+    price_rows = ET.fromstring(engine_bytes).findall("./Product[@type='FxOption']")
+    sensitivity_rows = ET.fromstring(sensitivity_engine_bytes).findall("./Product[@type='FxOption']")
+    def valid_engine(row, *, template_required):
+        if (row.attrib != {"type": "FxOption"}
+                or row.findtext("Model", "").strip() != "GarmanKohlhagen"
+                or row.findtext("Engine", "").strip() != "AnalyticEuropeanEngine"
+                or len(row.findall("./ModelParameters/Parameter"))
+                or set(child.tag for child in row) != {"Model", "ModelParameters", "Engine", "EngineParameters"}):
+            return False
+        params = row.findall("./EngineParameters/Parameter")
+        if template_required:
+            return len(params) == 1 and params[0].get("name") == "SensitivityTemplate" and bool(params[0].text)
+        return not params or (len(params) == 1 and params[0].get("name") == "SensitivityTemplate" and bool(params[0].text))
+    if (len(price_rows) != 1 or len(sensitivity_rows) != 1
+            or not valid_engine(price_rows[0], template_required=False)
+            or not valid_engine(sensitivity_rows[0], template_required=True)):
+        raise UnsupportedSensitivityError("FX risk requires matching Garman-Kohlhagen pricing and sensitivity engines")
     result = []
     seen = set()
     for node in ET.fromstring(portfolio_bytes).findall("./Trade"):
@@ -128,8 +134,11 @@ def _read_fx_options(aligned, trade_ids):
         result.append(SourceFxOption(contract, premium, ccy, pay_date))
     if not result or (trade_ids is not None and set(trade_ids) != {row.contract.trade_id for row in result}):
         raise UnsupportedSensitivityError("selected source FX option trades absent")
-    return tuple(result), ((str(path), sha256(portfolio_bytes).hexdigest()),
-                           (str(engine_path), sha256(engine_bytes).hexdigest()))
+    hashes = [(str(path), sha256(portfolio_bytes).hexdigest()),
+              (str(engine_path), sha256(engine_bytes).hexdigest())]
+    if sensitivity_engine != engine_path:
+        hashes.append((str(sensitivity_engine), sha256(sensitivity_engine_bytes).hexdigest()))
+    return tuple(result), tuple(hashes)
 
 
 def _value(option, market, variance):

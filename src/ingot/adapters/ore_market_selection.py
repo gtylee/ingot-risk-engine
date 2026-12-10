@@ -11,7 +11,7 @@ from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
 from .source_binding import bind_source_file
 
 
-ROLES = frozenset({"pricing", "lgmcalibration", "fxcalibration", "eqcalibration",
+ROLES = frozenset({"pricing", "lgmcalibration", "fxcalibration", "eqcalibration", "infcalibration",
                    "simulation", "sensitivity"})
 OBJECTS = {
     "DiscountingCurves": ("DiscountingCurve", "currency"),
@@ -19,13 +19,19 @@ OBJECTS = {
     "YieldCurves": ("YieldCurve", "name"),
     "FxSpots": ("FxSpot", "pair"),
     "FxVolatilities": ("FxVolatility", "pair"),
-    "SwaptionVolatilities": ("SwaptionVolatility", "currency"),
+    "SwaptionVolatilities": ("SwaptionVolatility", "key"),
     "SwapIndexCurves": ("SwapIndex", "name"),
-    "CapFloorVolatilities": ("CapFloorVolatility", "currency"),
+    "CapFloorVolatilities": ("CapFloorVolatility", "key"),
     "DefaultCurves": ("DefaultCurve", "name"),
     "EquityCurves": ("EquityCurve", "name"),
     "EquityVolatilities": ("EquityVolatility", "name"),
 }
+_UNUSED_MARKET_OBJECTS = frozenset({
+    "ZeroInflationIndexCurves", "YYInflationIndexCurves", "YieldVolatilities",
+    "CDSVolatilities", "YYInflationCapFloorVolatilities",
+    "ZeroInflationCapFloorVolatilities", "Securities", "BaseCorrelations",
+    "CommodityCurves", "CommodityVolatilities", "Correlations",
+})
 
 
 def _unique(root: ET.Element, tag: str, identifier: str) -> ET.Element | None:
@@ -42,9 +48,12 @@ def _section(root: ET.Element, section: str, identifier: str) -> dict[str, tuple
     child_tag, key_attribute = OBJECTS[section]
     result = {}
     for child in node:
-        if child.tag != child_tag or set(child.attrib) != {key_attribute}:
+        accepted_key_attributes = ({key_attribute, "currency"}
+                                  if section in {"SwaptionVolatilities", "CapFloorVolatilities"}
+                                  else {key_attribute})
+        if child.tag != child_tag or len(child.attrib) != 1 or next(iter(child.attrib), None) not in accepted_key_attributes:
             raise MarketSelectionError(f"unsupported {section} child in id={identifier!r}")
-        raw_key = child.get(key_attribute, "").strip()
+        raw_key = child.get(key_attribute, child.get("currency", "")).strip()
         key = raw_key
         if section in {"DiscountingCurves", "FxSpots", "FxVolatilities", "SwaptionVolatilities", "CapFloorVolatilities"}:
             key = key.upper()
@@ -84,7 +93,7 @@ def _configuration(root: ET.Element, identifier: str) -> dict[str, str] | None:
         if not child.tag.endswith("Id") or child.attrib:
             raise MarketSelectionError(f"unsupported Configuration field {child.tag!r}")
         section = child.tag[:-2]
-        if section not in OBJECTS or section in result:
+        if section not in OBJECTS and section not in _UNUSED_MARKET_OBJECTS or section in result:
             raise MarketSelectionError(f"unknown or duplicate market object selector {child.tag!r}")
         value = (child.text or "").strip()
         if not value:

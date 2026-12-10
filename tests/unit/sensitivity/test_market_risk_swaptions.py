@@ -1,4 +1,4 @@
-"""Raw MarketRisk swaption and ATM matrix sensitivity regression."""
+"""Raw MarketRisk swaption and source strike-spread sensitivity regression."""
 
 from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 import csv
@@ -80,14 +80,39 @@ def test_swaption_matrix_relative_hats_on_distinct_simulation_grid():
     key = vol.shifts[-1].key
     nodes = dict(vol.base_nodes)
     nodes[key] *= 1.01
-    base, up = vol.matrix(vol.base_nodes), vol.matrix(nodes)
-    expiry = base.optionDateFromTenor(ql.Period("10Y"))
+    expiry = vol.source_surface.optionDateFromTenor(ql.Period("10Y"))
     term = ql.Period("10Y")
-    assert up.volatility(expiry, term, 0.) == pytest.approx(base.volatility(expiry, term, 0.) * 1.01, abs=1e-14)
-    expiry = base.optionDateFromTenor(ql.Period("5Y"))
-    assert up.volatility(expiry, term, 0.) == pytest.approx(base.volatility(expiry, term, 0.), abs=1e-14)
+    base = vol.volatility(expiry, term, 0., vol.base_nodes)
+    up = vol.volatility(expiry, term, 0., nodes)
+    assert up == pytest.approx(base * 1.01, abs=1e-14)
+    expiry = vol.source_surface.optionDateFromTenor(ql.Period("5Y"))
+    assert vol.volatility(expiry, term, 0., nodes) == pytest.approx(
+        vol.volatility(expiry, term, 0., vol.base_nodes), abs=1e-14)
     with pytest.raises(UnsupportedSensitivityError, match="missing|currency"):
         build_market_risk_swaption_volatility(scope, "CAD", "IR_Analytical")
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="original ORE inputs unavailable")
+@pytest.mark.parametrize("entrypoint", ("ore_sensismile_atm.xml", "ore_sensismile_surface.xml"))
+def test_option_only_market_risk_builds_zero_rate_state_and_swaption_strike_factors(entrypoint):
+    from tests.fixtures.test_source_roots import PYTHONORE_EXAMPLES
+    from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import reprice_market_risk_rates_fx_scope
+    from ingot.adapters.risk_inputs.market_risk_swaptions import reprice_market_risk_swaptions
+
+    path = PYTHONORE_EXAMPLES / "MarketRisk/Input" / entrypoint
+    aligned = reprice_market_risk_rates_fx_scope(path)
+    assert not aligned.trades
+    assert aligned.jacobian is None
+    assert len(aligned.base_nodes) == 46
+    swaption = reprice_market_risk_swaptions(path, aligned=aligned)
+    factors = [shift for shift in swaption.shifts if shift.key.kind == "SWAPTION_VOLATILITY"]
+    expected = 12 if entrypoint.endswith("atm.xml") else 60
+    assert len(factors) == expected
+    assert swaption.pricing_npvs["Swaption_CALL"] > 0
+    if expected == 60:
+        assert [shift.label.index for shift in factors[:15]] == list(range(0, 15))
+        assert next(shift for shift in factors if shift.label.index == 11).key.coordinate_value("strike") == "-0.01"
+        assert next(shift for shift in factors if shift.label.index == 12).key.coordinate_value("strike") == "ATM"
 
 
 @pytest.mark.skipif(not SOURCE.is_file() or not (REFERENCE / "sensitivity.csv").is_file(),

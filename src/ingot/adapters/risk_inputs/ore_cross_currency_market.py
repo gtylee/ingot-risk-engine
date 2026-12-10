@@ -100,11 +100,11 @@ def _configured_convention(path: Path, identifier: str, tag: str) -> dict[str, s
             if child.tag != "Id"}
 
 
-def _role_curve_ids(request: RunRequest, shifts: Sequence[ResolvedShift]) -> tuple[
-        dict[str, str], dict[str, str], ResolvedMarketRole]:
+def _role_curve_ids(request: RunRequest, shifts: Sequence[ResolvedShift], *, market_role: str = "pricing") -> tuple[
+        dict[str, str], dict[str, str], ResolvedMarketRole, dict[tuple[str, str], str]]:
     role, discounts, forwards, _spots = _selected_mappings(
-        request, risk_factor_keys=tuple(shift.key for shift in shifts))
-    return discounts, forwards, role
+        request, risk_factor_keys=tuple(shift.key for shift in shifts), market_role=market_role)
+    return discounts, forwards, role, _spots
 
 
 def _curve_nodes(path: Path) -> dict[str, ET.Element]:
@@ -130,7 +130,8 @@ class _SelectedCrossCurrencyCurve:
 
 
 def _selected_curves(discounts: Mapping[str, str],
-                     nodes: Mapping[str, ET.Element]) -> tuple[_SelectedCrossCurrencyCurve, ...]:
+                     nodes: Mapping[str, ET.Element], *, allow_no_cross_currency: bool = False
+                     ) -> tuple[_SelectedCrossCurrencyCurve, ...]:
     candidates = []
     for currency, curve_id in sorted(discounts.items()):
         curve = nodes.get(curve_id)
@@ -150,7 +151,7 @@ def _selected_curves(discounts: Mapping[str, str],
         if fx.spot_rate_id != basis.spot_rate_id or fx.discount_curve_id != basis.discount_curve_id:
             raise UnsupportedSensitivityError("selected FX and basis segments do not share explicit discount and spot roles")
         candidates.append(_SelectedCrossCurrencyCurve(curve_id, currency, curve, fx, basis))
-    if not candidates:
+    if not candidates and not allow_no_cross_currency:
         raise UnsupportedSensitivityError("selected FX-forward scope requires a configured cross-currency discount curve")
     if len({item.curve_id for item in candidates}) != len(candidates):
         raise UnsupportedSensitivityError("selected currency roles duplicate a cross-currency discount curve")
@@ -240,6 +241,7 @@ def build_market_risk_cross_currency_market(
     request: RunRequest,
     shifts: Sequence[ResolvedShift],
     quote_values: Mapping[str, float] | None = None,
+    market_role: str = "pricing",
 ) -> BuiltRiskMarket:
     """Resolve and build the selected rates and FX market from each raw quote state."""
     if (not shifts or not any(shift.key.kind == "FX_SPOT" for shift in shifts)
@@ -248,9 +250,9 @@ def build_market_risk_cross_currency_market(
     if any(not isinstance(trade, (FXForward, Swap)) for trade in request.portfolio):
         raise UnsupportedSensitivityError("cross-currency curve recipe supports only selected swaps and FX forwards")
 
-    discounts, forwards, role = _role_curve_ids(request, shifts)
+    discounts, forwards, role, _spots = _role_curve_ids(request, shifts, market_role=market_role)
     nodes = _curve_nodes(request.curve_config_file)
-    targets = _selected_curves(discounts, nodes)
+    targets = _selected_curves(discounts, nodes, allow_no_cross_currency=market_role != "pricing")
     target_ids = {item.curve_id for item in targets}
     segments = tuple(segment for item in targets for segment in (item.fx,item.basis))
     asof = request.context.asof
