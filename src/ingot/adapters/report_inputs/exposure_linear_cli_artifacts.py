@@ -83,42 +83,8 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         artifacts.append(_artifact(name, analytic, files, status="UNSUPPORTED", blockers=(reason,)))
 
     try:
-        simulation_cube = run.discounted_cube
-        generated_paths = generated.scenarios
-        if simulation_cube.dates != generated_paths.grid.calendar_dates:
-            # XVA may use a coarser NoLag/closeout grid than the Simulation
-            # analytic. Recreate the requested full-grid trade cube from the
-            # same calibrated path set and product marks.
-            import numpy as np
-            from dataclasses import replace
-            from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
-                price_exposure_heterogeneous_marks,
-            )
-            from ingot.exposure import (
-                TradeMarkCube, deflate_marks, numeraire_paths_from_date_path,
-            )
-            marks = price_exposure_heterogeneous_marks(run.source)
-            if marks.dates != generated_paths.grid.calendar_dates:
-                raise ValueError("full-grid simulation marks differ from the configured path dates")
-            raw = TradeMarkCube(
-                tuple(sorted(marks)), marks.dates,
-                np.stack([marks[trade].T for trade in sorted(marks)]),
-                generated_paths.base_currency, generated_paths.grid.model_clock,
-                generated_paths.path_ids, generated_paths.identity,
-            )
-            numeraires = numeraire_paths_from_date_path(
-                generated_paths.grid.calendar_dates,
-                generated_paths.numeraires[generated_paths.measure_currency],
-                clock_id=generated_paths.grid.model_clock,
-                identity=generated_paths.identity,
-            )
-            simulation_cube = deflate_marks(raw, numeraires)
-            simulation_cube = replace(
-                simulation_cube,
-                values=np.asarray(simulation_cube.values.array, dtype=np.float32),
-            )
         cube, scenario = stream_lgm_simulation_artifacts(
-            generated, run.source.calibrated_run.pricing_market, simulation_cube,
+            generated, run.source.calibrated_run.pricing_market, run.discounted_cube,
             assembly, process=run.source.projection.model.process)
     except (ValueError, RuntimeError, ArithmeticError) as exc:
         block("simulation", "simulation", (cube_name, scenario_name), str(exc))

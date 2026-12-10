@@ -59,9 +59,10 @@ def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
 
 
-def _aggregation_values(market, raw: bytes) -> AggregationScenarioReportValues:
+def _aggregation_values(market, raw: bytes, dates) -> AggregationScenarioReportValues:
     paths = market.paths
-    dates = paths.grid.calendar_dates[1:]
+    dates = tuple(dates)[1:]
+    date_indices = tuple(paths.grid.calendar_dates.index(day) for day in dates)
     root = ET.fromstring(raw)
     names = _unique_names(root, "./Market/AggregationScenarioDataIndices/Index")
     codes = _unique_names(root, "./Market/AggregationScenarioDataCurrencies/Currency")
@@ -88,7 +89,7 @@ def _aggregation_values(market, raw: bytes) -> AggregationScenarioReportValues:
         values[currency] = np.vstack([
             market.fx_spot(currency, market.measure_currency, day) for day in dates])
     keys.append((2, ""))
-    values[""] = paths.numeraires[market.measure_currency][1:]
+    values[""] = paths.numeraires[market.measure_currency][list(date_indices)]
     return AggregationScenarioReportValues(
         dates, paths.path_ids, tuple(keys), tuple(values.items()))
 
@@ -115,13 +116,18 @@ def stream_lgm_simulation_artifacts(
         raise ValueError("scenario artifacts differ from computed source LGM run")
     if process is None:
         process = parse_ore_simulation_model(raw).process
-    if (cube.identity != paths.identity or cube.dates != paths.grid.calendar_dates
+    path_dates = paths.grid.calendar_dates
+    path_date_set = set(path_dates)
+    if (cube.identity != paths.identity or not cube.dates or cube.dates[0] != path_dates[0]
+            or any(day not in path_date_set for day in cube.dates)
+            or any(right <= left for left, right in zip(cube.dates, cube.dates[1:]))
             or len(cube.path_ids) != process.samples or cube.path_ids != paths.path_ids
             or process.seed != generated.stream_seed
             or canonical_day_counter(process.day_counter) != paths.grid.model_clock):
-        raise ValueError("source LGM simulation reports require the complete configured sample axis")
+        raise ValueError("source LGM simulation reports require source dates and complete samples")
     cube_report = stream_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
-    aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw))
+    aggregation = stream_aggregation_scenario_data_report(
+        _aggregation_values(market, raw, cube.dates))
     return gzip_report(cube_report, compresslevel=1), aggregation
 
 

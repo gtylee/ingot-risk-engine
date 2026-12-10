@@ -184,24 +184,6 @@ def build_classic_xva_sensitivity_cli_reports(
         jacobian = np.asarray(diagnostic.values, dtype=float)
         inverse = np.linalg.inv(jacobian)
         rates_keys = diagnostic.keys
-        rate_shifts = {shift.key: shift for shift in sensitivity.shifts
-                       if shift.key in rates_keys}
-        raw_moves = np.asarray([
-            shift.size * (abs(market.base_values[key]) if shift.kind == "relative" else 1.0)
-            for key in rates_keys for shift in (rate_shifts[key],)
-        ], dtype=float)
-        par_moves = raw_moves @ jacobian
-        scenario_rate_rows = []
-        for index, key in enumerate(rates_keys):
-            label = _factor_name(rate_shifts[key]).rsplit("/", 1)[0]
-            scenario_rate_rows.append((label, f"{diagnostic.base_quotes[index]:.12f}",
-                                       f"{diagnostic.base_quotes[index] + par_moves[index]:.12f}"))
-        reports["scenario_par_rates.csv"] = _csv(
-            ("#ParKey", "BaseParRate", "ScenarioParRate"), scenario_rate_rows)
-        artifacts.append({"name": "xva_sensitivity_scenario_par_rates",
-                          "analytic": "xvaSensitivity", "requested": False,
-                          "status": "COMPLETE", "output_files": ("scenario_par_rates.csv",),
-                          "row_count": len(scenario_rate_rows), "blockers": ()})
         raw_by_entity = {}
         for index, row in enumerate(result.rows):
             factor_index = index // entity_count
