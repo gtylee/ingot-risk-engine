@@ -5,7 +5,7 @@ This note records the pinned ORE economics, a fresh native run for
 `ingot.market_builders.fixed_float_cross_currency`. The XML adapter in
 `exposure_ccs_yield_cross_currency.py` resolves the raw segment, convention,
 quote terms, index, curves, currencies, fixings, and spot, then calls the
-kernel. Common dispatcher planning remains an integration dependency.
+kernel through the public report route.
 
 ## Source-selected roles
 
@@ -64,20 +64,21 @@ The kernel constructs the ORE fixed and floating schedules with QuantLib,
 values each actual coupon and initial/final exchange on its configured
 currency curve, converts the USD leg with the ORE spot-settlement discount
 ratio, and solves one log-linear TRY discount node per quote with the shared
-bisection primitive. It returns a `DiscountCurveNodes` snapshot, helper
-pillars, and typed cashflow groups. This reproduces the first three native
-helper pillar DFs to printed precision. Across the 240 sampled curve dates,
-the maximum absolute candidate/native DF difference is `1.6053e-5` at
-2033-05-05 (candidate `0.2106757202`, native `0.2106596674`). At the 5Y
-pillar, candidate is `0.6146857391` vs native `0.6146754769`; at 2021-02-05
-the candidate is `0.6153213164` vs native `0.6153110448`.
+bisection primitive. Future coupons use the shared
+`ql_ibor_coupon_projection_period(..., at_par=True)` date resolver and forecast
+from the index value date to the adjusted coupon accrual end. This matches
+ORE's `IborCouponPricer::initializeCachedData` at-par branch in the pinned
+QuantLib source. It returns a `DiscountCurveNodes` snapshot, helper pillars,
+and typed cashflow groups. Against a fresh native rerun, the maximum absolute
+candidate/native DF difference across 240 samples is `4.10e-14` (2020-02-05).
+The 5Y pillar DF is `0.6146754769` in both runs; on 2021-02-05 the native and
+candidate DFs are `0.615311044763566` and `0.615311044763599`.
 
 The source-only candidate also responds to independent perturbations. A +1bp
 5Y calibration quote moves the candidate's 2021-02-05 DF by
-`-0.0003410506650`, vs native `-0.0003410487245`. A +10bp receive-fixed
+`-0.000341048724478`, vs native `-0.000341048724492`. A +10bp receive-fixed
 coupon on the 10m USD 5Y portfolio trade changes candidate PV by
-`+38,107.4485 USD`, vs native `+38,107.2316 USD`. These are perturbation
-changes; the candidate baseline NPV has the residual described below.
+`+38,107.2316 USD`, matching the native change to the report precision.
 
 ## Public source route
 
@@ -89,43 +90,47 @@ It builds configured USD helper curves from raw quotes, bootstraps the TRY
 curve, values the original CCS schedule, and writes NPV, cashflow, curves,
 and requested calibration reports.
 
-I ran `python -m ingot Input/ore_fixedfloatccs.xml` on fresh raw-input copies
-for the base, +10bp coupon-only, and +1bp 5Y quote-only cases. All three
-public runs exited successfully and published one NPV row, 29 cashflow rows,
-240 curve rows, and complete requested rate-calibration ledgers. Fresh pinned
-ORE runs on the matching raw copies produced:
+I reran the pinned native executable and `python -m ingot
+Input/ore_fixedfloatccs.xml` from separate copies of the same raw base,
++10bp coupon-only, and +1bp 5Y quote-only inputs. All six runs exited
+successfully. Each public run wrote one NPV row, 29 cashflow rows, 240 curve
+rows, and 288 requested rate-calibration rows. Native and public reports
+produced:
 
 | Case | Native ORE NPV (USD) | Public INGOT NPV (USD) | Change from base: ORE / INGOT |
 | --- | ---: | ---: | ---: |
-| Base | 0.000000 | 125.331277 | — |
-| +10bp trade coupon | 38,107.231579 | 38,232.779756 | 38,107.231579 / 38,107.448479 |
-| +1bp 5Y calibration quote | -3,810.373903 | -3,685.064314 | -3,810.373903 / -3,810.395591 |
+| Base | 0.000000 | 0.000000 | — |
+| +10bp trade coupon | 38,107.231579 | 38,107.231579 | 38,107.231579 / 38,107.231579 |
+| +1bp 5Y calibration quote | -3,810.373903 | -3,810.373903 | -3,810.373903 / -3,810.373903 |
 
-The coupon and quote movements are close to native. Absolute NPV retains the
-baseline `125.33 USD` residual from the curve fit; the quote movement differs
-by about `$0.02`. In the quote-only case, the 2021-02-05 TRY DF moved by
-`-0.0003410506650490`, versus native `-0.0003410487244920`. Fresh staged
-inputs and generated reports are under `/tmp/ingot-ccs-native-runs-1210/` and
-`/tmp/ingot-ccs-public-runs-1210/`.
+The public curve's maximum sampled DF difference is `4.10e-14` in each case.
+The quote-only 2021-02-05 TRY DF moved by `-0.000341048724478` in the public
+run and `-0.000341048724492` in native ORE. Fresh raw input copies and
+generated reports are under `/tmp/ingot-ccs-atpar-native-runs-1210/` and
+`/tmp/ingot-ccs-atpar-public-runs-1210/`.
 
 I reran the typed source adapter against the raw native XML and a copy of the
 raw market file with only the 5Y quote increased by 1bp. The source adapter
 repriced all ten quote pillars with maximum absolute quote residual
-`8.33e-17`; the 2021-02-05 TRY DF moved from `0.6153213164` to
-`0.6149802657` (`-0.0003410507`). The 1Y, 2Y, and 3Y helper pillar DFs still
-match native to printed precision.
+`8.33e-17`; the 2021-02-05 TRY DF moved from `0.6153110448` to
+`0.6149699960` (`-0.0003410487`). All ten helper pillars match native to
+printed precision.
 
-The maximum sampled TRY DF difference (`1.6053e-5` at 2033-05-05) is
-localized to projected USD3M coupon fixing values in later helpers. Matching
-native-vs-candidate USD payment discount factors differ by at most about
-`1.2e-11`; however, for the 4Y/5Y/10Y helpers the first inspected future
-fixing (2019-02-07) differs by `1.14e-6` and the maximum observed projected
-fixing difference is about `5.00e-5`. Thus the residual is consistent with a
-sub-pillar USD3M forward projection/interpolation difference, rather than a
-quote, schedule, or payment-discount mismatch. Its exact QuantLib-vs-ORE
-forecasting cause remains unresolved; no tolerance or fitted correction was
-introduced. The candidate coupon-bump PV differs from native by about
-`$0.22` on a `$38.1k` NPV change (roughly `5.7e-6` relative).
+The initial `125.33 USD` baseline gap came from forecasting a regular USD3M
+index tenor through 2019-05-13 instead of using the at-par coupon forecast
+end of 2019-05-09. Pinned QuantLib source
+`ql/cashflows/couponpricer.cpp` computes `fixingEndDate_` by backing up from
+the coupon accrual end by the index fixing lag, then advancing back on the
+fixing calendar; `IborCoupon::indexFixing()` passes this end date to the
+specialized `IborIndex::forecastFixing(valueDate, endDate, time)` overload.
+The old candidate called one-argument `index.fixing(fixingDate)`, which uses
+the index's standard tenor maturity. The first future 5Y helper coupon
+therefore forecast 2019-02-07 to 2019-05-13, producing `0.0143507937` instead
+of ORE's `0.0143496510` for the coupon period 2019-02-11 through 2019-05-09.
+The CCS helper now uses the existing at-par projection-period resolver; the
+candidate fixing matches native at `0.0143496510`, and sampled TRY DFs and
+public trade NPVs now match native. This is a generic schedule-date correction,
+with no fitted tolerance or market-specific adjustment.
 
 The portable Python runtime (CPython 3.12, QuantLib-Python 1.44)
 does not expose ORE's `CrossCcyFixFloatSwapHelper`; the available ORE SWIG

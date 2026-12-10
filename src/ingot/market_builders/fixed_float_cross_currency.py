@@ -14,6 +14,7 @@ from typing import Sequence
 
 import QuantLib as ql
 
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.rate_helper_cashflows import (
     RateHelperCashflow, RateHelperCashflowGroup,
@@ -136,15 +137,20 @@ def bootstrap_fixed_float_ccs_curve(
         for left, right in zip(float_dates, float_dates[1:]):
             accrual = float(index.dayCounter().yearFraction(left, right))
             fixing_date = index.fixingDate(left)
-            # ORE's global evaluation settings permit forecasting a missing
-            # same-day fixing; QuantLib's default index.fixing() rejects it.
-            if fixing_date == asof:
-                try:
-                    fixing = float(index.fixing(fixing_date))
-                except RuntimeError:
-                    fixing = float(index.fixing(fixing_date, True))
-            else:
+            if fixing_date < asof or index.hasHistoricalFixing(fixing_date):
                 fixing = float(index.fixing(fixing_date))
+            else:
+                # ORE builds IborCoupons in at-par mode for these helpers.
+                # Forecast to the coupon's adjusted accrual end, which can be
+                # earlier than the index's regular tenor maturity.
+                value_date, projection_end, projection_accrual = (
+                    ql_ibor_coupon_projection_period(
+                        index, fixing_date, right,
+                        fixing_days=index.fixingDays(), at_par=True))
+                fixing = (
+                    float_projection_curve.discount(value_date)
+                    / float_projection_curve.discount(projection_end) - 1.0
+                ) / projection_accrual
             float_flows.append((payment_calendar.adjust(right, pay_bdc),
                                 accrual * fixing, fixing, accrual, fixing_date, fixing))
         float_flows.append((float_flows[-1][0], 1.0, None, None, None, None))

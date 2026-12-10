@@ -7,12 +7,13 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
     build_ccs_source_yield_curve,
 )
+from ingot.cashflows.ibor import ql_ibor_coupon_projection_period
 from ingot.market_builders.fixed_float_cross_currency import (
     FixedFloatCCSQuote, bootstrap_fixed_float_ccs_curve,
 )
 
 
-def _build(rate: float):
+def _build(rate: float, tenor_years: int = 2):
     asof = ql.Date(5, ql.February, 2016)
     ql.Settings.instance().evaluationDate = asof
     cal = ql.JointCalendar(
@@ -20,10 +21,10 @@ def _build(rate: float):
     usd = ql.FlatForward(asof, 0.02, ql.Actual365Fixed())
     usd.enableExtrapolation()
     index = ql.USDLibor(ql.Period(3, ql.Months), ql.YieldTermStructureHandle(usd))
+    quote_key = f"CC_FIX_FLOAT_SWAP/RATE/USD/3M/TRY/1Y/{tenor_years}Y"
     return bootstrap_fixed_float_ccs_curve(
         curve_id="TRY-IN-USD", asof=asof,
-        quotes=(FixedFloatCCSQuote("CC_FIX_FLOAT_SWAP/RATE/USD/3M/TRY/1Y/2Y",
-                                   ql.Period(2, ql.Years), rate),),
+        quotes=(FixedFloatCCSQuote(quote_key, ql.Period(tenor_years, ql.Years), rate),),
         spot=2.9, fixed_currency="TRY", float_currency="USD",
         fixed_frequency=ql.Annual, fixed_day_counter=ql.Actual360(),
         fixed_convention=ql.Following, payment_calendar=cal, settlement_days=2,
@@ -41,6 +42,29 @@ def test_fixed_float_helper_calibrates_and_quote_bump_moves_pillar():
     assert base.helper_cashflows[0].helper_type == "XCCY Fix-Float Swap"
     assert len(base.helper_cashflows[0].cashflows) > 4
     assert base.helper_cashflows[0].cashflows[0].currency == "TRY"
+
+
+def test_fixed_float_forecast_uses_at_par_coupon_end_date():
+    result = _build(0.105, tenor_years=5)
+    coupon = next(row for row in result.helper_cashflows[0].cashflows
+                  if row.fixing_date == date(2019, 2, 7))
+    assert coupon.accrual_start_date == date(2019, 2, 11)
+    assert coupon.accrual_end_date == date(2019, 5, 9)
+
+    asof = ql.Date(5, ql.February, 2016)
+    projection = ql.FlatForward(asof, 0.02, ql.Actual365Fixed())
+    index = ql.USDLibor(ql.Period(3, ql.Months),
+                        ql.YieldTermStructureHandle(projection))
+    fixing_date = ql.Date.from_date(coupon.fixing_date)
+    value_date, end_date, accrual = ql_ibor_coupon_projection_period(
+        index, fixing_date, ql.Date.from_date(coupon.accrual_end_date),
+        fixing_days=index.fixingDays(), at_par=True)
+    expected = (
+        projection.discount(value_date) / projection.discount(end_date) - 1
+    ) / accrual
+    regular_tenor_forecast = index.fixing(fixing_date)
+    assert abs(coupon.fixing_value - expected) < 1e-12
+    assert abs(coupon.fixing_value - regular_tenor_forecast) > 1e-7
 
 
 def test_fixed_float_source_xml_adapter_resolves_roles_and_quote(tmp_path: Path):
