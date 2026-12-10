@@ -75,7 +75,6 @@ def _build_ccs_source_yield_curve_impl(
     capture_cashflows: bool = False,
     at_par_coupons: bool = True,
 ) -> CcsYieldRecipe:
-    """Build the selected raw curve; reject unsupported segments, not partial curves."""
     fields = reference.split("/")
     if len(fields) != 3 or fields[0] != "Yield":
         raise UnsupportedInputError(f"invalid selected Yield reference {reference!r}")
@@ -109,7 +108,8 @@ def _build_ccs_source_yield_curve_impl(
             at_par_coupons=at_par_coupons,fixings_file=fixings_file)
         return CcsYieldRecipe(closure.curve,closure.pillars,closure.cashflows)
     has_cross_currency = any(segment.tag == "CrossCurrency" for segment in segments)
-    supported = ({"FX Forward", "Cross Currency Basis Swap"} if has_cross_currency else
+    supported = ({"FX Forward", "Cross Currency Basis Swap",
+                  "Cross Currency Fix Float Swap"} if has_cross_currency else
                  {"Deposit", "OIS", "FRA", "Swap", "Future", "Tenor Basis Swap",
                   "Tenor Basis Two Swaps", "BMA Basis Swap"})
     for segment in segments:
@@ -152,7 +152,7 @@ def _build_ccs_source_yield_curve_impl(
     segment_types = {(segment.findtext("./Type") or "").strip() for segment in segments}
     policies = tuple(source_helper_policy(segment) for segment in segments)
     if segment_types & {"Tenor Basis Two Swaps", "BMA Basis Swap", "FX Forward",
-                        "Cross Currency Basis Swap"}:
+                        "Cross Currency Basis Swap", "Cross Currency Fix Float Swap"}:
         if any(policy != HelperPillarPolicy() for policy in policies):
             raise UnsupportedInputError("specialized curve recipe has unsupported explicit pillar policy")
         if not at_par_coupons:
@@ -209,6 +209,7 @@ def _build_ccs_source_yield_curve_impl(
             available_curves=available_curves, selected_spots=selected_spots,
             curve_config_file=curve_config_file,
             conventions_file=conventions_file,
+            fixings_file=fixings_file,
             cashflows=cashflows,
         )
         return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))

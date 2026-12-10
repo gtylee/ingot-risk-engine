@@ -1,10 +1,11 @@
 # Fixed/float cross-currency curve source evidence
 
 This note records the pinned ORE economics, a fresh native run for
-`ore_fixedfloatccs.xml`, and the standalone INGOT source-term kernel at
-`ingot.market_builders.fixed_float_cross_currency`. The kernel is callable
-once an XML adapter has resolved the quote terms, index, curves, currencies,
-and conventions. It is not wired into common dispatcher planning.
+`ore_fixedfloatccs.xml`, and the INGOT source-term kernel at
+`ingot.market_builders.fixed_float_cross_currency`. The XML adapter in
+`exposure_ccs_yield_cross_currency.py` resolves the raw segment, convention,
+quote terms, index, curves, currencies, fixings, and spot, then calls the
+kernel. Common dispatcher planning remains an integration dependency.
 
 ## Source-selected roles
 
@@ -78,11 +79,31 @@ coupon on the 10m USD 5Y portfolio trade changes candidate PV by
 `+38,107.4485 USD`, vs native `+38,107.2316 USD`. These risk comparisons use
 fresh raw input runs and do not use fitted corrections.
 
-The candidate's remaining curve residual is small but not zero, and the
-reason for the later-tenor projection/interpolation difference is not yet
-isolated. The portable Python runtime (CPython 3.12, QuantLib-Python 1.44)
+I reran the typed source adapter against the raw native XML and a copy of the
+raw market file with only the 5Y quote increased by 1bp. The source adapter
+repriced all ten quote pillars with maximum absolute quote residual
+`8.33e-17`; the 2021-02-05 TRY DF moved from `0.6153213164` to
+`0.6149802657` (`-0.0003410507`). The 1Y, 2Y, and 3Y helper pillar DFs still
+match native to printed precision.
+
+The maximum sampled TRY DF difference (`1.6053e-5` at 2033-05-05) is
+localized to projected USD3M coupon fixing values in later helpers. Matching
+native-vs-candidate USD payment discount factors differ by at most about
+`1.2e-11`; however, for the 4Y/5Y/10Y helpers the first inspected future
+fixing (2019-02-07) differs by `1.14e-6` and the maximum observed projected
+fixing difference is about `5.00e-5`. Thus the residual is consistent with a
+sub-pillar USD3M forward projection/interpolation difference, rather than a
+quote, schedule, or payment-discount mismatch. Its exact QuantLib-vs-ORE
+forecasting cause remains unresolved; no tolerance or fitted correction was
+introduced. The candidate coupon-bump PV differs from native by about
+`$0.22` on a `$38.1k` NPV change (roughly `5.7e-6` relative).
+
+The portable Python runtime (CPython 3.12, QuantLib-Python 1.44)
 does not expose ORE's `CrossCcyFixFloatSwapHelper`; the available ORE SWIG
 binary is CPython 3.13 only. Thus the independent source-term implementation
 is used. The public entrypoint probe still fails closed with
 `cannot safely plan active analytic 'curves'`: the ordinary XML adapter and
-dispatcher capability route remain owned by the integration lane.
+dispatcher capability route remain an integration dependency. The source
+candidate hook also requires the role-resolved `Yield/USD/USD1D` and
+`Yield/USD/USD3M` curves in its available-curves mapping and the selected
+`FX/USD/TRY` spot mapped to the raw `FX/RATE/USD/TRY` quote.

@@ -42,6 +42,7 @@ class FixedFloatCCSBootstrap:
     curve: ql.YieldTermStructure
     nodes: DiscountCurveNodes
     pillars: tuple[date, ...]
+    implied_quotes: tuple[float, ...]
     helper_cashflows: tuple[RateHelperCashflowGroup, ...]
 
 
@@ -56,6 +57,7 @@ def bootstrap_fixed_float_ccs_curve(
     fixed_frequency: ql.Frequency,
     fixed_day_counter: ql.DayCounter,
     fixed_convention: ql.BusinessDayConvention,
+    payment_convention: ql.BusinessDayConvention | None = None,
     payment_calendar: ql.Calendar,
     settlement_days: int,
     float_index: ql.IborIndex,
@@ -75,6 +77,7 @@ def bootstrap_fixed_float_ccs_curve(
     """
     fixed, floating, base = (fixed_currency.upper(), float_currency.upper(),
                              base_currency.upper())
+    pay_bdc = fixed_convention if payment_convention is None else payment_convention
     if (not curve_id or fixed == floating or base not in (fixed, floating)
             or not math.isfinite(spot) or spot <= 0
             or type(settlement_days) is not int or settlement_days < 0
@@ -95,6 +98,7 @@ def bootstrap_fixed_float_ccs_curve(
     prior_dates = [asof]
     prior_dfs = [1.0]
     pillars: list[date] = []
+    implied_quotes: list[float] = []
     groups: list[RateHelperCashflowGroup] = []
     fx_calendar = fx_spot_calendar or payment_calendar
     spot_settlement = fx_calendar.advance(asof, fx_spot_settlement_days, ql.Days)
@@ -112,33 +116,42 @@ def bootstrap_fixed_float_ccs_curve(
             fixed_convention, fixed_convention, ql.DateGeneration.Backward, False)
         float_schedule = ql.Schedule(
             start, end, index.tenor(), payment_calendar,
-            fixed_convention, fixed_convention, ql.DateGeneration.Backward, False)
+            pay_bdc, pay_bdc, ql.DateGeneration.Backward, False)
         fixed_dates = tuple(fixed_schedule)
         float_dates = tuple(float_schedule)
         if len(fixed_dates) < 2 or len(float_dates) < 2:
             raise ValueError(f"{item.quote_key} helper schedules are incomplete")
-        pillar = fixed_dates[-1]
-        if pillar <= prior_dates[-1]:
-            raise ValueError(f"{item.quote_key} helper pillar is not increasing")
-
         fixed_flows: list[tuple[ql.Date, float, float | None, float | None]] = [
-            (start, spot, None, None),
+            (payment_calendar.adjust(start, pay_bdc), spot, None, None),
         ]
         for left, right in zip(fixed_dates, fixed_dates[1:]):
             accrual = float(fixed_day_counter.yearFraction(left, right))
-            fixed_flows.append((right, -spot * item.rate * accrual, item.rate, accrual))
-        fixed_flows.append((fixed_dates[-1], -spot, None, None))
+            fixed_flows.append((payment_calendar.adjust(right, pay_bdc),
+                                -spot * item.rate * accrual, item.rate, accrual))
+        fixed_flows.append((fixed_flows[-1][0], -spot, None, None))
 
         float_flows: list[tuple[ql.Date, float, float | None, float | None,
-                                ql.Date | None, float | None]] = [(start, -1.0, None, None, None, None)]
+                                ql.Date | None, float | None]] = [
+            (payment_calendar.adjust(start, pay_bdc), -1.0, None, None, None, None)]
         for left, right in zip(float_dates, float_dates[1:]):
             accrual = float(index.dayCounter().yearFraction(left, right))
             fixing_date = index.fixingDate(left)
             # ORE's global evaluation settings permit forecasting a missing
             # same-day fixing; QuantLib's default index.fixing() rejects it.
-            fixing = float(index.fixing(fixing_date, fixing_date == asof))
-            float_flows.append((right, accrual * fixing, fixing, accrual, fixing_date, fixing))
-        float_flows.append((float_dates[-1], 1.0, None, None, None, None))
+            if fixing_date == asof:
+                try:
+                    fixing = float(index.fixing(fixing_date))
+                except RuntimeError:
+                    fixing = float(index.fixing(fixing_date, True))
+            else:
+                fixing = float(index.fixing(fixing_date))
+            float_flows.append((payment_calendar.adjust(right, pay_bdc),
+                                accrual * fixing, fixing, accrual, fixing_date, fixing))
+        float_flows.append((float_flows[-1][0], 1.0, None, None, None, None))
+
+        pillar = max(fixed_flows[-1][0], float_flows[-1][0])
+        if pillar <= prior_dates[-1]:
+            raise ValueError(f"{item.quote_key} helper pillar is not increasing")
 
         # This engine's FX conversion is spot * D_fixed(spot-settle) /
         # D_float(spot-settle); it is independent of the candidate node.
@@ -162,6 +175,17 @@ def bootstrap_fixed_float_ccs_curve(
         root, err = solve_bisection(residual, 1e-8, 10.0, iterations=120)
         if abs(err) > 1e-6:
             raise ValueError(f"{item.quote_key} fixed-float helper calibration did not converge")
+        root_curve = candidate_curve(root)
+        root_fx = (spot * root_curve.discount(spot_settlement)
+                   / float_discount_curve.discount(spot_settlement))
+        fixed_to_base = 1.0 if fixed == base else 1.0 / root_fx
+        fixed_annuity = spot * fixed_to_base * sum(
+            accrual * float(root_curve.discount(pay))
+            for pay, _, coupon, accrual in fixed_flows if coupon is not None
+        )
+        if not math.isfinite(fixed_annuity) or fixed_annuity <= 0:
+            raise ValueError(f"{item.quote_key} fixed-leg annuity is invalid")
+        implied_quotes.append(item.rate + residual(root) / fixed_annuity)
         prior_dates.append(pillar)
         prior_dfs.append(root)
         curve = DiscountCurveNodes(
@@ -206,7 +230,8 @@ def bootstrap_fixed_float_ccs_curve(
 
     nodes = DiscountCurveNodes(tuple(_date(day) for day in prior_dates), tuple(prior_dfs))
     final_curve = nodes.to_quantlib(curve_day_counter)
-    return FixedFloatCCSBootstrap(final_curve, nodes, tuple(pillars), tuple(groups))
+    return FixedFloatCCSBootstrap(
+        final_curve, nodes, tuple(pillars), tuple(implied_quotes), tuple(groups))
 
 
 __all__ = ["FixedFloatCCSQuote", "FixedFloatCCSBootstrap", "bootstrap_fixed_float_ccs_curve"]
