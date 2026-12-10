@@ -82,10 +82,28 @@ tolerance violations. The same comparison then passed CCS (8), FX forward
 across 28 trades, 81 date pairs, four paths, and both depths. Depth-zero
 candidate marks are converted to the native `NPV / N(default)` cube coordinate;
 depth-one candidate marks match raw closeout NPV. This verifies these product
-mark partitions only. Candidate settled/pending collateral, EPE/ENE/PFE,
-CVA/DVA/net XVA parity remains unverified. Exercise/callable lifecycle marks
-and fees remain outside the validated route; the 32-trade exercise state is
-not yet frozen into candidate closeout marks.
+mark partitions only. The 32-trade exercise state is not yet frozen into
+candidate closeout marks.
+
+## NoLag 28-trade aggregation probe
+
+A fresh native producer and candidate used the identical 28-trade ordinary
+subset of the mixed book, excluding the four exercise trades at source staging.
+For active CSAs, NoLag margin replay uses depth-zero default marks, while
+closeout exposure uses depth-one raw marks rounded to float32, divided per
+trade by the paired default-date numeraire, then netted. This order follows the
+pinned `CubeInterpretation::getCloseOutNpv` and `NettedExposureCalculator`
+source. Inactive netting sets continue to use default marks.
+
+The candidate matched native CVA/DVA at reported-cent precision for all five
+netting sets; all active `ExpectedCollateral` profile points met the existing
+0.010001 bound. One inactive-net PFE point remained outside that strict bound:
+2022-02-07, candidate 58,684.9375 versus native 58,684.97 (difference
+0.0325). No tolerance was changed. The focused native test records this as an
+expected strict-profile failure after validating the CVA and collateral
+comparisons. This is bounded 28-trade aggregation evidence; it does not wire
+NoLag into the public report route, and does not verify exercise lifecycle or
+32-trade XVA.
 
 ## Acceptance evidence
 
