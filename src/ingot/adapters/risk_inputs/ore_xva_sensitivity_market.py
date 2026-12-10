@@ -25,6 +25,9 @@ from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveBump, bump_ore_index_curve, ore_index_zero_rate,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import OreXvaSensitivity
+from ingot.adapters.risk_inputs.ore_xva_sensitivity_source import (
+    resolve_xva_sensitivity_market_file,
+)
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import BuiltMarket
@@ -196,7 +199,7 @@ def build_xva_sensitivity_market(assembly, sensitivity: OreXvaSensitivity) -> Or
     indices = tuple(sorted({shift.key.qualifier for shift in sensitivity.shifts
                             if shift.key.kind == "INDEX_CURVE"}))
     market = build_ore_sensitivity_market(
-        assembly.source_files["simulationFile"], built,
+        resolve_xva_sensitivity_market_file(assembly), built,
         curve_coupon_mode=_coupon_policy(assembly.entrypoint, "useAtParCouponsCurves"),
         required_index_names=indices,
     )

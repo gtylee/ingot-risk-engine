@@ -202,6 +202,7 @@ def test_classic_xva_discount_bump_preserves_grid_and_base_bump_base_identity():
         base.assembly, base_currency=base.assembly.report_request.base_currency,
     )
     coarse = build_xva_sensitivity_market(base.assembly, sensitivity)
+    assert coarse.market.curve_grids["EUR"].tenors == ("1Y", "5Y")
     key = next(shift.key for shift in sensitivity.shifts
                if shift.key.kind == "DISCOUNT_CURVE" and shift.key.qualifier == "EUR"
                and shift.key.coordinate_value("pillar") == "1Y")
