@@ -51,7 +51,7 @@ def build_native_fx_ordinary_reports(manifest, config, request, market, engine_f
                 # native trade multiplies by bought notional and pays sold ccy.
                 if flow.currency or leg != 0:
                     raise ValueError("unexpected FX option expected-flow source shape")
-                amount = flow.amount * option.bought_amount
+                amount = flow.amount * option.bought_amount * option.position
                 currency, kind = option.sold_currency, "ExpectedFlow"
             discount = float(market.discount_curves[currency].discount(
                 ql.Date.from_date(flow.pay_date)))
@@ -63,6 +63,20 @@ def build_native_fx_ordinary_reports(manifest, config, request, market, engine_f
                 None, discount, present, conversion, present*conversion,
                 row.base_currency,
             ))
+        if option is not None and option.premium_amount and option.premium_pay_date is not None:
+            if option.premium_pay_date >= request.context.asof:
+                currency = option.premium_currency or option.sold_currency
+                pay_date = option.premium_pay_date
+                amount = -option.position * option.premium_amount
+                discount = float(market.discount_curves[currency].discount(ql.Date.from_date(pay_date)))
+                conversion = _market_fx_to_base(market, currency)
+                present = amount * discount
+                cashflows.append(OreCashflowReportRow(
+                    row.trade_id, row.trade_type, 1, 0, pay_date, "Premium",
+                    amount, currency, None, None, None, None, None, None, None,
+                    None, discount, present, conversion, present*conversion,
+                    row.base_currency,
+                ))
     reports = {
         config.resolved_output_file_name: render_ore_npv_report(
             npv_rows, number_format=OreNpvNumberFormat.SOURCE_FIXED),

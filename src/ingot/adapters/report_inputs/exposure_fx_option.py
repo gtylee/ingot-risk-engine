@@ -114,7 +114,8 @@ def populate_exposure_fx_option_additional_results(
                 variance = float(volatility.surface.blackVariance(expiry, terms.strike))
                 dividend_discount = float(bought_curve.discount(expiry))
                 risk_free_discount = float(sold_curve.discount(expiry))
-                discount_factor = float(sold_curve.discount(expiry))
+                payment = ql.Date.from_date(terms.settlement_date or terms.expiry)
+                discount_factor = float(sold_curve.discount(payment))
                 if (not isfinite(tte) or tte <= 0 or not isfinite(variance) or variance < 0
                         or not isfinite(ql_vol) or ql_vol <= 0
                         or not isfinite(unit_npv) or unit_npv < 0):
@@ -130,9 +131,7 @@ def populate_exposure_fx_option_additional_results(
                     "timeToExpiry": tte,
                     "discountFactor": discount_factor,
                     "cashFlowResults": (
-                        AdditionalCashflowResult(
-                            terms.position * unit_npv / discount_factor, "", terms.expiry,
-                        ),
+                        AdditionalCashflowResult(unit_npv / discount_factor, "", terms.expiry),
                     ),
                 }
                 multiplier = terms.bought_amount * terms.position
