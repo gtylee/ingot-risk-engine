@@ -1,0 +1,55 @@
+# Active CSA default/closeout depth bridge design
+
+This is a separate follow-up to the current depth-one `ActualDate/Symmetric`
+route. It does not change the shared scenario-mark lane. Keep it blocked until
+the four-path exercise cube passes its strict native comparison.
+
+## Typed boundary
+
+Add a source-bound `MporDefaultCloseoutPair` that carries:
+
+- the unchanged `ScenarioIdentity`, ordered path IDs, trade IDs, base currency,
+  and model fingerprint;
+- the depth-zero default-date `DiscountedMarkCube`;
+- one selected closeout-date mark slice per default date, with the requested
+  closeout dates and explicit depth index recorded;
+- source hashes for the simulation model, selected CSA, and any payment ledger.
+
+Validate that both cubes have identical trade/path order and model identity,
+that each default/closeout date pair is ordered, and that every requested
+closeout slice exists. A missing or independently generated closeout slice is
+unsupported. Do not infer a depth from an array position or synthesize one by
+shifting a date index.
+
+## Calculation order
+
+1. Replay margin calls and settlements once from the depth-zero default-date
+   cube and source `NettingSetTerms`. Freeze each path's legally settled and
+   pending collateral state at default using the selected native convention.
+2. Read the portfolio's selected closeout value from the explicit closeout
+   depth. Do not use that value to rewrite any pre-default margin call.
+3. Resolve only source-bound paid-flow rows in `(default, closeout]`, apply the
+   requested `NonePay`, `WePay`, `TheyPay`, or `BothPay` sign policy, and accrue
+   them with the source remuneration/FX factors. If a product family lacks a
+   paid-flow ledger, fail closed for flow modes that require it.
+4. Apply collateral and signed gap cashflows in closeout-date coordinates,
+   then pass the resulting typed closeout exposure to the existing XVA
+   integrator with an explicit valuation-date/numeraire contract. Deflate once;
+   never combine an already-deflated default cube value with a raw closeout
+   mark without an adapter that proves their coordinates.
+
+`StickyDate`, `ActualDate`, and `NoLag` select different default/closeout date
+pairs and remain distinct input modes. `StickyDate` keeps the source observation
+date pairing; `ActualDate` uses the legal calendar lag. Native ORE acceptance
+must independently prove which flow modes each mode accepts before the adapter
+claims support.
+
+## Acceptance evidence
+
+Use one fresh raw-input producer for native ORE and the candidate. First prove
+that default and closeout depths preserve the same 4-path identities and that
+all 10,400 trade/date/path raw keys are covered. Then compare the source
+selected closeout marks, settled and pending collateral, signed gap amounts,
+and EPE/ENE/PFE/CVA/DVA/net outputs. Include a case with a payment inside the
+lag interval for each supported signed-flow mode. Keep depth-one results and
+depth-aware results as separate reports until each has native parity.
