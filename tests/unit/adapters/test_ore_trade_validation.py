@@ -7,6 +7,8 @@ import pytest
 
 from ingot.adapters.ore_input import read_request
 from ingot.errors import UnsupportedInputError
+from ingot.lifecycle import PathObservation, advance, compile_lifecycle, initial_state, replay_path
+from ingot.scenario_identity import ScenarioIdentity
 
 
 ROOT = Path(__file__).resolve().parents[2] / "fixtures"
@@ -78,6 +80,40 @@ def test_cash_fx_forward_source_terms_resolve_index_orientation_and_payment_date
     assert request.context.base_currency == "EUR"  # reporting currency is outside the FX pair
 
 
+@pytest.mark.parametrize(
+    "reverse,expected_local,expected_base",
+    [(False, 36.924223, 35.167836), (True, -26.374457, -35.167841)],
+)
+def test_cash_fx_public_entrypoint_uses_native_raw_index_spot_and_currency_orientation(
+        tmp_path, reverse, expected_local, expected_base):
+    def edit(root):
+        trades = root.findall("./Trade")
+        for extra in trades[1:]:
+            root.remove(extra)
+        data = root.find("./Trade/FxForwardData")
+        assert data is not None
+        if reverse:
+            for a, b in (("BoughtCurrency", "SoldCurrency"),
+                         ("BoughtAmount", "SoldAmount")):
+                left, right = data.find(a), data.find(b)
+                left.text, right.text = right.text, left.text
+        ET.SubElement(data, "Settlement").text = "Cash"
+        settlement = ET.SubElement(data, "SettlementData")
+        ET.SubElement(settlement, "Currency").text = "GBP" if reverse else "USD"
+        ET.SubElement(settlement, "FXIndex").text = (
+            "FX-ECB-USD-GBP" if reverse else "FX-ECB-GBP-USD")
+        ET.SubElement(settlement, "Date").text = "2017-02-10"
+
+    ore = _mutated(tmp_path, "fx_gbp_usd", edit)
+    from ingot.engine import run
+    result = run(ore)
+    value = result.valuations[0]
+    assert value.npv_currency == ("GBP" if reverse else "USD")
+    assert value.npv_local == pytest.approx(expected_local, abs=1e-5)
+    assert result.npvs[value.trade_id] == pytest.approx(expected_base, abs=1e-5)
+    assert result.context.base_currency == "EUR"
+
+
 def test_cash_fx_payment_date_uses_rules_only_when_explicit_date_is_absent(tmp_path):
     def edit(root):
         data = root.find("./Trade/FxForwardData")
@@ -97,7 +133,7 @@ def test_cash_fx_payment_date_uses_rules_only_when_explicit_date_is_absent(tmp_p
     assert request.fx_settlement_dates[trade.trade_id] == date(2017, 2, 8)
 
 
-def test_ore_fx_swap_raw_terms_expand_to_signed_near_far_cash_exposures(tmp_path):
+def test_ore_fx_swap_raw_terms_keep_parent_and_signed_near_far_components(tmp_path):
     def edit(root):
         trade = ET.SubElement(root, "Trade", id="FXSWP_EURUSD")
         ET.SubElement(trade, "TradeType").text = "FxSwap"
@@ -113,7 +149,9 @@ def test_ore_fx_swap_raw_terms_expand_to_signed_near_far_cash_exposures(tmp_path
             ET.SubElement(data, name).text = value
 
     request = read_request(_mutated(tmp_path, "fx_gbp_usd", edit))
-    near, far = request.portfolio[-2:]
+    swap = request.portfolio[-1]
+    assert swap.trade_id == "FXSWP_EURUSD"
+    near, far = swap.components()
     assert (near.trade_id, near.maturity, near.bought_currency, near.bought_amount,
             near.sold_currency, near.sold_amount) == (
                 "FXSWP_EURUSD.near", date(2017, 2, 8), "EUR", 1_000_000, "USD", 1_400_000)
@@ -122,6 +160,91 @@ def test_ore_fx_swap_raw_terms_expand_to_signed_near_far_cash_exposures(tmp_path
                 "FXSWP_EURUSD.far", date(2018, 2, 8), "USD", 1_350_000, "EUR", 1_000_000)
     assert request.fx_settlement_dates[near.trade_id] == near.maturity
     assert request.fx_settlement_dates[far.trade_id] == far.maturity
+
+
+def test_raw_fx_swap_near_far_lifecycle_pays_under_one_parent_id(tmp_path):
+    def edit(root):
+        for extra in root.findall("./Trade")[1:]:
+            root.remove(extra)
+        trade = ET.SubElement(root, "Trade", id="FXSWP_EURUSD")
+        ET.SubElement(trade, "TradeType").text = "FxSwap"
+        envelope = ET.SubElement(trade, "Envelope")
+        ET.SubElement(envelope, "CounterParty").text = "CPTY_A"
+        ET.SubElement(envelope, "NettingSetId").text = "NS"
+        data = ET.SubElement(trade, "FxSwapData")
+        for name, value in (("NearDate", "2017-02-08"), ("NearBoughtCurrency", "EUR"),
+                            ("NearBoughtAmount", "1000000"), ("NearSoldCurrency", "USD"),
+                            ("NearSoldAmount", "1400000"), ("FarDate", "2018-02-08"),
+                            ("FarBoughtAmount", "1350000"), ("FarSoldAmount", "1000000"),
+                            ("Settlement", "Cash")):
+            ET.SubElement(data, name).text = value
+
+    request = read_request(_mutated(tmp_path, "fx_gbp_usd", edit), trade_ids=("FXSWP_EURUSD",))
+    trade = request.portfolio[0]
+    plan = compile_lifecycle(
+        request.portfolio, request.context.asof, request=request,
+        observation_dates=(request.context.asof, trade.near_date, trade.far_date))
+    assert [(event.event_id, event.event_date) for event in plan.events] == [
+        ("SETTLEMENT|FXSWP_EURUSD.near", trade.near_date),
+        ("MATURITY|FXSWP_EURUSD", trade.far_date),
+        ("SETTLEMENT|FXSWP_EURUSD.far", trade.far_date),
+    ]
+    identity = ScenarioIdentity("fxswap", "EUR", "EUR", "NPV", request.context.asof,
+                                "Actual/365 Fixed", (0,))
+    opening = initial_state(plan, identity, 0)
+    started = advance(plan, opening, PathObservation(request.context.asof))
+    near_state = advance(plan, started, PathObservation(trade.near_date))
+    assert {cashflow_id.leg_no for cashflow_id in near_state.remaining_cashflow_ids} == {2, 3}
+    far_state = advance(plan, near_state, PathObservation(trade.far_date))
+    assert far_state.remaining_cashflow_ids == ()
+    result = replay_path(plan, identity, 0, tuple(PathObservation(day) for day in
+                         (request.context.asof, trade.near_date, trade.far_date)))
+    assert [(row.cashflow_id.trade_id, row.cashflow_id.leg_no, row.currency, row.signed_amount,
+             row.netting_set) for row in result.paid_ledger] == [
+        ("FXSWP_EURUSD", 0, "EUR", 1_000_000, "NS"),
+        ("FXSWP_EURUSD", 1, "USD", -1_400_000, "NS"),
+        ("FXSWP_EURUSD", 2, "USD", 1_350_000, "NS"),
+        ("FXSWP_EURUSD", 3, "EUR", -1_000_000, "NS"),
+    ]
+    assert result.remaining_cashflow_ids == ()
+
+
+def test_fxswap_public_pricing_aggregates_once_and_keeps_leg_valuations(tmp_path):
+    def edit(root):
+        for extra in root.findall("./Trade")[1:]:
+            root.remove(extra)
+        trade = ET.SubElement(root, "Trade", id="FXSWP_EURUSD")
+        ET.SubElement(trade, "TradeType").text = "FxSwap"
+        envelope = ET.SubElement(trade, "Envelope")
+        ET.SubElement(envelope, "CounterParty").text = "CPTY_A"
+        ET.SubElement(envelope, "NettingSetId").text = "NS"
+        data = ET.SubElement(trade, "FxSwapData")
+        for name, value in (("NearDate", "2017-02-08"), ("NearBoughtCurrency", "EUR"),
+                            ("NearBoughtAmount", "1000000"), ("NearSoldCurrency", "USD"),
+                            ("NearSoldAmount", "1400000"), ("FarDate", "2018-02-08"),
+                            ("FarBoughtAmount", "1350000"), ("FarSoldAmount", "1000000"),
+                            ("Settlement", "Cash")):
+            ET.SubElement(data, name).text = value
+
+    ore = _mutated(tmp_path, "fx_gbp_usd", edit)
+    from ingot.engine import run
+    result = run(ore)
+    valuation = next(value for value in result.valuations if value.trade_id == "FXSWP_EURUSD")
+    components = [value for value in result.fx_swap_legs if value.trade_id == "FXSWP_EURUSD"]
+    assert [(value.leg, value.valuation.trade_id) for value in components] == [
+        ("near", "FXSWP_EURUSD.near"), ("far", "FXSWP_EURUSD.far")]
+    assert valuation.npv_currency == "EUR"
+    assert valuation.npv_local == pytest.approx(-57_945.024410, abs=1e-5)
+    assert valuation.notional == pytest.approx(1_350_000)
+    assert valuation.notional_currency == "USD"
+    assert components[0].valuation.npv_base == pytest.approx(-320_179.673104, abs=1e-5)
+    assert components[1].valuation.npv_base == pytest.approx(262_234.648693, abs=1e-5)
+    assert valuation.npv_base == pytest.approx(sum(value.valuation.npv_base for value in components))
+    assert "FXSWP_EURUSD" in result.npvs
+    assert not any(trade_id.endswith((".near", ".far")) for trade_id in result.npvs)
+    rows = (tmp_path / "Output" / "npv.csv").read_text().splitlines()
+    assert len(rows) == 3
+    assert rows[-1].startswith("FXSWP_EURUSD,FxSwap,")
 
 
 @pytest.mark.parametrize("path,value,match", [

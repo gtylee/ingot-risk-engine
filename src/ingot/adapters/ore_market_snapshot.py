@@ -12,7 +12,7 @@ from ingot.adapters.ore_index_inputs import resolve_index_overrides, resolve_con
 from ingot.adapters.ore_capfloor_vol import capfloor_quote_selections, capfloor_calibration_specs
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
-from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
+from ingot.domain import CapFloorTrade, FXForward, FXSwap, RunRequest, Swap
 from ingot.market_types import MarketSnapshot, ResolvedMarketRole
 from ingot.risk_factors import RiskFactorKey
 
@@ -178,10 +178,15 @@ def load_market_snapshot(request: RunRequest, *,
                 f"configured for {curve_specs[curve_id].currency}")
     required_pairs = set()
     for trade in request.portfolio:
-        currencies = ((trade.bought_currency, trade.sold_currency) if isinstance(trade, FXForward)
-                     else ((trade.currency,) if isinstance(trade, CapFloorTrade)
-                           else tuple(leg.currency for leg in trade.legs)))
         if isinstance(trade, FXForward):
+            currencies = (trade.bought_currency, trade.sold_currency)
+        elif isinstance(trade, FXSwap):
+            currencies = (trade.near_bought_currency, trade.near_sold_currency)
+        elif isinstance(trade, CapFloorTrade):
+            currencies = (trade.currency,)
+        else:
+            currencies = tuple(leg.currency for leg in trade.legs)
+        if isinstance(trade, (FXForward, FXSwap)):
             required_pairs.update((currencies, currencies[::-1]))
         for currency in currencies:
             if currency != request.context.base_currency:

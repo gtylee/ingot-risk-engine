@@ -6,7 +6,7 @@ from math import isfinite
 from pathlib import Path
 from .cashflows import CompiledCashflow
 from .context import ValuationContext
-from .trades import CapFloorTrade, FXForward, Swap, Trade
+from .trades import CapFloorTrade, FXForward, FXSwap, Swap, Trade
 from .validation import _currency, _date, _finite, _positive, _text
 
 
@@ -88,6 +88,23 @@ class PricedCashflow:
 
 
 @dataclass(frozen=True, slots=True)
+class FXSwapLegValuation:
+    """Component valuation retained under its parent FX swap ID."""
+    trade_id: str
+    leg: str
+    valuation: TradeValuation
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        leg = _text(self.leg, "leg").lower()
+        if leg not in {"near", "far"}:
+            raise ValueError("FX swap leg must be near or far")
+        object.__setattr__(self, "leg", leg)
+        if not isinstance(self.valuation, TradeValuation):
+            raise ValueError("FX swap component must be a TradeValuation")
+
+
+@dataclass(frozen=True, slots=True)
 class PricingResult:
     """Immutable typed outputs before CSV formatting or external comparison."""
     context: ValuationContext
@@ -96,12 +113,13 @@ class PricingResult:
     npvs: dict[str, float]
     valuations: tuple[TradeValuation, ...] = ()
     capfloor_valuations: tuple[object, ...] = ()
+    fx_swap_legs: tuple[FXSwapLegValuation, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
             raise ValueError("context must be a ValuationContext")
         trades, flows = tuple(self.trades), tuple(self.cashflows)
-        if any(not isinstance(t, (Swap, FXForward, CapFloorTrade)) for t in trades):
+        if any(not isinstance(t, (Swap, FXForward, FXSwap, CapFloorTrade)) for t in trades):
             raise ValueError("trades must contain supported Trade values")
         if any(not isinstance(f, PricedCashflow) for f in flows):
             raise ValueError("cashflows must contain PricedCashflow values")
@@ -128,3 +146,12 @@ class PricingResult:
         if len({v.trade_id for v in capfloor_valuations}) != len(capfloor_valuations):
             raise ValueError("duplicate cap/floor valuation")
         object.__setattr__(self, "capfloor_valuations", capfloor_valuations)
+        fx_swap_legs = tuple(self.fx_swap_legs)
+        if any(not isinstance(value, FXSwapLegValuation) for value in fx_swap_legs):
+            raise ValueError("fx_swap_legs must contain FXSwapLegValuation values")
+        swap_ids = {trade.trade_id for trade in trades if isinstance(trade, FXSwap)}
+        if any(value.trade_id not in swap_ids for value in fx_swap_legs):
+            raise ValueError("FX swap component valuation refers to unknown parent trade")
+        if len({(value.trade_id, value.leg) for value in fx_swap_legs}) != len(fx_swap_legs):
+            raise ValueError("duplicate FX swap component valuation")
+        object.__setattr__(self, "fx_swap_legs", fx_swap_legs)

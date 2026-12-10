@@ -15,7 +15,7 @@ except ImportError as exc:
 from ingot.errors import UnsupportedInputError
 from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
-                          CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
+                          CapFloorTrade, FXForward, FXSwap, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.market_types import BuiltMarket
 from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_factor,
@@ -82,7 +82,12 @@ def evaluate_cashflows(
         for spec in specs:
             specs_by_trade_leg.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
         flows: list[CompiledCashflow | EvaluatedFXForward] = []
-        for trade in request.portfolio:
+        evaluation_trades = tuple(
+            component
+            for trade in request.portfolio
+            for component in (trade.components() if isinstance(trade, FXSwap) else (trade,))
+        )
+        for trade in evaluation_trades:
             if isinstance(trade, CapFloorTrade):
                 continue
             if isinstance(trade, FXForward):
@@ -108,12 +113,27 @@ def evaluate_cashflows(
                     reference_value_date = fx_value_date(request.context.asof, convention)
                     fixing_value_date_ql = _date(fixing_value_date)
                     reference_value_date_ql = _date(reference_value_date)
+                    # ORE's buildFxIndex(fxIndex, nonPayCcy, payCcy) resolves
+                    # a quote in pay-currency / non-pay-currency orientation.
+                    # FxIndex forecasts from the raw spot-settlement quote;
+                    # the as-of rolled spot used by deliverable forwards is a
+                    # different market value when the FX convention is spot-relative.
+                    index_source = trade.settlement_currency
+                    index_target = (trade.sold_currency if index_source == trade.bought_currency
+                                    else trade.bought_currency)
+                    try:
+                        index_spot = fx_spot_conversion_path_factor(
+                            market.fx_spots_raw, index_source, index_target)
+                    except ValueError as exc:
+                        raise UnsupportedInputError(str(exc)) from exc
+                    source_curve = market.discount_curves[index_source]
+                    target_curve = market.discount_curves[index_target]
                     cash_fixing_forward = (
-                        traded_spot
-                        * market.discount_curves[trade.bought_currency].discount(fixing_value_date_ql)
-                        / market.discount_curves[trade.sold_currency].discount(fixing_value_date_ql)
-                        * market.discount_curves[trade.sold_currency].discount(reference_value_date_ql)
-                        / market.discount_curves[trade.bought_currency].discount(reference_value_date_ql)
+                        index_spot
+                        * source_curve.discount(fixing_value_date_ql)
+                        * target_curve.discount(reference_value_date_ql)
+                        / (source_curve.discount(reference_value_date_ql)
+                           * target_curve.discount(fixing_value_date_ql))
                     )
                     notional = (trade.sold_amount if trade.settlement_currency == trade.sold_currency
                                 else trade.bought_amount)

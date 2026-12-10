@@ -175,6 +175,57 @@ class FXForward:
 
 
 @dataclass(frozen=True, slots=True)
+class FXSwap:
+    """Native ORE FX swap terms; components retain near/far attribution."""
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    near_date: date
+    near_bought_currency: str
+    near_bought_amount: float
+    near_sold_currency: str
+    near_sold_amount: float
+    far_date: date
+    far_bought_amount: float
+    far_sold_amount: float
+    settlement: str = "Physical"
+
+    def __post_init__(self) -> None:
+        for name in ("trade_id", "counterparty", "netting_set"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _date(self.near_date, "near_date")
+        _date(self.far_date, "far_date")
+        if self.far_date <= self.near_date:
+            raise ValueError("far_date must follow near_date")
+        for name in ("near_bought_currency", "near_sold_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
+        if self.near_bought_currency == self.near_sold_currency:
+            raise ValueError("FX swap currencies must differ")
+        for name in ("near_bought_amount", "near_sold_amount", "far_bought_amount", "far_sold_amount"):
+            _positive(getattr(self, name), name)
+        settlement = _text(self.settlement, "settlement").title()
+        if settlement not in {"Physical", "Cash"}:
+            raise ValueError("FX swap settlement must be Physical or Cash")
+        object.__setattr__(self, "settlement", settlement)
+
+    def components(self) -> tuple[FXForward, FXForward]:
+        """Return ORE's signed `-near + far` as independent deliverable legs."""
+        near = FXForward(
+            f"{self.trade_id}.near", self.counterparty, self.netting_set,
+            self.near_date, self.near_bought_currency, self.near_bought_amount,
+            self.near_sold_currency, self.near_sold_amount,
+            payment_date=self.near_date,
+        )
+        far = FXForward(
+            f"{self.trade_id}.far", self.counterparty, self.netting_set,
+            self.far_date, self.near_sold_currency, self.far_bought_amount,
+            self.near_bought_currency, self.far_sold_amount,
+            payment_date=self.far_date,
+        )
+        return near, far
+
+
+@dataclass(frozen=True, slots=True)
 class CapFloorTrade:
     """Raw contractual terms for one vanilla single-strike cap or floor.
 
@@ -233,4 +284,4 @@ class CapFloorTrade:
         if not isinstance(self.fixing_days_explicit, bool):
             raise ValueError("fixing_days_explicit must be bool")
 
-Trade = Swap | FXForward | CapFloorTrade
+Trade = Swap | FXForward | FXSwap | CapFloorTrade

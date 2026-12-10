@@ -6,8 +6,11 @@ from math import isclose, isfinite
 
 from ingot.domain import (
     CompiledCashflow,
+    CapFloorTrade,
     EvaluatedFXForward,
     FXForward,
+    FXSwap,
+    FXSwapLegValuation,
     PricedCashflow,
     PricingResult,
     RunRequest,
@@ -56,6 +59,54 @@ def price(
     flows = tuple(flows)
     if any(not isinstance(flow, (CompiledCashflow, EvaluatedFXForward)) for flow in flows):
         raise TypeError("flows must contain CompiledCashflow or EvaluatedFXForward values")
+
+    if any(isinstance(trade, FXSwap) for trade in portfolio):
+        if built_market is None:
+            raise UnsupportedConfiguration("FX swap aggregation requires its bound BuiltMarket")
+        if any(isinstance(trade, CapFloorTrade) for trade in portfolio):
+            raise UnsupportedConfiguration("price FX swaps with linear trades before combining cap/floor valuations")
+        components = tuple(
+            component
+            for trade in portfolio
+            for component in (trade.components() if isinstance(trade, FXSwap) else (trade,))
+        )
+        component_result = price(context, components, flows, built_market)
+        component_values = {value.trade_id: value for value in component_result.valuations}
+        grouped_ids = {component.trade_id for trade in portfolio if isinstance(trade, FXSwap)
+                       for component in trade.components()}
+        npvs = {trade_id: value for trade_id, value in component_result.npvs.items()
+                if trade_id not in grouped_ids}
+        valuations = [value for value in component_result.valuations
+                      if value.trade_id not in grouped_ids]
+        swap_legs = []
+        for trade in portfolio:
+            if not isinstance(trade, FXSwap):
+                continue
+            near, far = trade.components()
+            near_value, far_value = component_values[near.trade_id], component_values[far.trade_id]
+            base_npv = near_value.npv_base + far_value.npv_base
+            try:
+                local_factor = fx_spot_conversion_factor(
+                    built_market.fx_spots_asof, trade.near_bought_currency,
+                    context.base_currency)
+            except ValueError as exc:
+                raise UnsupportedConfiguration(str(exc)) from exc
+            local_npv = base_npv / local_factor
+            npvs[trade.trade_id] = base_npv
+            valuations.append(TradeValuation(
+                trade_id=trade.trade_id, npv_local=local_npv,
+                npv_currency=trade.near_bought_currency, npv_base=base_npv,
+                notional=far_value.notional,
+                notional_currency=far_value.notional_currency,
+                notional_base=far_value.notional_base, maturity=trade.far_date,
+            ))
+            swap_legs.extend((
+                FXSwapLegValuation(trade.trade_id, "near", near_value),
+                FXSwapLegValuation(trade.trade_id, "far", far_value),
+            ))
+        return PricingResult(context, tuple(portfolio), component_result.cashflows,
+                             npvs, tuple(valuations), component_result.capfloor_valuations,
+                             tuple(swap_legs))
 
     trades_by_id = {trade.trade_id: trade for trade in portfolio}
     npvs = {trade_id: 0.0 for trade_id in trades_by_id}
@@ -108,7 +159,7 @@ def price(
                 local_amount = (
                     trade.bought_amount - trade.sold_amount / fixing_forward
                     if evaluated.npv_currency == trade.bought_currency else
-                    trade.bought_amount * fixing_forward - trade.sold_amount
+                    trade.bought_amount / fixing_forward - trade.sold_amount
                 )
                 payment_discount = (evaluated.bought_discount_factor
                                     if evaluated.npv_currency == trade.bought_currency

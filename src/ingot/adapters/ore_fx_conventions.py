@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.conventions.calendars import resolve_calendar
-from ingot.domain import FXForward, Trade
+from ingot.domain import FXForward, FXSwap, Trade
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import FXSpotConventionSpec
 
@@ -98,8 +98,9 @@ def resolve_fx_value_date(maturity: date, convention: FXSpotConventionSpec) -> d
 
 def resolve_fx_trade_settlements(path: Path, trades: tuple[Trade, ...]) -> dict[str, date]:
     result = {}
-    for trade in trades:
-        if isinstance(trade, FXForward):
+    for parent in trades:
+        for trade in (parent.components() if isinstance(parent, FXSwap) else
+                      (parent,) if isinstance(parent, FXForward) else ()):
             if trade.payment_date is not None:
                 result[trade.trade_id] = trade.payment_date
             else:
@@ -116,7 +117,9 @@ def resolve_fx_trade_conventions(path: Path, trades: tuple[Trade, ...]) -> dict[
         trade.trade_id: resolve_fx_spot_convention(
             path, (trade.bought_currency, trade.sold_currency),
             index_name=trade.fixing_index if trade.settlement == "Cash" else None)
-        for trade in trades if isinstance(trade, FXForward)
+        for parent in trades
+        for trade in (parent.components() if isinstance(parent, FXSwap) else
+                      (parent,) if isinstance(parent, FXForward) else ())
     }
 
 

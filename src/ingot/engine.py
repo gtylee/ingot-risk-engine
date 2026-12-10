@@ -236,6 +236,7 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
             max(row.pay_date for row in contract.optionlets),
         ))
     result = PricingResult(request.context, request.portfolio, linear_result.cashflows,
-                           npvs, tuple(valuations), tuple(capfloor_values))
+                           npvs, tuple(valuations), tuple(capfloor_values),
+                           linear_result.fx_swap_legs)
     write_reports(result, request.output_dir, request.reports)
     return result

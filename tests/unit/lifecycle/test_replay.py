@@ -421,5 +421,5 @@ def test_duplicate_ids_and_unsupported_trade_lifecycle_actions_fail_closed():
     trade = floating_trade()
     with pytest.raises(LifecycleError, match="trade_id values must be unique"):
         compile_lifecycle((trade, trade), ASOF, missing_today_fixing="project")
-    with pytest.raises(UnsupportedLifecycleError, match="only Swap, FXForward and CapFloorTrade"):
+    with pytest.raises(UnsupportedLifecycleError, match="only Swap, FXForward, FXSwap and CapFloorTrade"):
         compile_lifecycle((object(),), ASOF)

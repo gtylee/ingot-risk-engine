@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Iterable, Mapping
 
 from ingot.capfloor import CapFloorContract, CapFloorOptionlet
-from ingot.domain import CashflowSpec, FXForward
+from ingot.domain import CashflowSpec, FXForward, FXSwap
 from ingot.lifecycle.fixings import initial_fixings, lock_fixing, update_projections
 from ingot.lifecycle.types import (
     AsOfPaymentTreatment,
@@ -50,13 +50,23 @@ def _cashflow_schedule(plan: LifecyclePlan) -> dict[CashflowId, tuple[date, str,
                 settlement_date, bought_currency, trade.netting_set, (trade, 0))
             schedule[CashflowId(trade.trade_id, 1, 0)] = (
                 settlement_date, sold_currency, trade.netting_set, (trade, 1))
+        elif isinstance(trade, FXSwap):
+            schedule[CashflowId(trade.trade_id, 0, 0)] = (
+                trade.near_date, trade.near_bought_currency, trade.netting_set, (trade, 0))
+            schedule[CashflowId(trade.trade_id, 1, 0)] = (
+                trade.near_date, trade.near_sold_currency, trade.netting_set, (trade, 1))
+            schedule[CashflowId(trade.trade_id, 2, 0)] = (
+                trade.far_date, trade.near_sold_currency, trade.netting_set, (trade, 2))
+            schedule[CashflowId(trade.trade_id, 3, 0)] = (
+                trade.far_date, trade.near_bought_currency, trade.netting_set, (trade, 3))
     for obligation in plan.exercise_settlements:
         schedule[obligation.cashflow_id] = (
             obligation.payment_date, obligation.currency, obligation.netting_set, obligation)
     if len(schedule) != (len(plan.cashflows)
                          + sum(len(contract.optionlets) for contract in plan.capfloor_contracts)
-                 + 2 * sum(isinstance(trade, FXForward) for trade in plan.trades)
-                 + len(plan.exercise_settlements)):
+                         + 2 * sum(isinstance(trade, FXForward) for trade in plan.trades)
+                         + 4 * sum(isinstance(trade, FXSwap) for trade in plan.trades)
+                         + len(plan.exercise_settlements)):
         raise LifecycleError("duplicate cashflow IDs in compiled lifecycle plan")
     return schedule
 
@@ -106,6 +116,10 @@ def _signed_amount(cashflow_id: CashflowId, terms: object,
         return trade.bought_amount if leg_no == 0 else -trade.sold_amount
     if isinstance(terms, ExerciseSettlementObligation):
         return terms.signed_amount
+    if isinstance(terms, tuple) and len(terms) == 2 and isinstance(terms[0], FXSwap):
+        trade, leg_no = terms
+        return (trade.near_bought_amount, -trade.near_sold_amount,
+                trade.far_bought_amount, -trade.far_sold_amount)[leg_no]
     raise UnsupportedLifecycleError(f"unsupported cashflow terms for {cashflow_id}")
 
 

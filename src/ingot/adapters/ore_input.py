@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap, ValuationContext
+from ingot.domain import CapFloorTrade, FXForward, FXSwap, RunRequest, Swap, ValuationContext
 from ingot.errors import UnsupportedInputError
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
@@ -101,11 +101,11 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         validate_pricing_engines(setup, input_dir,
                                  {("CapFlooredOvernightIndexedCouponLeg" if t.in_arrears else "CapFloor")
                                   if isinstance(t, CapFloorTrade) else
-                                  "FxForward" if isinstance(t, FXForward) else type(t).__name__
+                                  "FxForward" if isinstance(t, (FXForward, FXSwap)) else type(t).__name__
                                   for t in portfolio})
     except UnsupportedRunConfiguration as exc:
         raise UnsupportedInputError(str(exc)) from exc
-    if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:
+    if any(isinstance(trade, (FXForward, FXSwap)) for trade in portfolio) and "cashflow" in reports:
         raise UnsupportedInputError("cashflow analytic is not supported for portfolios containing FX forwards")
     rates_currencies = {
         leg.currency
@@ -118,6 +118,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     for trade in portfolio:
         if isinstance(trade, FXForward):
             portfolio_currencies.update((trade.bought_currency, trade.sold_currency))
+        elif isinstance(trade, FXSwap):
+            portfolio_currencies.update((trade.near_bought_currency, trade.near_sold_currency))
     if configured_base_currency is None:
         if len(portfolio_currencies) != 1:
             raise UnsupportedInputError(

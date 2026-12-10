@@ -197,7 +197,8 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         # Raw ORE quotes are CCY2 per CCY1 for the pair's spot settlement date.
         fx_asof[pair] = market_spot * discounts[pair[1]].discount(spot_date) / discounts[pair[0]].discount(spot_date)
     return BuiltMarket(snapshot.asof, snapshot.base_currency, discounts, forwards,
-                       fx_asof, fixings, provenance, snapshot.index_overrides, stripping)
+                       fx_asof, fixings, provenance, snapshot.index_overrides, stripping,
+                       snapshot.fx_spots)
 
 
 def build_market_from_snapshot(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:

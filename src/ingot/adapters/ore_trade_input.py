@@ -238,16 +238,12 @@ def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
             data = trade.find("./FxSwapData")
             if data is None:
                 raise ValueError("FxSwap trade is missing FxSwapData")
-            trades.extend(parse_fx_swap_data(
-                data, trade_id=trade_id, counterparty=cp, netting_set=ns,
-                conventions_file=conventions_file))
+            trades.append(parse_fx_swap_data(
+                data, trade_id=trade_id, counterparty=cp, netting_set=ns))
         elif kind == "capfloor":
             trades.append(_parse_capfloor(trade, trade_id, cp, ns))
         else:
             raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap, FxForward, FxSwap and CapFloor")
-    parsed_ids = {trade.trade_id.rsplit(".", 1)[0]
-                  if trade.trade_id.endswith((".near", ".far")) else trade.trade_id
-                  for trade in trades}
-    if selected_ids is not None and parsed_ids != set(selected_ids):
+    if selected_ids is not None and {trade.trade_id for trade in trades} != set(selected_ids):
         raise UnsupportedInputError("selected portfolio trades could not be parsed")
     return tuple(trades)

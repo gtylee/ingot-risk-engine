@@ -15,7 +15,7 @@ from pathlib import Path
 import tempfile
 
 from ingot.domain import PricingResult
-from ingot.domain import CapFloorTrade, FXForward, Swap
+from ingot.domain import CapFloorTrade, FXForward, FXSwap, Swap
 from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
 )
@@ -40,7 +40,7 @@ def _render_npv(result: PricingResult) -> str:
         notional_base = valuation.notional_base
         rows.append(OreNpvReportRow(
             trade_id=trade.trade_id,
-            trade_type="Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxForward",
+            trade_type="Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxSwap" if isinstance(trade, FXSwap) else "FxForward",
             maturity=maturity,
             maturity_time=_maturity_time(result.context.asof, maturity),
             npv_local=npv, npv_currency=currency, npv_base=npv_base,
@@ -53,7 +53,7 @@ def _render_npv(result: PricingResult) -> str:
 
 def _render_flows(result: PricingResult) -> str:
     """Render evaluated signed swap flows and cap/floor optionlet rows."""
-    if any(isinstance(trade, FXForward) for trade in result.trades):
+    if any(isinstance(trade, (FXForward, FXSwap)) for trade in result.trades):
         raise ValueError("cashflow report for FX forwards is not supported; request NPV only")
     rows: list[OreCashflowReportRow] = []
     trades_by_id = {trade.trade_id: trade for trade in result.trades}

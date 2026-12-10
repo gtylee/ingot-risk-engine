@@ -84,12 +84,13 @@ class BuiltMarket:
     provenance: Mapping[str, Mapping[str, Any]]
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     capfloor_stripping_curves: Mapping[str, Any] = field(default_factory=dict)
+    fx_spots_raw: Mapping[tuple[str, str], float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
             raise ValueError("built market asof must be a date")
         for field in ("discount_curves", "forwarding_curves", "fx_spots_asof", "fixings",
-                      "index_overrides", "capfloor_stripping_curves"):
+                      "index_overrides", "capfloor_stripping_curves", "fx_spots_raw"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
         provenance = {key: MappingProxyType(dict(value))
                       for key, value in self.provenance.items()}

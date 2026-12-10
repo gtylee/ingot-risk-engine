@@ -9,7 +9,7 @@ from math import isfinite
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping
 
-from ingot.domain import CashflowSpec, FXForward, Trade
+from ingot.domain import CashflowSpec, FXForward, FXSwap, Trade
 from ingot.scenario_identity import ScenarioIdentity
 
 if TYPE_CHECKING:
@@ -261,7 +261,9 @@ class LifecyclePlan:
             raise ValueError("FX settlement dates must be keyed by non-empty trade IDs")
         for key, value in settlement_dates.items():
             _calendar_date(value, f"fx_settlement_dates[{key!r}]")
-        fx_trade_ids = {trade.trade_id for trade in self.trades if isinstance(trade, FXForward)}
+        fx_trade_ids = {component.trade_id for trade in self.trades
+                        for component in (trade.components() if isinstance(trade, FXSwap) else
+                                          (trade,) if isinstance(trade, FXForward) else ())}
         if set(settlement_dates) != fx_trade_ids:
             raise ValueError("each FX trade must have exactly one resolved settlement date")
         object.__setattr__(self, "fx_settlement_dates", MappingProxyType(settlement_dates))
