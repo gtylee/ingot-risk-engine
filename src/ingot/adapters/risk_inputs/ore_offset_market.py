@@ -10,7 +10,7 @@ and an index curve, with different offsets.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from math import exp, isfinite, log
 from types import MappingProxyType
 from typing import Literal, Mapping, Sequence
@@ -42,8 +42,11 @@ class OreOffsetCurve:
         dates, times, ratios = tuple(self.dates), tuple(self.times), tuple(self.log_ratios)
         if (not self.role or not self.market_key or not self.object_reference
                 or self.kind not in {"discount", "survival"}
+                or (self.role == "DefaultCurves" and self.kind != "survival")
+                or (self.role in {"DiscountingCurves", "IndexForwardingCurves"}
+                    and self.kind != "discount")
                 or len(dates) < 2 or len(times) != len(dates) or len(ratios) != len(dates)
-                or any(not isinstance(day, date) for day in dates)
+                or any(isinstance(day, datetime) or not isinstance(day, date) for day in dates)
                 or any(not isfinite(value) for value in (*times, *ratios))
                 or times[0] != 0.0 or abs(ratios[0]) > 1e-14
                 or any(right <= left for left, right in zip(dates, dates[1:]))
@@ -114,7 +117,13 @@ class OreOffsetCurve:
         return self.log_ratios[-1] + slope * (value - self.times[-1])
 
     def ratio_at(self, time: float) -> float:
-        return exp(self.log_ratio_at(time))
+        try:
+            result = exp(self.log_ratio_at(time))
+        except OverflowError as exc:
+            raise UnsupportedSensitivityError("ORE offset ratio is outside its finite range") from exc
+        if not isfinite(result) or result <= 0.0:
+            raise UnsupportedSensitivityError("ORE offset ratio is outside its positive finite range")
+        return result
 
     def apply(self, base_values: Sequence[float], times: Sequence[float]) -> tuple[float, ...]:
         """Apply this selected offset to source DFs/survivals on a fine grid."""
@@ -124,7 +133,10 @@ class OreOffsetCurve:
                 or any(not isfinite(time) or time < 0.0 for time in axis)
                 or any(right <= left for left, right in zip(axis, axis[1:]))):
             raise UnsupportedSensitivityError("ORE fine curve values and clock are invalid")
-        return tuple(base * self.ratio_at(time) for base, time in zip(values, axis, strict=True))
+        result = tuple(base * self.ratio_at(time) for base, time in zip(values, axis, strict=True))
+        if any(not isfinite(value) or value <= 0.0 for value in result):
+            raise UnsupportedSensitivityError("ORE fine-grid offset values are outside their finite range")
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +148,7 @@ class OreOffsetMarketState:
 
     def __post_init__(self) -> None:
         curves = dict(self.curves)
-        if (not isinstance(self.asof, date) or not curves
+        if (isinstance(self.asof, datetime) or not isinstance(self.asof, date) or not curves
                 or any(key != value.binding or value.dates[0] != self.asof
                        for key, value in curves.items())):
             raise ValueError("ORE offset state requires complete as-of-bound curve keys")

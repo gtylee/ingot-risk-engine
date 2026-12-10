@@ -1,7 +1,9 @@
 from datetime import date, timedelta
 from math import exp
+from types import SimpleNamespace
 
 import pytest
+import QuantLib as ql
 
 from ingot.adapters.risk_inputs.ore_offset_market import (
     OreOffsetCurve, OreOffsetMarketState,
@@ -48,3 +50,26 @@ def test_coarse_ratio_interpolation_and_flat_zero_survival_extrapolation():
 def test_offset_curve_rejects_non_unit_asof_anchor():
     with pytest.raises(ValueError, match="coarse grid"):
         _curve("DiscountingCurves", "EUR", "discount", (0.001, -0.01, -0.03))
+
+
+def test_offset_term_structure_sampler_captures_spreaded_to_source_ratio():
+    asof = date(2026, 1, 1)
+
+    def curve(rate):
+        def discount(qdate):
+            days = qdate - ql.Date.from_date(asof)
+            return exp(-rate * days / 365.0)
+        return SimpleNamespace(discount=discount)
+
+    sampled = OreOffsetCurve.from_term_structures(
+        role="DiscountingCurves", market_key="EUR", object_reference="Yield/EUR/SHARED",
+        kind="discount", dates=(asof, asof + timedelta(days=365), asof + timedelta(days=730)),
+        times=(0.0, 1.0, 2.0), source_curve=curve(0.02), spreaded_curve=curve(0.021),
+    )
+
+    assert sampled.log_ratios == pytest.approx((0.0, -0.001, -0.002))
+
+
+def test_offset_role_enforces_curve_semantics():
+    with pytest.raises(ValueError, match="coarse grid"):
+        _curve("DefaultCurves", "CPTY_A", "discount", (0.0, -0.01, -0.03))
