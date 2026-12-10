@@ -52,7 +52,20 @@ def price_exposure_lgm_fx(run: ExposureLinearCalibratedRun):
         contract = FxOptionContract(
             terms.trade_id, terms.expiry, terms.call_put, terms.bought_currency,
             terms.bought_amount, terms.sold_currency, terms.sold_amount,
+            position=terms.position, counterparty=terms.counterparty,
+            netting_set=terms.netting_set, style=terms.style,
+            settlement=terms.settlement, settlement_method=terms.settlement_method,
+            settlement_date=terms.settlement_date, exercise_dates=terms.exercise_dates,
+            premium_amount=terms.premium_amount, premium_currency=terms.premium_currency,
+            premium_pay_date=terms.premium_pay_date,
         )
+        try:
+            contract.require_cash_at_expiry()
+        except ValueError as exc:
+            raise UnsupportedInputError(str(exc)) from exc
+        if contract.maturity > market.paths.grid.calendar_dates[-1]:
+            raise UnsupportedInputError(
+                f"FX option {terms.trade_id} maturity is beyond the configured LGM path horizon")
         pair, reverse = (contract.bought_currency + contract.sold_currency,
                          contract.sold_currency + contract.bought_currency)
         reference = references.get(pair) or references.get(reverse)
@@ -69,7 +82,7 @@ def price_exposure_lgm_fx(run: ExposureLinearCalibratedRun):
             return selected.surface.blackVol(time, 0.0, True) * sqrt(time)
 
         result[contract.trade_id] = price_lgm_fx_option(contract, market, stddev)
-        maturities[contract.trade_id] = contract.expiry
+        maturities[contract.trade_id] = contract.maturity
     source_order = tuple(node.get("id") for node in
                          ET.fromstring(files["portfolioFile"].read_bytes()).findall("Trade"))
     if set(result) != set(source_order):

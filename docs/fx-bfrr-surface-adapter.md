@@ -52,5 +52,9 @@ surface convention through this adapter until it has its own native comparison.
 The source market dispatcher now routes selected `Dimension=Smile` FX
 volatilities through this builder after the source-selected yield curves are
 available. The resulting surface is retained under the configured FX volatility
-reference and passed by currency pair to source FX option pricing. ATM
-`BlackVarianceCurve` handling remains in the same dispatcher.
+reference and retained in the selected market, but the current source FX
+option pricer rejects BFRR surfaces before pricing because the Python surface
+is not a QuantLib `BlackVolTermStructure` and has no verified strike-dependent
+option engine. Standalone native volatility-point agreement does not establish
+end-to-end FX option NPV support. ATM `BlackVarianceCurve` handling remains in
+the same dispatcher.

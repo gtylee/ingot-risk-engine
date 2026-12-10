@@ -26,9 +26,10 @@ def build_exposure_fx_bfrr_surface(
     """Build the configured multi-expiry BFRR surface from raw ORE inputs.
 
     The caller supplies the already-built ORE-selected yield curves by their
-    exact configured references. The returned object implements ``blackVol``
-    and can be passed to product/source pricing adapters as the FX vol term
-    structure. Nonempty ORE TimeWeighting is rejected explicitly.
+    exact configured references. The returned Python surface implements
+    ``blackVol`` for standalone smile queries; it is not a QuantLib
+    ``BlackVolTermStructure`` and the source FX option pricer rejects it.
+    Nonempty ORE TimeWeighting is rejected explicitly.
     """
     import csv
     from ingot.adapters.ore_exposure_source import _parameter

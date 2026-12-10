@@ -79,3 +79,84 @@ def test_eur_premium_npv_and_cashflow_reconcile_with_fresh_native_ore(tmp_path):
         assert float(premium["PresentValue"]) == pytest.approx(-10001.04978364, abs=1e-8)
         assert sum(float(row["PresentValue(Base)"]) for row in option_flows) == pytest.approx(
             float(npv["NPV(Base)"],), abs=1e-6)
+
+
+@pytest.mark.parametrize("scenario", ("short", "same_day", "expired_future_premium"))
+@pytest.mark.skipif(
+    os.environ.get("INGOT_NATIVE_ORACLE") != "1" or not ORACLE.is_file(),
+    reason="fresh native ORE FX lifecycle regressions are opt-in",
+)
+def test_native_fx_option_position_and_premium_lifecycle(tmp_path, scenario):
+    source = PYTHONORE_ROOT / "Examples"
+    roots = (tmp_path / "Candidate", tmp_path / "Native")
+    target_id = ("FX_CALL_MATURING" if scenario == "expired_future_premium"
+                 else "FX_CALL_OPTION_EURUSD_10Y")
+    for root in roots:
+        examples = root / "Examples"
+        shutil.copytree(source / "Input", examples / "Input")
+        shutil.copytree(source / "Exposure/Input", examples / "Exposure/Input")
+        portfolio = examples / "Exposure/Input/portfolio_fx.xml"
+        tree = ET.parse(portfolio)
+        trade = next(node for node in tree.getroot().findall("./Trade")
+                     if node.get("id") == target_id)
+        option = trade.find("./FxOptionData/OptionData")
+        if scenario == "short":
+            option.find("./LongShort").text = "Short"
+        else:
+            premiums = ET.SubElement(option, "Premiums")
+            premium = ET.SubElement(premiums, "Premium")
+            ET.SubElement(premium, "Amount").text = "10000"
+            ET.SubElement(premium, "Currency").text = "EUR"
+            pay_date = ("2016-02-05" if scenario == "same_day" else "2016-03-01")
+            ET.SubElement(premium, "PayDate").text = pay_date
+        tree.write(portfolio, encoding="utf-8", xml_declaration=True)
+
+    native_case = roots[1] / "Examples/Exposure"
+    native = subprocess.run(
+        [str(ORACLE), "Input/ore_fx.xml"], cwd=native_case,
+        capture_output=True, text=True, check=False,
+    )
+    assert native.returncode == 0, native.stdout + native.stderr
+
+    candidate_case = roots[0] / "Examples/Exposure"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    candidate = subprocess.run(
+        [sys.executable, "-m", "ingot", "Input/ore_fx.xml"], cwd=candidate_case,
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert candidate.returncode == 255, candidate.stdout + candidate.stderr
+
+    def rows(root: Path, filename: str):
+        with (root / "Examples/Exposure/Output/fx" / filename).open(newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    npv_rows = [rows(root, "npv.csv") for root in roots]
+    flow_rows = [rows(root, "flows.csv") for root in roots]
+    option_npvs = [next(row for row in items if row["#TradeId"] == target_id)
+                   for items in npv_rows]
+    assert option_npvs[1]["Maturity"] == option_npvs[0]["Maturity"]
+    assert float(option_npvs[1]["NPV"]) == pytest.approx(
+        float(option_npvs[0]["NPV"]), abs=1e-6)
+    assert float(option_npvs[1]["NPV(Base)"]) == pytest.approx(
+        float(option_npvs[0]["NPV(Base)"],), abs=1e-6)
+
+    native_option_flows = [row for row in flow_rows[0] if row["#TradeId"] == target_id]
+    candidate_option_flows = [row for row in flow_rows[1] if row["#TradeId"] == target_id]
+    for items, npv in zip((native_option_flows, candidate_option_flows), option_npvs, strict=True):
+        assert sum(float(row["PresentValue(Base)"]) for row in items) == pytest.approx(
+            float(npv["NPV(Base)"]), abs=1e-6)
+    assert sum(float(row["PresentValue(Base)"]) for row in candidate_option_flows) == pytest.approx(
+        float(option_npvs[1]["NPV(Base)"]), abs=1e-6)
+    if scenario == "short":
+        assert float(option_npvs[0]["NPV(Base)"]) < 0
+    elif scenario == "same_day":
+        assert all(row["FlowType"] != "Premium" for row in native_option_flows)
+        assert all(row["FlowType"] != "Premium" for row in candidate_option_flows)
+    else:
+        assert option_npvs[0]["Maturity"] == "2016-03-01"
+        for items in (native_option_flows, candidate_option_flows):
+            premium = next(row for row in items if row["FlowType"] == "Premium")
+            assert premium["PayDate"] == "2016-03-01"
+            assert float(premium["PresentValue(Base)"]) == pytest.approx(
+                -10001.04978364, abs=1e-8)

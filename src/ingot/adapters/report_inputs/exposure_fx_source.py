@@ -288,13 +288,12 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
             )
         except (TypeError, ValueError) as exc:
             raise ExposureFxAdditionalResultsError(f"invalid FX option source terms for {trade_id}") from exc
-        if (terms.style != "European" or len(terms.exercise_dates) != 1
-                or terms.settlement != "Cash"
-                or terms.settlement_method is not None
-                or (terms.settlement_date is not None and terms.settlement_date != terms.expiry)
-                or (terms.premium_amount and terms.premium_currency not in {
-                    terms.bought_currency, terms.sold_currency
-                })):
+        try:
+            terms.require_cash_at_expiry()
+        except ValueError as exc:
+            raise ExposureFxAdditionalResultsError(
+                f"FX option {trade_id} is outside the supported European cash-at-expiry settlement/premium scope: {exc}") from exc
+        if len(terms.exercise_dates) != 1:
             raise ExposureFxAdditionalResultsError(
                 f"FX option {trade_id} is outside the supported European cash-at-expiry settlement/premium scope")
         result.append(terms)

@@ -118,6 +118,7 @@ def _price_domestic_fx_option(
         raise TypeError("explicit MultiCcyLgmParams are required")
     if model_consistent == callable(volatility_for_remaining):
         raise TypeError("model pricing takes no surface callback; diagnostic pricing requires one")
+    contract.require_cash_at_expiry()
     domestic, foreign = paths.domestic_currency, paths.foreign_currency
     currencies = {contract.bought_currency, contract.sold_currency}
     if (currencies != {domestic, foreign} or set(curves) != currencies
@@ -128,16 +129,17 @@ def _price_domestic_fx_option(
     if paths.grid.calendar_dates[0] != paths.identity.clock_reference_date:
         raise ValueError("FX option path clock differs from scenario identity")
     dates = paths.grid.calendar_dates
-    if contract.expiry <= dates[0]:
-        return DomesticFxOptionPathValues(dates, np.zeros_like(paths.log_fx_spot),
-            np.zeros_like(paths.log_fx_spot), contract.trade_id, contract.expiry,
-            domestic, paths.identity,
-            MODEL_CONSISTENT_CONDITIONAL if model_consistent else MARKET_SURFACE_DIAGNOSTIC,
-            model_spec_fingerprint(models))
-    if contract.expiry not in dates:
+    option_live = contract.expiry > dates[0]
+    premium_live = bool(contract.premium_amount and contract.premium_pay_date
+                        and contract.premium_pay_date > dates[0])
+    if option_live and contract.expiry not in dates:
         raise ValueError("FX option expiry must be an exact scenario-grid date")
-    expiry_row = dates.index(contract.expiry)
-    expiry_time = paths.grid.model_times[expiry_row]
+    if premium_live and contract.premium_pay_date not in dates:
+        raise ValueError("FX option premium payment must be an exact scenario-grid date")
+    expiry_time = (paths.grid.model_times[dates.index(contract.expiry)]
+                   if option_live else None)
+    premium_time = (paths.grid.model_times[dates.index(contract.premium_pay_date)]
+                    if premium_live else None)
     for position, currency in enumerate((domestic, foreign)):
         if (parameter_fingerprint(models.ir_params[currency]) != paths.model_fingerprints[position]
                 or curve_fingerprint(curves[currency], dates, paths.grid.model_times)
@@ -147,6 +149,9 @@ def _price_domestic_fx_option(
 
     bought, sold = contract.bought_currency, contract.sold_currency
     bought_model, sold_model = LGM1F(models.ir_params[bought]), LGM1F(models.ir_params[sold])
+    premium_currency = contract.premium_currency
+    premium_model = (LGM1F(models.ir_params[premium_currency])
+                     if premium_live and premium_currency is not None else None)
     spot_domestic_per_foreign = paths.fx_spot
     if bought == foreign:
         spot = spot_domestic_per_foreign
@@ -165,35 +170,47 @@ def _price_domestic_fx_option(
     payoff_type = ql.Option.Call if contract.option_type == "Call" else ql.Option.Put
 
     for row, (observation, time) in enumerate(zip(dates, paths.grid.model_times)):
-        if observation > contract.expiry:
-            continue
-        p_bought = bought_model.conditional_bond(
-            time, expiry_time, rate_by_currency[bought][row], curves[bought])
-        p_sold = sold_model.conditional_bond(
-            time, expiry_time, rate_by_currency[sold][row], curves[sold])
-        if observation == contract.expiry:
-            intrinsic = np.maximum(spot[row] - strike, 0.0) if payoff_type == ql.Option.Call else np.maximum(strike - spot[row], 0.0)
-            paid[row] = sign * contract.bought_amount * intrinsic * conversion_to_domestic[row]
-            continue
-        remaining = expiry_time - float(time)
-        if remaining <= 0:
-            raise ValueError("FX option expiry time must be after its valuation time")
-        forward = spot[row] * p_bought / p_sold
-        if model_consistent:
-            variance = _ore_crossasset_lgm_fx_variance(
-                models, domestic, foreign, paths.fx_pair, time, expiry_time)
-            stddev = sqrt(variance)
-        else:
-            volatility = float(volatility_for_remaining(observation, contract.expiry, strike))
-            if not isfinite(volatility) or volatility < 0:
-                raise ValueError("diagnostic FX volatility must be finite and nonnegative")
-            stddev = volatility * sqrt(remaining)
-        unit_sold = np.fromiter((
-            ql.blackFormula(payoff_type, strike, float(fwd), stddev, float(df))
-            for fwd, df in zip(forward, p_sold, strict=True)
-        ), dtype=float, count=len(paths.identity.path_ids))
-        marks[row] = (sign * contract.bought_amount * unit_sold
-                      * conversion_to_domestic[row])
+        if option_live and observation < contract.expiry:
+            p_bought = bought_model.conditional_bond(
+                time, expiry_time, rate_by_currency[bought][row], curves[bought])
+            p_sold = sold_model.conditional_bond(
+                time, expiry_time, rate_by_currency[sold][row], curves[sold])
+            remaining = expiry_time - float(time)
+            if remaining <= 0:
+                raise ValueError("FX option expiry time must be after its valuation time")
+            forward = spot[row] * p_bought / p_sold
+            if model_consistent:
+                variance = _ore_crossasset_lgm_fx_variance(
+                    models, domestic, foreign, paths.fx_pair, time, expiry_time)
+                stddev = sqrt(variance)
+            else:
+                volatility = float(volatility_for_remaining(observation, contract.expiry, strike))
+                if not isfinite(volatility) or volatility < 0:
+                    raise ValueError("diagnostic FX volatility must be finite and nonnegative")
+                stddev = volatility * sqrt(remaining)
+            unit_sold = np.fromiter((
+                ql.blackFormula(payoff_type, strike, float(fwd), stddev, float(df))
+                for fwd, df in zip(forward, p_sold, strict=True)
+            ), dtype=float, count=len(paths.identity.path_ids))
+            marks[row] += (sign * contract.bought_amount * unit_sold
+                           * conversion_to_domestic[row])
+        elif option_live and observation == contract.expiry:
+            intrinsic = (np.maximum(spot[row] - strike, 0.0)
+                         if payoff_type == ql.Option.Call
+                         else np.maximum(strike - spot[row], 0.0))
+            paid[row] += sign * contract.bought_amount * intrinsic * conversion_to_domestic[row]
+
+        if premium_live and contract.premium_pay_date is not None and premium_currency is not None:
+            premium_conversion = (np.ones_like(spot[row]) if premium_currency == domestic
+                                  else spot_domestic_per_foreign[row])
+            premium_amount = -sign * contract.premium_amount
+            if observation < contract.premium_pay_date:
+                premium_discount = premium_model.conditional_bond(
+                    time, premium_time, rate_by_currency[premium_currency][row],
+                    curves[premium_currency])
+                marks[row] += premium_amount * premium_discount * premium_conversion
+            elif observation == contract.premium_pay_date:
+                paid[row] += premium_amount * premium_conversion
     if not np.isfinite(marks).all() or not np.isfinite(paid).all():
         raise ValueError("FX option path values must remain finite")
     return DomesticFxOptionPathValues(dates, marks, paid, contract.trade_id,

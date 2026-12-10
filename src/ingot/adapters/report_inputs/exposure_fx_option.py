@@ -146,8 +146,6 @@ def populate_exposure_fx_option_additional_results(
                     premium_pv = terms.premium_amount * float(
                         market.discount_curves[terms.premium_currency].discount(premium_qdate)
                     )
-                elif terms.premium_pay_date == request.context.asof:
-                    premium_pv = terms.premium_amount
             if (premium_pv and terms.premium_currency is not None
                     and terms.premium_currency != terms.sold_currency):
                 try:

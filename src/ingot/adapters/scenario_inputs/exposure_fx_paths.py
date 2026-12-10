@@ -58,7 +58,7 @@ def price_exposure_fx_domestic_paths(
     paths: DomesticGaussianPaths,
     models: MultiCcyLgmParams,
 ) -> ExposureStochasticPathValues:
-    """Price all five original FX trades, preserving expired/settled zero rows."""
+    """Price original FX trades with source positions and outstanding premiums."""
     if not isinstance(market, ExposurePathMarket) or not isinstance(paths, DomesticGaussianPaths):
         raise TypeError("source Exposure market and domestic EUR/USD paths are required")
     market.assert_sources_unchanged()
@@ -111,8 +111,20 @@ def price_exposure_fx_domestic_paths(
         contract = FxOptionContract(
             terms.trade_id, terms.expiry, terms.call_put,
             terms.bought_currency, terms.bought_amount,
-            terms.sold_currency, terms.sold_amount, 1,
+            terms.sold_currency, terms.sold_amount, terms.position,
+            counterparty=terms.counterparty, netting_set=terms.netting_set,
+            style=terms.style, settlement=terms.settlement,
+            settlement_method=terms.settlement_method,
+            settlement_date=terms.settlement_date,
+            exercise_dates=terms.exercise_dates,
+            premium_amount=terms.premium_amount,
+            premium_currency=terms.premium_currency,
+            premium_pay_date=terms.premium_pay_date,
         )
+        contract.require_cash_at_expiry()
+        if contract.maturity > paths.grid.calendar_dates[-1]:
+            raise ValueError(
+                f"FX option {terms.trade_id} maturity is beyond the supplied path horizon")
         result = price_domestic_fx_option(
             contract, paths, models, market.curves,
             lambda observation, expiry, strike: market.fx_volatility.volatility(

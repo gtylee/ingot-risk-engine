@@ -35,9 +35,13 @@ cube = result.trade_mark_cube()
 
 `result.marks_eur[trade_id]` and `result.paid_eur[trade_id]` have shape
 `[date, path]`. Marks are ex-dividend; signed cash is recorded on its payment
-or exercise date. Expired options and already settled forwards remain in the
-trade map as zero arrays and are listed in `expired_trade_ids` or
-`settled_trade_ids`. `deflated_gain()` joins marks and paid amounts using the
+or exercise date. Expired options without an outstanding premium and already
+settled forwards remain in the trade map as zero arrays and are listed in
+`expired_trade_ids` or `settled_trade_ids`. A future premium on an expired
+option remains a signed conditional mark through its payment date and is
+recorded as a paid amount on that date. Source option position and premium
+terms are propagated into the path contract; scenario grids must contain each
+future expiry and premium payment date. `deflated_gain()` joins marks and paid amounts using the
 domestic path deflator exactly once and checks the source, model, curve, grid,
 and path-array identities.
 
@@ -61,9 +65,11 @@ two-leg settlement amount on the source-resolved payment date, including the
 original weekend adjustment. For a cash-settled European FX option it uses
 the bought/sold currency forward, source ATM FX volatility at the remaining
 expiry tenor, the sold-currency discount bond, and QuantLib's Black formula.
-The option pays its intrinsic cash amount at the contractual exercise date.
-The original portfolio's expired option and matured forward are explicit zero
-rows.
+The option pays its position-signed intrinsic cash amount at the contractual
+exercise date. A premium due after exercise extends the option's live
+contractual maturity and remains exposed until payment. The original
+portfolio's expired option (which has no outstanding premium) and matured
+forward are explicit zero rows.
 
 The source simulation config is pinned to SHA-256
 `bd635f6d82f62494dc23cbc52d561a5165e9d3d656bfd2f3b4b8bc6c4805ed22` and its

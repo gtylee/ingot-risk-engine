@@ -106,6 +106,24 @@ class FxOptionContract:
         return float(self.sold_amount) / float(self.bought_amount)
 
     @property
+    def maturity(self) -> date:
+        """Last live contractual date, including an unpaid premium cashflow."""
+        if self.premium_amount and self.premium_pay_date is not None:
+            return max(self.expiry, self.premium_pay_date)
+        return self.expiry
+
+    def require_cash_at_expiry(self) -> None:
+        """Enforce the lifecycle represented by the supported FX option engines."""
+        if (self.style != "European" or self.settlement != "Cash"
+                or self.settlement_method is not None
+                or (self.settlement_date is not None and self.settlement_date != self.expiry)):
+            raise ValueError(
+                "FX option pricing supports European cash settlement at expiry only")
+        if (self.premium_amount and self.premium_currency not in {
+                self.bought_currency, self.sold_currency}):
+            raise ValueError("FX option premium currency must match a contracted currency")
+
+    @property
     def call_put(self) -> str:
         """ORE-facing spelling for the option right."""
         return self.option_type
