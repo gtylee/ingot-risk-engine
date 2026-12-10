@@ -27,6 +27,7 @@ class FxDeltaSmile:
     butterfly: float
     delta: float = 0.25
     delta_type: str = "Forward"
+    atm_delta_type: str | None = None
     atm_type: str = "AtmForward"
     displacement: float = 0.0
 
@@ -41,8 +42,11 @@ class FxDeltaSmile:
                 or self.expiry_time <= 0 or self.atm_volatility <= 0
                 or not 0 < self.delta < 0.5 or self.displacement < 0):
             raise ValueError("invalid FX smile market inputs")
-        if self.delta_type not in {"Spot", "Forward"}:
-            raise UnsupportedInputError("FX smile supports Spot or Forward delta; premium-adjusted deltas are unsupported")
+        allowed_deltas = {"Spot", "Forward", "PaSpot", "PaForward"}
+        if self.delta_type not in allowed_deltas:
+            raise UnsupportedInputError(f"unsupported FX delta convention {self.delta_type!r}")
+        if self.atm_delta_type is not None and self.atm_delta_type not in allowed_deltas:
+            raise UnsupportedInputError(f"unsupported FX ATM delta convention {self.atm_delta_type!r}")
         if self.atm_type not in {"AtmForward", "AtmSpot", "AtmDeltaNeutral"}:
             raise UnsupportedInputError(f"unsupported FX ATM convention {self.atm_type!r}")
         put_vol = self.atm_volatility + self.butterfly - self.risk_reversal / 2
@@ -62,7 +66,9 @@ class FxDeltaSmile:
 
     def strike_nodes(self) -> tuple[tuple[float, float], ...]:
         """Return sorted (strike, vol) nodes for put wing, ATM, call wing."""
-        delta_type = ql.DeltaVolQuote.Spot if self.delta_type == "Spot" else ql.DeltaVolQuote.Fwd
+        delta_types = {"Spot": ql.DeltaVolQuote.Spot, "Forward": ql.DeltaVolQuote.Fwd,
+                       "PaSpot": ql.DeltaVolQuote.PaSpot, "PaForward": ql.DeltaVolQuote.PaFwd}
+        delta_type = delta_types[self.delta_type]
         atm_types = {
             "AtmForward": ql.DeltaVolQuote.AtmFwd,
             "AtmSpot": ql.DeltaVolQuote.AtmSpot,
@@ -71,6 +77,13 @@ class FxDeltaSmile:
         atm_calc = ql.BlackDeltaCalculator(
             ql.Option.Call, delta_type, self.spot, self.domestic_discount,
             self.foreign_discount, self.atm_volatility * sqrt(self.expiry_time))
+        atm_delta_types = {"Spot": ql.DeltaVolQuote.Spot, "Forward": ql.DeltaVolQuote.Fwd,
+                           "PaSpot": ql.DeltaVolQuote.PaSpot, "PaForward": ql.DeltaVolQuote.PaFwd}
+        if self.atm_delta_type is not None:
+            atm_calc = ql.BlackDeltaCalculator(
+                ql.Option.Call, atm_delta_types[self.atm_delta_type], self.spot,
+                self.domestic_discount, self.foreign_discount,
+                self.atm_volatility * sqrt(self.expiry_time))
         atm_strike = float(atm_calc.atmStrike(atm_types[self.atm_type]))
         put_vol, call_vol = self.wing_volatilities
         put_calc = ql.BlackDeltaCalculator(

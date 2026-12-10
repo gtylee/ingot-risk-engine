@@ -19,13 +19,18 @@ def test_forward_delta_rr_bf_resolves_ordered_smile_and_quote_convention():
     assert nodes[1][0] == pytest.approx(smile.forward)
 
 
-def test_premium_adjusted_delta_is_rejected_explicitly():
-    with pytest.raises(UnsupportedInputError, match="premium-adjusted"):
-        FxDeltaSmile(
-            spot=1.1, domestic_discount=0.96, foreign_discount=0.98,
-            expiry_time=1.0, atm_volatility=0.12, risk_reversal=0.01,
-            butterfly=0.002, delta_type="PaFwd",
-        )
+def test_premium_adjusted_forward_delta_resolves_distinct_strikes():
+    standard = FxDeltaSmile(
+        spot=1.1, domestic_discount=0.96, foreign_discount=0.98,
+        expiry_time=1.0, atm_volatility=0.12, risk_reversal=0.01,
+        butterfly=0.002, delta_type="Forward",
+    )
+    premium_adjusted = FxDeltaSmile(
+        spot=1.1, domestic_discount=0.96, foreign_discount=0.98,
+        expiry_time=1.0, atm_volatility=0.12, risk_reversal=0.01,
+        butterfly=0.002, delta_type="PaForward",
+    )
+    assert premium_adjusted.strike_nodes()[0][0] != pytest.approx(standard.strike_nodes()[0][0])
 
 
 def test_nonpositive_wing_volatility_is_rejected():

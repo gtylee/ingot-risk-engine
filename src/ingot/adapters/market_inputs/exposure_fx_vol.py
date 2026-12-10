@@ -1,7 +1,8 @@
-"""Source-configured ATM FX volatility adapter using the common ORE recipe.
+"""Source-configured FX ATM surface and BFRR delta-smile quote adapters.
 
-Only the ATM BlackVarianceCurve convention with configured tenor quotes is
-supported; smile, delta conversion and unsupported vol fields fail closed.
+The ATM surface builder supports configured ATM tenors. The smile builder
+resolves one ORE ATM/RR/BF expiry and delta into explicit strike nodes; it
+does not claim full ORE cubic surface interpolation parity.
 """
 from __future__ import annotations
 
