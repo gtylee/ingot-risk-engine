@@ -176,6 +176,44 @@ def test_cash_fx_fixing_locks_once_and_pays_net_in_settlement_currency():
         ("USD", 1_200_000), ("USD", -1_080_000)]
 
 
+@pytest.mark.parametrize("index,rate", [("FX-ECB-EUR-USD", 1.2),
+                                         ("FX-ECB-USD-EUR", 1 / 1.2)])
+def test_cash_fx_replay_normalizes_inverse_index_to_contract_pair(index, rate):
+    fixing_date, value_date, payment_date = date(2025, 1, 6), date(2025, 1, 8), date(2025, 1, 10)
+    trade = FXForward("NDF", "CP", "NS", value_date, "EUR", 1_000_000,
+                      "USD", 1_080_000, "Cash", "USD", index, fixing_date, payment_date)
+    plan = compile_lifecycle((trade,), ASOF, fx_settlement_dates={"NDF": payment_date})
+    result = replay_path(plan, identity(3), 3, (
+        PathObservation(ASOF), PathObservation(fixing_date, {(index, fixing_date): rate}),
+        PathObservation(value_date), PathObservation(payment_date)))
+    assert sum(row.signed_amount for row in result.paid_ledger) == pytest.approx(120_000)
+
+
+@pytest.mark.parametrize("index,rate", [("FX-ECB-EUR-USD", 0.0),
+                                         ("FX-ECB-EUR-GBP", 1.2)])
+def test_cash_fx_replay_rejects_invalid_fixing(index, rate):
+    fixing_date, value_date, payment_date = date(2025, 1, 6), date(2025, 1, 8), date(2025, 1, 10)
+    trade = FXForward("NDF", "CP", "NS", value_date, "EUR", 1_000_000,
+                      "USD", 1_080_000, "Cash", "USD", index, fixing_date, payment_date)
+    plan = compile_lifecycle((trade,), ASOF, fx_settlement_dates={"NDF": payment_date})
+    with pytest.raises(LifecycleError, match="FX fixing"):
+        replay_path(plan, identity(3), 3, (
+            PathObservation(ASOF), PathObservation(fixing_date, {(index, fixing_date): rate}),
+            PathObservation(value_date), PathObservation(payment_date)))
+
+
+def test_cash_fx_replay_rejects_missing_fixing():
+    fixing_date, value_date, payment_date = date(2025, 1, 6), date(2025, 1, 8), date(2025, 1, 10)
+    trade = FXForward("NDF", "CP", "NS", value_date, "EUR", 1_000_000,
+                      "USD", 1_080_000, "Cash", "USD", "FX-ECB-EUR-USD",
+                      fixing_date, payment_date)
+    plan = compile_lifecycle((trade,), ASOF, fx_settlement_dates={"NDF": payment_date})
+    with pytest.raises(MissingFixingError, match="missing fixing"):
+        replay_path(plan, identity(3), 3, (
+            PathObservation(ASOF), PathObservation(fixing_date),
+            PathObservation(value_date), PathObservation(payment_date)))
+
+
 def test_fx_settlement_resolves_from_native_convention_adjusted_value_date(tmp_path):
     convention_file = tmp_path / "conventions.xml"
     convention_file.write_text(

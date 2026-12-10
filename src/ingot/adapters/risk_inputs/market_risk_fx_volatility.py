@@ -125,9 +125,13 @@ def _selected_vol_source(scope, node_pair, *, pricing_market=None):
     smile_fields = {"SmileType", "SmileInterpolation", "SmileDelta", "AtmType", "DeltaType",
                     "TimeInterpolation", "TimeWeighting", "ButterflyErrorTolerance"}
     if dimension == "smile" and not (set(tags) & smile_fields):
-        # Legacy ORE FX Dimension=Smile with only ATM quote coordinates uses
-        # a flat moneyness surface. It is not a BFRR quote source.
-        dimension = "atm"
+        # ORE's default Smile configuration is 25-delta Vanna-Volga. Treating
+        # it as ATM silently changes the risk input; until this source form is
+        # built from raw BFRR quotes, fail closed.
+        raise UnsupportedSensitivityError(
+            "ORE Dimension=Smile defaults to 25-delta Vanna-Volga; "
+            "raw BFRR source support is required"
+        )
     if _one(row, "FXSpotID") != role.objects["FxSpots"].values.get(key):
         raise UnsupportedSensitivityError("selected FX volatility spot role disagrees with source")
     smile_surface = None

@@ -110,9 +110,18 @@ def _signed_amount(cashflow_id: CashflowId, terms: object,
         if trade.settlement == "Cash":
             key = FixingKey(trade.fixing_index, trade.fixing_date)
             rate = _fixing_record(fixings, key, cashflow_id).value
+            if rate <= 0:
+                raise LifecycleError(f"FX fixing {key.index} must be positive")
+            pair = key.index.split("-")[-2:]
+            if len(pair) != 2 or set(pair) != {trade.bought_currency, trade.sold_currency}:
+                raise LifecycleError(
+                    f"FX fixing {key.index} does not match contractual pair "
+                    f"{trade.bought_currency}/{trade.sold_currency}"
+                )
+            bought_to_sold = rate if pair == [trade.bought_currency, trade.sold_currency] else 1.0 / rate
             if trade.settlement_currency == trade.bought_currency:
-                return trade.bought_amount if leg_no == 0 else -trade.sold_amount / rate
-            return trade.bought_amount * rate if leg_no == 0 else -trade.sold_amount
+                return trade.bought_amount if leg_no == 0 else -trade.sold_amount / bought_to_sold
+            return trade.bought_amount * bought_to_sold if leg_no == 0 else -trade.sold_amount
         return trade.bought_amount if leg_no == 0 else -trade.sold_amount
     if isinstance(terms, ExerciseSettlementObligation):
         return terms.signed_amount

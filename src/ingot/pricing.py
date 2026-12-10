@@ -179,7 +179,7 @@ def price(
                 local_amount = (
                     trade.bought_amount - trade.sold_amount / fixing_forward
                     if evaluated.npv_currency == trade.bought_currency else
-                    trade.bought_amount / fixing_forward - trade.sold_amount
+                    trade.bought_amount * fixing_forward - trade.sold_amount
                 )
                 payment_discount = (evaluated.bought_discount_factor
                                     if evaluated.npv_currency == trade.bought_currency
