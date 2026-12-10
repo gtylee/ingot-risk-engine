@@ -13,6 +13,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
     build_original_exposure_linear_lgm_xva, build_classic_xva_sensitivity_base,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
+from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import build_xva_sensitivity_market
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
@@ -106,6 +107,9 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
     assert len(sensitivity.shifts) == 14
     assert 1 + sum(2 if shift.scheme == "central" else 1
                    for shift in sensitivity.shifts) == 16
+    sensitivity_market = build_xva_sensitivity_market(run.assembly, sensitivity)
+    assert set(sensitivity_market.base_values) == {shift.key for shift in sensitivity.shifts}
+    assert all(np.isfinite(value) for value in sensitivity_market.base_values.values())
     xva = build_classic_xva_sensitivity_base(
         CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml", path_count=100)
     assert xva.raw_cube.dates == (scenario.grid.calendar_dates[0],
