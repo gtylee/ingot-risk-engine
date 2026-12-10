@@ -25,6 +25,9 @@ from ingot.adapters.scenario_inputs.ore_exposure_curve_identity import exposure_
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     build_exposure_linear_calibrated_run,
 )
+from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
+    build_exposure_ccs_ir_calibration_inputs,
+)
 from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
     price_exposure_heterogeneous_marks,
 )
@@ -195,6 +198,10 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
 def test_classic_xva_discount_bump_preserves_grid_and_base_bump_base_identity():
     entrypoint = CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml"
     base = build_exposure_linear_calibrated_run(entrypoint, path_count=100)
+    assert base.assembly.roles["lgmcalibration"].selector.requested_configuration == "collateral_inccy"
+    assert base.assembly.roles["lgmcalibration"].selector.selected_configuration == "collateral_inccy"
+    assert base.assembly.roles["lgmcalibration"].selector.objects[
+        "IndexForwardingCurves"].selected_id == "default"
     active = base.assembly.report_request.active_by_name["xvaSensitivity"]
     sensitivity = resolve_xva_sensitivity(
         parse_sensitivity_xml(base.assembly.entrypoint.parent /
@@ -202,6 +209,13 @@ def test_classic_xva_discount_bump_preserves_grid_and_base_bump_base_identity():
         base.assembly, base_currency=base.assembly.report_request.base_currency,
     )
     coarse = build_xva_sensitivity_market(base.assembly, sensitivity)
+    ir_inputs = build_exposure_ccs_ir_calibration_inputs(
+        market=base.assembly.ccs_calibration_market,
+        role=base.assembly.roles["lgmcalibration"].selector,
+        source_files=base.assembly.source_files,
+    )
+    assert all(basket.discount_curve_role == "IndexForwardingCurves"
+               for basket in ir_inputs.baskets.values())
     assert coarse.market.curve_grids["EUR"].tenors == ("1Y", "5Y")
     key = next(shift.key for shift in sensitivity.shifts
                if shift.key.kind == "DISCOUNT_CURVE" and shift.key.qualifier == "EUR"

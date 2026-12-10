@@ -1,6 +1,11 @@
 from types import SimpleNamespace
 
+import pytest
+
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
+from ingot.adapters.risk_inputs.ore_xva_sensitivity_vols import (
+    _bilinear_flat, _linear_flat,
+)
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 
 
@@ -82,3 +87,12 @@ def test_classic_xva_resolves_fourteen_role_bound_factors_and_keeps_controls():
     assert result.shifts[-3].key.kind == "SWAPTION_VOLATILITY"
     assert result.shifts[-1].key.kind == "FX_VOLATILITY"
     assert sum(shift.scheme == "central" for shift in result.shifts) == 1
+
+
+def test_classic_xva_configured_vol_spread_interpolation_is_linear_and_flat():
+    assert _linear_flat(((1.0, 0.01), (3.0, 0.03)), -1.0) == 0.01
+    assert _linear_flat(((1.0, 0.01), (3.0, 0.03)), 2.0) == pytest.approx(0.02)
+    assert _linear_flat(((1.0, 0.01), (3.0, 0.03)), 5.0) == 0.03
+    grid = ((0.01, 0.02), (0.03, 0.04))
+    assert _bilinear_flat((1.0, 3.0), (12.0, 36.0), grid, 2.0, 24.0) == pytest.approx(0.025)
+    assert _bilinear_flat((1.0, 3.0), (12.0, 36.0), grid, 7.0, 48.0) == 0.04

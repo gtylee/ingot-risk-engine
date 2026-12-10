@@ -41,6 +41,7 @@ class CcsIrCalibrationBasket:
     float_spread_mapping: str
     spec: LGMCalibrationSpec
     source_sha256: tuple[tuple[str, str], ...]
+    discount_curve_role: str = "DiscountingCurves"
 
     def __post_init__(self) -> None:
         instruments = tuple(self.instruments)
@@ -52,6 +53,7 @@ class CcsIrCalibrationBasket:
                 or set(projections) != {item.projection_curve_digest for item in instruments}
                 or not self.float_spread_mapping.strip()
                 or self.discount_curve_reference == ""
+                or self.discount_curve_role not in {"DiscountingCurves", "IndexForwardingCurves"}
                 or self.spec.source_curve_digest != source_curve_digest(self.discount_curve)):
             raise ValueError("CCS IR calibration basket is incomplete or inconsistently bound")
         object.__setattr__(self, "instruments", instruments)
@@ -122,7 +124,11 @@ def build_exposure_ccs_ir_calibration_inputs(
                 raise ExposureCcsMarketError(f"selected CCS swaption surface is missing for {request.factor}")
             long_discount_index = _swap_index_discount_reference(
                 surface.swap_index_base, swap_index_group, role)
-            discount_curve = market.curve_for("DiscountingCurves", long_discount_index)
+            # ORE's SwapIndexCurves/Discounting child names an Index, whose
+            # selected market object is resolved through IndexForwardingCurves.
+            # It is independent of the CAM currency discount curve (and can
+            # therefore receive a different XVA INDEX_CURVE scenario).
+            discount_curve = market.curve_for("IndexForwardingCurves", long_discount_index)
             if discount_curve is None:
                 raise ExposureCcsMarketError(
                     f"selected ORE swap-index discount curve is unavailable for {request.factor}: "
@@ -227,7 +233,7 @@ def build_exposure_ccs_ir_calibration_inputs(
                 request, tuple(instruments), discount_view, long_discount_index,
                 projections, tuple(projection_references),
                 model.value("FloatSpreadMapping", default="proRata"),
-                spec, source_hashes,
+                spec, source_hashes, discount_curve_role="IndexForwardingCurves",
             )
     return CcsIrCalibrationInputs(baskets, role.role, source_hashes)
 

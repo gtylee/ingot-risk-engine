@@ -63,8 +63,6 @@ def _selected_role_market(
             *source.model_discount_references, *source.scenario_discount_references)
     }
     ccs_market = assembly.ccs_calibration_market
-    discount_refs.update(
-        basket.discount_curve_reference for basket in ir_inputs.baskets.values())
     forward_refs = {reference for _index, reference in source.forward_references}
     spot_refs = {binding.source_reference for binding in source.fx_spot_bindings}
     all_refs = discount_refs | forward_refs | spot_refs
@@ -167,7 +165,7 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
                 basket.instruments, basket.projection_curve_references, strict=True)
         }
         for reference in references:
-            curve_role = ("DiscountingCurves" if reference == basket.discount_curve_reference
+            curve_role = (basket.discount_curve_role if reference == basket.discount_curve_reference
                           else "IndexForwardingCurves")
             ql_curve = market.curve_for(curve_role, reference)
             if ql_curve is None:
