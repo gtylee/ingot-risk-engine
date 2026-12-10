@@ -353,6 +353,103 @@ def test_source_partition_compiles_overnight_cap_to_typed_daily_optionlet_geomet
     assert len(optionlet.coupon.fixing_dates)==len(optionlet.coupon.weights)
 
 
+def test_overnight_capfloor_binds_raw_model_state_and_only_actual_source_observations():
+    from ingot.adapters.scenario_inputs.exposure_capfloor_partition_marks import (
+        _overnight_source_fixings, _validate_overnight_scenario_source,
+    )
+    from ingot.cashflows.native_path_book import OvernightOptionletPathCoupon, OvernightPathCoupon
+
+    asof=date(2016,2,5)
+    coupon=OvernightPathCoupon("on-cap",1,1,date(2016,3,1),date(2016,2,4),
+        date(2016,2,10),.01,.01,"coupon",1_000_000.,True,"GBP","GBP-SONIA",0.,
+        (date(2016,2,3),date(2016,2,4),date(2016,2,5),date(2016,2,8)),
+        (date(2016,2,4),date(2016,2,5),date(2016,2,8),date(2016,2,9),date(2016,2,10)),
+        (.002777777777777778,.002777777777777778,.008333333333333333,
+         .002777777777777778))
+    optionlet=OvernightOptionletPathCoupon(coupon,"cap",1.,.02)
+    contract=SimpleNamespace(index_name="GBP-SONIA",currency="GBP",optionlets=(optionlet,))
+    observed={("GBP-SONIA",date(2016,2,3)):.01,
+              ("GBP-SONIA",date(2016,2,4)):.02,
+              ("GBP-SONIA",date(2016,2,5)):.03,
+              ("GBP-SONIA",date(2016,2,2)):.04}
+    history=_overnight_source_fixings(SimpleNamespace(asof=asof),(contract,),observed)
+    assert history=={date(2016,2,3):.01,date(2016,2,4):.02}
+    with pytest.raises(UnsupportedInputError,match="missing required historical GBP-SONIA"):
+        _overnight_source_fixings(SimpleNamespace(asof=asof),(contract,),
+                                  {key:value for key,value in observed.items()
+                                   if key[1]!=date(2016,2,4)})
+    # ORE's source loader ignores a same-day fixing under this lane's
+    # implyTodaysFixings policy; t0 therefore uses the scenario state.
+    assert date(2016,2,5) not in history
+
+    assembly=SimpleNamespace(asof=asof,roles={"pricing":SimpleNamespace(selector=SimpleNamespace(
+        objects={"IndexForwardingCurves":SimpleNamespace(values={"GBP-SONIA":"Yield/GBP/GBP1D"})}))})
+    dates=(asof,date(2016,2,10))
+    market=SimpleNamespace(paths=SimpleNamespace(identity=SimpleNamespace(clock_reference_date=asof),
+        grid=SimpleNamespace(calendar_dates=dates)),projection_curves={"GBP-SONIA":
+            SimpleNamespace(reference="Yield/GBP/GBP1D",currency="GBP")})
+    surface=SimpleNamespace(index="GBP-SONIA",asof=asof)
+    _validate_overnight_scenario_source(assembly,market,contract,surface)
+    market.projection_curves["GBP-SONIA"].reference="Yield/GBP/OTHER"
+    with pytest.raises(UnsupportedInputError,match="not bound to the raw GBP-SONIA projection curve"):
+        _validate_overnight_scenario_source(assembly,market,contract,surface)
+    market.projection_curves["GBP-SONIA"].reference="Yield/GBP/GBP1D"
+    market.paths.identity.clock_reference_date=date(2016,2,4)
+    with pytest.raises(UnsupportedInputError,match="model state date differs"):
+        _validate_overnight_scenario_source(assembly,market,contract,surface)
+
+
+def test_overnight_capfloor_partition_entrypoint_passes_source_history_to_path_pricer(monkeypatch):
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import (
+        ExposureCapFloorPartition, ExposureOvernightCapFloorContract,
+    )
+    from ingot.adapters.scenario_inputs import exposure_capfloor_partition_marks as adapter
+    from ingot.cashflows.native_path_book import OvernightOptionletPathCoupon, OvernightPathCoupon
+
+    asof=date(2016,2,5)
+    coupon=OvernightPathCoupon("on-cap",1,1,date(2016,3,1),date(2016,2,4),
+        date(2016,2,10),.01,.01,"coupon",1_000_000.,True,"GBP","GBP-SONIA",0.,
+        (date(2016,2,3),date(2016,2,4),date(2016,2,5),date(2016,2,8)),
+        (date(2016,2,4),date(2016,2,5),date(2016,2,8),date(2016,2,9),date(2016,2,10)),
+        (.002777777777777778,.002777777777777778,.008333333333333333,
+         .002777777777777778))
+    optionlet=OvernightOptionletPathCoupon(coupon,"cap",1.,.02)
+    contract=ExposureOvernightCapFloorContract("on-cap","GBP","GBP-SONIA","1M",(optionlet,))
+    components=((SimpleNamespace(trade_id="on-cap",option_type="cap"),),)
+    observed={("GBP-SONIA",date(2016,2,3)):.01,("GBP-SONIA",date(2016,2,4)):.02,
+              ("GBP-SONIA",asof):.03,("GBP-SONIA",date(2016,2,2)):.04}
+    book=ExposureCapFloorPartition(components,(contract,),observed,"portfolio-hash")
+    dates=(asof,date(2016,2,10))
+    identity=SimpleNamespace(clock_reference_date=asof,path_ids=(0,1),base_currency="GBP")
+    paths=SimpleNamespace(identity=identity,grid=SimpleNamespace(calendar_dates=dates),
+        path_ids=(0,1),model_spec_fingerprint="model-spec")
+    binding=SimpleNamespace(reference="Yield/GBP/GBP1D",currency="GBP")
+    market=SimpleNamespace(paths=paths,projection_curves={"GBP-SONIA":binding})
+    selector=SimpleNamespace(objects={"IndexForwardingCurves":SimpleNamespace(
+        values={"GBP-SONIA":"Yield/GBP/GBP1D"})})
+    assembly=SimpleNamespace(asof=asof,source_sha256={"portfolioFile":"portfolio-hash"},
+        roles={"pricing":SimpleNamespace(selector=selector)},assert_sources_unchanged=lambda:None)
+    run=SimpleNamespace(assembly=assembly,
+        calibrated_run=SimpleNamespace(pricing_market=market))
+    surface=SimpleNamespace(index="GBP-SONIA",asof=asof)
+    monkeypatch.setattr(adapter,"resolve_exposure_optionlets",
+        lambda _assembly,_contracts:{"GBP-SONIA":SimpleNamespace(optionlet_surface=surface)})
+    seen={}
+    def price(optionlets,valuation_dates,scenario_market,fixings_by_index,surfaces_by_index):
+        seen["optionlets"]=optionlets
+        seen["dates"]=valuation_dates
+        seen["surface"]=surfaces_by_index["GBP-SONIA"]
+        seen["history"]=fixings_by_index["GBP-SONIA"].history
+        assert scenario_market is market
+        return {"on-cap":np.ones((len(dates),len(paths.path_ids)))}
+    monkeypatch.setattr(adapter,"price_overnight_optionlet_path_coupons",price)
+    result=adapter.price_exposure_capfloor_partition(run,book)
+    assert seen["history"]=={date(2016,2,3):.01,date(2016,2,4):.02}
+    assert tuple(seen["optionlets"])==(optionlet,) and seen["dates"]==dates
+    assert seen["surface"] is surface
+    assert result["on-cap"].shape==(len(dates),len(paths.path_ids))
+
+
 @pytest.mark.parametrize("simulate,decay",[("true","ConstantVariance"),("false","ForwardVariance")])
 def test_mixed_optionlet_source_rejects_unsupported_simulation_decay(tmp_path,simulate,decay):
     role=SimpleNamespace(selector=SimpleNamespace(objects={}))

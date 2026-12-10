@@ -17,6 +17,54 @@ from ingot.scenario_pricing.lgm_overnight_path_marks import price_overnight_opti
 from ingot.scenario_pricing.lgm_sticky_swap_paths import LgmStickyDateScenarioView
 
 
+def _overnight_source_fixings(assembly, contracts, observed):
+    """Select only the actual source observations needed by live coupons.
+
+    ``assembly.asof`` is the model/market state date.  Each path row is a
+    separate valuation/observation date; observations on or after as-of are
+    scenario fixings and must be resolved from that row's market state. The
+    source loader deliberately omits an as-of fixing under this lane's policy.
+    """
+    contracts = tuple(contracts)
+    if not contracts:
+        return {}
+    index_name = contracts[0].index_name
+    if any(contract.index_name != index_name for contract in contracts):
+        raise UnsupportedInputError("overnight source fixings must share one selected index")
+    required = {(index_name, fixing)
+                for contract in contracts
+                for optionlet in contract.optionlets
+                if optionlet.coupon.pay_date > assembly.asof
+                for fixing in optionlet.coupon.fixing_dates
+                if fixing < assembly.asof}
+    selected = {key: value for key, value in observed.items() if key in required}
+    if set(selected) != required:
+        missing = sorted(required - set(selected))
+        raise UnsupportedInputError(
+            f"raw source is missing required historical {index_name} observations: {missing}")
+    return {day: value for (name, day), value in selected.items() if name == index_name}
+
+
+def _validate_overnight_scenario_source(assembly, market, contract, surface):
+    """Bind ON observation marks to the raw-selected curve and model date."""
+    if (market.paths.identity.clock_reference_date != assembly.asof
+            or market.paths.grid.calendar_dates[0] != assembly.asof):
+        raise UnsupportedInputError(
+            "overnight cap/floor model state date differs from the raw market as-of date")
+    selection = assembly.roles["pricing"].selector.objects["IndexForwardingCurves"]
+    selected_reference = selection.values.get(contract.index_name)
+    binding = market.projection_curves.get(contract.index_name)
+    if (not selected_reference or binding is None
+            or binding.reference != selected_reference
+            or binding.currency != contract.currency):
+        raise UnsupportedInputError(
+            f"overnight cap/floor scenario state is not bound to the raw {contract.index_name} projection curve")
+    if (surface is None or surface.index != contract.index_name
+            or surface.asof != assembly.asof):
+        raise UnsupportedInputError(
+            f"overnight cap/floor surface is not bound to the raw {contract.index_name} market state")
+
+
 def price_exposure_capfloor_partition(run, book: ExposureCapFloorPartition):
     assembly = run.assembly
     market = run.calibrated_run.pricing_market
@@ -35,8 +83,17 @@ def price_exposure_capfloor_partition(run, book: ExposureCapFloorPartition):
             ql_index = (make_index(index)
                         if convention is not None and convention.overnight else
                         make_index(index,tenor=contract.tenor,override=contract.index_override))
-            by_index[index] = LgmIndexFixings(market,index,ql_index,
-                {day: value for (name,day),value in observed.items() if name == index and day <= assembly.asof},
+            if isinstance(contract, ExposureOvernightCapFloorContract):
+                surface = surfaces[index].optionlet_surface
+                _validate_overnight_scenario_source(assembly, market, contract, surface)
+                same_index = tuple(item for item in book.path_contracts
+                    if isinstance(item, ExposureOvernightCapFloorContract)
+                    and item.index_name == index)
+                history = _overnight_source_fixings(assembly, same_index, observed)
+            else:
+                history = {day: value for (name,day),value in observed.items()
+                           if name == index and day <= assembly.asof}
+            by_index[index] = LgmIndexFixings(market,index,ql_index,history,
                 asof_update_policy="scenario_backfill")
         if isinstance(contract, ExposureOvernightCapFloorContract):
             overnight_optionlets.extend(contract.optionlets)
