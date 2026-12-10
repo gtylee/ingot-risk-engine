@@ -58,6 +58,25 @@ the full active-CSA XVA report. The report adapter must bind exercise lifecycle
 identity and product-specific closeout marks before the kernel can be used by
 the public entrypoint.
 
+## Latest native probe
+
+The four-path fresh native `exercise32` producer completed with 32 trades, 81
+default dates, 4 scenarios, and depth 0/1 pairs for every non-asof cell. The
+active-CSA netting profiles had nonzero future collateral. That establishes the
+native source fixture and paired rawcube shape only.
+
+An independent candidate StickyDate term-swap pricer was then compared against
+the same native rawcube. Its first term-swap cell did not match: for
+`IRS-00-0`, default `2016-05-06`, closeout `2016-05-20`, sample 1, candidate
+depth one was `-243249.07207032514` versus native `-235412.2656` (absolute
+gap `7836.806470325129`). The candidate ordinary default mark was
+`-236671.0371348987` versus native depth zero `-236806.25`. This is an
+economic/pricing discrepancy, not float32 storage error. The candidate route
+was not wired into public active NoLag XVA and the comparison is not accepted
+as parity. Investigate the source StickyDate valuation state and path-to-sample
+mapping before adding a closeout route. The 32-trade exercise lifecycle is also
+not yet frozen into candidate closeout marks.
+
 ## Acceptance evidence
 
 Use one fresh raw-input producer for native ORE and the candidate. First prove
