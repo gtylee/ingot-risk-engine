@@ -15,7 +15,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _period, _swaption_surface
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.risk_inputs.market_risk_swaption_surface import (
-    source_swaption_volatility, swaption_tenor_times,
+    _tenor_length, source_swaption_volatility, swaption_tenor_times,
 )
 from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, RiskFactorKey
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
@@ -58,6 +58,7 @@ class SwaptionRiskVolatility:
     simulation_terms: tuple[str, ...]
     simulation_strikes: tuple[float, ...]
     simulation_times: tuple[tuple[float, ...], tuple[float, ...]]
+    simulation_risk_times: tuple[tuple[float, ...], tuple[float, ...]]
     base_volatilities: tuple[tuple[float, ...], ...]
     simulation_volatilities: tuple[tuple[tuple[float, ...], ...], ...]
     smile_expiries: tuple[str, ...]
@@ -74,11 +75,10 @@ class SwaptionRiskVolatility:
     def volatility(self, expiry: ql.Date, term: ql.Period, strike_spread: float,
                    nodes: Mapping[RiskFactorKey, float]) -> float:
         """Rebuild the native simulated vol grid and interpolate the trade point."""
-        expiry_time = self.source_surface.dayCounter().yearFraction(
-            self.source_surface.referenceDate(), expiry)
-        term_time = self.source_surface.dayCounter().yearFraction(
-            self.source_surface.referenceDate(), self.source_surface.referenceDate() + term)
+        expiry_time = float(self.source_surface.timeFromReference(expiry))
+        term_time = _tenor_length(term)
         scenario_exp_times, term_times = self.simulation_times
+        scenario_risk_exp_times, scenario_risk_term_times = self.simulation_risk_times
         asof, dc = self.source_surface.referenceDate(), self.source_surface.dayCounter()
         exp_times = tuple(dc.yearFraction(asof, self.source_surface.optionDateFromTenor(_period(expiry)))
                           for expiry in self.simulation_expiries)
@@ -106,10 +106,12 @@ class SwaptionRiskVolatility:
             bump_ratio = diff / self.base_nodes[shift.key] if shift.kind == "relative" else None
             bumped_grid = []
             for e, etime in enumerate(scenario_exp_times):
-                ew = float(np.interp(etime, et, [float(axis_index == i) for axis_index in range(len(et))]))
+                ew = float(np.interp(scenario_risk_exp_times[e], et,
+                    [float(axis_index == i) for axis_index in range(len(et))]))
                 row = []
                 for t, ttime in enumerate(term_times):
-                    tw = float(np.interp(ttime, tt, [float(axis_index == j) for axis_index in range(len(tt))]))
+                    tw = float(np.interp(scenario_risk_term_times[t], tt,
+                        [float(axis_index == j) for axis_index in range(len(tt))]))
                     strike_row = list(self.simulation_volatilities[e][t])
                     sim_strike_index = strikes.index(self.shift_strikes[k])
                     original = strike_row[sim_strike_index]
@@ -296,7 +298,11 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
         raise UnsupportedSensitivityError("invalid source swaption risk shift")
     e, t = _grid(row, "ShiftExpiries"), _grid(row, "ShiftTerms")
     asof, dc = surface.referenceDate(), surface.dayCounter()
-    sim_times = _times(asof, dc, se), _times(asof, dc, st)
+    sim_times = (
+        tuple(float(surface.timeFromReference(surface.optionDateFromTenor(_period(tenor)))) for tenor in se),
+        tuple(_tenor_length(_period(tenor)) for tenor in st),
+    )
+    sim_risk_times = _times(asof, dc, se), _times(asof, dc, st)
     shift_times = _times(asof, dc, e), _times(asof, dc, t), tuple(strikes)
     # ORE samples the selected source matrix by option/swap tenor, not
     # by its raw unadjusted risk-hat clock (distinct time grids).
@@ -328,11 +334,11 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
                     smile_grid, option_date, _period(term), strike)
     if any(sha256(Path(path).read_bytes()).hexdigest() != digest for path, digest in hashes):
         raise UnsupportedSensitivityError("swaption volatility source changed during assembly")
-    available = all(set(a) <= set(b) for a, b in zip(shift_times, sim_times))
+    available = all(set(a) <= set(b) for a, b in zip(shift_times, sim_risk_times))
     # The raw source contains ATM quote keys only. Missing ORE smile quote
     # cells have zero spread; repeat the configured ATM matrix along the
     # simulation strike-spread axis.
     return SwaptionRiskVolatility(currency, ref, tuple(raw.quote_keys) + tuple(smile_quote_keys), hashes,
-        surface, se, st, simulation_spreads, sim_times, base, simulation_vols,
+        surface, se, st, simulation_spreads, sim_times, sim_risk_times, base, simulation_vols,
         smile_expiries, smile_terms, smile_strikes, smile_grid, tuple(shifts), shift_times, strikes,
         MappingProxyType(nodes), available, flat)

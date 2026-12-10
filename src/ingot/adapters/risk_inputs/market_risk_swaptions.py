@@ -13,7 +13,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
+from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar, _period
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.product_inputs.ore_physical_exercise import (
     CashObservationExerciseContract, PhysicalExerciseContract,
@@ -26,6 +26,7 @@ from ingot.adapters.risk_inputs.market_risk_source_identity import (
 from ingot.adapters.risk_inputs.market_risk_swaption_volatility import (
     SwaptionRiskVolatility, build_market_risk_swaption_volatility,
 )
+from ingot.adapters.risk_inputs.market_risk_swaption_center import configured_swaption_smile_center
 from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
 from ingot.adapters.risk_inputs.ore_market import _coupon_policy
 from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import (
@@ -165,21 +166,10 @@ def _value(contract: PhysicalExerciseContract | CashObservationExerciseContract,
     return result.total_pv * fx_spot_conversion_factor(market.fx_spots_asof, currency, market.base_currency)
 
 
-def _strike_spread(contract, market):
-    """Resolve the source swaption strike spread against the scenario par swap rate."""
+def _strike_spread(contract, market, scope, source):
+    """Return the source cube coordinate around its configured swap-index fixing."""
     u = contract.underlying
-    discount = ql.YieldTermStructureHandle(market.discount_curves[u.currency])
-    projection = ql.YieldTermStructureHandle(market.forwarding_curves[u.projection_index_id])
-    fixed, floating = _schedules(u, allow_resolved=True)
-    swap = build_nonstandard_swap(u, fixed, floating, forwarding_curve=projection)
-    asof = ql.Date.from_date(market.asof)
-    with ql.SavedSettings():
-        ql.Settings.instance().evaluationDate = asof
-        annuity_bps = ql.CashFlows.bps(swap.fixedLeg(), discount, False, asof, asof)
-        float_pv = ql.CashFlows.npv(swap.floatingLeg(), discount, False, asof, asof)
-    if not isfinite(annuity_bps) or annuity_bps <= 0 or not isfinite(float_pv):
-        raise UnsupportedSensitivityError("cannot resolve source swaption par rate for strike-spread risk")
-    par_rate = float_pv / (annuity_bps * 1.0e4)
+    fixed, _ = _schedules(u, allow_resolved=True)
     fixed_rates = u.fixed_rates or (u.fixed_rate,)
     if len(set(fixed_rates)) != 1:
         raise UnsupportedSensitivityError("non-flat fixed rates are outside source strike-spread risk")
@@ -188,7 +178,9 @@ def _strike_spread(contract, market):
     term = ql.Period(months, ql.Months)
     if months <= 0 or abs(end - (start + term)) > 7:
         raise UnsupportedSensitivityError("source swaption risk requires a whole-month underlying term")
-    return ql.Date.from_date(contract.terms.notice_dates[0]), term, float(fixed_rates[0] - par_rate)
+    expiry = ql.Date.from_date(contract.terms.notice_dates[0])
+    center = configured_swaption_smile_center(scope, market, source, u.currency, expiry, term)
+    return expiry, term, float(fixed_rates[0] - center)
 
 
 def _volatility_structure(source, expiry, term, spread, nodes):
@@ -252,7 +244,7 @@ def reprice_market_risk_swaptions(ore_xml: Path, *, aligned: MarketRiskRatesFxVa
         for contract in contracts:
             u = contract.underlying
             vol = vols[u.currency]
-            expiry, term, spread = _strike_spread(contract, raw_market)
+            expiry, term, spread = _strike_spread(contract, raw_market, scope, vol)
             pricing[contract.trade_id] = _value(contract, raw_market,
                 _source_volatility_structure(vol, expiry, term, spread))
             needed = tuple(s.key for s in scope.sensitivity.shifts if
@@ -269,7 +261,6 @@ def reprice_market_risk_swaptions(ore_xml: Path, *, aligned: MarketRiskRatesFxVa
                 if coord in values:
                     return ScenarioValuation(values[coord], identity, reused=1)
                 scenario_market = states.state(nodes).market
-                expiry, term, spread = _strike_spread(contract, scenario_market)
                 value = _value(contract, scenario_market,
                     _volatility_structure(vol, expiry, term, spread, nodes))
                 values[coord] = value

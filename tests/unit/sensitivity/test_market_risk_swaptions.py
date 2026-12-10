@@ -1,6 +1,6 @@
 """Raw MarketRisk swaption and source strike-spread sensitivity regression."""
 
-from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
+from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_EXAMPLES, RECORDED_EXAMPLES
 import csv
 from pathlib import Path
 
@@ -125,3 +125,21 @@ def test_original_short_european_swaption_native_sensitivity_and_scenarios():
     assert all(v == 0 for v in valuation.reported_shift_overrides.values())
     assert valuation.pricing_npvs["SWAPTION"] == pytest.approx(-3090531.675961, rel=0, abs=1e-6)
     compare_rows(valuation, REFERENCE)
+
+
+@pytest.mark.skipif(not (PYTHONORE_EXAMPLES / "MarketRisk/Input/ore_sensismile_surface.xml").is_file(),
+                    reason="pinned public SensiSmile source unavailable")
+def test_sensismile_uses_configured_cms_smile_center_and_native_cube_clocks():
+    source = PYTHONORE_EXAMPLES / "MarketRisk/Input/ore_sensismile_surface.xml"
+    valuation = reprice_market_risk_swaptions(source)
+    trade = valuation.trades[0]
+    assert valuation.pricing_npvs["Swaption_CALL"] == pytest.approx(
+        418059.295912, rel=0, abs=1e-6)
+    assert trade.repricing.base_npv == pytest.approx(417384.56, rel=0, abs=0.00501)
+    key = next(f for f in trade.repricing.factors
+        if f.shift.key.kind == "SWAPTION_VOLATILITY"
+        and f.shift.key.coordinate_value("expiry") == "1Y"
+        and f.shift.key.coordinate_value("term") == "10Y"
+        and f.shift.key.coordinate_value("strike") == "-0.01")
+    assert key.delta_pnl == pytest.approx(1287.391494, rel=0, abs=1e-6)
+    assert key.gamma_pnl == pytest.approx(0.169540, rel=0, abs=1e-6)

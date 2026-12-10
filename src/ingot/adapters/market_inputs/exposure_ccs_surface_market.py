@@ -6,6 +6,7 @@ from datetime import date
 from math import isfinite
 from pathlib import Path
 from typing import Mapping
+import warnings
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
@@ -15,6 +16,7 @@ from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMa
 from ingot.adapters.market_inputs.exposure_ccs_swaption_config import (
     CcsSwaptionSurface, swaption_source_quote_coordinates,
 )
+from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
 from ingot.calibration.swaption_surface import build_swaption_matrix
 from ingot.conventions.calendars import resolve_simple_calendar
 from ingot.market.ql_conventions import _bday, _day_counter, _period
@@ -79,31 +81,22 @@ def _one(node: ET.Element, tag: str, *, required: bool = True) -> str:
 
 def _market_quotes(path: Path, asof: date, selected: set[str], *, nonnegative: frozenset[str] = frozenset(),
                    signed: frozenset[str] = frozenset()) -> dict[str, float]:
-    result: dict[str, float] = {}
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError) as exc:
-        raise ExposureCcsMarketError("CCS market quote source is unavailable or not UTF-8") from exc
-    for line in lines:
-        fields = line.partition("#")[0].split()
-        if len(fields) != 3 or fields[1] not in selected:
-            continue
-        key = fields[1]
-        if fields[0] != asof.strftime("%Y%m%d") or key in result:
-            raise ExposureCcsMarketError(f"selected quote {key} is duplicated or has wrong date")
-        try:
-            value = float(fields[2])
-        except ValueError as exc:
-            raise ExposureCcsMarketError(f"selected quote {key} is invalid") from exc
+        result, duplicates = read_ore_market_quotes(path, asof, selected)
+    except ValueError as exc:
+        raise ExposureCcsMarketError(str(exc)) from exc
+    for duplicate in duplicates:
+        warnings.warn(
+            f"ORE CSVLoader kept {duplicate.quote_id}={duplicate.kept_value} at "
+            f"{duplicate.source}:{duplicate.kept_line}; skipped duplicate "
+            f"{duplicate.skipped_value} at {duplicate.source}:{duplicate.skipped_line}",
+            RuntimeWarning, stacklevel=2)
+    for key, value in result.items():
         invalid = (value < 0 if key in nonnegative else
                    False if key in signed else value <= 0)
         if not isfinite(value) or invalid:
             raise ExposureCcsMarketError(f"selected quote {key} must be finite and " +
                                          ("nonnegative" if key in nonnegative else "positive"))
-        result[key] = value
-    missing = selected - result.keys()
-    if missing:
-        raise ExposureCcsMarketError(f"selected CCS market quote is missing: {sorted(missing)[0]}")
     return result
 
 

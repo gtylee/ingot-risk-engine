@@ -105,3 +105,42 @@ duplicate spot row is authoritative. The whitespace-only parser rejects this
 CSV, and selecting either row by order would be an unproved quote choice. No
 ordinary-price parity assertion or parser change was added on that ambiguous
 source.
+
+## Resolution pass (2026-12-10)
+
+The earlier residuals above are superseded by the source-defined smile-centre
+and curve-clock corrections. ORE uses the configured short/long swap index
+fixing as the smile cube centre. For the 19Y EUR underlying, the selected
+source index gives fixing `0.012012506333030982`; the contractual swap forward
+continues to determine option payoff. The surface interpolation uses adjusted
+`optionDateFromTenor` dates and tenor-months divided by 12, while sensitivity
+hat clocks retain the unadjusted A365 dates. Rebuilt simulation cubes use the
+initial market smile centre throughout rate scenarios.
+
+Both public SensiSmile XML entrypoints (`ore_sensismile_atm.xml` and
+`ore_sensismile_surface.xml`) were run fresh with the pinned native executable
+from a disposable copy of the raw native inputs. Native output is under
+`/tmp/ingot-nextfx-smile-native-1210/Examples/MarketRisk/Output/SensiSmile`.
+Candidate raw pricing for the surface case is `418059.295912 EUR`, matching
+native; its 1Y/10Y/−1% sensitivity is delta `1287.391494 EUR` and gamma
+`0.169540`, matching the native report at its displayed precision. The strict
+unit regression pins these values and the `417384.56 EUR` sensitivity base.
+
+The BFRR source parser now follows ORE CSV tokenization (comma, semicolon, tab,
+and whitespace separators) and duplicate handling: the first quote for a
+date/name wins, with source and kept/skipped line/value evidence retained.
+The authoritative EUR/USD spot is therefore `1.03181717` (line 41186), not the
+later duplicate `1.02615295` (line 49179). A strict regression checks the
+first-wins value and provenance. The native ordinary BFRR oracle remains
+`128544.278579 USD`; direct candidate option-price parity is still unverified
+because the isolated source market build stops at the unrelated malformed
+`IMM_FRA/RATE/NOK/1/2` curve quote before producing the EUR/USD discount curves.
+No flat-curve approximation is reported as native parity.
+
+The ATM-only entrypoint's fresh candidate row was also compared: native delta / gamma
+is `5245.67 / 2.81 EUR`; candidate is `5232.41 / 3.20 EUR`. Its candidate
+sensitivity base is `393885.62 EUR` versus native `417384.56 EUR`, despite the
+raw pricing NPV matching. That ATM-only risk-grid base divergence is unresolved;
+the strict source-centre regression is therefore pinned to the full surface
+entrypoint, whose risk base and non-ATM rows now match. The generic public
+`ore_sensi.xml` CLI publication test passed on the fresh staged raw source.

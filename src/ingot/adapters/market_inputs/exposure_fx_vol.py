@@ -42,6 +42,7 @@ class ExposureFxVolClosure:
     source_sha256: tuple[tuple[str, str], ...]
     surface: object
     dimension: str = "ATM"
+    quote_duplicates: tuple = ()
 
     def volatility(self, expiry: date) -> float:
         if self.dimension != "ATM":
@@ -170,7 +171,8 @@ def build_exposure_fx_vol(sources: ExposureFxVolSources, pair: str, *,
                 _one(node, "AtmType", required=False) or "BFRR",
                 _one(node, "DeltaType", required=False) or "BFRR",
                 _one(node, "TimeInterpolation", required=False) or "V",
-                "source-configured", (), tuple(sorted(hashes.items())), surface, "Smile")
+                "source-configured", (), tuple(sorted(hashes.items())), surface, "Smile",
+                tuple(surface.quote_duplicates))
         if dimension.casefold() != "atm":
             raise ValueError(f"unsupported selected FX volatility dimension {dimension!r}")
         spot_value = _market_quotes(path["market"], asof, {spot_quote})[spot_quote]

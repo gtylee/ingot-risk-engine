@@ -17,6 +17,14 @@ def swaption_tenor_times(asof, day_counter, tenors):
     return result
 
 
+def _tenor_length(tenor: ql.Period) -> float:
+    if tenor.units() == ql.Months:
+        return tenor.length() / 12.0
+    if tenor.units() == ql.Years:
+        return float(tenor.length())
+    raise UnsupportedSensitivityError("swaption smile interpolation needs month or year tenors")
+
+
 def source_swaption_volatility(surface, smile_expiries, smile_terms, smile_strikes,
                                smile_vol_spreads, expiry: ql.Date, term: ql.Period,
                                strike_spread: float) -> float:
@@ -25,10 +33,11 @@ def source_swaption_volatility(surface, smile_expiries, smile_terms, smile_strik
     if not smile_expiries:
         return atm
     dc, asof = surface.dayCounter(), surface.referenceDate()
-    option_time = dc.yearFraction(asof, expiry)
-    term_time = dc.yearFraction(asof, asof + term)
-    option_times = swaption_tenor_times(asof, dc, smile_expiries)
-    term_times = swaption_tenor_times(asof, dc, smile_terms)
+    option_time = float(surface.timeFromReference(expiry))
+    term_time = _tenor_length(term)
+    option_times = tuple(float(surface.timeFromReference(surface.optionDateFromTenor(_period(tenor))))
+                         for tenor in smile_expiries)
+    term_times = tuple(_tenor_length(_period(tenor)) for tenor in smile_terms)
     spread_rows = []
     for i in range(len(smile_expiries)):
         row = []
