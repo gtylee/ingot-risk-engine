@@ -4,6 +4,7 @@ from __future__ import annotations
 from tests.fixtures.test_source_roots import NATIVE_ROOT
 
 from dataclasses import replace
+from datetime import timedelta
 from math import sqrt
 from pathlib import Path
 from shutil import copyfile
@@ -290,8 +291,50 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
         (currency, ir_inputs.baskets[f"IR:{currency}"].discount_curve_reference)
         for currency, _reference in source.model_discount_references
     )
+    simulation_refs = dict(source.scenario_discount_references)
+    calibration_refs = dict(calibration_references)
+    shared_references = set(simulation_refs.values()) & set(calibration_refs.values())
+    assert shared_references
+    simulation_role = assembly.roles["simulation"]
+    for currency, reference in simulation_refs.items():
+        market_key = next(key for key, selected in simulation_role.selector.objects[
+            "DiscountingCurves"].values.items() if selected == reference)
+        selected_curve = simulation_role.discount_curves.get(market_key)
+        if selected_curve is None:
+            selected_curve = market.curve_for("DiscountingCurves", reference)
+        assert selected_market.discount_curves[reference] is selected_curve
+    for currency, reference in calibration_refs.items():
+        basket = ir_inputs.baskets[f"IR:{currency}"]
+        assert selected_market.calibration_discount_curves[reference] is market.curve_for(
+            basket.discount_curve_role, reference)
+        target = assembly.asof + timedelta(days=365)
+        expected = basket.discount_curve.discount_date(target)
+        assert selected_market.calibration_discount_curves[reference].discount(
+            ql.Date(target.day, target.month, target.year)
+        ) == pytest.approx(expected, abs=1e-12)
+    # The same raw reference may bind different role curves. A simulation
+    # discount bump must stay in the simulation namespace instead of being
+    # overwritten by the calibration curve sharing that identifier.
+    shared_reference = next(iter(shared_references))
+    sim_curve = selected_market.discount_curves[shared_reference]
+    cal_curve = selected_market.calibration_discount_curves[shared_reference]
+    bumped_curve = ql.ZeroSpreadedTermStructure(
+        ql.YieldTermStructureHandle(sim_curve),
+        ql.QuoteHandle(ql.SimpleQuote(0.001)),
+    )
+    bumped_market = replace(
+        selected_market,
+        discount_curves={**selected_market.discount_curves, shared_reference: bumped_curve},
+    )
+    bumped_simulation_paths = generate_ore_exposure_paths(
+        source, bumped_market, path_count=8, run_id="same-reference-simulation-shock",
+    ).scenarios
+    assert selected_market.calibration_discount_curves[shared_reference] is cal_curve
+    assert any(not np.array_equal(bumped_simulation_paths.fx_spots[pair], scenarios.fx_spots[pair])
+               for pair in scenarios.fx_spots)
     calibration_source = replace(
         source, model_discount_references=calibration_references,
+        model_discount_role="lgmcalibration",
     )
     calibration_paths = generate_ore_exposure_paths(
         calibration_source, selected_market, path_count=8,
@@ -304,15 +347,14 @@ def test_original_ccs_ir_and_fx_baskets_fit_all_source_targets(ccs_ir_inputs):
     for currency in source.model.cross_asset.currencies:
         assert np.array_equal(
             calibration_paths.rate_states[currency], simulation_paths.rate_states[currency])
-    simulation_refs = dict(source.scenario_discount_references)
     calibration_refs = dict(calibration_source.model_discount_references)
     ql_asof = ql.Date(assembly.asof.day, assembly.asof.month, assembly.asof.year)
     for factor in source.fx_factors:
         base, quote = factor.base_currency, factor.quote_currency
         sim_base = selected_market.discount_curves[simulation_refs[base]]
         sim_quote = selected_market.discount_curves[simulation_refs[quote]]
-        cal_base = selected_market.discount_curves[calibration_refs[base]]
-        cal_quote = selected_market.discount_curves[calibration_refs[quote]]
+        cal_base = selected_market.calibration_discount_curves[calibration_refs[base]]
+        cal_quote = selected_market.calibration_discount_curves[calibration_refs[quote]]
         initial = np.log(simulation_paths.fx_spots[factor.pair][0, 0]
                          / calibration_paths.fx_spots[factor.pair][0, 0])
         for index, process_time in enumerate(scenarios.grid.model_times):

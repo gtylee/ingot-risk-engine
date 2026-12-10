@@ -28,9 +28,13 @@ def build_ore_lgm_scenario_market(
 
     rate_params = dict(source.rate_params)
     model_refs = dict(source.model_discount_references)
+    model_curves = (dict(selected_market.discount_curves)
+                    | dict(selected_market.calibration_discount_curves)
+                    if source.model_discount_role == "lgmcalibration"
+                    else selected_market.discount_curves)
     model_views = {
         currency: _GridCurveView(
-            reference, selected_market.discount_curves[reference], source,
+            reference, model_curves[reference], source,
             selected_market.object_provenance[reference],
             model_day_counter=rate_params[currency].model_day_counter,
         )

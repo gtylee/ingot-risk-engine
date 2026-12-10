@@ -3,6 +3,7 @@
 from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
 from datetime import date, timedelta
+from dataclasses import replace
 import os
 from xml.etree import ElementTree as ET
 
@@ -39,6 +40,7 @@ from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import render_original_exposure_linear_lgm_reports
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.curve_views import ContinuousCurveView
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor
@@ -121,7 +123,7 @@ def test_original_model_projection_retains_full_dimensions_and_rejects_unsupport
 
 @pytest.mark.skipif(not (CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml").is_file(),
                     reason="pinned classic XVA raw source unavailable")
-def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
+def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks(tmp_path):
     run = build_exposure_linear_calibrated_run(
         CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml", path_count=100,
     )
@@ -139,8 +141,19 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
     assert marks.identity == scenario.identity
     assert all(np.isfinite(value).all() for value in marks.values_by_trade.values())
     sensitivity_request = run.assembly.report_request.active_by_name["xvaSensitivity"]
-    sensitivity_path = (run.assembly.entrypoint.parent /
-                        sensitivity_request.parameter("sensitivityConfigFile"))
+    assert run.assembly.source_files["xvaSensitivityMarketConfigFile"].name == (
+        sensitivity_request.parameter("marketConfigFile"))
+    sensitivity_path = run.assembly.source_files["xvaSensitivityConfigFile"]
+    assert sensitivity_path.name == sensitivity_request.parameter("sensitivityConfigFile")
+    run.assembly.assert_sources_unchanged()
+    for key in ("xvaSensitivityMarketConfigFile", "xvaSensitivityConfigFile"):
+        copied = tmp_path / run.assembly.source_files[key].name
+        copied.write_bytes(run.assembly.source_files[key].read_bytes() + b"\n")
+        changed_sources = dict(run.assembly.source_files)
+        changed_sources[key] = copied
+        changed_assembly = replace(run.assembly, source_files=changed_sources)
+        with pytest.raises(ExposureMarketAssemblyError, match="resolved Exposure source changed"):
+            changed_assembly.assert_sources_unchanged()
     sensitivity = resolve_xva_sensitivity(
         parse_sensitivity_xml(sensitivity_path), run.assembly,
         base_currency=run.assembly.report_request.base_currency,
@@ -210,8 +223,7 @@ def test_classic_xva_discount_bump_preserves_grid_and_base_bump_base_identity():
         "IndexForwardingCurves"].selected_id == "default"
     active = base.assembly.report_request.active_by_name["xvaSensitivity"]
     sensitivity = resolve_xva_sensitivity(
-        parse_sensitivity_xml(base.assembly.entrypoint.parent /
-                              active.parameter("sensitivityConfigFile")),
+        parse_sensitivity_xml(base.assembly.source_files["xvaSensitivityConfigFile"]),
         base.assembly, base_currency=base.assembly.report_request.base_currency,
     )
     coarse = build_xva_sensitivity_market(base.assembly, sensitivity)
@@ -272,8 +284,7 @@ def test_classic_xva_par_jacobian_uses_source_helpers_and_adjusted_credit_pillar
     run = build_exposure_linear_calibrated_run(entrypoint, path_count=100)
     active = run.assembly.report_request.active_by_name["xvaSensitivity"]
     sensitivity = resolve_xva_sensitivity(
-        parse_sensitivity_xml(run.assembly.entrypoint.parent /
-                              active.parameter("sensitivityConfigFile")),
+        parse_sensitivity_xml(run.assembly.source_files["xvaSensitivityConfigFile"]),
         run.assembly, base_currency=run.assembly.report_request.base_currency,
     )
     coarse = build_xva_sensitivity_market(run.assembly, sensitivity)

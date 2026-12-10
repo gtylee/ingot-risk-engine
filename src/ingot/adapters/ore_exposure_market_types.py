@@ -83,8 +83,12 @@ class ExposureMarketAssembly:
             "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
             "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",
         }
+        optional_files = {
+            "calendarAdjustment", "xvaSensitivityMarketConfigFile",
+            "xvaSensitivityConfigFile",
+        }
         if (not required_files.issubset(self.source_files)
-                or set(self.source_files) - required_files - {"calendarAdjustment"}
+                or set(self.source_files) - required_files - optional_files
                 or self.source_files["simulationFile"] != self.simulation_source.path
                 or not self.roles or not isinstance(self.report_request, OreReportRequest)
                 or (self.curves_request is None and self.curve_columns)):

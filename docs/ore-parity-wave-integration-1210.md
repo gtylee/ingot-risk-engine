@@ -98,7 +98,12 @@ builder and checks regenerated path arrays, dates, IDs, and model identity
 against the caller's calibrated paths before publishing marks. MPOR simulation
 scenario-data serialization receives the default observation date subset.
 Role-curve lineage checks fingerprint the same raw role curves used during
-scenario generation; LGM model-discount views remain separate.
+scenario generation; LGM model-discount views remain separate. CCS
+calibration-role curves and simulation-role curves now have separate bindings,
+including when the full ORE reference string is shared. A simulation-role
+shock therefore remains effective and cannot be replaced by an unbumped
+calibration curve. Classic XVA sensitivity market and definition XML files are
+part of the source receipt and are rechecked before public sensitivity output.
 
 A fresh pinned-native `StickyDate/NonePay/NoLag` test on the 28-trade ordinary
 slice compared **18,144 paired default/closeout cells** across swaps, CCS, FX

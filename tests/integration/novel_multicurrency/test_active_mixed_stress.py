@@ -6,7 +6,7 @@ import gzip
 import os
 import shutil
 from dataclasses import replace
-from datetime import date
+from datetime import date as Date
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -394,12 +394,22 @@ def test_native_sticky_nonepay_nolag_has_paired_closeout_depth(original_sources,
     cube_name=public_run.source.assembly.report_request.active_by_name[
         "simulation"].parameter("cubeFile")
     cube_lines=gzip.decompress(b"".join(public_reports[cube_name].iter_bytes())).decode().splitlines()
-    published_dates=tuple(date.fromisoformat(line[2:])
+    published_dates=tuple(Date.fromisoformat(line[2:])
                           for line in cube_lines if line.startswith("# 20"))
     assert published_dates==public_run.source.calibrated_run.generated_paths.closeout_grid.valuation_dates
-    if profile_violations:
-        pytest.xfail("strict native PFE profile check retains source float32 residual: "
-                     f"{profile_violations[:5]}")
+    known_profile_gap = [item for item in profile_violations
+                         if item[0] == "C-UNCOLLATERALISED"
+                         and item[1] == Date(2022, 2, 7)
+                         and item[2] == "PFE"
+                         and float(item[3]) == 58684.9375
+                         and str(item[4]) == "58684.97"
+                         and abs(item[5] - 0.0325) <= 2e-12]
+    unexpected_profile_violations = [item for item in profile_violations
+                                     if item not in known_profile_gap]
+    assert not unexpected_profile_violations, unexpected_profile_violations[:5]
+    assert len(known_profile_gap) <= 1, known_profile_gap
+    if known_profile_gap:
+        pytest.xfail("strict native inactive-net PFE retains the disclosed €0.0325 residual")
     print("paired NoLag closeout profiles and CVA match native across supported 28-trade book")
 
 

@@ -5,13 +5,10 @@ from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from math import isfinite, log
-from types import MappingProxyType
-from typing import Mapping
 
 import QuantLib as ql
 import numpy as np
 
-from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.curve_views import curve_fingerprint
 from ingot.adapters.scenario_inputs.ore_exposure_curve_identity import (
     exposure_curve_fingerprints,
@@ -26,41 +23,7 @@ from ingot.simulation.lgm import LGM1F, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths, _grid_fingerprint
 
 from .ore_exposure_model import FxSpotBinding, OreExposureModelSource
-
-
-@dataclass(frozen=True, slots=True)
-class OreExposureScenarioMarket:
-    """Prebuilt market objects indexed by their full ORE references.
-
-    FX values are as-of spots in the source reference orientation, i.e. the
-    quote currency units per base currency unit. QL term structures are read
-    only and are queried by date so their own day-count clock is preserved.
-    """
-
-    asof: date
-    discount_curves: Mapping[str, object]
-    forward_curves: Mapping[str, object]
-    fx_spots: Mapping[str, float]
-    role_configurations: Mapping[str, str]
-    object_provenance: Mapping[str, str]
-    source_sha256: Mapping[str, str]
-    scenario_curve_grid: ScenarioCurveGrid | None = None
-
-    def __post_init__(self) -> None:
-        for name in ("discount_curves", "forward_curves", "fx_spots",
-                     "role_configurations", "object_provenance", "source_sha256"):
-            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
-        if (any(not isinstance(key, str) or not key for key in self.object_provenance)
-                or any(not isinstance(value, str) or not value for value in self.object_provenance.values())
-                or not self.source_sha256
-                or any(not key for key in self.source_sha256)
-                or any(len(value) != 64 or any(c not in "0123456789abcdef" for c in value)
-                       for value in self.source_sha256.values())):
-            raise ValueError("scenario market requires object provenance and source SHA-256 identities")
-        if (self.scenario_curve_grid is not None
-                and self.source_sha256.get("simulationFile")
-                != self.scenario_curve_grid.source_sha256):
-            raise ValueError("scenario curve grid differs from the selected simulation source")
+from .ore_exposure_scenario_market import OreExposureScenarioMarket
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,22 +215,26 @@ def _curve_map(source: OreExposureModelSource, market: OreExposureScenarioMarket
         if market.role_configurations.get(role) != configuration:
             raise UnsupportedInputError(
                 f"scenario market {role} role differs from the resolved ORE source configuration")
-    required_discount_refs = {
-        reference for _currency, reference in (
-            *source.model_discount_references, *source.scenario_discount_references)
-    }
+    model_curves = (dict(market.discount_curves) | dict(market.calibration_discount_curves)
+                    if source.model_discount_role == "lgmcalibration"
+                    else market.discount_curves)
+    required_model_refs = {reference for _currency, reference in source.model_discount_references}
+    required_scenario_refs = {reference for _currency, reference in source.scenario_discount_references}
     required_forward_refs = {reference for _index, reference in source.forward_references}
     required_fx_refs = {item.source_reference for item in source.fx_spot_bindings}
-    for reference in sorted(required_discount_refs - set(market.discount_curves)):
-        raise UnsupportedInputError(f"scenario market is missing selected discount curve {reference}")
+    for reference in sorted(required_model_refs - set(model_curves)):
+        raise UnsupportedInputError(
+            f"scenario market is missing selected discount curve {reference}")
+    for reference in sorted(required_scenario_refs - set(market.discount_curves)):
+        raise UnsupportedInputError(f"scenario market is missing selected simulation discount curve {reference}")
     for reference in sorted(required_forward_refs - set(market.forward_curves)):
         raise UnsupportedInputError(f"scenario market is missing selected forwarding curve {reference}")
     for reference in sorted(required_fx_refs - set(market.fx_spots)):
         raise UnsupportedInputError(f"scenario market is missing selected FX spot {reference}")
-    for reference in sorted(required_discount_refs | required_forward_refs | required_fx_refs):
+    for reference in sorted(required_model_refs | required_scenario_refs | required_forward_refs | required_fx_refs):
         if reference not in market.object_provenance:
             raise UnsupportedInputError(f"scenario market lacks source provenance for {reference}")
-    return required_discount_refs, required_forward_refs, required_fx_refs
+    return required_scenario_refs, required_forward_refs, required_fx_refs
 
 
 def generate_ore_exposure_paths(
@@ -284,12 +251,15 @@ def generate_ore_exposure_paths(
     if isinstance(count, bool) or not isinstance(count, int) or count <= 0 or count > source.model.process.samples:
         raise ValueError("scenario path count must be a positive prefix of ORE Samples")
     discount_refs, forward_refs, fx_refs = _curve_map(source, market)
+    model_curves = (dict(market.discount_curves) | dict(market.calibration_discount_curves)
+                    if source.model_discount_role == "lgmcalibration"
+                    else market.discount_curves)
     model_ref_by_currency = dict(source.model_discount_references)
     curve_views = {}
     rate_params = dict(source.rate_params)
     for currency, reference in model_ref_by_currency.items():
         curve_views[currency] = _GridCurveView(
-            reference, market.discount_curves[reference], source,
+            reference, model_curves[reference], source,
             market.object_provenance[reference],
             model_day_counter=rate_params[currency].model_day_counter)
     if set(curve_views) != set(source.model.cross_asset.currencies):
@@ -333,8 +303,9 @@ def generate_ore_exposure_paths(
     def fingerprint_view(reference, curve):
         return _GridCurveView(reference, curve, source, market.object_provenance[reference])
 
+    scenario_discount_refs = {reference for _currency, reference in source.scenario_discount_references}
     curve_ids.update(exposure_curve_fingerprints(
-        discount_refs, forward_refs, market.discount_curves, market.forward_curves,
+        scenario_discount_refs, forward_refs, market.discount_curves, market.forward_curves,
         fingerprint_view, source.grid.calendar_dates, source.grid.model_times))
 
     content = (
@@ -370,7 +341,11 @@ def generate_ore_exposure_paths(
         factor_paths.stream_seed,
         source.source_sha256 + tuple(
             (f"market:{name}", digest) for name, digest in sorted(market.source_sha256.items())),
-        tuple(sorted(discount_refs | forward_refs | fx_refs)),
+        tuple(sorted(
+            discount_refs
+            | {reference for _currency, reference in source.model_discount_references}
+            | forward_refs | fx_refs
+        )),
         source.model_discount_references,
         source.scenario_discount_references,
         source.forward_references,

@@ -91,8 +91,9 @@ def build_classic_xva_sensitivity_cli_reports(
     request = assembly.report_request.active_by_name.get("xvaSensitivity")
     if request is None:
         raise UnsupportedInputError("active xvaSensitivity analytic is required")
-    definitions_path = (entrypoint.parent / request.parameter("sensitivityConfigFile", "" )).resolve()
-    if not definitions_path.is_relative_to(entrypoint.parent) or not definitions_path.is_file():
+    assembly.assert_sources_unchanged()
+    definitions_path = assembly.source_files.get("xvaSensitivityConfigFile")
+    if definitions_path is None or not definitions_path.is_file():
         raise UnsupportedInputError("xvaSensitivity source definitions must be a local input file")
     definitions = parse_sensitivity_xml(definitions_path)
     sensitivity = resolve_xva_sensitivity(

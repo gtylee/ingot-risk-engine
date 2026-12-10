@@ -73,14 +73,18 @@ def _selected_role_market(
     # the two ORE structures have distinct spreaded offsets.
     simulation_discounts = {}
     simulation_forwards = {}
-    # Preserve the exact resolved calibration discount curves for source-
-    # faithful diagnostics comparing calibration-model and final simulation-
-    # model FX carry. Production still selects its explicit simulation refs.
-    calibration_discounts = {
-        basket.discount_curve_reference: assembly.available_curves[basket.discount_curve_reference]
-        for basket in ir_inputs.baskets.values()
-        if basket.discount_curve_reference in assembly.available_curves
-    }
+    # Keep calibration and simulation bindings in separate namespaces. A
+    # reference can be identical across roles while the role-selected curves
+    # differ (for example, under a configured simulation bump).
+    calibration_discounts = {}
+    if ccs_market is not None:
+        for basket in ir_inputs.baskets.values():
+            reference = basket.discount_curve_reference
+            curve = ccs_market.curve_for(basket.discount_curve_role, reference)
+            if curve is None:
+                raise UnsupportedInputError(
+                    f"selected CCS calibration curve is unavailable: {reference}")
+            calibration_discounts[reference] = curve
     for market_key, reference in simulation.selector.objects["DiscountingCurves"].values.items():
         curve = simulation.discount_curves.get(market_key)
         if curve is not None:
@@ -94,8 +98,6 @@ def _selected_role_market(
         for reference, spot in ccs_market.fx_spots.items():
             source_spots.setdefault(reference, spot.value)
     selected_discounts = {reference: simulation_discounts.get(reference) for reference in discount_refs}
-    selected_discounts.update(calibration_discounts)
-    all_refs.update(calibration_discounts)
     selected_forwards = {reference: simulation_forwards.get(reference) for reference in forward_refs}
     if ccs_market is not None:
         for reference in discount_refs:
@@ -116,7 +118,7 @@ def _selected_role_market(
                    ).encode("utf-8")
     provenance = {
         reference: sha256(reference.encode("utf-8") + b"\0" + lineage).hexdigest()
-        for reference in all_refs
+        for reference in all_refs | set(calibration_discounts)
     }
     role_configs = {
         name: item.selector.selected_configuration
@@ -134,6 +136,7 @@ def _selected_role_market(
         {reference: selected_forwards[reference] for reference in forward_refs},
         {reference: source_spots[reference] for reference in spot_refs},
         role_configs, provenance, source_hashes, grid,
+        calibration_discount_curves=calibration_discounts,
     )
 
 
@@ -299,6 +302,7 @@ def _resolve_exposure_ccs_model_market(
         source = replace(
             source,
             model_discount_references=source.scenario_discount_references,
+            model_discount_role="simulation",
         )
         if (source.model.cross_asset.factor_order != market.requests.factor_order
                 or canonical_day_counter(source.model.process.day_counter)

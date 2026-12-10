@@ -71,8 +71,11 @@ class OreExposureModelSource:
     source_sha256: tuple[tuple[str, str], ...]
     calendar_adjustments: tuple[tuple[str, tuple[date, ...], tuple[date, ...]], ...]
     closeout_grid: CloseOutGrid | None = None
+    model_discount_role: str = "lgmcalibration"
 
     def __post_init__(self) -> None:
+        if self.model_discount_role not in {"lgmcalibration", "simulation"}:
+            raise ValueError("ORE model discount role must be lgmcalibration or simulation")
         if self.closeout_grid is not None:
             expected_dates = (self.asof, *tuple(
                 day for day in self.closeout_grid.dates if day > self.asof))

@@ -183,8 +183,9 @@ def build_xva_par_jacobian_diagnostic(assembly, sensitivity, base_state: OreXvaS
     divisor, matching ORE's helper construction.  This is an offline diagnostic
     API; callers decide whether the matrix reconciles before any conversion.
     """
-    source_file = assembly.report_request.active_by_name["xvaSensitivity"].parameter("sensitivityConfigFile")
-    sensitivity_path = assembly.entrypoint.parent / source_file
+    sensitivity_path = assembly.source_files.get("xvaSensitivityConfigFile")
+    if sensitivity_path is None:
+        raise UnsupportedInputError("resolved xvaSensitivity definition source is unavailable")
     source_conventions = assembly.source_files["conventionsFile"]
     rate_shifts = tuple(s for s in sensitivity.shifts
                         if s.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE"})
