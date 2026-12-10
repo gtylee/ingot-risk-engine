@@ -227,8 +227,8 @@ def build_original_exposure_linear_lgm_xva(
                  for key, profile in trade_profiles.items()}
     requested = requested_linear_adjustments(params)
     computed = ("CVA", "DVA") if own else ("CVA",)
-    unsupported = ["active CVA sensitivity", "marginal active trade allocation",
-                   "MVA, KVA, DIM or initial margin", "dynamic credit or migrated credit"]
+    unsupported = ["active COLVA or collateral floor", "MVA, KVA, DIM or initial margin",
+                   "dynamic credit or migrated credit"]
     views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
     numeraires = paths.numeraires[paths.measure_currency].T
 

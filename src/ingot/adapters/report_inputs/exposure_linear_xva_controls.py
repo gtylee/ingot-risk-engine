@@ -109,7 +109,7 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
     # whose economic/report semantics are not represented by static credit.
     unsupported=tuple(name for name in (
         "mva","kva","dim","colva","collateralFloor","dynamicCredit",
-        "cvaSensi","creditMigration","flipViewXVA","exerciseNextBreak",
+        "creditMigration","flipViewXVA","exerciseNextBreak",
         "fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
         "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner","useDoublePrecisionCubes",
     ) if _flag(params,name))

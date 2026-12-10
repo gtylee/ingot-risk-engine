@@ -30,7 +30,7 @@ def _source(tmp_path, *, params=None, margin=False, initial_margin=False):
 
 
 @pytest.mark.parametrize("name",[
-    "mva","kva","dim","colva","collateralFloor","dynamicCredit","cvaSensi","creditMigration",
+    "mva","kva","dim","colva","collateralFloor","dynamicCredit","creditMigration",
     "flipViewXVA","exerciseNextBreak","fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
     "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner","useDoublePrecisionCubes",
 ])
@@ -41,6 +41,13 @@ def test_unsupported_active_adjustment_preflight_before_any_model(tmp_path,monke
                         lambda *a,**k:pytest.fail("unsupported source reached model calibration"))
     with pytest.raises(UnsupportedInputError,match=name):
         linear.build_original_exposure_linear_lgm_xva(source)
+
+
+def test_active_cva_sensitivity_xml_is_resolved_for_source_adapter(tmp_path):
+    source = _source(tmp_path, params={"cvaSensi": "Y", "cvaSensiGrid": "1Y,3Y,5Y,10Y"})
+    controls = linear.read_linear_xva_source_controls(source)
+    assert controls.params["cvaSensi"] == "Y"
+    assert controls.params["cvaSensiGrid"] == "1Y,3Y,5Y,10Y"
 
 
 @pytest.mark.parametrize("params,match",[
