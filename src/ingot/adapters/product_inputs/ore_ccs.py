@@ -211,7 +211,8 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes, *,
             _fields(leg.find("./ScheduleData"), {"Rules"})
             _fields(rules, {"Calendar", "Rule", "StartDate", "EndDate", "Tenor", "Convention",
                             "TermConvention", "FirstDate", "LastDate", "EndOfMonth"})
-            if (_text(rules, "./Rule") != "Forward" or
+            rule_name = _text(rules, "./Rule")
+            if (rule_name not in {"Forward", "Backward"} or
                     any(_optional(rules, f"./{field}") for field in ("FirstDate", "LastDate", "EndOfMonth"))):
                 raise UnsupportedCCSContract("unsupported schedule rule or calendar")
             try:
@@ -225,8 +226,10 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes, *,
             payment_convention = _convention(_text(leg, "./PaymentConvention"))
             if _optional(leg, "./PaymentLag") or _optional(leg, "./NotionalPaymentLag") or _optional(leg, "./PaymentCalendar"):
                 raise UnsupportedCCSContract("payment lag/calendar override is unsupported")
+            generation_rule = (ql.DateGeneration.Forward if rule_name == "Forward"
+                               else ql.DateGeneration.Backward)
             schedule = list(ql.Schedule(_ql(start), _ql(end), tenor, schedule_calendar, convention,
-                                        term_convention, ql.DateGeneration.Forward, False))
+                                        term_convention, generation_rule, False))
             if len(schedule) < 2:
                 raise UnsupportedCCSContract("empty CCS schedule")
             dc = _text(leg, "./DayCounter")

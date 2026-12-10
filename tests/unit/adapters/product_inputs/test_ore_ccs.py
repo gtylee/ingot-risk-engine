@@ -54,6 +54,24 @@ def test_original_trade_terms_and_reset_schedule(original):
     assert sum(len(c.principal_events) for c in book.contracts) == 50
 
 
+def test_backward_rule_ccs_schedule_is_compiled_from_source(original):
+    from xml.etree import ElementTree as ET
+
+    portfolio, conventions, _ = original
+    root = ET.fromstring(portfolio)
+    trade = root.find("./Trade[@id='XCCY_Swap_EUR_USD']")
+    for rules in trade.findall("./SwapData/LegData/ScheduleData/Rules"):
+        rules.find("./Rule").text = "Backward"
+    book = compile_exposure_ccs(
+        ET.tostring(root), conventions, trade_ids=("XCCY_Swap_EUR_USD",))
+    contract, = book.contracts
+    assert len(contract.coupons) == 40
+    for leg_no in (0, 1):
+        coupons = tuple(item for item in contract.coupons if item.leg_no == leg_no)
+        assert all(left.accrual_start < right.accrual_start
+                   for left, right in zip(coupons, coupons[1:]))
+
+
 def test_hand_calculated_principal_ledger_with_synthetic_fx(original):
     _, _, book = original
     reset = book.contracts[2]

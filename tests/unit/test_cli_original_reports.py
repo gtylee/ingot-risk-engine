@@ -111,6 +111,70 @@ def test_generic_swap_request_does_not_select_original_product_route():
     assert select_original_cli_capability(ore_xml) is None
 
 
+def test_fixed_float_curvebuilding_selects_narrow_source_route(tmp_path):
+    case = tmp_path / "Examples" / "CurveBuilding" / "Input"
+    case.mkdir(parents=True)
+    (case / "portfolio.xml").write_text("""<Portfolio><Trade id="xccy">
+      <TradeType>Swap</TradeType><SwapData><LegData><Currency>USD</Currency></LegData>
+      <LegData><Currency>TRY</Currency></LegData></SwapData></Trade></Portfolio>""")
+    (case / "market.xml").write_text("""<TodaysMarket>
+      <DiscountingCurves id="default"><DiscountingCurve currency="TRY">
+      Yield/TRY/TRY-IN-USD</DiscountingCurve></DiscountingCurves></TodaysMarket>""")
+    (case / "curves.xml").write_text("""<CurveConfiguration><YieldCurves><YieldCurve>
+      <CurveId>TRY-IN-USD</CurveId><Segments><CrossCurrency>
+      <Type>Cross Currency Fix Float Swap</Type></CrossCurrency></Segments>
+      </YieldCurve></YieldCurves></CurveConfiguration>""")
+    source = case / "ore.xml"
+    source.write_text("""<ORE><Setup><Parameter name="inputPath">Input</Parameter>
+      <Parameter name="portfolioFile">portfolio.xml</Parameter>
+      <Parameter name="marketConfigFile">market.xml</Parameter>
+      <Parameter name="curveConfigFile">curves.xml</Parameter></Setup>
+      <Markets><Parameter name="pricing">default</Parameter></Markets>
+      <Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter></Analytic>
+      <Analytic type="cashflow"><Parameter name="active">Y</Parameter></Analytic>
+      <Analytic type="curves"><Parameter name="active">Y</Parameter></Analytic>
+      </Analytics></ORE>""")
+    assert select_original_cli_capability(source) == "curvebuilding_fixed_float_ccs"
+
+
+def test_single_term_swap_uses_typed_linear_dispatch_after_source_mutations(
+    tmp_path, monkeypatch,
+):
+    """A supported term swap is selected from source contracts, not its example name."""
+    from ingot.engine import dispatch_ore_capability, EngineCapabilityStatus
+
+    source = _stage(tmp_path, "Exposure/Input/ore_swap.xml")
+    case = source.parent.parent
+    portfolio = source.parent / "portfolio_swap.xml"
+    portfolio_root = ET.parse(portfolio).getroot()
+    portfolio_root.find("./Trade").set("id", "RenamedTrade")
+    ET.ElementTree(portfolio_root).write(portfolio, encoding="utf-8", xml_declaration=True)
+
+    market = case.parent / "Input" / "todaysmarket.xml"
+    market_root = ET.parse(market).getroot()
+    forwarding = market_root.find("./IndexForwardingCurves[@id='default']/Index[@name='EUR-EURIBOR-6M']")
+    assert forwarding is not None
+    forwarding.text = "Yield/EUR/EUR3M"
+    ET.ElementTree(market_root).write(market, encoding="utf-8", xml_declaration=True)
+
+    renamed = source.with_name("renamed-source.xml")
+    source.rename(renamed)
+    assert select_original_cli_capability(renamed) == "exposure_linear_lgm_original"
+    monkeypatch.setattr(
+        "ingot.adapters.original_cli_reports.build_original_cli_reports",
+        lambda path, capability: OriginalCliReportBundle(
+            capability, path.resolve(), "0" * 64, ("npv",), {}, False,
+            "dispatcher contract test"),
+    )
+    dispatch = dispatch_ore_capability(renamed)
+    assert dispatch.status is EngineCapabilityStatus.RESOLVED
+    assert dispatch.report_request is not None
+    assert set(dispatch.report_request.active_by_name) == {
+        "npv", "cashflow", "curves", "simulation", "xva",
+    }
+    assert dispatch.report_request.active_by_name["npv"].parameter("additionalResults") == "Y"
+    assert dispatch.prepared_result.capability == "exposure_linear_lgm_original"
+
 def test_cli_marks_a_complete_prepared_bundle_complete(tmp_path, monkeypatch, capsys):
     ore_xml = tmp_path / "ore.xml"
     ore_xml.write_text(

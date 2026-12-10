@@ -1,4 +1,3 @@
-"""Route supported original ORE report bundles to ordinary CLI publication."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -92,7 +91,6 @@ def _active_analytics(root: ET.Element) -> tuple[str, ...]:
 
 
 def select_original_cli_capability(ore_xml: str | Path) -> str | None:
-    """Select a bounded report adapter from active analytics and trade types."""
     source = Path(ore_xml).resolve()
     try:
         root = ET.parse(source).getroot()
@@ -103,6 +101,11 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         product_kinds = set(trade_types)
     except (OSError, ET.ParseError, ValueError):
         return None
+    from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
+        supports_fixed_float_ccs_report,
+    )
+    if supports_fixed_float_ccs_report(source, root, analytics, product_kinds):
+        return "curvebuilding_fixed_float_ccs"
     if configured_curvebuilding_scope(source, root, analytics, product_kinds):
         return "curvebuilding_scoped_reports"
     if "sensitivity" in analytics:
@@ -125,8 +128,6 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fx_deterministic"
     if ("forwardrateagreement" in product_kinds
             and product_kinds <= {"forwardrateagreement", "swap"} and "npv" in analytics):
-        # Route by supported product family and requested analytics. The
-        # source adapter validates every resolved contract, not its count.
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
     if linear_lgm and heterogeneous_linear_candidate(product_kinds,source,root):
         return "exposure_linear_lgm_original"
@@ -375,6 +376,9 @@ def build_original_cli_reports(
 ) -> OriginalCliReportBundle:
     """Build existing typed report bundles selected from raw ORE capabilities."""
     source = Path(ore_xml).resolve()
+    from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
+        build_fixed_float_ccs_reports,
+    )
     builders = {
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,
@@ -386,6 +390,7 @@ def build_original_cli_reports(
         "exposure_mpor_producer": _build_mpor,
         "exposure_mpor_consumer": _build_mpor,
         "curvebuilding_scoped_reports": lambda path: build_curvebuilding_bundle(path, _bundle),
+        "curvebuilding_fixed_float_ccs": lambda path: build_fixed_float_ccs_reports(path, _bundle),
     }
     try:
         if scenario_backend == "numpy":

@@ -76,8 +76,37 @@ The source-only candidate also responds to independent perturbations. A +1bp
 5Y calibration quote moves the candidate's 2021-02-05 DF by
 `-0.0003410506650`, vs native `-0.0003410487245`. A +10bp receive-fixed
 coupon on the 10m USD 5Y portfolio trade changes candidate PV by
-`+38,107.4485 USD`, vs native `+38,107.2316 USD`. These risk comparisons use
-fresh raw input runs and do not use fitted corrections.
+`+38,107.4485 USD`, vs native `+38,107.2316 USD`. These are perturbation
+changes; the candidate baseline NPV has the residual described below.
+
+## Public source route
+
+The XML integration dependencies were cherry-picked as `281c9efd`
+(`12ec4e59`) and `09124bef` (`88d83e3f`). The fixed/float-specific route is
+selected from active analytics, the cross-currency portfolio, configured
+pricing roles, and the selected raw `Cross Currency Fix Float Swap` curve.
+It builds configured USD helper curves from raw quotes, bootstraps the TRY
+curve, values the original CCS schedule, and writes NPV, cashflow, curves,
+and requested calibration reports.
+
+I ran `python -m ingot Input/ore_fixedfloatccs.xml` on fresh raw-input copies
+for the base, +10bp coupon-only, and +1bp 5Y quote-only cases. All three
+public runs exited successfully and published one NPV row, 29 cashflow rows,
+240 curve rows, and complete requested rate-calibration ledgers. Fresh pinned
+ORE runs on the matching raw copies produced:
+
+| Case | Native ORE NPV (USD) | Public INGOT NPV (USD) | Change from base: ORE / INGOT |
+| --- | ---: | ---: | ---: |
+| Base | 0.000000 | 125.331277 | — |
+| +10bp trade coupon | 38,107.231579 | 38,232.779756 | 38,107.231579 / 38,107.448479 |
+| +1bp 5Y calibration quote | -3,810.373903 | -3,685.064314 | -3,810.373903 / -3,810.395591 |
+
+The coupon and quote movements are close to native. Absolute NPV retains the
+baseline `125.33 USD` residual from the curve fit; the quote movement differs
+by about `$0.02`. In the quote-only case, the 2021-02-05 TRY DF moved by
+`-0.0003410506650490`, versus native `-0.0003410487244920`. Fresh staged
+inputs and generated reports are under `/tmp/ingot-ccs-native-runs-1210/` and
+`/tmp/ingot-ccs-public-runs-1210/`.
 
 I reran the typed source adapter against the raw native XML and a copy of the
 raw market file with only the 5Y quote increased by 1bp. The source adapter
@@ -101,9 +130,7 @@ introduced. The candidate coupon-bump PV differs from native by about
 The portable Python runtime (CPython 3.12, QuantLib-Python 1.44)
 does not expose ORE's `CrossCcyFixFloatSwapHelper`; the available ORE SWIG
 binary is CPython 3.13 only. Thus the independent source-term implementation
-is used. The public entrypoint probe still fails closed with
-`cannot safely plan active analytic 'curves'`: the ordinary XML adapter and
-dispatcher capability route remain an integration dependency. The source
-candidate hook also requires the role-resolved `Yield/USD/USD1D` and
+is used. The public route now completes the CCS fixture. Its source candidate
+hook requires role-resolved `Yield/USD/USD1D` and
 `Yield/USD/USD3M` curves in its available-curves mapping and the selected
 `FX/USD/TRY` spot mapped to the raw `FX/RATE/USD/TRY` quote.

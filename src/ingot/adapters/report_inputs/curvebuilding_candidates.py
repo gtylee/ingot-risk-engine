@@ -217,10 +217,29 @@ def _verified_candidates(
             raise UnsupportedCurvesReport("verified EUR builder asof differs from original request")
         candidates.update({"Yield/EUR/EUR1D": eur.eur1d, "Yield/EUR/EUR3M": eur.eur3m})
     if wanted_ids & {"USD1D", "USD3M"} and not wanted_ids & {"USD6M", "USD-IN-EUR"}:
-        usd = build_exposure_usd_closure(sources)
-        if usd.asof != asof:
-            raise UnsupportedCurvesReport("verified USD builder asof differs from original request")
-        candidates.update({"Yield/USD/USD1D": usd.usd1d, "Yield/USD/USD3M": usd.usd3m})
+        fixed_float_selected = any(
+            curve_config.get(curve_id) is not None and any(
+                (segment.findtext("./Type") or "").strip() == "Cross Currency Fix Float Swap"
+                for segment in curve_config[curve_id].findall("./Segments/CrossCurrency"))
+            for curve_id in source_curve_ids.values()
+        )
+        if fixed_float_selected:
+            from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+
+            source_kwargs = dict(
+                asof=asof, curve_config_file=actual_curve_config_path,
+                conventions_file=conventions_path, market_file=market_data_path,
+            )
+            usd1d = build_ore_helper_curve(curve_id="USD1D", **source_kwargs)
+            usd3m = build_ore_helper_curve(
+                curve_id="USD3M", dependency_curves={"USD1D": usd1d.curve}, **source_kwargs)
+            candidates.update({"Yield/USD/USD1D": usd1d.curve,
+                               "Yield/USD/USD3M": usd3m.curve})
+        else:
+            usd = build_exposure_usd_closure(sources)
+            if usd.asof != asof:
+                raise UnsupportedCurvesReport("verified USD builder asof differs from original request")
+            candidates.update({"Yield/USD/USD1D": usd.usd1d, "Yield/USD/USD3M": usd.usd3m})
     if "USD6M" in wanted_ids:
         usd6m = build_exposure_usd6m_closure(sources)
         if usd6m.asof != asof:

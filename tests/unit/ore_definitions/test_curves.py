@@ -24,6 +24,10 @@ def test_reads_original_ore_xml_parameters_and_fails_closed_on_ambiguous_values(
     assert request.output_file_name == "raw-curves.csv"
     assert not request.output_todays_market_calibration
     assert request.todays_market_calibration_precision == 12
+    native_boolean = CurvesRequest.from_ore_xml(xml.replace(
+        "<Parameter name=\"outputTodaysMarketCalibration\">N",
+        "<Parameter name=\"outputTodaysMarketCalibration\">true"))
+    assert native_boolean.output_todays_market_calibration
     with pytest.raises(UnsupportedCurvesReport, match="duplicate"):
         CurvesRequest.from_ore_xml(xml.replace(
             "</Analytic>", '<Parameter name="grid">12,1M</Parameter></Analytic>'))
