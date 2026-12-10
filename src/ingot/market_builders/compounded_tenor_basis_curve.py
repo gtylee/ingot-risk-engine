@@ -14,24 +14,31 @@ from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.helper_pillars import HelperPillarPolicy, segment_policy
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
+from ingot.market.curves import build_helper_curve_with_evidence
 from ingot.market_builders.root_finding import solve_bisection
-from ingot.market_builders.tenor_basis import prepare_tenor_basis_quote
+from ingot.market_builders.tenor_basis import (
+    fair_overnight_tenor_basis_quote, prepare_tenor_basis_quote,
+    tenor_basis_helper_cashflows,
+)
+from ingot.conventions.indices import resolve_index
 from ingot.market_types import SelectedCurveSpec
 
 
 def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
                                       quotes: Mapping[str, float],
-                                      dependencies: Mapping[str, ql.YieldTermStructure]):
-    """Use resolved deposit/FRA short pillars and one external receive curve.
+                                      dependencies: Mapping[str, ql.YieldTermStructure],
+                                      *, capture_cashflows: bool = False):
+    """Use resolved short pillars and one external receive curve.
 
     The bounded recipe solves the projection curve named on the pay side of
-    the source tenor basis convention; the shorter receive index compounds
-    over its payment period with the quoted spread outside the product. No
-    currencies, market IDs, or stored curve values are inferred.
+    the source tenor basis convention. For overnight legs, daily observations
+    compound to the configured payment frequency and the spread remains outside
+    that product. No currencies, market IDs, or stored curve values are inferred.
     """
     basis = [segment for segment in spec.helper_segments if segment.segment_type == "Tenor Basis Swap"]
     short = tuple(segment for segment in spec.helper_segments if segment.segment_type != "Tenor Basis Swap")
-    if (len(basis) != 1 or not short or any(segment.segment_type not in {"Deposit", "FRA"} for segment in short)
+    if (len(basis) != 1 or not short or any(
+            segment.segment_type not in {"Deposit", "OIS", "FRA"} for segment in short)
             or spec.interpolation_variable.casefold() != "discount"
             or spec.interpolation_method.casefold() != "loglinear"):
         raise ValueError("compounded tenor basis requires deposit/FRA then one basis segment")
@@ -39,12 +46,17 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
     if any(segment_policy(s) != HelperPillarPolicy() for s in spec.helper_segments):
         raise ValueError("compounded tenor basis has unsupported special pillar policy")
     terms = segment.tenor_basis
+    pay_is_overnight = bool(terms and resolve_index(terms.pay_index).overnight)
+    receive_is_overnight = bool(terms and resolve_index(terms.receive_index).overnight)
     if (terms is None or not terms.spread_on_receive or terms.include_spread
             or terms.subperiod_coupon_type.casefold() != "compounding"
             or segment.projection_curve_pay != spec.curve_id
             or not segment.projection_curve_receive or segment.projection_curve_receive == spec.curve_id
-            or not spec.discount_curve_id or spec.discount_curve_id == spec.curve_id
-            or set(dependencies) != {spec.discount_curve_id, segment.projection_curve_receive}):
+            or pay_is_overnight != receive_is_overnight
+            or (not pay_is_overnight and not spec.discount_curve_id)
+            or (spec.discount_curve_id == spec.curve_id)
+            or set(dependencies) != ({segment.projection_curve_receive} |
+                ({spec.discount_curve_id} if spec.discount_curve_id else set()))):
         raise ValueError("compounded tenor basis source roles are unsupported")
     short_keys = {key for row in short for key in row.quote_ids}
     basis_keys = set(segment.quote_ids)
@@ -53,14 +65,22 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
         raise ValueError("compounded tenor basis quote identities differ from source")
     short_spec = replace(spec, helper_segments=short, discount_curve_id=None,
                          quote_specs=tuple(item for item in spec.quote_specs if item.quote_id in short_keys))
-    short_curve = build_helper_curve_with_cashflows(asof, short_spec,
-        {k: v for k, v in quotes.items() if k in short_keys}, dependency_curves={})
+    short_quote_values = {k: v for k, v in quotes.items() if k in short_keys}
+    if capture_cashflows:
+        short_result = build_helper_curve_with_cashflows(
+            asof, short_spec, short_quote_values, dependency_curves={})
+        short_curve, short_pillars, short_cashflows = (
+            short_result.curve, short_result.pillars, short_result.cashflows)
+    else:
+        short_curve, short_pillars = build_helper_curve_with_evidence(
+            asof, short_spec, short_quote_values, dependency_curves={})
+        short_cashflows = ()
     counter = _day_counter(spec.day_counter)
-    dates = list(short_curve.curve.dates())
-    discounts = [float(short_curve.curve.discount(day)) for day in dates]
-    pillars = list(short_curve.pillars)
+    dates = list(short_curve.dates())
+    discounts = [float(short_curve.discount(day)) for day in dates]
+    pillars = list(short_pillars)
     receive = dependencies[segment.projection_curve_receive]
-    discount = dependencies[spec.discount_curve_id]
+    discount = dependencies.get(spec.discount_curve_id) if spec.discount_curve_id else None
     asof_q = ql.Date.from_date(asof)
     if any(curve.referenceDate() != asof_q for curve in dependencies.values()):
         raise ValueError("tenor basis dependencies differ from valuation date")
@@ -75,15 +95,27 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
         if not products or any(k not in quotes and not by_quote[k].optional for k in basis_keys):
             raise ValueError("compounded tenor basis source quotes are incomplete")
         for tenor, key in products:
-            prepared = prepare_tenor_basis_quote(tenor, curve(dates, discounts), receive, discount,
-                                                 asof_q, terms, spec.index_overrides)
-            maturity = prepared.maturity
+            trial = curve(dates, discounts)
+            active_discount = discount or trial
+            if pay_is_overnight:
+                maturity, _ = fair_overnight_tenor_basis_quote(
+                    tenor, trial, receive, active_discount, asof_q,
+                    terms, spec.index_overrides)
+            else:
+                assert discount is not None
+                prepared = prepare_tenor_basis_quote(
+                    tenor, trial, receive, discount, asof_q, terms, spec.index_overrides)
+                maturity = prepared.maturity
             if maturity <= dates[-1]:
                 raise ValueError("compounded tenor basis pillars do not increase")
 
             def implied(log_df):
-                return prepared.implied_quote(
-                    curve(dates + [maturity], discounts + [exp(log_df)]))
+                trial_curve = curve(dates + [maturity], discounts + [exp(log_df)])
+                if pay_is_overnight:
+                    return fair_overnight_tenor_basis_quote(
+                        tenor, trial_curve, receive, discount or trial_curve, asof_q,
+                        terms, spec.index_overrides)[1]
+                return prepared.implied_quote(trial_curve)
 
             target = quotes[key]
             center = log(discounts[-1])
@@ -102,4 +134,13 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
             dates.append(maturity)
             discounts.append(exp(solved))
             pillars.append(HelperPillar(key, target, maturity.to_date(), quote, quote-target))
-        return curve(dates, discounts, spec.extrapolate), tuple(pillars)
+        result_curve = curve(dates, discounts, spec.extrapolate)
+        if capture_cashflows and pay_is_overnight:
+            basis_cashflows = tuple(tenor_basis_helper_cashflows(
+                spec.curve_id, key, quotes[key], _period(by_quote[key].tenor),
+                result_curve, receive, discount or result_curve, asof_q,
+                terms, spec.index_overrides) for _, key in products)
+            return result_curve, tuple(pillars), tuple(short_cashflows) + basis_cashflows
+        if capture_cashflows:
+            return result_curve, tuple(pillars), tuple(short_cashflows)
+        return result_curve, tuple(pillars)

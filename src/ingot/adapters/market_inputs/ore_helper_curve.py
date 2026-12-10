@@ -12,6 +12,7 @@ from typing import Mapping, Sequence
 import QuantLib as ql
 
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.conventions.indices import resolve_index
 from ingot.adapters.market_inputs.ore_market_csv import _date as _ore_date, _tokens as _ore_tokens
 from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedInputError
@@ -69,7 +70,8 @@ def build_ore_helper_curve(
         fixing_data_file=(sources["fixing_data_file"].path if fixings_file is not None else None))
     specs = resolve_curve_specs(source_request, {curve_id})
     spec = specs[curve_id]
-    available_types = {"Deposit", "OIS", "FRA", "Swap", "Future", "Average OIS"}
+    available_types = {"Deposit", "OIS", "FRA", "Swap", "Future", "Average OIS",
+                       "Tenor Basis Swap"}
     if (spec.calibration_fixing_sha256 is not None
             and (fixings_file is None or spec.calibration_fixing_sha256 != sources["fixing_data_file"].sha256)):
         raise UnsupportedInputError("calibration fixing source changed during helper resolution")
@@ -83,14 +85,22 @@ def build_ore_helper_curve(
 
     dependencies = dict(dependency_curves or {})
     dependency_specs = {}
+    external_projection_ids = {
+        projection_id for segment in spec.helper_segments
+        if segment.segment_type == "Tenor Basis Swap"
+        for projection_id in (segment.projection_curve_pay, segment.projection_curve_receive)
+        if projection_id and projection_id != curve_id
+    }
     if spec.discount_curve_id and spec.discount_curve_id != curve_id:
+        external_projection_ids.add(spec.discount_curve_id)
+    if external_projection_ids:
         dependency_specs = resolve_curve_specs(
-            source_request, {curve_id, spec.discount_curve_id})
-        selected_dependency = dependency_specs[spec.discount_curve_id]
-        if selected_dependency.currency != spec.currency:
+            source_request, {curve_id, *external_projection_ids})
+        if any(dependency_specs[item].currency != spec.currency
+               for item in external_projection_ids):
             raise UnsupportedInputError(
-                f"curve {curve_id!r} discount dependency currency differs from the projection curve")
-    if set(dependencies) - ({spec.discount_curve_id} if spec.discount_curve_id else set()):
+                f"curve {curve_id!r} projection or discount dependency currency differs from the curve")
+    if set(dependencies) - external_projection_ids:
         raise UnsupportedInputError("helper curve received an unselected dependency curve")
     requested_types = (tuple(segment_types) if segment_types is not None else
                        tuple(sorted({segment.segment_type for segment in spec.helper_segments})))
@@ -146,6 +156,38 @@ def build_ore_helper_curve(
     missing = {key for key, item in requested.items() if key not in quotes and not item.optional}
     if missing:
         raise UnsupportedInputError(f"missing selected ORE helper quote(s): {sorted(missing)}")
+    overnight_basis = tuple(
+        segment for segment in selected_segments
+        if segment.segment_type == "Tenor Basis Swap" and segment.tenor_basis is not None
+        and resolve_index(segment.tenor_basis.pay_index).overnight
+    )
+    if overnight_basis:
+        if (len(overnight_basis) != 1 or sum(
+                segment.segment_type == "Tenor Basis Swap" for segment in selected_segments) != 1):
+            raise UnsupportedInputError("selected curve has an ambiguous overnight tenor-basis recipe")
+        basis = overnight_basis[0]
+        required = {basis.projection_curve_receive}
+        if spec.discount_curve_id and spec.discount_curve_id != curve_id:
+            required.add(spec.discount_curve_id)
+        if set(dependencies) != required:
+            raise UnsupportedInputError(
+                f"selected overnight tenor-basis curve requires source dependencies {sorted(required)}")
+        from ingot.market_builders.compounded_tenor_basis_curve import (
+            build_compounded_tenor_basis_curve,
+        )
+        result = build_compounded_tenor_basis_curve(
+            asof, build_spec, quotes, dependencies,
+            capture_cashflows=capture_cashflows)
+        if capture_cashflows:
+            curve, pillars, cashflows = result
+        else:
+            curve, pillars = result
+            cashflows = ()
+        return OreHelperCurveClosure(
+            spec, curve, pillars,
+            tuple((name, source.sha256) for name, source in sources.items()),
+            tuple(cashflows),
+        )
     if capture_cashflows:
         closure = build_helper_curve_with_cashflows(
             asof, build_spec, quotes, dependency_curves=dependencies)

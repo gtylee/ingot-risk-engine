@@ -213,6 +213,7 @@ class ResolvedTenorBasisConventionSpec:
     identifier: str
     pay_index: str
     receive_index: str
+    pay_frequency: str
     receive_frequency: str
     spread_on_receive: bool
     include_spread: bool
