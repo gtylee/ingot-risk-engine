@@ -163,6 +163,7 @@ def _ois_helper(
     segment: ET.Element, conventions: ET.Element, quote_id: str, value: float,
     *, asof: date, curve_id: str, currency: str, discount_id: str | None,
     available_curves: Mapping[str, ql.YieldTermStructure],
+    allow_overnight_override: bool = True,
 ) -> ql.RateHelper:
     terms = resolve_ois_convention(conventions, _one(segment, "Conventions"))
     tenor, *_ = resolve_quote_key_fields(quote_id, "OIS", curve_id, currency)
@@ -175,9 +176,8 @@ def _ois_helper(
         index_id = resolve_index(terms.index_name).name
     except ValueError as exc:
         raise UnsupportedInputError(f"unsupported selected overnight index {terms.index_name!r}") from exc
-    # The generic ORE helper path handles explicit overnight index overrides;
-    # this CCS source recipe deliberately remains within its narrower scope.
-    override = index_override(conventions, index_id)
+    override = index_override(conventions, index_id,
+                              allow_overnight=allow_overnight_override)
     helper, _ = build_ois_rate_helper(
         terms, tenor, value, asof=asof, curve_id=curve_id, currency=currency,
         projection_curve_id=_one(segment,"ProjectionCurve",optional=True),

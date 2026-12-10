@@ -272,7 +272,7 @@ def _build_ccs_source_yield_curve_impl(
                     helper = _ois_helper(
                         segment, conventions, quote_id, value, asof=asof,
                         curve_id=curve_id, currency=currency, discount_id=discount_id,
-                        available_curves=available_curves,
+                        available_curves=available_curves, allow_overnight_override=False,
                     )
                 elif segment_type == "FRA":
                     helper = _fra_helper(segment, conventions, quote_id, value, forward)
