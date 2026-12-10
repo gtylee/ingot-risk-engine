@@ -28,6 +28,7 @@ class FxOptionContract:
     style: str = "European"
     settlement: str = "Cash"
     settlement_method: str | None = None
+    settlement_date: date | None = None
     exercise_dates: tuple[date, ...] = ()
     premium_amount: float = 0.0
     premium_currency: str | None = None
@@ -62,6 +63,11 @@ class FxOptionContract:
         if self.settlement_method is not None and (
                 not isinstance(self.settlement_method, str) or not self.settlement_method.strip()):
             raise ValueError("settlement_method must be non-empty text when supplied")
+        if self.settlement_date is not None and (
+                isinstance(self.settlement_date, datetime)
+                or not isinstance(self.settlement_date, date)
+                or self.settlement_date < self.expiry):
+            raise ValueError("settlement_date must be a calendar date on or after expiry")
         dates = tuple(self.exercise_dates) if self.exercise_dates else (self.expiry,)
         if (not dates or any(isinstance(day, datetime) or not isinstance(day, date) for day in dates)
                 or any(left >= right for left, right in zip(dates, dates[1:]))

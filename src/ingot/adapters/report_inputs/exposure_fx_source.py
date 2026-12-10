@@ -206,7 +206,7 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} has unsupported FxOptionData")
         option_tags = [child.tag for child in option_data]
         allowed = {"LongShort", "OptionType", "Style", "Settlement", "SettlementMethod",
-                   "PayOffAtExpiry", "ExerciseDates", "Premiums", "PremiumAmount",
+                   "PayOffAtExpiry", "ExerciseDates", "PaymentData", "Premiums", "PremiumAmount",
                    "PremiumCurrency", "PremiumPayDate"}
         if option_data.attrib or len(option_tags) != len(set(option_tags)) or set(option_tags) - allowed:
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} has unsupported OptionData")
@@ -215,7 +215,7 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
                 child.tag != "ExerciseDate" or child.attrib or list(child) for child in dates):
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} needs valid exercise dates")
         if any(list(child) or child.attrib for child in option_data
-               if child.tag not in {"ExerciseDates", "Premiums"}):
+               if child.tag not in {"ExerciseDates", "Premiums", "PaymentData"}):
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} contains nested option parameters")
         style = option_data.findtext("./Style", "European").strip()
         settlement = option_data.findtext("./Settlement", "Cash").strip()
@@ -253,6 +253,18 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
                 premium_date = date.fromisoformat(_required_text(option_data, "./PremiumPayDate", "premium pay date"))
             else:
                 premium_amount, premium_currency, premium_date = 0.0, None, None
+            payment_nodes = option_data.findall("./PaymentData")
+            if len(payment_nodes) > 1:
+                raise ValueError("duplicate option PaymentData")
+            settlement_date = None
+            if payment_nodes:
+                payment = payment_nodes[0]
+                if payment.attrib or len(payment) != 1 or payment[0].tag != "Dates" or payment[0].attrib:
+                    raise ValueError("only explicit option PaymentData dates are supported")
+                dates_node = payment[0]
+                if not dates_node or any(item.tag != "Date" or item.attrib or list(item) for item in dates_node):
+                    raise ValueError("invalid option payment dates")
+                settlement_date = date.fromisoformat(_required_text(dates_node, "./Date", "settlement date"))
             terms = FxOptionContract(
                 trade_id=trade_id,
                 expiry=exercise_dates[-1],
@@ -267,6 +279,7 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
                 style=style,
                 settlement=settlement,
                 settlement_method=(option_data.findtext("./SettlementMethod") or "").strip() or None,
+                settlement_date=settlement_date,
                 exercise_dates=exercise_dates,
                 premium_amount=premium_amount,
                 premium_currency=premium_currency,
@@ -275,10 +288,11 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
         except (TypeError, ValueError) as exc:
             raise ExposureFxAdditionalResultsError(f"invalid FX option source terms for {trade_id}") from exc
         if (terms.style != "European" or len(terms.exercise_dates) != 1
-                or terms.settlement != "Cash"
-                or (terms.premium_amount and terms.premium_currency != terms.sold_currency)):
+                or (terms.premium_amount and terms.premium_currency not in {
+                    terms.bought_currency, terms.sold_currency
+                })):
             raise ExposureFxAdditionalResultsError(
-                f"FX option {trade_id} is outside the European cash-settled adapter scope")
+                f"FX option {trade_id} is outside the supported European settlement/premium scope")
         result.append(terms)
     if not result:
         raise ExposureFxAdditionalResultsError("source FX portfolio has no FxOption trades")
