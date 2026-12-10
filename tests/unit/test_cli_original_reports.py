@@ -176,6 +176,22 @@ def test_single_term_swap_uses_typed_linear_dispatch_after_source_mutations(
     assert dispatch.report_request.active_by_name["npv"].parameter("additionalResults") == "Y"
     assert dispatch.prepared_result.capability == "exposure_linear_lgm_original"
 
+
+def test_active_xva_sensitivity_selects_generic_linear_route_when_standalone_xva_is_inactive(
+    tmp_path,
+):
+    source = _stage(tmp_path, "Exposure/Input/ore_swap.xml")
+    root = ET.parse(source).getroot()
+    xva = root.find("./Analytics/Analytic[@type='xva']/Parameter[@name='active']")
+    assert xva is not None
+    xva.text = "N"
+    analytic = ET.SubElement(root.find("./Analytics"), "Analytic", type="xvaSensitivity")
+    ET.SubElement(analytic, "Parameter", name="active").text = "Y"
+    ET.SubElement(analytic, "Parameter", name="sensitivityConfigFile").text = "sensitivity.xml"
+    changed = source.with_name("renamed_sensitivity_source.xml")
+    ET.ElementTree(root).write(changed, encoding="utf-8", xml_declaration=True)
+    assert select_original_cli_capability(changed) == "exposure_linear_lgm_original"
+
 def test_cli_marks_a_complete_prepared_bundle_complete(tmp_path, monkeypatch, capsys):
     ore_xml = tmp_path / "ore.xml"
     ore_xml.write_text(

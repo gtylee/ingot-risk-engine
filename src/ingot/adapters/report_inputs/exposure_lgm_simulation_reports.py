@@ -20,6 +20,7 @@ from ingot.reports.minimal_setup_simulation import (
 )
 from ingot.reports.chunks import ReportChunks, gzip_report
 from ingot.reports.ore_cube import stream_ore_serialized_cube
+from ingot.scenario_identity import canonical_day_counter
 
 
 def _generator_xml(raw: bytes, process) -> str:
@@ -117,7 +118,7 @@ def stream_lgm_simulation_artifacts(
     if (cube.identity != paths.identity or cube.dates != paths.grid.calendar_dates
             or len(cube.path_ids) != process.samples or cube.path_ids != paths.path_ids
             or process.seed != generated.stream_seed
-            or process.day_counter != paths.grid.model_clock):
+            or canonical_day_counter(process.day_counter) != paths.grid.model_clock):
         raise ValueError("source LGM simulation reports require the complete configured sample axis")
     cube_report = stream_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
     aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw))

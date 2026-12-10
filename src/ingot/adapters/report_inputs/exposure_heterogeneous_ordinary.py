@@ -124,21 +124,31 @@ def build_heterogeneous_ordinary_artifacts(assembly):
                     "status":"PARTIAL" if diagnostics else "UNSUPPORTED",
                     "output_files":tuple(diagnostics),"row_count":len(coverage.grid),
                     "blockers":coverage.blockers})
-    for analytic in sorted(set(active)-{"npv","cashflow","curves","simulation","xva"}):
+    for analytic in sorted(set(active)-{"npv","cashflow","curves","simulation","xva",
+                                      "xvaSensitivity"}):
         block(analytic,analytic,"heterogeneous report analytic is outside scope")
     assembly.assert_sources_unchanged()
     return reports,tuple(statuses),tuple(active)
 
 
-def build_heterogeneous_cli_artifacts(source):
+def build_heterogeneous_cli_artifacts(source, *, xva_sensitivity_base=False):
     """Use one source calibration and path set for the complete static credit book."""
     from ingot.adapters.report_inputs.exposure_linear_lgm_xva import build_original_exposure_linear_lgm_xva
     from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import build_linear_cli_path_artifacts
-    run=build_original_exposure_linear_lgm_xva(source)
+    run=build_original_exposure_linear_lgm_xva(
+        source, allow_sensitivity_base=xva_sensitivity_base)
     assembly=run.source.assembly
     ordinary,artifacts,active=build_heterogeneous_ordinary_artifacts(assembly)
     computed,path_artifacts=build_linear_cli_path_artifacts(source,run=run)
-    if set(ordinary)&set(computed):
+    sensitivity_reports, sensitivity_artifacts = {}, ()
+    if xva_sensitivity_base:
+        from ingot.adapters.report_inputs.xva_sensitivity_cli import (
+            build_classic_xva_sensitivity_cli_reports,
+        )
+        sensitivity_reports, sensitivity_artifacts = build_classic_xva_sensitivity_cli_reports(
+            source, calibrated_source=run.source, base_xva=run)
+    if set(ordinary)&(set(computed) | set(sensitivity_reports)):
         raise UnsupportedInputError("heterogeneous ordinary and path report filenames collide")
     assembly.assert_sources_unchanged()
-    return {**ordinary,**computed},(*artifacts,*path_artifacts),active
+    return ({**ordinary,**computed,**sensitivity_reports},
+            (*artifacts,*path_artifacts,*sensitivity_artifacts),active)

@@ -119,7 +119,7 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
     if (product_kinds == {"swap"} and {"npv", "simulation", "xva"} <= analytics
             and _cross_currency_swap_portfolio(source, root)):
         return "exposure_ccs_original"
-    linear_lgm = {"npv", "simulation", "xva"} <= analytics
+    linear_lgm={"npv","simulation"}<=analytics and bool(analytics&{"xva","xvaSensitivity"})
     if (linear_lgm and product_kinds & {"swaption", "callableswap"}
             and product_kinds <= {"swap", "swaption", "callableswap"}):
         return "exposure_observation_exercise"
@@ -311,7 +311,8 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
         ordinary = _build_capfloor(source)
     elif generic_linear_exposure_candidate(kinds,source,root):
         from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_artifacts
-        reports, artifacts, active = build_heterogeneous_cli_artifacts(source)
+        reports, artifacts, active = build_heterogeneous_cli_artifacts(
+            source, xva_sensitivity_base="xvaSensitivity" in _active_analytics(root))
         return _bundle("exposure_linear_lgm_original", source, active, reports,
             all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
             ("active CSA CVA diagnostic"
@@ -374,7 +375,7 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
 def build_original_cli_reports(
     ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
 ) -> OriginalCliReportBundle:
-    """Build existing typed report bundles selected from raw ORE capabilities."""
+    """Build a typed bundle from source ORE capabilities."""
     source = Path(ore_xml).resolve()
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         build_fixed_float_ccs_reports,
@@ -416,7 +417,7 @@ def build_original_cli_reports(
 def publish_original_cli_reports(
     bundle: OriginalCliReportBundle, output_dir: Path,
 ) -> dict[str, object]:
-    """Publish the current generation and retire only its predecessors' owned files."""
+    """Publish reports and retire prior owned outputs."""
     return _publish(bundle, output_dir)
 
 
