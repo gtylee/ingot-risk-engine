@@ -362,11 +362,12 @@ def local_swap_coupon_amount(scale, rate, spread, gearing=1.0):
 
 
 def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
-                                 index_periods, index_backfills, asof_fixing_treatment):
-    """Shared exact fixing/payment selection and coupon contributions."""
+                                 index_periods, index_backfills, asof_fixing_treatment,
+                                 *, backfill_market=None):
     sources = _backfill_sources(cashflows, index_backfills)
     # Preserve the native eager backfill evaluation order and errors.
-    backfilled = {key: _evaluate_forward(market, source) for key, source in sources.items()}
+    fixing_market = market if backfill_market is None else backfill_market
+    backfilled = {key: _evaluate_forward(fixing_market, source) for key, source in sources.items()}
     for term in iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
             index_backfills, asof_fixing_treatment, backfill_sources=sources):
         flow, rate = term.flow, term.rate

@@ -14,6 +14,7 @@ import numpy as np
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.curve_views import curve_fingerprint
 from ingot.errors import UnsupportedInputError
+from ingot.ore_definitions import CloseOutGrid
 from ingot.ore_definitions._grid import _day_counter
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
@@ -75,12 +76,19 @@ class OreExposureGeneratedPaths:
     fx_spot_bindings: tuple[FxSpotBinding, ...]
     market_role_configurations: tuple[tuple[str, str], ...]
     full_factor_order: tuple[str, ...] | None = None
+    closeout_grid: CloseOutGrid | None = None
 
     def __post_init__(self) -> None:
         full = self.factor_order if self.full_factor_order is None else tuple(self.full_factor_order)
         if full[:len(self.factor_order)] != self.factor_order or len(set(full)) != len(full):
             raise ValueError("full native factor order requires the retained factor prefix")
         object.__setattr__(self, "full_factor_order", full)
+        if self.closeout_grid is not None:
+            expected_dates = (self.scenarios.identity.clock_reference_date, *tuple(
+                day for day in self.closeout_grid.dates
+                if day > self.scenarios.identity.clock_reference_date))
+            if self.scenarios.grid.calendar_dates != expected_dates:
+                raise ValueError("generated ORE paths do not cover their source closeout grid")
         currencies = tuple(self.scenarios.rate_states)
         pairs = tuple(self.scenarios.fx_spots)
         expected = tuple(f"IR:{currency}" for currency in currencies)
@@ -373,6 +381,7 @@ def generate_ore_exposure_paths(
         tuple(sorted((role, resolved.selected_configuration)
                      for role, resolved in source.market_roles.items())),
         source.stream.full_factor_order,
+        source.closeout_grid,
     )
 
 

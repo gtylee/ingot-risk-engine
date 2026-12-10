@@ -84,7 +84,9 @@ class LinearXvaSourceControls:
     csa_active_flags: Mapping[str,str]
 
 
-def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceControls:
+def read_linear_xva_source_controls(
+    ore_xml: str | Path, *, allow_sensitivity_base: bool = False,
+) -> LinearXvaSourceControls:
     """Reject unrepresented economics before model/credit computation.
 
     Pinned native ORE PostProcess can compute DVA/funding from names even
@@ -100,9 +102,19 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
         raise UnsupportedInputError("linear XVA requires a single selected analytic")
     nodes=analytic[0].findall("./Parameter")
     params={node.get("name"):(node.text or "").strip() for node in nodes}
-    if (len(params)!=len(nodes) or None in params or params.get("active")!="Y"
+    sensitivity_base = False
+    if allow_sensitivity_base and params.get("active") == "N":
+        sensitivity_analytics = root.findall("./Analytics/Analytic[@type='xvaSensitivity']")
+        sensitivity_active = [item for item in sensitivity_analytics
+                              if any(node.get("name") == "active" and
+                                     (node.text or "").strip() == "Y"
+                                     for node in item.findall("./Parameter"))]
+        sensitivity_base = len(sensitivity_analytics) == 1 and len(sensitivity_active) == 1
+    if (len(params)!=len(nodes) or None in params
+            or (params.get("active") != "Y" and not sensitivity_base)
             or not params.get("baseCurrency") or params.get("cva")!="Y"
-            or params.get("calculationType","Symmetric") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}):
+            or params.get("calculationType","Symmetric") not in {
+                "Symmetric", "AsymmetricCVA", "AsymmetricDVA", "NoLag"}):
         raise UnsupportedInputError("unsupported source static credit analytic")
     allocation_controls(params)
     # Native oreapp.cpp parses these independently. Reject active mechanisms

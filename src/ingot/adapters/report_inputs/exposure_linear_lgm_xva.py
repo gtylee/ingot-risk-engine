@@ -36,7 +36,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.exposure import (
     CreditInputs, DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments,
     TradeMarkCube, XvaResult, aggregate_exposures, compute_cva_dva, deflate_marks,
-    numeraire_paths_from_scenario,
+    numeraire_paths_from_date_path,
 )
 
 
@@ -129,10 +129,11 @@ class ExposureLinearLgmXvaRun:
         })
 
 
-def _source_binding(source: ExposureLinearCalibratedRun):
+def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_base: bool = False):
     assembly = source.assembly
     market = source.calibrated_run.pricing_market
-    controls=read_linear_xva_source_controls(assembly.entrypoint)
+    controls=read_linear_xva_source_controls(
+        assembly.entrypoint, allow_sensitivity_base=allow_sensitivity_base)
     params=controls.params
     if params["baseCurrency"]!=market.measure_currency:
         raise UnsupportedInputError("source static credit base differs from calibrated measure")
@@ -185,13 +186,15 @@ def _source_binding(source: ExposureLinearCalibratedRun):
 
 def build_original_exposure_linear_lgm_xva(
     ore_xml: str | Path, *, path_count: int | None = None,
+    allow_sensitivity_base: bool = False,
 ) -> ExposureLinearLgmXvaRun:
     """Calibrate and price source FX/FRA/CapFloor, then net and integrate static credit."""
-    read_linear_xva_source_controls(ore_xml)
+    read_linear_xva_source_controls(ore_xml, allow_sensitivity_base=allow_sensitivity_base)
     source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
     assembly = source.assembly
     paths = source.calibrated_run.generated_paths.scenarios
-    params, bindings, expired, counterparties, csa_path, csa_digest, active_terms = _source_binding(source)
+    params, bindings, expired, counterparties, csa_path, csa_digest, active_terms = _source_binding(
+        source, allow_sensitivity_base=allow_sensitivity_base)
     products = set(assembly.product_types)
     if products == {"FxForward", "FxOption"}:
         marks = price_exposure_lgm_fx(source)
@@ -204,13 +207,24 @@ def build_original_exposure_linear_lgm_xva(
             or set(marks) != set(bindings) or any(np.any(marks[key]) for key in expired)):
         raise UnsupportedInputError("source conditional values do not cover exactly the live trades")
     ids = tuple(sorted(key for key in bindings if key not in expired))
-    dates = paths.grid.calendar_dates
+    full_dates = paths.grid.calendar_dates
+    closeout_grid = source.calibrated_run.generated_paths.closeout_grid
+    dates = ((full_dates[0], *closeout_grid.valuation_dates)
+             if closeout_grid is not None else full_dates)
+    full_index = {day: index for index, day in enumerate(full_dates)}
+    if any(day not in full_index for day in dates):
+        raise UnsupportedInputError("source XVA valuation dates are absent from the generated market grid")
+    date_indices = tuple(full_index[day] for day in dates)
     raw_cube = TradeMarkCube(
-        ids, dates, np.stack([marks[key].T for key in ids]),
+        ids, dates, np.stack([marks[key][list(date_indices)].T for key in ids]),
         paths.base_currency, paths.grid.model_clock, paths.path_ids, paths.identity,
     )
     assignments = NettingAssignments(ids, tuple(bindings[key][0] for key in ids))
-    deflated = deflate_marks(raw_cube, numeraire_paths_from_scenario(paths, paths.measure_currency))
+    numeraire_cube = numeraire_paths_from_date_path(
+        dates, paths.numeraires[paths.measure_currency][list(date_indices)],
+        clock_id=paths.grid.model_clock, identity=paths.identity,
+    )
+    deflated = deflate_marks(raw_cube, numeraire_cube)
     stored = replace(deflated, values=np.asarray(deflated.values, dtype=np.float32))
     quantile = float(params.get("quantile", "0.95"))
     net_profiles = aggregate_exposures(stored, assignments, quantile=quantile)
@@ -243,7 +257,7 @@ def build_original_exposure_linear_lgm_xva(
         assembly, source.calibrated_run.pricing_market, stored, assignments,
         active_terms, credit_by_net, net_maturities, quantile=quantile,
         calculation_type=params.get("calculationType", "Symmetric"),
-        numeraires=paths.numeraires[paths.measure_currency].T)
+        numeraires=paths.numeraires[paths.measure_currency][list(date_indices)].T)
     net_profiles = {net: active_exposures[net].profiles if net in active_exposures else profile
                     for net, profile in net_profiles.items()}
     net_xva = {net: compute_cva_dva(profile, credit_by_net[net])
@@ -255,7 +269,7 @@ def build_original_exposure_linear_lgm_xva(
     unsupported = ["active COLVA or collateral floor", "MVA, KVA, DIM or initial margin",
                    "dynamic credit or migrated credit"]
     views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
-    numeraires = paths.numeraires[paths.measure_currency].T
+    numeraires = paths.numeraires[paths.measure_currency][list(date_indices)].T
 
     def funding(raw_marks, counterpart):
         own_ref = references.get(own)
@@ -265,7 +279,8 @@ def build_original_exposure_linear_lgm_xva(
             counterparty_survival=survival[references[counterpart]],
             own_survival=survival[own_ref] if own_ref else (1.0,) * len(dates))
 
-    net_funding = {net: funding(sum(marks[key].T for key in ids if bindings[key][0] == net),
+    net_funding = {net: funding(sum(marks[key][list(date_indices)].T
+                                    for key in ids if bindings[key][0] == net),
                                counterparties[net]) for net in net_profiles}
     # Native funding reads the post-collateral net exposure cube. The active
     # ledger stores those values in already-deflated reporting-currency
@@ -278,7 +293,8 @@ def build_original_exposure_linear_lgm_xva(
         raw_active = np.concatenate((np.zeros((len(paths.path_ids), 1)),
                                      path_exposure * numeraires[:, 1:]), axis=1)
         net_funding[net] = funding(raw_active, counterparties[net])
-    trade_funding = {key: funding(marks[key].T, bindings[key][1]) for key in ids}
+    trade_funding = {key: funding(marks[key][list(date_indices)].T, bindings[key][1])
+                     for key in ids}
     if views is not None:
         computed += FUNDING_FIELDS
     require_requested_adjustments_computed(requested,computed)
@@ -305,3 +321,17 @@ def build_original_exposure_linear_lgm_xva(
         {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
         tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest,
         active_exposures, active_collateral_adjustments)
+
+
+def build_classic_xva_sensitivity_base(
+    ore_xml: str | Path, *, path_count: int | None = None,
+) -> ExposureLinearLgmXvaRun:
+    """Price the ordinary inactive-CSA XVA settings backing xvaSensitivity.
+
+    Classic ORE requests leave the ordinary xva analytic inactive while the
+    xvaSensitivity analytic is active. For this bounded base route the former
+    still supplies the XVA report parameters and source netting contract.
+    """
+    return build_original_exposure_linear_lgm_xva(
+        ore_xml, path_count=path_count, allow_sensitivity_base=True,
+    )

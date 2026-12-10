@@ -29,6 +29,7 @@ from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.scenario_pricing.lgm_swap_paths import (
     build_lgm_swap_path_bindings, price_lgm_swap_path_marks,
 )
+from ingot.scenario_pricing.lgm_sticky_swap_paths import price_lgm_swap_path_marks_sticky_date
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, FxLgmFactor
 from ingot.simulation.grid import SimulationGrid
 from ingot.simulation.lgm import LGM1F, LGMParams, parameter_fingerprint
@@ -410,13 +411,20 @@ def test_source_term_swap_paid_ledger_uses_signed_coupon_cashflows_and_fx():
     np.testing.assert_allclose(ledger.amounts[1],
         500000 * (rate + .001) * market.fx_spot("USD", "EUR", DATES[1]))
     assert ledger.currency == "EUR" and ledger.identity == market.paths.identity
-    marked = price_lgm_swap_path_marks(bindings)
+    marked = price_lgm_swap_path_marks_sticky_date(
+        bindings, type("StickyGrid", (), {"mode": "StickyDate",
+            "valuation_to_close_out": ((DATES[1], DATES[2]),)})())
     inputs = term_swap_closeout_inputs(
         book, bindings, marked, netting_set="NS", mark_mpor_mode="StickyDate")
     assert inputs.marks.trade_ids == ("IRS",)
     assert inputs.assignments.netting_sets == ("NS",)
     assert inputs.payments == ledger
     assert inputs.mark_mpor_mode == "StickyDate"
+    ordinary = price_lgm_swap_path_marks(bindings)
+    assert not np.array_equal(marked.marks["IRS"][2], ordinary.marks["IRS"][2])
+    with pytest.raises(ValueError, match="provenance"):
+        term_swap_closeout_inputs(
+            book, bindings, ordinary, netting_set="NS", mark_mpor_mode="StickyDate")
 
 
 

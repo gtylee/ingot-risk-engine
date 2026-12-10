@@ -28,19 +28,21 @@ def _discount_at(curve: DiscountCurve, value_date: date, time: float) -> float:
 
 
 def price_conditional_bond(market: LgmScenarioMarket, currency: str, valuation_date: date,
-                           maturity_date: date, *, curve: DiscountCurve | None = None) -> np.ndarray:
+                           maturity_date: date, *, curve: DiscountCurve | None = None,
+                           scenario_date: date | None = None) -> np.ndarray:
     """Original ORE moving-curve valuation, preserving clock and role distinctions."""
     code = currency.upper()
     row, t, maturity = market._coordinates(code, valuation_date, maturity_date)
+    state_row = row if scenario_date is None else market._clock.row(scenario_date)
     if maturity == t:
         result = np.ones(len(market.paths.path_ids), dtype=float)
     elif market.conditional_curve_grid is not None:
         result = market._moving_curve.discount(
-            code, row, t, valuation_date, maturity_date, curve=curve)
+            code, state_row, t, valuation_date, maturity_date, curve=curve)
     else:
         selected = ((market.conditional_discount_curves or {}).get(
             code, market.discount_curves[code].curve) if curve is None else curve)
-        state = market.paths.rate_states[code][row]
+        state = market.paths.rate_states[code][state_row]
         model = LGM1F(dict(market.spec.rate_params)[code])
         p0_t = _discount_at(selected, valuation_date, t)
         p0_maturity = _discount_at(selected, maturity_date, maturity)
@@ -67,7 +69,7 @@ class RowBondCache:
     def __init__(self) -> None:
         self._depth = 0
         self._date: date | None = None
-        self._entries: OrderedDict[tuple[str, date, int], tuple[object, bytes]] = OrderedDict()
+        self._entries: OrderedDict[tuple, tuple[object, bytes]] = OrderedDict()
         self._bytes = 0
 
     def _clear(self) -> None:
@@ -89,18 +91,21 @@ class RowBondCache:
                 self._clear()
 
     def price(self, market: LgmScenarioMarket, currency: str, valuation_date: date,
-              maturity_date: date, *, curve: DiscountCurve | None) -> np.ndarray:
+              maturity_date: date, *, curve: DiscountCurve | None,
+              scenario_date: date | None = None) -> np.ndarray:
         if not self._depth:
-            return price_conditional_bond(market, currency, valuation_date, maturity_date, curve=curve)
+            return price_conditional_bond(market, currency, valuation_date, maturity_date,
+                                          curve=curve, scenario_date=scenario_date)
         if self._date != valuation_date:
             self._clear()
             self._date = valuation_date
-        key = (currency.upper(), maturity_date, id(curve))
+        key = (currency.upper(), maturity_date, id(curve), scenario_date)
         cached = self._entries.get(key)
         if cached is not None:
             self._entries.move_to_end(key)
             return np.frombuffer(cached[1], dtype=np.float64)
-        value = price_conditional_bond(market, currency, valuation_date, maturity_date, curve=curve)
+        value = price_conditional_bond(market, currency, valuation_date, maturity_date,
+                                       curve=curve, scenario_date=scenario_date)
         if value.nbytes > _ROW_BOND_CACHE_MAX_BYTES:
             return value
         while self._entries and self._bytes + value.nbytes > _ROW_BOND_CACHE_MAX_BYTES:

@@ -10,7 +10,7 @@ import pytest
 
 from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
-    build_original_exposure_linear_lgm_xva,
+    build_original_exposure_linear_lgm_xva, build_classic_xva_sensitivity_base,
 )
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
@@ -85,13 +85,21 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
     scenario = generated.scenarios
     assert generated.stream_seed == 42
     assert len(scenario.path_ids) == 100
-    assert len(scenario.grid.calendar_dates) == 89
+    assert len(scenario.grid.calendar_dates) == 177
+    assert len(generated.closeout_grid.valuation_dates) == 88
+    assert len(generated.closeout_grid.valuation_to_close_out) == 88
     assert run.assembly.product_types == ("Swap",)
     marks = price_exposure_heterogeneous_marks(run)
     assert tuple(marks) == ("Swap_EUR", "Swap_USD")
     assert marks.dates == scenario.grid.calendar_dates
     assert marks.identity == scenario.identity
     assert all(np.isfinite(value).all() for value in marks.values_by_trade.values())
+    xva = build_classic_xva_sensitivity_base(
+        CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml", path_count=100)
+    assert xva.raw_cube.dates == (scenario.grid.calendar_dates[0],
+                                  *generated.closeout_grid.valuation_dates)
+    assert set(xva.adjustments_by_netting_set) == {"CPTY_A"}
+    assert np.isfinite(xva.adjustments_by_netting_set["CPTY_A"].cva)
 
 
 @pytest.mark.parametrize("case,trade_count,net_count", [

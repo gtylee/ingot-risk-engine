@@ -99,7 +99,7 @@ def term_swap_closeout_inputs(
     marks: LgmSwapPathMarks,
     *,
     netting_set: str,
-    mark_mpor_mode: str = "ActualDate",
+    mark_mpor_mode: str | None = None,
 ) -> ExposureProductCloseoutInputs:
     """Bind source IRS marks and paid coupons to the generic closeout contract.
 
@@ -114,6 +114,10 @@ def term_swap_closeout_inputs(
         raise ValueError("source IRS marks and coupon bindings must share dates and scenario identity")
     if marks.model_spec_fingerprint != bindings.market.paths.model_spec_fingerprint:
         raise ValueError("source IRS marks and coupon bindings must share the model fingerprint")
+    resolved_mode = getattr(marks, "mpor_mode", "ActualDate")
+    provenance = getattr(marks, "valuation_to_close_out", ())
+    if mark_mpor_mode is not None and mark_mpor_mode != resolved_mode:
+        raise ValueError("requested closeout mode differs from the source-priced mark provenance")
     trade_ids = tuple(trade.trade_id for trade in book.trades)
     if tuple(marks.marks) != trade_ids:
         raise ValueError("source IRS marks must cover the selected contract book in trade order")
@@ -123,9 +127,9 @@ def term_swap_closeout_inputs(
     payments = term_swap_paid_cashflow_ledger(book, bindings, netting_set=netting_set)
     digest = _source_digest(
         book.source_sha256, book.conventions_sha256, marks.model_spec_fingerprint,
-        netting_set, mark_mpor_mode, _path_output_digest(
+        netting_set, resolved_mode, provenance, _path_output_digest(
             marks.dates, marks.identity, marks.marks), payments.ledger_id)
     return ExposureProductCloseoutInputs(
-        netting_set, cube, assignments, payments, digest, mark_mpor_mode)
+        netting_set, cube, assignments, payments, digest, resolved_mode)
 
 

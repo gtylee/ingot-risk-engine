@@ -18,9 +18,13 @@ def select_linear_active_terms(assembly, controls, counterparties):
     active = tuple(net for net in counterparties if controls.csa_active_flags[net] == "true")
     if not active:
         if (controls.params.get("mporCashFlowMode") == "BothPay"
-                or controls.params.get("calculationType", "Symmetric") != "Symmetric"):
+                or controls.params.get("calculationType", "Symmetric")
+                not in {"Symmetric", "NoLag"}):
             raise UnsupportedInputError("nondefault source XVA MPOR control requires selected active CSA")
         return {}
+    if controls.params.get("calculationType") == "NoLag":
+        raise UnsupportedInputError(
+            "active NoLag XVA requires source-bound StickyDate closeout marks")
     # Apply the same source contract as CCS. Own credit and named funding are
     # resolved by the shared static-credit and funding kernels below.
     params = dict(controls.params)
