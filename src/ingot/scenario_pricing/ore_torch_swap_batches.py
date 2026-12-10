@@ -136,7 +136,7 @@ def _ccs_coupon_values(evaluator, rows, day, pseudo_rates, pseudo_fx):
 
 def _local_values(evaluator, market, rows, local_pseudo):
     torch = evaluator.torch
-    rates, scales, spreads = [], [], []
+    rates, scales, spreads, gearings = [], [], [], []
     for row in rows:
         term, flow = row.term, row.term.flow
         if term.backfill_key is not None:
@@ -149,8 +149,10 @@ def _local_values(evaluator, market, rows, local_pseudo):
         scale = flow.notional * flow.accrual
         scales.append(-scale if flow.payer else scale)
         spreads.append(flow.spread)
+        gearings.append(flow.gearing)
     return local_swap_coupon_amount(_stack_scalars(torch, scales), torch.stack(rates),
-                                     _stack_scalars(torch, spreads))
+                                     _stack_scalars(torch, spreads),
+                                     _stack_scalars(torch, gearings))
 
 
 def _accumulate(market, result, day, target_ids, flows, amounts, evaluator):

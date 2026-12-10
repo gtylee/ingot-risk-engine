@@ -101,8 +101,6 @@ def compile_observation_swap_flows(underlying: BermudanUnderlying, trade_id: str
     rates = u.fixed_rates or (u.fixed_rate,) * len(ql_legs[0])
     gearings = u.floating_gearings or (1.0,) * len(ql_legs[1])
     spreads = u.floating_spreads or (0.0,) * len(ql_legs[1])
-    if any(gearing != 1 for gearing in gearings):
-        raise ValueError("native observation swap lane requires unit floating gearing")
     result = []
     for leg_no, leg in enumerate(ql_legs):
         first = 0
@@ -110,8 +108,18 @@ def compile_observation_swap_flows(underlying: BermudanUnderlying, trade_id: str
             first = next((i for i, c in enumerate(leg) if _pydate(c.accrualStartDate()) >= cutoff), len(leg))
             if retain_previous and first > 0:
                 first -= 1
+        lag = u.fixed_payment_lag if leg_no == 0 else u.floating_payment_lag
+        convention = (u.fixed_payment_convention if leg_no == 0
+                      else u.floating_payment_convention)
+        payment_calendar = ((u.fixed_payment_calendar or fixed.calendar()) if leg_no == 0
+                            else (u.floating_payment_calendar or floating.calendar()))
         for i, coupon in enumerate(leg[first:], start=first):
-            start, end, pay = map(_pydate, (coupon.accrualStartDate(), coupon.accrualEndDate(), coupon.date()))
+            start, end = map(_pydate, (coupon.accrualStartDate(), coupon.accrualEndDate()))
+            payment_date = payment_calendar.advance(
+                coupon.date(), lag, ql.Days,
+                convention if convention is not None else
+                (u.payment_convention if u.payment_convention is not None else ql.Unadjusted))
+            pay = _pydate(payment_date)
             spec = dict(trade_id=trade_id, leg_no=leg_no, cashflow_no=i, pay_date=pay,
                         accrual_start=start, accrual_end=end, accrual=float(coupon.accrualPeriod()),
                         notional=float(coupon.nominal()), payer=payer if leg_no == 0 else not payer,
@@ -119,7 +127,7 @@ def compile_observation_swap_flows(underlying: BermudanUnderlying, trade_id: str
             if leg_no == 0:
                 spec['fixed_rate'] = rates[i]
             else:
-                spec.update(index=u.projection_index_id, spread=spreads[i],
+                spec.update(index=u.projection_index_id, gearing=gearings[i], spread=spreads[i],
                             fixing_date=_pydate(u.index.fixingDate(floating[i])))
             result.append(CashflowSpec(**spec))
     return tuple(result)

@@ -102,7 +102,8 @@ def iter_native_coupon_local_amounts(bindings: LgmCouponPathBindings):
                 if term.backfill_key is not None:
                     resolved_fixings[source] = rate
         scale = flow.notional * flow.accrual
-        amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread)
+        amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread,
+                                          flow.gearing)
         if isinstance(amount, np.ndarray):
             amount.setflags(write=False)
         yield NativeLocalCouponAmount(flow, term.row, amount)

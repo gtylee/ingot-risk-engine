@@ -69,6 +69,72 @@ def test_residual_retains_previous_coupon_without_rescaling_contract():
             assert row.notional == all_rows[row.cashflow_no].notional
 
 
+def test_nonunit_ibor_gearing_and_scheduled_spread_survive_observation_compilation():
+    from dataclasses import replace
+    from ingot.products.bermudan_swaption import _schedules
+    from ingot.products.swap_leg_builder import build_nonstandard_swap, coupon_legs
+    from ingot.scenario_pricing.lgm_swap_paths import local_swap_coupon_amount
+
+    fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/ore_pinned_callable_swap_bermudan.xml"
+    trade = ET.parse(fixture).getroot().find("./Trade")
+    calendar = {"TARGET": ql.TARGET()}.__getitem__
+    spec = resolve_ore_callable_swaption(trade, calendar_resolver=calendar,
+        day_counter_resolver={"A360": ql.Actual360(), "ACT/ACT": ql.ActualActual(ql.ActualActual.ISDA)}.__getitem__,
+        index_resolver={"EUR-EURIBOR-3M": ql.Euribor3M()}.__getitem__)
+    u = spec.underlying
+    gearings = tuple(0.75 if i % 2 == 0 else 1.25 for i in range(len(u.floating_notionals)))
+    spreads = tuple(-0.0002 if i % 3 == 0 else 0.0001 for i in range(len(u.floating_notionals)))
+    u = replace(u, floating_gearings=gearings, floating_spreads=spreads)
+    flows = compile_observation_swap_flows(u, "geared", payer=True)
+    floating_flows = tuple(flow for flow in flows if flow.leg_no == 1)
+    assert tuple(flow.gearing for flow in floating_flows) == gearings
+    assert tuple(flow.spread for flow in floating_flows) == spreads
+
+    curve = ql.YieldTermStructureHandle(ql.FlatForward(ql.Date(2, 1, 2030), 0.025,
+                                                         ql.Actual365Fixed()))
+    fixed_schedule, floating_schedule = _schedules(u, allow_resolved=True)
+    swap = build_nonstandard_swap(u, fixed_schedule, floating_schedule,
+                                  forwarding_curve=curve, payer=True)
+    coupons = coupon_legs(swap)[1]
+    for flow, coupon in zip(floating_flows, coupons, strict=True):
+        floating_coupon = ql.as_floating_rate_coupon(coupon)
+        direct = coupon.nominal() * coupon.accrualPeriod() * coupon.rate()
+        path_amount = local_swap_coupon_amount(
+            flow.notional * flow.accrual, floating_coupon.indexFixing(),
+            flow.spread, flow.gearing)
+        assert path_amount == pytest.approx(direct, abs=1e-10)
+
+
+def test_payment_lag_is_resolved_for_observation_flows_but_pricing_fails_closed():
+    fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/ore_pinned_callable_swap_bermudan.xml"
+    root = ET.parse(fixture).getroot()
+    trade = root.find("./Trade")
+    calendar = {"TARGET": ql.TARGET()}.__getitem__
+    resolvers = dict(calendar_resolver=calendar,
+        day_counter_resolver={"A360": ql.Actual360(), "ACT/ACT": ql.ActualActual(ql.ActualActual.ISDA)}.__getitem__,
+        index_resolver={"EUR-EURIBOR-3M": ql.Euribor3M()}.__getitem__)
+    ordinary = resolve_ore_callable_swaption(trade, **resolvers)
+    for leg in trade.findall("./CallableSwapData/LegData"):
+        ET.SubElement(leg, "PaymentLag").text = "2D"
+        ET.SubElement(leg, "PaymentCalendar").text = "TARGET"
+    lagged = resolve_ore_callable_swaption(trade, **resolvers)
+    assert (lagged.underlying.fixed_payment_lag,
+            lagged.underlying.floating_payment_lag) == (2, 2)
+    before = compile_observation_swap_flows(ordinary.underlying, "before", payer=True)
+    after = compile_observation_swap_flows(lagged.underlying, "after", payer=True)
+    for old, new in zip(before, after, strict=True):
+        expected = calendar("TARGET").advance(
+            ql.Date.from_date(old.pay_date), 2, ql.Days, ql.Unadjusted).to_date()
+        assert new.pay_date == expected
+
+    curve = ql.YieldTermStructureHandle(ql.FlatForward(ql.Date(2, 1, 2030), 0.025,
+                                                         ql.Actual365Fixed()))
+    from ingot.products.bermudan_swaption import price_bermudan_swaption
+    with pytest.raises(ValueError, match="does not support ORE payment lags"):
+        price_bermudan_swaption(lagged, asof=date(2030, 1, 2), discount_curve=curve,
+            forwarding_curve=curve, volatility=0.01, reversion=0.03)
+
+
 def test_forward_variance_uses_elapsed_variance_and_source_floor():
     asof = date(2030, 1, 2)
     surface = ql.ConstantSwaptionVolatility(ql.Date(2, 1, 2030), ql.NullCalendar(),

@@ -62,11 +62,37 @@ tests. Supporting the full basket requires a QL interface that carries
 per-exercise rebate payment dates or periods; this limitation is not hidden by
 approximating the fee dates.
 
+## Contract pricing versus observation rollback
+
+`price_bermudan_swaption` prices the contractual physical option with
+QuantLib's `Gaussian1dNonstandardSwaptionEngine`. It supports scheduled fixed
+rates, Ibor gearings and spreads, amortization, and resolved stub schedules.
+QuantLib's Python `NonstandardSwaption` interface has no ORE payment-lag
+argument, so this contractual pricing route rejects nonzero leg payment lags
+and explicitly selected payment calendars.
+
+The source-calibrated exposure route uses `native_lgm_option_continuation` for
+the unexercised option and applies exercise on the first configured observation
+on or after each contractual notice. Its residual delivered-swap marks retain
+the full coupon contract. It resolves ORE day/week `PaymentLag` values and an
+optional `PaymentCalendar` for those observation cashflows. This observation
+policy is separate from the contractual exercise and post-exercise settlement
+lifecycle; it does not rewrite contractual dates.
+
 ## Numerical evidence
 
 The first raw exercise date, with GSR volatility `1e-7`, reprices against an
-independent QL cashflow sum filtered at the notice date and the exact fee
-payment date. The absolute price difference is about `1.35e-6` currency units
-and the regression gate is `2e-6`. The complete ORE fee schedule is checked
-for its exact fee/notional mapping and rejected by the nonuniform-lag gate.
-The tests use QuantLib 1.44; no native ORE executable was run for this change.
+independent QL cashflow sum filtered at the notice date and exact fee payment
+date. Its absolute difference is about `1.35e-6` currency units (gate `2e-6`).
+The complete ORE fee schedule is checked for exact fee/notional mapping and
+rejected by the nonuniform-lag gate.
+
+For the observation rollback audit, a copied raw `Examples/Exposure` case was
+reduced to one Bermudan trade and run through native ORE at revision
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`, with 128 paths. The trade used a
+fixed-rate step, floating gearing and spread steps, and two-business-day leg
+payment lags. Native ORE's first raw cube mark was EUR `1,324,027.2500`; the
+INGOT source observation entrypoint returned EUR `1,324,027.245846`, a EUR
+`0.004154` difference within the route's existing EUR `0.15` tolerance. The
+maximum LGM calibration price residual was `2.8e-17`. Inputs and outputs stayed
+in `/tmp`; no oracle records were changed. Tests use QuantLib 1.44.

@@ -356,9 +356,9 @@ def _evaluate_forward(market, source):
                                period.maturity_date, period.accrual)
 
 
-def local_swap_coupon_amount(scale, rate, spread):
-    """Exact signed nominal-accrual times index rate plus contractual spread."""
-    return scale * (rate + spread)
+def local_swap_coupon_amount(scale, rate, spread, gearing=1.0):
+    """Exact signed nominal-accrual times geared index rate plus spread."""
+    return scale * (gearing * rate + spread)
 
 
 def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
@@ -376,7 +376,8 @@ def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
             rate = (market.projected_coupon_rate(flow, rate) if hasattr(market,"projected_coupon_rate")
                     else _evaluate_forward(market, rate))
         scale = flow.notional * flow.accrual
-        amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread)
+        amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread,
+                                          flow.gearing)
         yield flow, term.row, market.cashflow_mark(
             flow.currency, amount, dates[term.row], flow.pay_date)
 

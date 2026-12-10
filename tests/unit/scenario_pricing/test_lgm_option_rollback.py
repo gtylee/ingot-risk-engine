@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -61,7 +62,8 @@ def test_broken_coupon_and_signed_penalty_numeric_engine_against_cash_payoff():
     name="EUR-EURIBOR-3M"
     fixed=CashflowSpec("option",0,0,end,start,end,1.,1000.,False,"EUR",fixed_rate=.1)
     # Tiny zero-rate floating leg adds no amount and tests the named index path.
-    floating=CashflowSpec("option",1,0,end,start,end,1.,1000.,True,"EUR",index=name,fixing_date=fixing)
+    floating=replace(CashflowSpec("option",1,0,end,start,end,1.,1000.,True,"EUR",
+        index=name,fixing_date=fixing),gearing=2.,spread=.01)
     curve=SimpleNamespace(term_structure=SimpleNamespace(dayCounter=lambda: clock))
     bind=SimpleNamespace(curve=curve)
     dts=(asof,notice1,notice2,end)
@@ -80,8 +82,10 @@ def test_broken_coupon_and_signed_penalty_numeric_engine_against_cash_payoff():
     args=dict(bindings=bindings,trade_id="option",notices=(notice1,notice2),solver=solver,
               model_clock=clock,mid_coupon=True,notice_calendar=ql.NullCalendar())
     result=native_lgm_option_continuation(**args,rebates=((notice1,-10.),(notice2,-40.)))
-    first=(365-100)/(365-50)*100.-10.
-    second=(365-250)/(365-50)*100.-40.
+    # The native rate is zero, so the geared 2x index contributes zero; the
+    # contractual 1% spread remains additive to the geared fixing.
+    first=(365-100)/(365-50)*90.-10.
+    second=(365-250)/(365-50)*90.-40.
     np.testing.assert_allclose(result[0],max(0.,first,second),rtol=0,atol=1e-12)
     np.testing.assert_allclose(result[1],max(0.,second),rtol=0,atol=1e-12)
     np.testing.assert_array_equal(result[2:],0.)

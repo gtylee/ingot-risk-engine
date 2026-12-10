@@ -191,7 +191,8 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
         raise ValueError("CallableSwapData supports exactly one Fixed and one Floating leg")
     nested_name = "FixedLegData" if kind == "Fixed" else "FloatingLegData"
     outer_allowed = {"LegType", "Payer", "Currency", "Notionals", "DayCounter",
-                     "PaymentConvention", "ScheduleData", nested_name}
+                     "PaymentConvention", "PaymentLag", "PaymentCalendar",
+                     "ScheduleData", nested_name}
     _only_children(leg, outer_allowed)
     nested = _child(leg, nested_name)
     assert nested is not None
@@ -207,8 +208,13 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
     if any(schedule.calendar().adjust(schedule[i], payment) != schedule[i]
            for i in range(1, len(schedule))):
         raise ValueError("leg payment convention would move a resolved ORE coupon payment date")
+    payment_calendar_name = _text(leg, "PaymentCalendar", required=False, default="")
+    payment_calendar = (_calendar(payment_calendar_name, calendar_resolver)
+                        if payment_calendar_name else None)
     result = {"kind": kind, "schedule": schedule, "notionals": notionals,
               "day_counter": day_counter, "payment": payment,
+              "payment_lag": _payment_lag_days(leg),
+              "payment_calendar": payment_calendar,
               "currency": _text(leg, "Currency"), "payer": _bool(_text(leg, "Payer"))}
     if kind == "Fixed":
         result["rates"] = _scheduled_values(_child(nested, "Rates"), "Rate", schedule)
@@ -239,6 +245,26 @@ def _period_days(parent: ET.Element, name: str) -> int:
     if period.units() != ql.Days or period.length() < 0:
         raise ValueError(f"ORE {name} supports only nonnegative day periods")
     return period.length()
+
+
+def _payment_lag_days(leg: ET.Element) -> int:
+    """Resolve ORE's supported natural or day/week business-day lag."""
+    raw = _text(leg, "PaymentLag", required=False, default="").upper()
+    if not raw:
+        return 0
+    if raw.isdecimal():
+        return int(raw)
+    try:
+        period = ql.Period(raw)
+    except RuntimeError as exc:
+        raise ValueError(f"unsupported ORE payment lag {raw!r}") from exc
+    if period.length() < 0:
+        raise ValueError("ORE payment lag must be nonnegative")
+    if period.units() == ql.Days:
+        return period.length()
+    if period.units() == ql.Weeks:
+        return 7 * period.length()
+    raise ValueError("ORE payment lag supports day and week periods")
 
 
 def _option_node(root: ET.Element | str | bytes) -> tuple[ET.Element, ET.Element]:
@@ -298,6 +324,11 @@ def resolve_fixed_ibor_underlying(data: ET.Element, *,
         fixed_day_counter=fixed["day_counter"], floating_day_counter=floating["day_counter"],
         fixed_rates=fixed["rates"], floating_gearings=floating["gearings"],
         floating_spreads=floating["spreads"], payment_convention=ql.Unadjusted,
+        fixed_payment_lag=fixed["payment_lag"], floating_payment_lag=floating["payment_lag"],
+        fixed_payment_calendar=fixed["payment_calendar"],
+        floating_payment_calendar=floating["payment_calendar"],
+        fixed_payment_convention=fixed["payment"],
+        floating_payment_convention=floating["payment"],
         projection_index_id=floating["index_name"], reverse_option_legs_for_long=reverse_option_legs_for_long)
 
 

@@ -80,12 +80,12 @@ def _rollback_option_observation(*, flows, valuation, periods, notices, solver,
                 if f.fixed_rate is not None:
                     rate=f.fixed_rate
                 elif f.fixing_date <= valuation:
-                    rate=known_rate(f) + f.spread
+                    rate=f.gearing * known_rate(f) + f.spread
                 else:
                     period=periods[f.cashflow_no]
                     p1=reduced(t,time(period.value_date),state,proj)
                     p2=reduced(t,time(period.maturity_date),state,proj)
-                    rate=(p1/p2-1.)/period.accrual+f.spread
+                    rate=f.gearing * ((p1/p2-1.)/period.accrual) + f.spread
                 pv=factor*rate*reduced(t,payment,state,disc)
             can_estimate = f.fixed_rate is not None or t<=time(f.fixing_date)+1e-13
             if i in cached or can_estimate:
