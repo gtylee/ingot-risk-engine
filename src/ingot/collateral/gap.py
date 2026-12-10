@@ -2,20 +2,35 @@
 from __future__ import annotations
 
 from .types import (CloseoutSchedule, GapCashflowAccumulationFactors,
-                    GapCashflowPaths, PaidCashflowLedger)
+                    GapCashflowPaths, MporCashFlowMode, PaidCashflowLedger)
 
 
 def accumulate_gap_cashflows(
     ledger: PaidCashflowLedger,
     schedule: CloseoutSchedule,
     accumulation: GapCashflowAccumulationFactors,
+    *,
+    cashflow_mode: MporCashFlowMode | str = MporCashFlowMode.NONE_PAY,
+    mpor_mode: str = "ActualDate",
 ) -> GapCashflowPaths:
-    """Accumulate each signed payment on `(default, closeout]` with supplied factors.
+    """Accumulate source-signed payments on `(default, closeout]`.
 
     No factor, numeraire ratio, payment schedule, or policy identifier is inferred.
     The caller supplies a factor for every [default, payment, path] cell; factors
-    for payments outside an event's gap are ignored.
+    for payments outside an event's gap are ignored. ``NonePay`` includes both
+    signs, ``WePay`` includes positive flows, ``TheyPay`` includes negative
+    flows, and ``BothPay`` includes neither. ORE's ``StickyDate`` convention
+    requires ``NonePay`` but carries those flows in the closeout mark itself;
+    its separate gap is therefore zero to avoid counting the same payment twice.
     """
+    try:
+        mode = MporCashFlowMode(cashflow_mode).value
+    except (TypeError, ValueError) as exc:
+        raise ValueError("unsupported MPOR cashflow mode") from exc
+    if mpor_mode not in {"ActualDate", "StickyDate"}:
+        raise ValueError("MPOR mode must be ActualDate or StickyDate")
+    if mpor_mode == "StickyDate" and mode != MporCashFlowMode.NONE_PAY.value:
+        raise ValueError("StickyDate MPOR supports only NonePay")
     if accumulation.ledger_id != ledger.ledger_id:
         raise ValueError("accumulation factors must reference the originating payment ledger")
     if accumulation.payment_ids != ledger.payment_ids:
@@ -32,13 +47,24 @@ def accumulate_gap_cashflows(
         included = []
         row = [0.0] * len(ledger.path_ids)
         for payment, (payment_id, payment_date) in enumerate(zip(ledger.payment_ids, ledger.payment_dates)):
-            if default < payment_date <= closeout:
-                included.append(payment_id)
-                for path in range(len(ledger.path_ids)):
-                    row[path] += (ledger.amounts[payment][path]
-                                  * accumulation.factors[event][payment][path])
+            if default < payment_date <= closeout and mpor_mode != "StickyDate":
+                selected = []
+                for path, amount in enumerate(ledger.amounts[payment]):
+                    include = (mode == MporCashFlowMode.NONE_PAY.value
+                               or mode == MporCashFlowMode.WE_PAY.value and amount > 0.0
+                               or mode == MporCashFlowMode.THEY_PAY.value and amount < 0.0)
+                    contribution = amount * accumulation.factors[event][payment][path] if include else 0.0
+                    row[path] += contribution
+                    selected.append(contribution != 0.0)
+                if any(selected):
+                    included.append(payment_id)
         amounts.append(tuple(row))
         included_by_event.append(tuple(included))
+    policy_id = accumulation.policy_id
+    if mpor_mode == "StickyDate":
+        policy_id = f"{policy_id}:sticky-date-mark-includes-gap-flows"
+    elif mode != MporCashFlowMode.NONE_PAY.value:
+        policy_id = f"{policy_id}:{mode}"
     return GapCashflowPaths(
         default_dates=schedule.default_dates,
         closeout_dates=schedule.closeout_dates,
@@ -51,6 +77,8 @@ def accumulate_gap_cashflows(
         netting_set=ledger.netting_set,
         source_ledger_id=ledger.ledger_id,
         source_payment_ids=ledger.payment_ids,
-        accumulation_policy_id=accumulation.policy_id,
+        accumulation_policy_id=policy_id,
         included_payment_ids=tuple(included_by_event),
+        cashflow_mode=mode,
+        mpor_mode=mpor_mode,
     )

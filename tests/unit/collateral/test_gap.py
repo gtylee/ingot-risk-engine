@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from ingot.collateral import (
-    CloseoutSchedule, GapCashflowAccumulationFactors, PaidCashflowLedger,
+    CloseoutSchedule, GapCashflowAccumulationFactors, MporCashFlowMode, PaidCashflowLedger,
     accumulate_gap_cashflows,
 )
 from ingot.scenario_identity import ScenarioIdentity
@@ -44,6 +44,41 @@ def test_signed_cashflows_accumulate_once_on_open_closed_gap_boundaries():
     assert gaps.source_ledger_id == "pay-ledger-01"
     assert gaps.accumulation_policy_id == "policy-2025-01"
     assert gaps.identity == identity
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "included"),
+    [
+        (MporCashFlowMode.NONE_PAY, (311.0, 378.0), ("at-closeout-1", "at-default-2")),
+        (MporCashFlowMode.WE_PAY, (311.0, 400.0), ("at-closeout-1", "at-default-2")),
+        (MporCashFlowMode.THEY_PAY, (0.0, -22.0), ("at-closeout-1",)),
+        (MporCashFlowMode.BOTH_PAY, (0.0, 0.0), ()),
+    ],
+)
+def test_ore_mpor_cashflow_modes_select_signed_gap_flows_once(mode, expected, included):
+    _, schedule, ledger, accumulation = setup_inputs()
+    gaps = accumulate_gap_cashflows(ledger, schedule, accumulation, cashflow_mode=mode)
+
+    assert gaps.amounts[0] == expected
+    assert gaps.cashflow_mode == mode.value
+    assert gaps.mpor_mode == "ActualDate"
+    assert gaps.included_payment_ids[0] == included
+
+
+def test_sticky_date_nonepay_keeps_gap_cashflows_in_closeout_marks_without_readding():
+    _, schedule, ledger, accumulation = setup_inputs()
+    gaps = accumulate_gap_cashflows(ledger, schedule, accumulation,
+                                    cashflow_mode="NonePay", mpor_mode="StickyDate")
+
+    assert gaps.amounts == ((0.0, 0.0), (0.0, 0.0))
+    assert gaps.included_payment_ids == ((), ())
+    assert gaps.cashflow_mode == "NonePay"
+    assert gaps.mpor_mode == "StickyDate"
+    assert gaps.accumulation_policy_id.endswith("sticky-date-mark-includes-gap-flows")
+
+    with pytest.raises(ValueError, match="only NonePay"):
+        accumulate_gap_cashflows(ledger, schedule, accumulation,
+                                 cashflow_mode="WePay", mpor_mode="StickyDate")
 
 
 def test_cashflow_ids_cannot_repeat_in_originating_ledger():
