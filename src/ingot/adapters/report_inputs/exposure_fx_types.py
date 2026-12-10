@@ -23,12 +23,6 @@ from ingot.reports.additional_result_events import (AdditionalResultsEventContex
 from ingot.reports.additional_result_schema import (AdditionalTradeResults)
 from ingot.reports.additional_result_values import (AdditionalCashflowResult)
 
-_EXPOSURE_FX_SOURCE_SHA256 = {
-    "portfolio": "c0003e6b9d4f4701a0a39a6bd0a6aab30f89b6dddc1059ab55eee0762f9e0660",
-    "ore_fx": "762cf6cec5b1f67135c99e606986b8073ad3454ad815d70e6fad094412088cb3",
-    "pricingengine": "dc2eb9910b26740009dbf8ff7e04a1b00251a5b26b005f97b2534c267d1e148d",
-}
-
 class ExposureFxAdditionalResultsError(ValueError):
     """The raw Exposure FX report request is outside the supported slice."""
 

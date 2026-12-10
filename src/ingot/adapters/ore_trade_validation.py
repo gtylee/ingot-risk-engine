@@ -152,6 +152,19 @@ def validate_leg(
 
 def validate_fx_forward(data: ET.Element) -> None:
     """Accept only physical settlement at the stated value date."""
+    if data.attrib:
+        _unsupported("FxForwardData attributes")
+    allowed = {"ValueDate", "BoughtCurrency", "BoughtAmount", "SoldCurrency",
+               "SoldAmount", "Settlement", "SettlementData"}
+    seen: set[str] = set()
+    for child in data:
+        if (child.tag not in allowed or child.tag in seen or child.attrib
+                or (child.tag != "SettlementData" and list(child))):
+            _unsupported(f"FxForwardData field {child.tag}")
+        seen.add(child.tag)
+    required = {"ValueDate", "BoughtCurrency", "BoughtAmount", "SoldCurrency", "SoldAmount"}
+    if not required.issubset(seen):
+        _unsupported("incomplete FxForwardData economics")
     settlement = (data.findtext("Settlement") or "Physical").strip()
     if settlement.lower() != "physical":
         _unsupported(f"FX Settlement {settlement!r}")

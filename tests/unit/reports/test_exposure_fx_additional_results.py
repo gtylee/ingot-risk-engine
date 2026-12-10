@@ -14,6 +14,11 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.ore_trade_input import _parse_portfolio
+from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.report_inputs.exposure_fx_market import (
+    _resolve_selected_market, _validate_source_engine,
+)
+from ingot.adapters.report_inputs.exposure_fx_source import _validate_source_portfolio
 from ingot.adapters.report_inputs import exposure_fx_market
 from ingot.errors import UnsupportedInputError
 from ingot.domain import RunRequest, ValuationContext
@@ -259,8 +264,41 @@ def test_original_fx_option_adapter_rejects_changed_pricing_engine(tmp_path):
         input_dir=source_exposure,
         market_config_file=source_input / "todaysmarket.xml",
     )
-    with pytest.raises(ExposureFxAdditionalResultsError, match="pricingengine.xml differs from pinned"):
+    with pytest.raises(ExposureFxAdditionalResultsError, match="pricing engine is outside supported"):
         populate_exposure_fx_option_additional_results(request)
+
+
+def test_fx_source_dispatch_is_invariant_to_entrypoint_portfolio_and_engine_filenames(tmp_path):
+    examples = tmp_path / "Examples"
+    shutil.copytree(PYTHONORE_ROOT / "Examples/Input", examples / "Input")
+    shutil.copytree(RAW_EXPOSURE, examples / "Exposure/Input")
+    input_dir = examples / "Exposure/Input"
+    entrypoint = input_dir / "request-renamed.xml"
+    root = ET.parse(input_dir / "ore_fx.xml").getroot()
+    root.find("./Setup/Parameter[@name='portfolioFile']").text = "contracts-b.xml"
+    root.find("./Setup/Parameter[@name='pricingEnginesFile']").text = "engine-b.xml"
+    root.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='pricingEnginesFile']").text = "engine-b.xml"
+    shutil.move(input_dir / "portfolio_fx.xml", input_dir / "contracts-b.xml")
+    shutil.copyfile(examples / "Input/pricingengine.xml", input_dir / "engine-b.xml")
+    ET.ElementTree(root).write(entrypoint, encoding="utf-8", xml_declaration=True)
+
+    assembly = assemble_exposure_market(entrypoint)
+    trades = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})
+    request = replace(
+        _request(tmp_path, trades, input_dir=input_dir,
+                 market_config_file=assembly.source_files["marketConfigFile"]),
+        market_data_file=assembly.source_files["marketDataFile"],
+        fixing_data_file=assembly.source_files["fixingDataFile"],
+        curve_config_file=assembly.source_files["curveConfigFile"],
+        conventions_file=assembly.source_files["conventionsFile"],
+        ore_file=entrypoint, source_files=assembly.source_files)
+    ore_hash, engine_hash = _validate_source_engine(request)
+    forwards, portfolio_hash = _validate_source_portfolio(request)
+    resolved, _, _ = _resolve_selected_market(request, assembly)
+
+    assert resolved.entrypoint == entrypoint.resolve()
+    assert tuple(forwards) == ("FXFWD_EURUSD_10Y", "FXFWD_MATURING")
+    assert len(ore_hash) == len(engine_hash) == len(portfolio_hash) == 64
 
 
 def test_same_day_source_fx_forward_has_native_expired_engine_results_and_zero_npv(tmp_path):
@@ -371,7 +409,7 @@ def test_caller_mutated_original_trade_terms_are_rejected_before_market_build(tm
 
     trade = _raw_forward_subset(tmp_path, {"FXFWD_EURUSD_10Y"})[0]
     mutated = replace(trade, bought_amount=trade.bought_amount + 1.0)
-    with pytest.raises(ExposureFxAdditionalResultsError, match="does not exactly match portfolio_fx.xml"):
+    with pytest.raises(ExposureFxAdditionalResultsError, match="does not exactly match"):
         populate_exposure_fx_forward_additional_results(_request(tmp_path, (mutated,)))
 
 
@@ -395,7 +433,7 @@ def test_caller_mutated_original_fx_engine_is_rejected(tmp_path):
         input_dir=source_exposure,
         market_config_file=source_input / "todaysmarket.xml",
     )
-    with pytest.raises(ExposureFxAdditionalResultsError, match="pricingengine.xml differs from pinned"):
+    with pytest.raises(ExposureFxAdditionalResultsError, match="pricing engine is outside supported"):
         populate_exposure_fx_forward_additional_results(request)
 
 

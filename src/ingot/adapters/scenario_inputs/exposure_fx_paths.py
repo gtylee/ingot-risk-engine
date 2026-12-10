@@ -49,6 +49,7 @@ def _source_request(market: ExposurePathMarket) -> RunRequest:
         ValuationContext(market.assembly.asof, "EUR"), (), input_dir,
         output, files["marketDataFile"], files["fixingDataFile"], files["curveConfigFile"],
         files["conventionsFile"], files["marketConfigFile"], "xois_eur", {},
+        ore_file=entrypoint, source_files=files,
     )
 
 
@@ -62,8 +63,7 @@ def price_exposure_fx_domestic_paths(
         raise TypeError("source Exposure market and domestic EUR/USD paths are required")
     market.assert_sources_unchanged()
     assembly = market.assembly
-    if (assembly.entrypoint.stem != "ore_fx"
-            or paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
+    if (paths.domestic_currency != "EUR" or paths.foreign_currency != "USD"
             or paths.identity.measure != DOMESTIC_BANK_ACCOUNT
             or paths.grid.calendar_dates[0] != assembly.asof
             or paths.grid.model_clock != "ACT/365F"
@@ -85,7 +85,7 @@ def price_exposure_fx_domestic_paths(
         replace(request, portfolio=tuple(forwards.values())), assembly=assembly)
     evaluated = {row.trade_id: row for row in forward_population.evaluations}
     option_terms, _option_portfolio_hash = _source_fx_options(request)
-    ql_root = ET.parse(assembly.entrypoint.parent / "portfolio_fx.xml").getroot()
+    ql_root = ET.parse(assembly.source_files["portfolioFile"]).getroot()
     source_order = tuple((node.get("id", "").strip(),
                           (node.findtext("./TradeType") or "").strip())
                          for node in ql_root.findall("./Trade"))

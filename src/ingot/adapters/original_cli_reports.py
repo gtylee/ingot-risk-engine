@@ -218,6 +218,7 @@ def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBu
         imply_todays_fixings=(root.findtext(
             "./Setup/Parameter[@name='implyTodaysFixings']", "N",
         ) == "Y"),
+        ore_file=source, source_files=files,
     )
     source_forwards, _ = _validate_source_portfolio(request)
     if set(forward_ids) != set(source_forwards):

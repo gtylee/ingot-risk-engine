@@ -57,6 +57,18 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     conventions = _resolve(input_dir, _param(setup, "conventionsFile"))
     market_config = _resolve(input_dir, _param(setup, "marketConfigFile"))
     portfolio_file = _resolve(input_dir, _param(setup, "portfolioFile"))
+    source_files = {
+        "marketDataFile": market_data,
+        "curveConfigFile": curve_config,
+        "conventionsFile": conventions,
+        "marketConfigFile": market_config,
+        "portfolioFile": portfolio_file,
+    }
+    if fixing_data is not None:
+        source_files["fixingDataFile"] = fixing_data
+    pricing_engine_name = _param(setup, "pricingEnginesFile", "")
+    if pricing_engine_name:
+        source_files["pricingEnginesFile"] = _resolve(input_dir, pricing_engine_name)
 
     asof = _date_ore(_param(setup, "asofDate"), "as-of")
     analytics = root.find("./Analytics")
@@ -134,4 +146,5 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                       market_config, market_configuration, reports,
                       imply_today_text == "Y", fx_settlement_dates,
                       use_at_par_coupons_trades=use_at_par_coupons_trades,
-                      use_at_par_coupons_curves=_use_at_par_coupons_curves(setup))
+                      use_at_par_coupons_curves=_use_at_par_coupons_curves(setup),
+                      ore_file=ore_xml, source_files=source_files)

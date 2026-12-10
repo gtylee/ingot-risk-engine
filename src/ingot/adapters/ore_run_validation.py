@@ -15,9 +15,12 @@ class UnsupportedRunConfiguration(ValueError):
 
 def _parameters(parent: ET.Element, label: str) -> dict[str, str]:
     result: dict[str, str] = {}
+    if any(child.tag != "Parameter" for child in parent):
+        raise UnsupportedRunConfiguration(f"{label} contains an unrepresented field")
     for node in parent.findall("./Parameter"):
         name = node.get("name", "").strip()
-        if not name or name in result:
+        if (not name or name in result or node.attrib != {"name": name}
+                or list(node)):
             raise UnsupportedRunConfiguration(f"{label} has an empty or duplicate parameter {name!r}")
         result[name] = (node.text or "").strip()
     return result

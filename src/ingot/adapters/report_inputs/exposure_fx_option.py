@@ -22,8 +22,8 @@ def populate_exposure_fx_option_additional_results(
 ) -> ExposureFxOptionPopulation:
     """Price the three pinned FX options with QL and emit native result rows.
 
-    This source adapter reads the original option contracts from
-    ``portfolio_fx.xml``; the typed INGOT request must have an empty portfolio
+    This source adapter reads the configured option contracts from the source
+    portfolio; the typed INGOT request must have an empty portfolio
     because FXOption is not part of the general domain model. It supports the
     two live long cash-settled European options and the source option expiring
     exactly on the valuation date. The ATM curve, curve roles, dates, and

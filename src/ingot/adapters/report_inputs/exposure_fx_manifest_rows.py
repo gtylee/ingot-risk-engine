@@ -73,12 +73,14 @@ def _run_request(source: Path, assembly: ExposureMarketAssembly,
         imply_todays_fixings=(root.findtext(
             "./Setup/Parameter[@name='implyTodaysFixings']", "N",
         ) == "Y"),
+        ore_file=source, source_files=files,
     )
 
 
-def _source_order(source: Path, expected_ids: set[str]) -> tuple[tuple[str, str], ...]:
+def _source_order(source: Path, assembly: ExposureMarketAssembly,
+                  expected_ids: set[str]) -> tuple[tuple[str, str], ...]:
     try:
-        root = ET.parse(source.parent / "portfolio_fx.xml").getroot()
+        root = ET.parse(assembly.source_files["portfolioFile"]).getroot()
     except (OSError, ET.ParseError) as exc:
         raise ExposureFxManifestError("cannot read original FX portfolio") from exc
     rows = []
@@ -170,7 +172,7 @@ def build_exposure_fx_report_rows(
     if portfolio_digest != option_digest or portfolio_digest != expected_sources["portfolio"]:
         raise ExposureFxManifestError("FX forward and option source portfolios differ")
     expected_ids = set(forward_terms) | {item.trade_id for item in option_terms}
-    source_order = _source_order(source, expected_ids)
+    source_order = _source_order(source, assembly, expected_ids)
     if ({item.trade_id for item in forward_population.pricing.valuations} != set(forward_terms)
             or {item.trade_id for item in option_population.evaluations}
             != {item.trade_id for item in option_terms}):

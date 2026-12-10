@@ -207,6 +207,15 @@ def test_fixing_aware_route_rejects_unsupported_curve_coupon_mode(tmp_path):
         read_configured_eur_swap_request(copy)
 
 
+def test_calendar_adjustment_is_not_silently_ignored(tmp_path):
+    copy = _copied_ore(tmp_path)
+    root = ET.parse(copy).getroot()
+    ET.SubElement(root.find("./Setup"), "Parameter", {"name": "calendarAdjustment"}).text = "calendar.xml"
+    copy.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    with pytest.raises(ValueError, match="calendarAdjustment is not represented"):
+        read_configured_eur_swap_request(copy)
+
+
 def test_alternate_raw_market_configuration_routes_by_selected_curve_ids(result, tmp_path):
     alternate = _alternate_config_ore(tmp_path)
     alt_result = price_configured_eur_swaps(alternate)

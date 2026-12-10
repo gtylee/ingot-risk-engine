@@ -75,6 +75,9 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
     if setup_node is None:
         raise ValueError("ORE Setup is required")
     setup = _parameters(setup_node)
+    if setup.get("calendarAdjustment", ""):
+        raise ValueError(
+            "calendarAdjustment is not represented by the deterministic product schedule adapter")
     use_at_par_curves = _use_at_par_coupons_curves(setup_node)
     use_at_par_trades = _use_at_par_coupons_trades(setup_node)
     if not use_at_par_curves:

@@ -8,7 +8,8 @@ import QuantLib as ql
 from ingot.domain import FXForward, RunRequest
 from ingot.market.fx import fx_spot_conversion_factor
 from ingot.market_types import BuiltMarket
-from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _EXPOSURE_FX_SOURCE_SHA256, _ExposureFxOptionTerms
+from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _ExposureFxOptionTerms
+from ingot.adapters.ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward
 
 def _require_supported_base_currency(base_currency: str) -> None:
     if base_currency not in {"EUR", "USD"}:
@@ -78,21 +79,48 @@ def _required_text(node: ET.Element, path: str, label: str) -> str:
         raise ExposureFxAdditionalResultsError(f"pinned FX portfolio is missing {label}")
     return value.strip()
 
+
+def _portfolio_path(request: RunRequest) -> Path:
+    configured = request.source_files.get("portfolioFile") if request.source_files else None
+    if configured is not None:
+        return Path(configured)
+    # Directly constructed requests remain supported; locate the source by
+    # its XML role rather than assuming a particular portfolio filename.
+    candidates = []
+    for candidate in request.input_dir.glob("*.xml"):
+        try:
+            root = ET.parse(candidate).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        if root.tag != "Portfolio":
+            continue
+        nodes = root.findall("./Trade")
+        if request.portfolio:
+            wanted = {trade.trade_id for trade in request.portfolio}
+            available = {(node.get("id") or "").strip() for node in nodes
+                         if (node.findtext("./TradeType") or "").strip().casefold() == "fxforward"}
+            if wanted and wanted.issubset(available):
+                candidates.append(candidate)
+        elif sum((node.findtext("./TradeType") or "").strip().casefold() == "fxoption"
+                 for node in nodes) == 3:
+            candidates.append(candidate)
+    if len(candidates) != 1:
+        raise ExposureFxAdditionalResultsError("one configured Portfolio source is required")
+    return candidates[0]
+
 def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward], str]:
-    path = request.input_dir / "portfolio_fx.xml"
+    path = _portfolio_path(request)
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is unavailable") from exc
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is unavailable") from exc
     digest = sha256(raw).hexdigest()
-    if digest != _EXPOSURE_FX_SOURCE_SHA256["portfolio"]:
-        raise ExposureFxAdditionalResultsError("portfolio_fx.xml differs from pinned original Exposure FX input")
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is invalid") from exc
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is invalid") from exc
     if root.tag != "Portfolio":
-        raise ExposureFxAdditionalResultsError("pinned original FX portfolio must have a Portfolio root")
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source must have a Portfolio root")
     source_trades: dict[str, FXForward] = {}
     for node in root.findall("./Trade"):
         kind = (node.findtext("./TradeType") or "").strip().lower()
@@ -101,8 +129,17 @@ def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward
         trade_id = node.get("id", "").strip()
         envelope = node.find("./Envelope")
         data = node.find("./FxForwardData")
-        if not trade_id or envelope is None or data is None:
-            raise ExposureFxAdditionalResultsError("pinned FX forward has incomplete source terms")
+        if (not trade_id or node.attrib != {"id": trade_id}
+                or [child.tag for child in node] != ["TradeType", "Envelope", "FxForwardData"]
+                or envelope is None or data is None
+                or envelope.attrib
+                or [child.tag for child in envelope] != ["CounterParty", "NettingSetId", "AdditionalFields"]
+                or any(child.attrib for child in envelope)):
+            raise ExposureFxAdditionalResultsError("source FX forward has incomplete or unaccounted fields")
+        try:
+            validate_fx_forward(data)
+        except UnsupportedTradeTerm as exc:
+            raise ExposureFxAdditionalResultsError(str(exc)) from exc
         counterparty = _required_text(envelope, "./CounterParty", "counterparty")
         netting_set = (envelope.findtext("./NettingSetId") or counterparty).strip()
         try:
@@ -118,33 +155,33 @@ def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward
                 float(_required_text(data, "./SoldAmount", "sold amount")),
             )
         except (TypeError, ValueError) as exc:
-            raise ExposureFxAdditionalResultsError(f"invalid pinned FX forward terms for {trade_id}") from exc
+            raise ExposureFxAdditionalResultsError(f"invalid source FX forward terms for {trade_id}") from exc
         if trade_id in source_trades:
-            raise ExposureFxAdditionalResultsError(f"duplicate pinned FX trade id {trade_id}")
+            raise ExposureFxAdditionalResultsError(f"duplicate source FX trade id {trade_id}")
         source_trades[trade_id] = trade
-    if tuple(source_trades) != ("FXFWD_EURUSD_10Y", "FXFWD_MATURING"):
-        raise ExposureFxAdditionalResultsError("pinned source portfolio FX-forward membership changed")
+    if not source_trades:
+        raise ExposureFxAdditionalResultsError("source portfolio has no supported FX forwards")
+    if not {trade.trade_id for trade in request.portfolio}.issubset(source_trades):
+        raise ExposureFxAdditionalResultsError("request FX-forward membership differs from source portfolio")
     for trade in request.portfolio:
         if source_trades.get(trade.trade_id) != trade:
             raise ExposureFxAdditionalResultsError(
-                f"request FX forward {trade.trade_id} does not exactly match portfolio_fx.xml"
+                f"request FX forward {trade.trade_id} does not exactly match the configured portfolio source"
             )
     return source_trades, digest
 
 def _source_fx_options(request: RunRequest) -> tuple[tuple[_ExposureFxOptionTerms, ...], str]:
-    """Read the three bounded option terms from the exact original portfolio."""
-    path = request.input_dir / "portfolio_fx.xml"
+    """Read the supported option terms from the configured raw portfolio."""
+    path = _portfolio_path(request)
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original portfolio_fx.xml is unavailable") from exc
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is unavailable") from exc
     digest = sha256(raw).hexdigest()
-    if digest != _EXPOSURE_FX_SOURCE_SHA256["portfolio"]:
-        raise ExposureFxAdditionalResultsError("portfolio_fx.xml differs from pinned original Exposure FX input")
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as exc:
-        raise ExposureFxAdditionalResultsError("pinned original FX portfolio is invalid") from exc
+        raise ExposureFxAdditionalResultsError("configured FX portfolio source is invalid") from exc
     expected_ids = (
         "FX_CALL_OPTION_EURUSD_10Y", "FX_PUT_OPTION_EURUSD_10Y", "FX_CALL_MATURING",
     )
@@ -155,7 +192,7 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[_ExposureFxOptionTerm
         trade_id = (node.get("id") or "").strip()
         envelope, data = node.find("./Envelope"), node.find("./FxOptionData")
         if not trade_id or envelope is None or data is None:
-            raise ExposureFxAdditionalResultsError("pinned FX option has incomplete source terms")
+            raise ExposureFxAdditionalResultsError("source FX option has incomplete source terms")
         if (node.attrib != {"id": trade_id}
                 or [child.tag for child in node] != ["TradeType", "Envelope", "FxOptionData"]
                 or [child.tag for child in envelope] != ["CounterParty", "NettingSetId", "AdditionalFields"]
@@ -199,6 +236,6 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[_ExposureFxOptionTerm
                 or terms.bought_amount <= 0 or terms.sold_amount <= 0):
             raise ExposureFxAdditionalResultsError(f"FX option {trade_id} is not a positive EUR/USD option")
         result.append(terms)
-    if tuple(item.trade_id for item in result) != expected_ids:
-        raise ExposureFxAdditionalResultsError("pinned source FX option membership or ordering changed")
+    if len(result) != len(expected_ids):
+        raise ExposureFxAdditionalResultsError("the supported source FX option portfolio has three options")
     return tuple(result), digest
