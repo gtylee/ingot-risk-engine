@@ -99,4 +99,4 @@ def test_native_report_rejects_incompatible_credit_or_maturities():
     with pytest.raises(ValueError, match="trade identities"):
         replace(inputs, trade_maturities={})
     with pytest.raises(ValueError, match="unsupported or duplicated"):
-        replace(inputs, active_adjustments=("CVA", "COLVA"))
+        replace(inputs, active_adjustments=("CVA", "XVA"))

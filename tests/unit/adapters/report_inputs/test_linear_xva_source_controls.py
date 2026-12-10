@@ -130,9 +130,20 @@ def test_active_source_uses_explicit_symmetric_csa_and_bothpay(tmp_path):
         select_linear_active_terms(assembly,controls,{})
 
 
+def test_active_source_preserves_explicit_own_credit_and_funding_roles(tmp_path):
+    from ingot.adapters.report_inputs.exposure_linear_active_csa import select_linear_active_terms
+    assembly, controls = _active_source(tmp_path, params={
+        "dva":"Y", "dvaName":"BANK", "fva":"Y",
+        "fvaBorrowingCurve":"BORROW", "fvaLendingCurve":"LEND",
+    })
+    terms = select_linear_active_terms(assembly, controls, {"NS":"CPTY"})
+    assert set(terms) == {"NS"}
+    assert controls.params["dvaName"] == "BANK"
+    assert controls.params["fvaBorrowingCurve"] == "BORROW"
+
+
 @pytest.mark.parametrize(("kwargs","reason"), [
     ({"params":{"calculationType":""}},"unsupported source static credit"),
-    ({"params":{"dva":"Y","dvaName":"BANK"}},"CVA only"),
     ({"params":{"collateralBalancesFile":"opening.csv"}},"opening collateral"),
     ({"aggregation_index":"USD-SOFR"},"missing the selected CSA index or FX"),
     ({"agg_currency":"EUR"},"missing the selected CSA index or FX"),

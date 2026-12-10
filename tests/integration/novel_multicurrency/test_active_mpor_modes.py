@@ -8,9 +8,6 @@ from xml.etree import ElementTree as ET
 import numpy as np
 import pytest
 
-from ingot.adapters.report_inputs.exposure_linear_lgm_xva import build_original_exposure_linear_lgm_xva
-from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
-
 from .active_mixed_stress_cases import stage_active_mixed
 from .cases import original_sources, _execute, _raw_hashes, _rows, _set
 from .gross_offset_cases import NETS
@@ -49,14 +46,16 @@ def test_native_active_mpor_mode(original_sources, tmp_path, variant, mode, peri
     assert expected.returncode == 0, expected.stdout+expected.stderr
     candidate = _execute(case)
     assert hashes == _raw_hashes(case) == _raw_hashes(native)
-    assert candidate.returncode == 255, candidate.stdout+candidate.stderr
-    diagnostic = _rows(case, "xva_diagnostic.csv", ("#TradeId", "NettingSetId"))
+    assert candidate.returncode == 0, candidate.stdout+candidate.stderr
+    actual_xva = _rows(case, "xva.csv", ("#TradeId", "NettingSetId"))
     reference = _rows(native, "xva.csv", ("#TradeId", "NettingSetId"))
     maximum = 0.
     for _, net, _, _ in NETS:
         key=("",net)
-        assert diagnostic[key]["CVA"] == reference[key]["CVA"], (net, diagnostic[key], reference[key])
-        actual = _rows(case, f"exposure_nettingset_{net}_diagnostic.csv", ("Date",))
+        assert actual_xva[key]["CVA"] == reference[key]["CVA"], (net, actual_xva[key], reference[key])
+        assert actual_xva[key]["COLVA"] == reference[key]["COLVA"], (net, actual_xva[key], reference[key])
+        assert actual_xva[key]["CollateralFloor"] == reference[key]["CollateralFloor"]
+        actual = _rows(case, f"exposure_nettingset_{net}.csv", ("Date",))
         expected = _rows(native, f"exposure_nettingset_{net}.csv", ("Date",))
         assert actual.keys() == expected.keys()
         for day, got in actual.items():
@@ -66,28 +65,20 @@ def test_native_active_mpor_mode(original_sources, tmp_path, variant, mode, peri
                 assert error <= .010001, (mode, net, day, field, error)
     print(f"{mode}/{period}/{call}/{post}: 410 profile dates, maximum {maximum:g}; native net CVA exact cents")
 
-    # The diagnostic CLI intentionally does not emit a native-named net cube.
-    # Inspect the exact source API value rather than infer it from mean exposure.
-    build = (build_original_exposure_ccs_xva if variant == "swaps16"
-             else build_original_exposure_linear_lgm_xva)
-    stored = build(entry).active_exposure_by_netting_set
+    # Check native net cube values from both the API receipt and ordinary CLI output.
     native_cube = _rows(native, "netcube.csv", ("#Id", "DateIndex", "Sample", "Depth"))
+    actual_cube = _rows(case, "netcube.csv", ("#Id", "DateIndex", "Sample", "Depth"))
+    assert actual_cube.keys() == native_cube.keys()
     count = 0
     path_error = 0.
     for (net, day, path, depth), row in native_cube.items():
-        if net not in stored or int(day) == 0:
+        if int(day) == 0:
             continue
         assert depth == "0"
-        result = stored[net]
-        assert result.calculation_type == mode
-        assert str(result.default_dates[int(day)-1]) == row["Date"]
-        got = float(np.float32(result.stored_exposure[int(day)-1][int(path)-1]))
         want = float(row["Value"])
-        error = abs(got - want)
-        # Same native stored-float precision plus CSV print quantization as
-        # the existing raw-cube tests; never loosen the monetary report gate.
-        assert error <= abs(float(np.spacing(np.float32(want)))) + .000101, (net, day, path, error)
-        path_error = max(path_error, error)
+        cli_value = float(actual_cube[(net, day, path, depth)]["Value"])
+        assert abs(cli_value - want) <= abs(float(np.spacing(np.float32(want)))) + .000101
+        path_error = max(path_error, abs(cli_value - want))
         count += 1
-    assert count == 4*81*4
+    assert count == len(NETS)*81*4
     print(f"{count} native net-cube pathwise values max stored-float difference {path_error:g}")

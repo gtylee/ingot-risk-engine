@@ -1,5 +1,10 @@
 # Active CSA + MPOR on a mixed CCS/IRS book
 
+> Historical scope note: this file records an earlier partial report slice.
+> The ordinary CLI now emits native-shaped netting/trade XVA reports and the
+> post-collateral net cube for the tested source-bounded active cash-CSA
+> modes. Fresh mixed-book parity is in [active-mixed-csa-stress.md](active-mixed-csa-stress.md).
+
 This slice applies the source-selected active EUR CSA to one mixed 32-trade
 netting set after calibrated CCS/IRS path valuation. It reuses the existing
 ORE symmetric stored-cube ledger; it does not introduce a separate collateral

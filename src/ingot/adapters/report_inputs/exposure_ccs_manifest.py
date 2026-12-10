@@ -18,12 +18,12 @@ from ingot.adapters.report_inputs.exposure_ccs_report import (
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import stream_lgm_simulation_artifacts
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
 from ingot.adapters.report_inputs.exposure_ccs_xva_reports import (
-    render_original_exposure_ccs_native_reports, render_active_ccs_diagnostic_reports,
+    render_original_exposure_ccs_native_reports,
 )
 from ingot.adapters.report_inputs.original_curves import (
     inspect_original_curves_report, render_original_curve_diagnostics,
 )
-from ingot.reports.ore_cube import stream_ore_cube_reports
+from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_net_cube_with_collateral
 from ingot.reports.chunks import ReportContent
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
@@ -174,11 +174,12 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                 if raw_name is not None:
                     publish("raw_npv_cube", "xva", {raw_name: raw_text})
             if run.active_exposure_by_netting_set:
-                publish("active_csa_net_exposure_cva_diagnostic", "xva",
-                        render_active_ccs_diagnostic_reports(run))
-                block("active_csa_native_xva", "xva", tuple(name for name in (net_name, "xva.csv")
-                                                             if name is not None),
-                      "active CSA CVA and net exposure computed; native net cube, trade allocation and collateral side reports unresolved")
+                if net_name is not None:
+                    net_text = stream_ore_net_cube_with_collateral(
+                        run.discounted_cube, run.assignments, run.active_exposure_by_netting_set)
+                    publish("netting_cube", "xva", {net_name: net_text})
+                publish("active_csa_native_xva", "xva",
+                        render_original_exposure_ccs_native_reports(run))
             else:
                 if net_name is not None:
                     publish("netting_cube", "xva", {net_name: net_text})

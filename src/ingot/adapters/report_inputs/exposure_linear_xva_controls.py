@@ -93,6 +93,8 @@ def read_linear_xva_source_controls(ore_xml: str | Path) -> LinearXvaSourceContr
         "correlationInputFile","timeAveragedNettedExposureOutputFile",
     )):
         raise UnsupportedInputError("unsupported source XVA margin/credit/output input")
+    if params.get("collateralBalancesFile"):
+        raise UnsupportedInputError("active source XVA opening collateral balances are unsupported")
     for name in ("exposureProfiles","exposureProfilesByTrade","writeIndividualExposureReports"):
         if not _flag(params,name,default=True):
             raise UnsupportedInputError(f"unsupported disabled static exposure report control {name}")

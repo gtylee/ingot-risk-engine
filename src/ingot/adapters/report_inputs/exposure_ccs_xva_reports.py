@@ -17,10 +17,21 @@ def render_original_exposure_ccs_native_reports(
     run: ExposureCCSXvaRun,
 ) -> Mapping[str, str]:
     """Bind raw source-validated CCS CVA results to generic native reports."""
-    if (not isinstance(run, ExposureCCSXvaRun) or run.scope != _RUN_SCOPE
-            or run.requested_adjustments != ("CVA",) or run.active_exposure_by_netting_set):
-        raise ValueError("native-compatible CCS reports require source-bound CVA-only results")
+    if not isinstance(run, ExposureCCSXvaRun) or run.scope != _RUN_SCOPE:
+        raise ValueError("native-compatible CCS reports require source-bound results")
     maturities = run.trade_book.maturities
+    funding_fields = set(run.computed_adjustments) - {"CVA", "DVA"}
+    net_adjustments = {}
+    if run.computed_adjustments != ("CVA",) or run.active_exposure_by_netting_set:
+        for net in run.profiles_by_netting_set:
+            net_adjustments[net] = {
+                **{name: run.funding_by_netting_set[net][name] for name in funding_fields},
+                **run.active_collateral_adjustments_by_netting_set.get(
+                    net, {"COLVA": 0.0, "CollateralFloor": 0.0})
+            }
+    trade_adjustments = {trade: {name: run.funding_by_trade[trade][name]
+                                for name in funding_fields}
+                         for trade in run.profiles_by_trade} if funding_fields else {}
     inputs = NativeInactiveCsaXvaReportInputs(
         discounted_cube=run.discounted_cube, assignments=run.assignments,
         profiles_by_netting_set=run.profiles_by_netting_set,
@@ -30,7 +41,12 @@ def render_original_exposure_ccs_native_reports(
         discount_factors=run.base_currency_discount_factors,
         discount_reference=run.base_currency_discount_reference,
         credit_by_netting_set=run.credit_by_netting_set,
-        active_adjustments=run.requested_adjustments,
+        active_adjustments=((*run.computed_adjustments, "COLVA", "CollateralFloor")
+                            if run.active_exposure_by_netting_set else run.computed_adjustments),
+        computed_adjustments_by_netting_set=net_adjustments,
+        computed_adjustments_by_trade=trade_adjustments,
+        expected_collateral_by_netting_set={net: value.expected_collateral
+            for net, value in run.active_exposure_by_netting_set.items()},
     )
     return render_native_inactive_csa_xva_reports(inputs)
 

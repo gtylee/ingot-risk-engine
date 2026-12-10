@@ -18,7 +18,10 @@ from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
 )
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
-from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (_source_remuneration_ledger, build_active_csa_mpor_netting_result)
+from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
+    _source_remuneration_ledger, build_active_csa_mpor_netting_result,
+    active_collateral_adjustments,
+)
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, DeflatedExposureProfiles, NettingAssignments,
@@ -32,9 +35,16 @@ from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_origina
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
     build_selected_ccs_credit, source_netting_contract,
 )
+from ingot.adapters.report_inputs.exposure_linear_funding import (
+    funding_adjustments, resolve_funding_views,
+)
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
+    FUNDING_FIELDS,
+    require_requested_adjustments_computed,
+)
 
 
-_RUN_SCOPE = "source_ccs_lgm_cva_diagnostic_not_native_parity"
+_RUN_SCOPE = "source_ccs_lgm_native_schema_active_or_inactive"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +73,10 @@ class ExposureCCSXvaRun:
     credit_provenance: str
     requested_adjustments: tuple[str, ...]
     active_exposure_by_netting_set: Mapping[str, OreSymmetricDefaultExposure] = field(default_factory=dict)
+    active_collateral_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    computed_adjustments: tuple[str, ...] = ("CVA",)
+    funding_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    funding_by_trade: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     scope: str = _RUN_SCOPE
 
     def __post_init__(self) -> None:
@@ -108,6 +122,7 @@ class ExposureCCSXvaRun:
                 or not self.requested_adjustments
                 or not self.base_currency_discount_reference):
             raise ValueError("CCS XVA result must retain complete source/path/netting identity")
+        require_requested_adjustments_computed(self.requested_adjustments, self.computed_adjustments)
         for value in (*profiles.values(), *trade_profiles.values()):
             if (not isinstance(value, DeflatedExposureProfiles)
                     or value.identity != identity or value.dates != self.raw_cube.dates
@@ -133,10 +148,27 @@ class ExposureCCSXvaRun:
                 raise ValueError("CCS credit adjustment differs from its bound profile")
         if not set(self.active_exposure_by_netting_set) <= set(profiles):
             raise ValueError("active exposure must belong to a source netting set")
+        collateral_adjustments = {net: MappingProxyType(dict(values)) for net, values in
+                                  self.active_collateral_adjustments_by_netting_set.items()}
+        if (set(collateral_adjustments) != set(self.active_exposure_by_netting_set)
+                or any(set(values) != {"COLVA", "CollateralFloor"}
+                       or any(not np.isfinite(value) for value in values.values())
+                       for values in collateral_adjustments.values())):
+            if self.active_exposure_by_netting_set or collateral_adjustments:
+                raise ValueError("active CSA adjustment identities differ from selected agreements")
+        funding_net = {key: dict(value) for key, value in self.funding_by_netting_set.items()}
+        funding_trade = {key: dict(value) for key, value in self.funding_by_trade.items()}
+        if (set(funding_net) != set(profiles) or set(funding_trade) != set(ids)
+                or any(set(values) - set(FUNDING_FIELDS)
+                       or any(not np.isfinite(value) for value in values.values())
+                       for values in (*funding_net.values(), *funding_trade.values()))):
+            raise ValueError("CCS funding rows must match each source net and trade")
         for net, active in self.active_exposure_by_netting_set.items():
             if active.profiles != profiles[net]:
                 raise ValueError("active collateral profile differs from reported exposure")
         object.__setattr__(self, "active_exposure_by_netting_set", MappingProxyType(dict(self.active_exposure_by_netting_set)))
+        object.__setattr__(self, "active_collateral_adjustments_by_netting_set",
+                           MappingProxyType(collateral_adjustments))
         for name in ("credit_by_netting_set", "adjustments_by_netting_set", "counterparty_by_netting_set", "netting_maturities"):
             object.__setattr__(self,name,MappingProxyType(dict(getattr(self,name))))
         object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
@@ -146,6 +178,11 @@ class ExposureCCSXvaRun:
         object.__setattr__(self, "ordinary_pricing_t0_npv_base", MappingProxyType(ordinary_t0))
         object.__setattr__(self, "scenario_market_cube_t0_npv_base", MappingProxyType(cube_t0))
         object.__setattr__(self, "requested_adjustments", tuple(self.requested_adjustments))
+        object.__setattr__(self, "computed_adjustments", tuple(self.computed_adjustments))
+        object.__setattr__(self, "funding_by_netting_set", MappingProxyType({
+            key: MappingProxyType(value) for key, value in funding_net.items()}))
+        object.__setattr__(self, "funding_by_trade", MappingProxyType({
+            key: MappingProxyType(value) for key, value in funding_trade.items()}))
         object.__setattr__(self, "base_currency_discount_factors", discounts)
 
 
@@ -197,19 +234,21 @@ def build_original_exposure_ccs_xva(
     trade_profiles = aggregate_exposures(stored, NettingAssignments(book.trade_ids, book.trade_ids),
                                          quantile=quantile)
     credit_dates = raw_cube.dates
-    # Source binder rejects explicit own/funding names until their
-    # native name-driven adjustment calculations are implemented.
     obligors = set(source.counterparty_by_netting_set.values())
+    own_obligor = xva_params.get("dvaName", "")
+    if own_obligor:
+        obligors.add(own_obligor)
     survival, recoveries, credit_refs, credit_provenance = build_selected_ccs_credit(
         assembly, tuple(sorted(obligors)), credit_dates)
     credit_by_netting = {
         net: CreditInputs(credit_dates, survival[credit_refs[cp]],
-                          (1.0,) * len(credit_dates),
-                          recoveries[credit_refs[cp]], 0.0,
+                          survival[credit_refs[own_obligor]] if own_obligor else (1.0,) * len(credit_dates),
+                          recoveries[credit_refs[cp]], recoveries[credit_refs[own_obligor]] if own_obligor else 0.0,
                           raw_cube.clock_id, credit_provenance)
         for net, cp in source.counterparty_by_netting_set.items()
     }
     active_exposures = {}
+    collateral_adjustments = {}
     history = load_exposure_fixings(assembly) if source.active_terms else {}
     for net, terms in source.active_terms.items():
         ledger = _source_remuneration_ledger(market_run.pricing_market, terms,
@@ -220,6 +259,9 @@ def build_original_exposure_ccs_xva(
             credit_by_netting[net], maturity=maturity, quantile=quantile,
             calculation_type=xva_params["calculationType"]).exposure
         active_exposures[net] = active
+        collateral_adjustments[net] = active_collateral_adjustments(
+            active, terms, ledger,
+            market_run.generated_paths.scenarios.numeraires[raw_cube.currency].T)
         net_profiles[net] = active.profiles
     adjustment_by_netting = {net: compute_cva_dva(profile, credit_by_netting[net])
                              for net, profile in net_profiles.items()}
@@ -234,9 +276,36 @@ def build_original_exposure_ccs_xva(
     requested = tuple(name.upper() for name, enabled in (
         ("cva", xva_params.get("cva") == "Y"),
         ("dva", xva_params.get("dva") == "Y"),
+        ("fva", xva_params.get("fva") == "Y"),
     ) if enabled)
-    if requested != ("CVA",):
-        raise UnsupportedInputError("this CCS report route expects only source-requested CVA")
+    views = resolve_funding_views(assembly, params=xva_params,
+                                  identity=market_run.generated_paths.scenarios.identity,
+                                  dates=raw_cube.dates)
+    numeraires = market_run.generated_paths.scenarios.numeraires[raw_cube.currency].T
+    def funding(signed_marks, net):
+        cp = source.counterparty_by_netting_set[net]
+        return funding_adjustments(
+            views=views, identity=market_run.generated_paths.scenarios.identity,
+            dates=raw_cube.dates, signed_marks=signed_marks, numeraires=numeraires,
+            counterparty_survival=survival[credit_refs[cp]],
+            own_survival=survival[credit_refs[own_obligor]] if own_obligor else (1.0,) * len(credit_dates))
+
+    funding_by_net = {}
+    for net in net_profiles:
+        members = [i for i, label in enumerate(assignments.netting_sets) if label == net]
+        if net in active_exposures:
+            exposure = np.asarray(active_exposures[net].stored_exposure, dtype=float).T
+            net_marks = np.concatenate((np.zeros((len(raw_cube.path_ids), 1)),
+                                        exposure * numeraires[:, 1:]), axis=1)
+        else:
+            net_marks = np.sum(np.asarray([raw_cube.marks[i] for i in members]), axis=0)
+        funding_by_net[net] = funding(net_marks, net)
+    funding_by_trade = {
+        trade: funding(np.asarray(raw_cube.marks[index]), assignments.netting_sets[index])
+        for index, trade in enumerate(raw_cube.trade_ids)
+    }
+    computed = ("CVA", *(('DVA',) if own_obligor else ()), *(FUNDING_FIELDS if views is not None else ()))
+    require_requested_adjustments_computed(requested, computed)
     base = raw_cube.currency
     pricing_role, simulation_role = assembly.roles["pricing"], assembly.roles["simulation"]
     price_reference = pricing_role.selector.objects["DiscountingCurves"].values.get(base)
@@ -275,6 +344,10 @@ def build_original_exposure_ccs_xva(
         credit_provenance=credit_provenance,
         requested_adjustments=requested,
         active_exposure_by_netting_set=active_exposures,
+        active_collateral_adjustments_by_netting_set=collateral_adjustments,
+        computed_adjustments=computed,
+        funding_by_netting_set=funding_by_net,
+        funding_by_trade=funding_by_trade,
     )
 
 

@@ -86,15 +86,16 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                 or params.get("cvaSensi", "N") != "N"
                 or any(params.get(key, "N") != "N" for key in (
                     "flipViewXVA", "fullInitialCollateralisation", "exposureProfilesUseCloseOutValues",
-                    "useDoublePrecisionCubes", "collateralFloor"))
-                or params.get("collateralBalancesFile")
-                or any(params.get(key, "N") != "N" for key in ("dva", "fva", "colva", "mva", "kva"))):
-            raise UnsupportedInputError("additional CCS XVA adjustments, allocation or dynamic credit are outside this CVA-only route")
-        names = tuple(name for name in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve")
-                      if params.get(name))
-        if names:
-            raise UnsupportedInputError("CCS CVA-only route does not represent native name-driven adjustments: "
-                                        + ", ".join(names))
+                    "useDoublePrecisionCubes", "mva", "kva"))
+                or params.get("collateralBalancesFile")):
+            raise UnsupportedInputError("unsupported CCS XVA allocation, IM, dynamic credit or sensitivity controls")
+        if params.get("dva", "N") not in {"Y", "N"} or params.get("fva", "N") not in {"Y", "N"}:
+            raise UnsupportedInputError("invalid CCS DVA/FVA source flag")
+        if params.get("dva") == "Y" and not params.get("dvaName"):
+            raise UnsupportedInputError("requested CCS DVA requires an explicitly named own-credit curve")
+        borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
+        if bool(borrow) != bool(lend) or (params.get("fva") == "Y" and not (borrow and lend)):
+            raise UnsupportedInputError("CCS FVA requires both configured lending and borrowing curves")
         filename = params.get("csaFile")
         if not filename or Path(filename).name != filename:
             raise UnsupportedInputError("CCS xva csaFile must be a local input filename")

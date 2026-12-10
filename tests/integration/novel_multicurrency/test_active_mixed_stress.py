@@ -1,9 +1,10 @@
-"""Fresh native proof of mixed portfolio active-CSA diagnostics, not full XVA parity."""
+"""Fresh native parity for ordinary mixed-portfolio active-CSA reports."""
 from __future__ import annotations
 
 import json
 import os
 import shutil
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
@@ -63,12 +64,11 @@ def test_native_active_mixed_netting_economics(original_sources,tmp_path,variant
     raw,native_xva,profiles,collateral_activity = _native_scope(native,trades,samples)
     out = case/"Output"
     receipt=json.loads((out/"ingot_original_report_manifest.json").read_text())
-    assert run.returncode == 255 and receipt["error"] is None and not receipt["complete"]
-    blocker=next(row for row in receipt["artifacts"] if row["name"]=="active_csa_native_xva")
-    assert blocker["status"]=="UNSUPPORTED"
-    assert "trade allocation" in " ".join(blocker["blockers"])
-    assert not (out/"xva.csv").exists() and not (out/"netcube.csv").exists()
-    assert not any(out.glob("exposure_trade_*.csv"))
+    assert run.returncode == 0 and receipt["error"] is None and receipt["complete"]
+    active_report=next(row for row in receipt["artifacts"] if row["name"]=="active_csa_native_xva")
+    assert active_report["status"]=="COMPLETE"
+    assert (out/"xva.csv").is_file() and (out/"netcube.csv").is_file()
+    assert len(tuple(out.glob("exposure_trade_*.csv"))) == len(trades)
     # Actual ordinary pricing and identical raw path keys before collateral.
     npv = _rows(case,"npv.csv",("#TradeId",))
     ref = _rows(native,"npv.csv",("#TradeId",))
@@ -92,14 +92,16 @@ def test_native_active_mixed_netting_economics(original_sources,tmp_path,variant
         error=abs(want-value)
         assert error<=abs(float(np.spacing(np.float32(want))))+.000101,(key,error)
         mark_error=max(mark_error,error)
-    diagnostic=_rows(case,"xva_diagnostic.csv",("#TradeId","NettingSetId"))
-    assert set(diagnostic)=={("",net) for net in profiles}
+    actual_xva=_rows(case,"xva.csv",("#TradeId","NettingSetId"))
+    native_xva=_rows(native,"xva.csv",("#TradeId","NettingSetId"))
+    assert actual_xva.keys()==native_xva.keys()
+    for key, row in actual_xva.items():
+        for field in ("CVA","DVA","FBA","FCA","COLVA","CollateralFloor",
+                      "AllocatedCVA","AllocatedDVA","BaselEPE","BaselEEPE"):
+            assert row[field]==native_xva[key][field], (key,field,row[field],native_xva[key][field])
     profile_error=0.
     for net,ref_rows in profiles.items():
-        key=("",net)
-        assert diagnostic[key]["CVA"]==native_xva[key]["CVA"]
-        assert diagnostic[key]["DVA"]==diagnostic[key]["AllocatedCVA"]=="#N/A"
-        actual_rows=_rows(case,f"exposure_nettingset_{net}_diagnostic.csv",("Date",))
+        actual_rows=_rows(case,f"exposure_nettingset_{net}.csv",("Date",))
         assert actual_rows.keys()==ref_rows.keys()
         for date_key,row in actual_rows.items():
             reference=ref_rows[date_key]
@@ -111,7 +113,7 @@ def test_native_active_mixed_netting_economics(original_sources,tmp_path,variant
                 profile_error=max(profile_error,delta)
     print(f"{variant}/{samples}: {len(raw)} raw marks max {mark_error:g}, "
           f"{sum(map(len,profiles.values()))} profile dates max {profile_error:g}; "
-          f"native net CVA exact cents; future collateral maxima {collateral_activity}")
+          f"native net XVA exact cents; future collateral maxima {collateral_activity}")
 
 
 def test_native_mixed_exercise_stretch_is_not_claimed_by_linear_route(original_sources,tmp_path):
@@ -125,3 +127,67 @@ def test_native_mixed_exercise_stretch_is_not_claimed_by_linear_route(original_s
     assert "cannot safely plan unrepresented active npv parameters" in run.stdout+run.stderr
     assert not (case/"Output/xva.csv").exists()
     assert not (case/"Output/rawcube.csv").exists()
+
+
+def test_native_active_linear_own_credit_and_funding_match(original_sources,tmp_path):
+    case,_=stage_active_mixed(original_sources,tmp_path/"ingot",variant="linear16",samples=4)
+    ore=case/"Input/ore.xml"
+    tree=ET.parse(ore)
+    xva=tree.getroot().find("./Analytics/Analytic[@type='xva']")
+    for name,value in (("dva","Y"),("dvaName","BANK"),("fva","Y"),
+                       ("fvaBorrowingCurve","BANK_EUR_BORROW"),
+                       ("fvaLendingCurve","BANK_EUR_LEND")):
+        node=xva.find(f"Parameter[@name='{name}']")
+        if node is None:
+            node=ET.SubElement(xva,"Parameter",name=name)
+        node.text=value
+    tree.write(ore)
+    shutil.copytree(tmp_path/"ingot",tmp_path/"native")
+    native=tmp_path/"native/Examples/Case"
+    hashes=_raw_hashes(case)
+    expected=_execute(native,native=True)
+    candidate=_execute(case)
+    assert expected.returncode==0, expected.stdout+expected.stderr
+    assert candidate.returncode==0, candidate.stdout+candidate.stderr
+    rows, reference = _matching_cells(case,native,"xva.csv",("#TradeId","NettingSetId"),{})
+    assert rows
+    for key, row in rows.items():
+        for field in ("CVA","DVA","FBA","FCA","FBAexOwnSP","FCAexOwnSP",
+                      "FBAexAllSP","FCAexAllSP"):
+            assert row[field]==reference[key][field], (key,field,row[field],reference[key][field])
+    assert any(float(row["DVA"]) != 0.0 for row in rows.values())
+    assert all(any(float(row[field]) != 0.0 for row in rows.values())
+               for field in ("FBA","FCA","FBAexOwnSP","FCAexOwnSP","FBAexAllSP","FCAexAllSP"))
+    assert _raw_hashes(case)==_raw_hashes(native)==hashes
+
+
+def test_native_active_ccs_own_credit_and_funding_match(original_sources,tmp_path):
+    case,_=stage_active_mixed(original_sources,tmp_path/"ingot",variant="swaps16",samples=4)
+    ore=case/"Input/ore.xml"
+    tree=ET.parse(ore)
+    xva=tree.getroot().find("./Analytics/Analytic[@type='xva']")
+    for name,value in (("dva","Y"),("dvaName","BANK"),("fva","Y"),
+                       ("fvaBorrowingCurve","BANK_EUR_BORROW"),
+                       ("fvaLendingCurve","BANK_EUR_LEND")):
+        node=xva.find(f"Parameter[@name='{name}']")
+        if node is None:
+            node=ET.SubElement(xva,"Parameter",name=name)
+        node.text=value
+    tree.write(ore)
+    shutil.copytree(tmp_path/"ingot",tmp_path/"native")
+    native=tmp_path/"native/Examples/Case"
+    hashes=_raw_hashes(case)
+    expected=_execute(native,native=True)
+    candidate=_execute(case)
+    assert expected.returncode==0, expected.stdout+expected.stderr
+    assert candidate.returncode==0, candidate.stdout+candidate.stderr
+    rows, reference = _matching_cells(case,native,"xva.csv",("#TradeId","NettingSetId"),{})
+    assert rows
+    for key,row in rows.items():
+        for field in ("CVA","DVA","FBA","FCA","FBAexOwnSP","FCAexOwnSP",
+                      "FBAexAllSP","FCAexAllSP"):
+            assert row[field]==reference[key][field], (key,field,row[field],reference[key][field])
+    assert any(float(row["DVA"]) != 0.0 for row in rows.values())
+    assert all(any(float(row[field]) != 0.0 for row in rows.values())
+               for field in ("FBA","FCA","FBAexOwnSP","FCAexOwnSP","FBAexAllSP","FCAexAllSP"))
+    assert _raw_hashes(case)==_raw_hashes(native)==hashes

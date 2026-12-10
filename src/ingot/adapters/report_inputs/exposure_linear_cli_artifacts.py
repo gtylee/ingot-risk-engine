@@ -11,9 +11,10 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
     ExposureLinearLgmXvaRun, build_original_exposure_linear_lgm_xva,
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
-    render_original_exposure_linear_lgm_reports, render_active_linear_csa_diagnostic_reports,
+    render_original_exposure_linear_lgm_reports,
 )
 from ingot.reports.ore_cube import stream_ore_cube_reports
+from ingot.reports.ore_cube import stream_ore_net_cube_with_collateral
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 
 
@@ -80,10 +81,11 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
     raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
     publish("raw_npv_cube", "xva", {raw_name: raw})
     if run.active_exposure_by_netting_set:
-        publish("active_csa_net_exposure_cva_diagnostic", "xva",
-                render_active_linear_csa_diagnostic_reports(run))
-        block("active_csa_native_xva", "xva", (net_name, "xva.csv"),
-              "active CSA CVA and net exposure computed; native net cube, trade allocation and collateral side reports unresolved")
+        active_net = stream_ore_net_cube_with_collateral(
+            run.discounted_cube, run.assignments, run.active_exposure_by_netting_set)
+        publish("netting_cube", "xva", {net_name: active_net})
+        publish("active_csa_native_xva", "xva",
+                render_original_exposure_linear_lgm_reports(run))
     else:
         publish("netting_cube", "xva", {net_name: net})
 

@@ -41,9 +41,10 @@ from ingot.exposure import (
 class ExposureLinearLgmXvaRun:
     """Original configured market, native-storage deflated cube and credit result.
 
-    The retained IR/FX model marginal supports inactive-CSA static credit
-    and a bounded active Symmetric netting exposure/CVA diagnostic. Native
-    active trade allocation and collateral side reports remain unsupported.
+    The retained IR/FX model supports inactive static credit and configured
+    active-CSA netting exposure/XVA for the native no-allocation method.
+    Marginal active trade allocation and initial-margin adjustments remain
+    unsupported.
     """
 
     source: ExposureLinearCalibratedRun
@@ -69,6 +70,7 @@ class ExposureLinearLgmXvaRun:
     # In the active diagnostic lane trade profiles/CVA are standalone
     # uncollateralised calculations, not allocated active CSA adjustments.
     active_exposure_by_netting_set: Mapping[str, OreSymmetricDefaultExposure] = field(default_factory=dict)
+    active_collateral_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
 
     def __post_init__(self):
         require_requested_adjustments_computed(self.requested_adjustments,self.computed_adjustments)
@@ -87,9 +89,10 @@ class ExposureLinearLgmXvaRun:
                 or len(self.base_currency_discount_factors) != len(self.raw_cube.dates)):
             raise ValueError("linear XVA run does not share source identity or axes")
         active = dict(self.active_exposure_by_netting_set)
+        collateral_adjustments = {key: MappingProxyType(dict(value)) for key, value in
+                                  self.active_collateral_adjustments_by_netting_set.items()}
         net_maturities = self.netting_maturities if active else {}
         if (not set(active) <= set(self.profiles_by_netting_set)
-                or (active and (self.requested_adjustments != ("CVA",) or self.computed_adjustments != ("CVA",)))
                 or any(value.profiles != self.profiles_by_netting_set[net]
                        or value.netting_set != net or value.maturity != net_maturities[net]
                        or value.identity != identity
@@ -98,6 +101,14 @@ class ExposureLinearLgmXvaRun:
                        for net, value in active.items())):
             raise ValueError("active linear CSA exposure does not match its assigned source net")
         object.__setattr__(self, "active_exposure_by_netting_set", MappingProxyType(active))
+        if (set(collateral_adjustments) != set(active)
+                or any(set(value) != {"COLVA", "CollateralFloor"}
+                       or any(not np.isfinite(amount) for amount in value.values())
+                       for value in collateral_adjustments.values())):
+            if active or collateral_adjustments:
+                raise ValueError("active CSA collateral adjustments must match selected agreements")
+        object.__setattr__(self, "active_collateral_adjustments_by_netting_set",
+                           MappingProxyType(collateral_adjustments))
         for name in ("maturity_by_trade", "credit_by_netting_set", "profiles_by_netting_set", "profiles_by_trade",
                      "adjustments_by_netting_set", "adjustments_by_trade"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
@@ -204,10 +215,11 @@ def build_original_exposure_linear_lgm_xva(
         raise UnsupportedInputError("active source CSA has no live trade marks")
     net_maturities = {net: max(marks.maturity_by_trade[key] for key in ids if bindings[key][0] == net)
                       for net in net_profiles}
-    active_exposures = build_linear_active_exposures(
+    active_exposures, active_collateral_adjustments = build_linear_active_exposures(
         assembly, source.calibrated_run.pricing_market, stored, assignments,
         active_terms, credit_by_net, net_maturities, quantile=quantile,
-        calculation_type=params.get("calculationType", "Symmetric"))
+        calculation_type=params.get("calculationType", "Symmetric"),
+        numeraires=paths.numeraires[paths.measure_currency].T)
     net_profiles = {net: active_exposures[net].profiles if net in active_exposures else profile
                     for net, profile in net_profiles.items()}
     net_xva = {net: compute_cva_dva(profile, credit_by_net[net])
@@ -216,10 +228,8 @@ def build_original_exposure_linear_lgm_xva(
                  for key, profile in trade_profiles.items()}
     requested = requested_linear_adjustments(params)
     computed = ("CVA", "DVA") if own else ("CVA",)
-    unsupported = ["active CVA sensitivity", "active COLVA or collateral floor",
+    unsupported = ["active CVA sensitivity", "marginal active trade allocation",
                    "MVA, KVA, DIM or initial margin", "dynamic credit or migrated credit"]
-    if active_exposures:
-        unsupported.append("native active collateral net cube, trade allocation, and collateral side reports")
     views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
     numeraires = paths.numeraires[paths.measure_currency].T
 
@@ -233,6 +243,17 @@ def build_original_exposure_linear_lgm_xva(
 
     net_funding = {net: funding(sum(marks[key].T for key in ids if bindings[key][0] == net),
                                counterparties[net]) for net in net_profiles}
+    # Native funding reads the post-collateral net exposure cube. The active
+    # ledger stores those values in already-deflated reporting-currency
+    # coordinates, so restore the raw coordinate before using the common
+    # funding kernel (which deflates exactly once).
+    for net, active in active_exposures.items():
+        path_exposure = np.asarray(active.stored_exposure, dtype=float).T
+        if path_exposure.shape != (len(paths.path_ids), len(dates) - 1):
+            raise UnsupportedInputError("active funding exposure differs from the source path axes")
+        raw_active = np.concatenate((np.zeros((len(paths.path_ids), 1)),
+                                     path_exposure * numeraires[:, 1:]), axis=1)
+        net_funding[net] = funding(raw_active, counterparties[net])
     trade_funding = {key: funding(marks[key].T, bindings[key][1]) for key in ids}
     if views is not None:
         computed += FUNDING_FIELDS
@@ -259,4 +280,4 @@ def build_original_exposure_linear_lgm_xva(
         net_xva, trade_xva, net_funding, trade_funding, assignments, credit_by_net,
         {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
         tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest,
-        active_exposures)
+        active_exposures, active_collateral_adjustments)

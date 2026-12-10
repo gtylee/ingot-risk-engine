@@ -1,4 +1,4 @@
-"""ORE exposure/XVA report construction for explicitly inactive CSA netting sets.
+"""ORE exposure/XVA report construction for source-validated netting sets.
 
 The adapters own source/configuration validation and the economic inputs. This
 module only consumes typed, once-deflated profiles, stored cube values, credit
@@ -31,6 +31,7 @@ _CREDIT_FIELDS = frozenset(("CVA", "DVA"))
 # The adapter must pass the effective active set and the actual computed values.
 _SUPPORTED_ADJUSTMENTS = _CREDIT_FIELDS | frozenset((
     "FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP",
+    "COLVA", "CollateralFloor",
 ))
 
 
@@ -40,15 +41,15 @@ def _freeze_map(values):
 
 @dataclass(frozen=True, slots=True)
 class NativeInactiveCsaXvaReportInputs:
-    """Complete native-format inputs for no collateral, MPOR or allocation.
+    """Complete native-format inputs for exposure, XVA and native allocation.
 
     The active adjustments are the effective source calculation set, not merely
     nominal XML flags. For CVA/DVA, we can compute the native credit integration
     from the float-stored exposure profile and supplied credit curves. Funding
     and any explicitly supplied numeric adjustments must come from the caller's
-    calculation (not inferred from missing output). Inactive report fields are
-    zero as in the native no-allocation output; collateral/KVA stay absent for
-    trades.
+    calculation (not inferred from missing output). Expected collateral can be
+    supplied for active CSA agreements. Native no-allocation trade allocations
+    are zero; collateral/KVA remain absent for trade rows.
     """
 
     discounted_cube: DiscountedMarkCube
@@ -63,6 +64,7 @@ class NativeInactiveCsaXvaReportInputs:
     active_adjustments: tuple[str, ...] = ("CVA",)
     computed_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     computed_adjustments_by_trade: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    expected_collateral_by_netting_set: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
 
     def __post_init__(self):
         cube = self.discounted_cube
@@ -108,8 +110,9 @@ class NativeInactiveCsaXvaReportInputs:
                 raise ValueError(f"native XVA computed {label} adjustments have unknown identities")
             for key in expected:
                 values = dict(computed.get(key, {}))
+                optional = {"COLVA", "CollateralFloor"} if label == "trade" else set()
                 if (set(values) - set(active)
-                        or set(active) - _CREDIT_FIELDS - set(values)
+                        or set(active) - _CREDIT_FIELDS - set(values) - optional
                         or any(isinstance(v, bool) or not isfinite(v) for v in values.values())):
                     raise ValueError(f"missing or invalid computed {label} adjustments for {key!r}")
         for attr in ("profiles_by_netting_set", "profiles_by_trade", "netting_maturities",
@@ -118,6 +121,12 @@ class NativeInactiveCsaXvaReportInputs:
         for attr in ("computed_adjustments_by_netting_set", "computed_adjustments_by_trade"):
             object.__setattr__(self, attr, _freeze_map(
                 {k: _freeze_map(v) for k, v in getattr(self, attr).items()}))
+        collateral = {key: tuple(float(v) for v in values)
+                      for key, values in self.expected_collateral_by_netting_set.items()}
+        if (set(collateral) - sets or any(len(values) != len(cube.dates)
+                or any(not isfinite(v) for v in values) for values in collateral.values())):
+            raise ValueError("native XVA expected collateral must match known netting sets and dates")
+        object.__setattr__(self, "expected_collateral_by_netting_set", _freeze_map(collateral))
         object.__setattr__(self, "discount_factors", factors)
         object.__setattr__(self, "active_adjustments", active)
 
@@ -138,11 +147,13 @@ def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInp
         # collateral; all future collateral is zero for the inactive CSA route.
         t0 = sum(float(cube.values[i][0][0])
                  for i, value in enumerate(assignments.netting_sets) if value == net)
+        expected = inputs.expected_collateral_by_netting_set.get(
+            net, (t0, *((0.0,) * (len(dates) - 1)))) if netting else None
         rows, basel = rows_from_deflated_profile(
             profile, discount_factors=inputs.discount_factors,
             discount_reference=inputs.discount_reference,
             contract_maturity=maturity, key=key, netting=netting,
-            expected_collateral=(t0, *((0.0,) * (len(dates) - 1))) if netting else None,
+            expected_collateral=expected,
         )
         published = native_float_exposure_profile(profile)
         rendered_rows = tuple(replace(
