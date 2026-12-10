@@ -1,8 +1,10 @@
-# PFE option-like control variates and importance sampling (research)
+# PFE option-like control variates and importance sampling (historical research)
 
-[Executed notebook 23](../notebooks/23_option_controls_and_importance_pfe.ipynb)
-is a matched-budget experiment on the shared nonlinear two-asset option portfolio
-from lesson 18. It computes uncollateralised exposure and a simplified
+This note preserves a separate two-asset option research program, including
+cross-fit and state-conditioned controls. The current typed LGM request and
+its public results live in [Part II of combined notebook 18](../notebooks/18_budgeted_pfe_sampling.ipynb). The experiments in this note are not that notebook’s LGM API results; see the scripts named below to reproduce this historical study.
+
+The original research study is a matched-budget experiment on a nonlinear two-asset option portfolio. It computes uncollateralised exposure and a simplified
 fully settled frozen-VM gap with the INGOT Black kernel. It is a one-date
 research experiment, not a new XVA engine, a production CSA or ORE parity gate.
 
@@ -70,7 +72,7 @@ Do not assume that high value correlation implies high exceedance
 indicator correlation. Rare pilot events, fit reuse assumptions, finite
 reference uncertainty, monotone inversion bias and missed exposure modes
 all limit generalization. This is independent random sampling, not the
-finite-population equal-mass stratification in lesson 18 or physical VaR.
+finite-population equal-mass stratification in Part I of notebook 18 or physical VaR.
 A QMC comparison is not included.
 
 The seven executable invariant tests verify known option expectation and

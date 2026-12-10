@@ -12,7 +12,7 @@ Use this index to navigate the implementation and its evidence. Start at the [re
 | Understand the numerical engine | [Architecture](architecture.md), [developer walkthrough](developer-walkthrough.md) |
 | Compute adjoint risk or large net-only analytics | [AAD](aad-architecture.md), [compression](super-swap-compression.md) |
 | Compute physical market risk, VaR/ES and adaptive repricing | [Exact and adaptive market risk](market-risk-tail.md), [importance sampling](market-risk-importance-sampling.md), [notebook 17](../notebooks/17_market_risk_and_adaptive_tail.ipynb) |
-| Estimate future exposure quantiles with sampled exact paths | [Proxy-stratified PFE](proxy-stratified-pfe.md), [notebook 18](../notebooks/18_proxy_stratified_pfe.ipynb) |
+| Estimate future exposure quantiles under a pricing budget | [PFE sampling and estimator contract](proxy-stratified-pfe.md), [combined notebook 18](../notebooks/18_budgeted_pfe_sampling.ipynb) |
 | Reproduce a benchmark or validate changes | [Performance](performance.md), [test suites](parallel-unit-tests.md), [architecture gate](architecture-gates.md) |
 
 The detailed notes below include historical checkpoints and diagnostic
