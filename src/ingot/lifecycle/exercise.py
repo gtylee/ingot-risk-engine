@@ -210,7 +210,7 @@ class ExerciseLifecycleTerms:
         object.__setattr__(self, "exercise_fees", fees)
         if self.historical_exercise is not None and not isinstance(self.historical_exercise, HistoricalExercise):
             raise ValueError("historical_exercise must be a HistoricalExercise value")
-        if (self.historical_exercise is not None
+        if (style != ExerciseStyle.AMERICAN and self.historical_exercise is not None
                 and self.historical_exercise.matched_exercise_date not in dates):
             raise ValueError("historical exercise must match a contractual exercise date")
 

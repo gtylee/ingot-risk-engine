@@ -73,3 +73,15 @@ def test_short_position_sign_and_asof_pending_policy_are_preserved():
     state = advance(plan, state, PathObservation(ASOF))
     assert state.remaining_cashflow_ids == ()
     assert state.paid_ledger[0].signed_amount == -50.25
+
+
+def test_american_history_preserves_ore_recorded_exercise_date():
+    xml = ("<OptionData><Style>American</Style><Settlement>Cash</Settlement>"
+           "<ExerciseDates><ExerciseDate>2025-01-01</ExerciseDate>"
+           "<ExerciseDate>2026-01-01</ExerciseDate></ExerciseDates>"
+           "<ExerciseData><Date>2025-04-01</Date><Price>10</Price></ExerciseData></OptionData>")
+    terms = resolve_ore_exercise_terms(xml, asof=ASOF, calendar_resolver=lambda _: ql.TARGET())
+    history = terms.historical_exercise
+    assert history.recorded_date == date(2025, 4, 1)
+    assert history.matched_exercise_date == history.recorded_date
+    assert history.cash_payment_date == history.recorded_date

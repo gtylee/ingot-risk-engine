@@ -159,8 +159,10 @@ def resolve_historical_exercise(option: ET.Element, exercises: tuple[date, ...],
     index = bisect_left(exercises, recorded)
     if index >= len(exercises):
         raise ValueError("ORE ExerciseData Date does not match an available exercise event")
+    matched = (recorded if (_text(option, "Style", "Bermudan") or "Bermudan") == "American"
+               else exercises[index])
     if amount is None:
-        return HistoricalExercise(recorded, exercises[index])
+        return HistoricalExercise(recorded, matched)
     payment = None
     payment_data = _single(option, "PaymentData")
     if payment_data is None:
@@ -183,5 +185,5 @@ def resolve_historical_exercise(option: ET.Element, exercises: tuple[date, ...],
             explicit = tuple(_parse_date(x.text or "", "PaymentData Date") for x in data)
             candidate = bisect_left(explicit, recorded)
             payment = explicit[candidate] if candidate < len(explicit) else recorded
-    return HistoricalExercise(recorded, exercises[index], amount, payment)
+    return HistoricalExercise(recorded, matched, amount, payment)
 
