@@ -76,6 +76,8 @@ def test_dated_equity_black_adapter_state_values_and_log_spot_delta():
 def test_equity_adapter_rejects_expired_and_nonfinite_states():
     option = _option()
     with pytest.raises(UnsupportedAnalyticsError, match="lifecycle"):
-        DatedEquityBlackOption(replace(option.contract, expiry=option.market.asof), option.market)
+        DatedEquityBlackOption(replace(
+            option.contract, expiry=option.market.asof, settlement_date=option.market.asof),
+            option.market)
     with pytest.raises(ValueError, match="finite"):
         value_equity_option_on_states(option, np.array([np.nan]))
