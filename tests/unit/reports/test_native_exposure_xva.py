@@ -92,6 +92,19 @@ def test_active_computed_funding_is_not_silently_zeroed():
         replace(inputs, active_adjustments=("CVA",))
 
 
+def test_native_marginal_allocation_publishes_signed_trade_exposure_and_xva():
+    inputs = replace(_inputs(), allocation_method="Marginal", marginal_allocation_limit=10.0)
+    reports = render_native_inactive_csa_xva_reports(inputs)
+    rows = _rows(reports["xva.csv"])
+    assert all(row["AllocationMethod"] == "Marginal" for row in rows)
+    assert rows[0]["AllocatedCVA"] == rows[0]["CVA"]
+    trade = _rows(reports["exposure_trade_A.csv"])
+    assert trade[0]["AllocatedEPE"] == trade[0]["AllocatedENE"] == "0"
+    assert any(float(row["AllocatedEPE"]) != 0.0 or float(row["AllocatedENE"]) != 0.0
+               for row in trade[1:])
+    assert any(float(row["AllocatedCVA"]) != 0.0 for row in rows if row["#TradeId"])
+
+
 def test_native_report_rejects_incompatible_credit_or_maturities():
     inputs = _inputs()
     with pytest.raises(ValueError, match="credit inputs"):

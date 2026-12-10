@@ -4,7 +4,9 @@ from __future__ import annotations
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import ExposureLinearLgmXvaRun
-from ingot.adapters.report_inputs.exposure_linear_xva_controls import require_requested_adjustments_computed
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
+    read_allocation_controls, require_requested_adjustments_computed,
+)
 from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
@@ -28,6 +30,7 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
             net_adjustments.setdefault(net, {}).update(
                 run.active_collateral_adjustments_by_netting_set.get(
                     net, {"COLVA": 0.0, "CollateralFloor": 0.0}))
+    allocation_method, allocation_limit = read_allocation_controls(run.source.assembly.entrypoint)
     native_inputs = NativeInactiveCsaXvaReportInputs(
         run.discounted_cube, run.assignments, run.profiles_by_netting_set, run.profiles_by_trade,
         run.netting_maturities, run.maturity_by_trade,
@@ -36,6 +39,9 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
         net_adjustments, trade_adjustments,
         {net: active.expected_collateral
          for net, active in run.active_exposure_by_netting_set.items()},
+        allocation_method=allocation_method,
+        active_exposure_by_netting_set=run.active_exposure_by_netting_set,
+        marginal_allocation_limit=allocation_limit,
     )
     return render_native_inactive_csa_xva_reports(native_inputs)
 

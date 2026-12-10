@@ -42,9 +42,8 @@ class ExposureLinearLgmXvaRun:
     """Original configured market, native-storage deflated cube and credit result.
 
     The retained IR/FX model supports inactive static credit and configured
-    active-CSA netting exposure/XVA for the native no-allocation method.
-    Marginal active trade allocation and initial-margin adjustments remain
-    unsupported.
+    active-CSA exposure/XVA with native no-allocation or Symmetric Marginal
+    trade allocation. Initial-margin adjustments remain unsupported.
     """
 
     source: ExposureLinearCalibratedRun

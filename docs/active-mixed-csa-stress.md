@@ -71,15 +71,26 @@ precision, without changing collateral, PFE or Basel arithmetic.
 
 ## Explicit boundaries
 
-The source scope requires `allocationMethod=None`, legacy Symmetric or
-AsymmetricCVA/AsymmetricDVA stored-cube behavior, `ActualDate`, `BothPay`,
-cash collateral, and `firstMporCollateralAdjustment=N`. `None` allocation
-uses ORE's native semantics: net XVA is reported at agreement level and trade
-allocated XVA is zero. Marginal trade allocation, supplied opening balances,
-initial margin, sensitivity, dynamic credit, and alternate gap-flow modes
-remain unsupported. `firstMporCollateralAdjustment=Y` stays gated because the
-pinned native executable is not a stable reference for that mode. Exercise
-alongside active CSA remains unsupported.
+The source scope supports `allocationMethod=None` and static `Marginal` with
+`calculationType=Symmetric`, `ActualDate`, `BothPay`, cash collateral, and
+`firstMporCollateralAdjustment=N`. `None` allocation uses ORE semantics: net
+XVA is reported at agreement level and trade allocated XVA is zero. A fresh
+native Marginal comparison on both the linear mixed book and CCS swaps matched
+trade `AllocatedEPE`/`AllocatedENE` and `AllocatedCVA`/`AllocatedDVA` to cents.
+Alternate gap-flow modes remain unsupported by INGOT. The pinned native oracle
+was separately run on both portfolios with pathwise flow storage enabled; its
+net CVA moved substantially between `NonePay`, `WePay`, and `TheyPay` while
+COLVA stayed unchanged. Those results confirm that the modes change exposure
+economics and require the path-specific MPOR flow cube, which the ordinary
+INGOT adapters do not yet consume. Supplied opening balances, initial margin,
+sensitivity and dynamic credit also remain outside scope. `firstMporCollateralAdjustment=Y`
+stays gated because the pinned native executable is not a stable reference
+for that mode. Exercise alongside active CSA remains unsupported.
+
+| Fresh pinned native oracle, 4 paths | `NonePay` CVA | `WePay` CVA | `TheyPay` CVA | COLVA in all modes |
+| --- | ---: | ---: | ---: | ---: |
+| Linear mixed book, A-EUR-CSA | 668.39 | 35,131.66 | 0.00 | 25.93 |
+| CCS swaps, A-EUR-CSA | 661.52 | 35,891.30 | 0.00 | 19.64 |
 
 A 32-trade exercise stretch is also genuine native-valid: 18 swaps, four
 FX forwards, four collars, two FRAs, two Bermudan swaptions and two callable

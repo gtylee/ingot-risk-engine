@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Mapping
 
 from ingot.adapters.report_inputs.exposure_ccs_xva import ExposureCCSXvaRun, _RUN_SCOPE
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import read_allocation_controls
 from ingot.reports.exposure import rows_from_deflated_profile
 from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
 from ingot.reports.exposure_xva import render_exposure_xva_bundle
@@ -32,6 +33,7 @@ def render_original_exposure_ccs_native_reports(
     trade_adjustments = {trade: {name: run.funding_by_trade[trade][name]
                                 for name in funding_fields}
                          for trade in run.profiles_by_trade} if funding_fields else {}
+    allocation_method, allocation_limit = read_allocation_controls(run.entrypoint)
     inputs = NativeInactiveCsaXvaReportInputs(
         discounted_cube=run.discounted_cube, assignments=run.assignments,
         profiles_by_netting_set=run.profiles_by_netting_set,
@@ -47,6 +49,9 @@ def render_original_exposure_ccs_native_reports(
         computed_adjustments_by_trade=trade_adjustments,
         expected_collateral_by_netting_set={net: value.expected_collateral
             for net, value in run.active_exposure_by_netting_set.items()},
+        allocation_method=allocation_method,
+        active_exposure_by_netting_set=run.active_exposure_by_netting_set,
+        marginal_allocation_limit=allocation_limit,
     )
     return render_native_inactive_csa_xva_reports(inputs)
 

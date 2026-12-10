@@ -60,8 +60,9 @@ Inactive CSA uses uncollateralized endpoint valuation. Source-bounded active
 bilateral cash CSA supports native Symmetric/Asymmetric MPOR exposure, settled
 VM, ExpectedCollateral, COLVA/collateral floor, named own-credit and named
 funding calculations, ordinary trade/netting reports and the post-collateral
-net cube. Marginal allocation, opening balances, IM, active sensitivities,
-dynamic credit and non-BothPay gap-flow modes remain outside this path. The two original FX trades that
+net cube. Symmetric `Marginal` allocation publishes native signed allocated
+trade exposures and XVA. Opening balances, IM, active sensitivities, dynamic
+credit and non-BothPay gap-flow modes remain outside this path. The two original FX trades that
 mature on the reference date are excluded from the source cube as in ORE.
 Native's static credit and funding calculators use the explicit own-default
 and funding names even when the corresponding FRA analytic flags are N.

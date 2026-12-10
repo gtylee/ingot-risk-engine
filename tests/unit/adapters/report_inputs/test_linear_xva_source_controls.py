@@ -49,10 +49,14 @@ def test_unsupported_active_adjustment_preflight_before_any_model(tmp_path,monke
     ({"fva":"N","fvaBorrowingCurve":"BORROW"},"lending and borrowing"),
     ({"dim":"perhaps"},"invalid source XVA boolean dim"),
     ({"deterministicInitialMarginFile":"margin.csv"},"margin/credit/output"),
-    ({"allocationMethod":"Marginal"},"unsupported source static credit"),
+    ({"allocationMethod":"RelativeFairValueNet"},"allocation method is unsupported"),
+    ({"allocationMethod":"Marginal","marginalAllocationLimit":"0"},"positive finite limit"),
     ({"calculationType":"Asymmetric"},"unsupported source static credit"),
     ({"mporDays":"10"},"MPOR control"),
     ({"mporCashFlowMode":"BothPay"},"MPOR control"),
+    ({"mporCashFlowMode":"NonePay"},"MPOR control"),
+    ({"mporCashFlowMode":"WePay"},"MPOR control"),
+    ({"mporCashFlowMode":"TheyPay"},"MPOR control"),
     ({"exposureProfilesByTrade":"N"},"disabled static exposure report"),
 ])
 def test_named_or_semantic_controls_fail_closed(tmp_path,params,match):
@@ -85,6 +89,16 @@ def test_native_name_driven_dva_and_funding_are_independent_of_request_flags(tmp
         require_requested_adjustments_computed(("CVA","MVA"),("CVA",))
     with pytest.raises(UnsupportedInputError,match="computed XVA adjustment fields"):
         require_requested_adjustments_computed(("CVA",),("CVA","MVA"))
+
+
+def test_marginal_allocation_is_bounded_to_symmetric_method(tmp_path):
+    controls = read_linear_xva_source_controls(_source(
+        tmp_path, params={"allocationMethod":"Marginal", "calculationType":"Symmetric",
+                          "marginalAllocationLimit":"125000"}))
+    assert controls.params["allocationMethod"] == "Marginal"
+    with pytest.raises(UnsupportedInputError, match="Symmetric XVA only"):
+        read_linear_xva_source_controls(_source(
+            tmp_path, params={"allocationMethod":"Marginal", "calculationType":"AsymmetricCVA"}))
 
 
 def _active_source(tmp_path, *, params=None, mpor="2W", index="USD-FedFunds",

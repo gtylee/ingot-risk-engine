@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
+from ingot.adapters.report_inputs.exposure_linear_xva_controls import allocation_controls
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio, compile_exposure_swap_portfolio
 from ingot.errors import UnsupportedInputError
 from ingot.collateral.ore_request_types import NettingSetTerms
@@ -79,8 +80,7 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
             raise UnsupportedInputError("CCS firstMporCollateralAdjustment is unsupported")
         if params.get("exposureProfilesByTrade") != "Y":
             raise UnsupportedInputError("CCS XVA requires the configured trade-level exposure profiles")
-        if (params.get("allocationMethod", "None") != "None"
-                or params.get("dynamicCredit", "N") != "N"
+        if (params.get("dynamicCredit", "N") != "N"
                 or params.get("exerciseNextBreak", "N") != "N"
                 or params.get("dim", "N") != "N"
                 or params.get("cvaSensi", "N") != "N"
@@ -89,6 +89,7 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
                     "useDoublePrecisionCubes", "mva", "kva"))
                 or params.get("collateralBalancesFile")):
             raise UnsupportedInputError("unsupported CCS XVA allocation, IM, dynamic credit or sensitivity controls")
+        allocation_controls(params)
         if params.get("dva", "N") not in {"Y", "N"} or params.get("fva", "N") not in {"Y", "N"}:
             raise UnsupportedInputError("invalid CCS DVA/FVA source flag")
         if params.get("dva") == "Y" and not params.get("dvaName"):

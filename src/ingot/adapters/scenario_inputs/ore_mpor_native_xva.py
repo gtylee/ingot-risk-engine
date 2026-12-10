@@ -13,6 +13,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_remuneration import build_ore_mpor_
 from ingot.adapters.scenario_inputs.ore_mpor_xva import build_ore_mpor_predecessor_xva
 from ingot.conventions.daycounts import year_fraction
 from ingot.exposure.kernels import NettingAssignments, CreditInputs, aggregate_exposures, compute_cva_dva
+from ingot.exposure.marginal_allocation import marginal_exposures
 from ingot.errors import UnsupportedInputError
 from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure, render_trade_exposure
 from ingot.reports.schema import csv_report
@@ -22,37 +23,6 @@ from ingot.reports.xva import XvaRow, XVA_FIELDS, TRADE_ABSENT, render_xva
 def _published(profile):
     return replace(profile,epe=tuple(float(np.float32(v)) for v in profile.epe),
                    ene=tuple(float(np.float32(v)) for v in profile.ene))
-
-
-def marginal_exposures(stored_trades: np.ndarray, signed_net: np.ndarray, balances: np.ndarray,
-                       *, limit: float) -> tuple[np.ndarray,np.ndarray]:
-    """Native signed allocated EPE/ENE [trade,date], zero as-of allocation.
-
-    Inactive/zero settled VM uses the trade's own stored NPV; otherwise native
-    allocates net exposure by trade contribution, with the explicit absolute
-    net NPV limit switching to equal allocation. Signed contributions are
-    retained (the net positive/negative exposure, not each trade, gates sign).
-    """
-    values=np.asarray(stored_trades,dtype=float)
-    net=np.asarray(signed_net,dtype=float)
-    coll=np.asarray(balances,dtype=float)
-    if (values.ndim!=3 or values.shape[1:]!=net.shape or net.shape!=coll.shape
-            or values.shape[0]<1 or not np.isfinite(values).all() or not np.isfinite(net).all()
-            or not np.isfinite(coll).all() or not np.isfinite(limit) or limit<0):
-        raise ValueError('invalid native marginal allocation input')
-    default=values.sum(axis=0)
-    if not np.allclose(net[:,1:],(default-coll)[:,1:],rtol=0,atol=1e-9):
-        raise ValueError('marginal net exposure must equal stored marks minus settled collateral')
-    active=coll!=0.0
-    equal=active & (np.abs(default)<=limit)
-    pro_rata=active & ~equal
-    ratio=np.divide(net,default,out=np.zeros_like(net),where=pro_rata)
-    allocation=np.where(equal[None,:,:],net[None,:,:]/len(values),
-                        np.where(pro_rata[None,:,:],values*ratio[None,:,:],values))
-    positive=np.where(net[None,:,:]>0.,allocation,0.).mean(axis=1).astype(np.float32)
-    negative=np.where(net[None,:,:]<=0.,-allocation,0.).mean(axis=1).astype(np.float32)
-    positive[:,0]=negative[:,0]=0.
-    return positive,negative
 
 
 def _collateral_reports(run, net, dates, balances, numeraires, params, active):

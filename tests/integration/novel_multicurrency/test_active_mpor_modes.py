@@ -82,3 +82,48 @@ def test_native_active_mpor_mode(original_sources, tmp_path, variant, mode, peri
         count += 1
     assert count == len(NETS)*81*4
     print(f"{count} native net-cube pathwise values max stored-float difference {path_error:g}")
+
+
+@pytest.mark.parametrize("variant", ["linear16", "swaps16"])
+def test_native_active_marginal_allocation(original_sources, tmp_path, variant):
+    case, _ = stage_active_mixed(original_sources, tmp_path/"ingot",
+                                 variant=variant, samples=4)
+    entry = case/"Input/ore.xml"
+    tree = ET.parse(entry)
+    analytic = tree.find("./Analytics/Analytic[@type='xva']")
+    node = analytic.find("./Parameter[@name='allocationMethod']")
+    if node is None:
+        node = ET.SubElement(analytic, "Parameter", name="allocationMethod")
+    node.text = "Marginal"
+    tree.write(entry)
+    shutil.copytree(tmp_path/"ingot", tmp_path/"native")
+    native = tmp_path/"native/Examples/Case"
+    hashes = _raw_hashes(case)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout+expected.stderr
+    actual = _execute(case)
+    assert actual.returncode == 0, actual.stdout+actual.stderr
+    assert hashes == _raw_hashes(case) == _raw_hashes(native)
+    actual_xva = _rows(case, "xva.csv", ("#TradeId", "NettingSetId"))
+    native_xva = _rows(native, "xva.csv", ("#TradeId", "NettingSetId"))
+    assert actual_xva.keys() == native_xva.keys()
+    for key, want in native_xva.items():
+        got = actual_xva[key]
+        assert got["AllocationMethod"] == want["AllocationMethod"] == "Marginal"
+        for field in ("CVA", "DVA", "FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP",
+                      "FBAexAllSP", "FCAexAllSP", "COLVA", "CollateralFloor",
+                      "AllocatedCVA", "AllocatedDVA", "BaselEPE", "BaselEEPE"):
+            if want[field] == "#N/A":
+                assert got[field] == want[field], (key, field, got[field], want[field])
+            else:
+                assert abs(float(got[field])-float(want[field])) <= 0.0051, (
+                    key, field, got[field], want[field])
+    for trade in (trade for trade, _net in actual_xva if trade):
+        actual_exposure = _rows(case, f"exposure_trade_{trade}.csv", ("Date",))
+        native_exposure = _rows(native, f"exposure_trade_{trade}.csv", ("Date",))
+        assert actual_exposure.keys() == native_exposure.keys()
+        for day, want in native_exposure.items():
+            for field in ("AllocatedEPE", "AllocatedENE"):
+                assert abs(float(actual_exposure[day][field])-float(want[field])) <= 0.0051, (
+                    trade, day, field, actual_exposure[day][field], want[field])
+    print(f"{variant}: active Marginal AllocatedEPE/ENE and AllocatedCVA/DVA match native cents")
