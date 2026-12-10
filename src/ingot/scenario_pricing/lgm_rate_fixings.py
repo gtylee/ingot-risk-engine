@@ -23,7 +23,7 @@ class LgmIndexFixings:
     Each distinct scenario update is cached per named index.
     """
 
-    def __init__(self, market: LgmScenarioMarket, name: str, index: ql.IborIndex,
+    def __init__(self, market: LgmScenarioMarket, name: str, index: ql.Index,
                  history: Mapping[date, float], *,
                  asof_update_policy: Literal["freeze", "scenario_backfill"] = "freeze"):
         if name not in market.projection_curves:

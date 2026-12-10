@@ -72,6 +72,23 @@ class OvernightPathCoupon:
 
 
 @dataclass(frozen=True, slots=True)
+class OvernightOptionletPathCoupon:
+    """A compounded coupon geometry with one cap/floor option on its rate."""
+
+    coupon: OvernightPathCoupon
+    option_type: str
+    position: float
+    strike: float
+
+    def __post_init__(self):
+        if (not isinstance(self.coupon, OvernightPathCoupon)
+                or self.option_type not in {"cap", "floor"}
+                or not isfinite(self.position) or self.position not in {-1., 1.}
+                or not isfinite(self.strike)):
+            raise ValueError("invalid compounded overnight optionlet path contract")
+
+
+@dataclass(frozen=True, slots=True)
 class NativeSwapPathBook:
     term_cashflows: tuple[CashflowSpec, ...]
     overnight_coupons: tuple[OvernightPathCoupon, ...]

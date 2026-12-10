@@ -20,7 +20,7 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar, 
 from ingot.capfloor import CapFloorCalibrationSpec, CapFloorMarket, build_optionlet_market
 from ingot.capfloor.cubic_stripping import CubicOptionletGrid, strip_cubic_normal_optionlets
 from ingot.capfloor.surface import NormalOptionletSurface, OptionletSurface
-from ingot.conventions.indices import make_index
+from ingot.conventions.indices import make_index, resolve_index
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday
 from ingot.products.capfloor import CapFloorContract
@@ -105,7 +105,16 @@ def _resolve_interpolated_optionlet_surface(assembly, node, *, index, currency, 
             or any(not isfinite(x) for x in strikes)
             or tuple(sorted(strikes)) != strikes):
         raise UnsupportedInputError("cap/floor strike grid must be finite and strictly increasing")
-    selection = CapFloorQuoteSelection(currency, index, contract.tenor,
+    overnight = resolve_index(index).overnight
+    quote_period = "1D" if overnight else contract.tenor
+    rate_computation_period = _one(node, "RateComputationPeriod", required=False) or None
+    if overnight and (input_type != "OptionletVolatilities" or not rate_computation_period):
+        raise UnsupportedInputError("overnight scenario caps require direct optionlets and RateComputationPeriod")
+    if overnight and ql.Period(rate_computation_period) != ql.Period(contract.tenor):
+        raise UnsupportedInputError("overnight cap/floor coupon period differs from selected RateComputationPeriod")
+    if not overnight and rate_computation_period:
+        raise UnsupportedInputError("RateComputationPeriod is restricted to overnight surfaces")
+    selection = CapFloorQuoteSelection(currency, index, quote_period,
         frozenset(expiries), frozenset(strikes), volatility_type, quote_includes_index)
     quote_ids = []
     market_path = assembly.source_files["marketDataFile"]
@@ -120,7 +129,7 @@ def _resolve_interpolated_optionlet_surface(assembly, node, *, index, currency, 
     model_shift_text = _one(node, "ModelShift", required=False)
     output_shift_text = _one(node, "OutputShift", required=False)
     spec = CapFloorCalibrationSpec(
-        index=index, curve_id=_one(node, "CurveId"), rate_period=contract.tenor,
+        index=index, curve_id=_one(node, "CurveId"), rate_period=quote_period,
         calendar=_one(node, "Calendar"), business_day_convention=_one(node, "BusinessDayConvention"),
         day_counter=_one(node, "DayCounter"),
         settlement_days=int(_one(node, "SettlementDays", required=False) or "0"),
@@ -131,6 +140,8 @@ def _resolve_interpolated_optionlet_surface(assembly, node, *, index, currency, 
         time_interpolation=time_interpolation, strike_interpolation=strike_interpolation,
         allow_extrapolation=True, quote_includes_index_name=quote_includes_index,
         projection_reference=projection_ref,
+        rate_computation_period=rate_computation_period,
+        on_cap_settlement_days=int(_one(node, "ONCapSettlementDays", required=False) or "0"),
         source_model_shift=None if not model_shift_text else float(model_shift_text),
         source_output_shift=None if not output_shift_text else float(output_shift_text),
     )
@@ -206,7 +217,8 @@ def resolve_exposure_optionlets(assembly, contracts: tuple[CapFloorContract, ...
                    "InterpolationMethod", "InterpolateOn", "InputType", "TimeInterpolation",
                    "StrikeInterpolation", "IncludeAtm", "DayCounter", "Calendar", "BusinessDayConvention",
                    "Tenors", "Strikes", "IborIndex", "Index", "DiscountCurve", "Currency",
-                   "QuoteIncludesIndexName", "SettlementDays", "ModelShift", "OutputShift"}
+                   "QuoteIncludesIndexName", "SettlementDays", "ONCapSettlementDays",
+                   "RateComputationPeriod", "ModelShift", "OutputShift"}
         tags = [item.tag for item in node]
         input_type = _one(node,"InputType",required=False) or "TermVolatilities"
         volatility_type = _one(node,"VolatilityType")
