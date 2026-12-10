@@ -83,8 +83,12 @@ The local Bermudan rollback accepts a separate `BermudanOvernightCouponBinding`
 for simple compounded overnight coupons. It reuses `OvernightPathCoupon` daily
 fixing/value-date/weight geometry, requires the binding's `ScenarioIdentity` to
 match the selected LGM path set, resolves fixings in each source scenario-update
-interval into the known prefix, then values remaining periods with the local
-LGM projection curve and original-curve correction. This typed geometry is the
+interval into the known prefix, then values the entire unresolved suffix with
+one local LGM displacement and the date-based original-curve correction.
+The LGM model may use a different clock from the selected projection curve.
+ScenarioSimMarket fixes interpolation knots at the original as-of date,
+while reference dates and node quotes move; the rollback and residual marks
+share that fixed geometry. This typed geometry is the
 shared contract for future ON coupon consumers; cap/floor and Bermudan rollback
 must agree on index name, dates, weights, rate denominator, gearing, and spread
 placement.
@@ -92,11 +96,11 @@ placement.
 This Bermudan slice accepts only uncapped compounded ON with zero lookback,
 zero rate cutoff, no averaged mode, and no spread compounding. It fails closed
 on averaged, capped/floored, lookback, cutoff, or irregular last-recent-period
-terms. Partial observations use source update forecasts for fixings released
-since the prior observation; future fixings remain local LGM forecasts. It does
-not broaden the daily-grid ON swap-mark route. Physical residual ON marks use
-the same next-update forecast policy; they were exercised in the four-path run
-but were not independently gated against native residual marks.
+terms. The native FixingManager assigns one current valid index fixing to all
+required dates in the half-open interval `[previous, current)`, retaining the
+realized history across observations. Today’s unpublished fixing and the
+remaining suffix stay forecast. Physical residual ON marks use this same
+policy. This does not broaden the daily-grid ON swap-mark route.
 
 ## Numerical evidence
 
@@ -122,7 +126,13 @@ revision. ORE's first raw cube value was EUR `1,366,430.6250`; the INGOT source
 entrypoint, run with four paths, returned EUR `1,366,430.625143` on every path
 (difference `0.000143`). The four-path run completed rollback through all 82
 observations with no source trade exclusions. This validates the first mark and
-ON continuation path. A four-path native run also completed; its later
-pathwise exposure profile was not within the prior EUR `0.15` term-case gate,
-so later observation values and exercise decisions remain a calibration target,
-not a claimed match. No fitting adjustment was added.
+ON continuation path. The independent four-path native comparison now also
+checks the entire 325-cell raw cube, including delivered ON residuals after
+exercise, against the existing EUR `0.15` absolute gate; it checks raw-cube
+1-based sample keys, scenario receipt 0-based numeraire keys and single
+deflation separately. The maximum pre-storage deflated-mark error is EUR
+`0.062437` and the maximum numeraire error is `3.061e-11`. Comparing the
+undeflated marks to the native deflated cube would instead produce a spurious
+EUR `253,563.67` maximum error. The pinned native path selected exercise ordinal 3 on
+local path 2. This is bounded source evidence, not a broader ON support claim.
+No fitting adjustment or tolerance change was added.

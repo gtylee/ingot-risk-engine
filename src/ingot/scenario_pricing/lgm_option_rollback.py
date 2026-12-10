@@ -1,8 +1,9 @@
 """Native-style local LGM multi-leg continuation for the supported Ibor slice.
 
-Each original exposure scenario provides a fresh discount/projection curve.
-The trade's independently calibrated model is applied on its local time axis,
-not by treating the cross-asset scenario state as its pricing-model state.
+Each original exposure scenario provides moved discount/projection curves.
+The independently calibrated trade model retains its numeric parameter knots
+on the local observation clock. Moved curves retain their original as-of
+interpolation knots; their reference dates and quotes move.
 """
 from __future__ import annotations
 
@@ -17,6 +18,9 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
+from ingot.scenario_pricing.lgm_observation_curve import (
+    curve_discount, fixed_curve_knots, overnight_prefix, update_overnight_fixing_history,
+)
 from ingot.scenario_pricing.lgm_fd import LgmFDSolver
 from ingot.scenario_pricing.exercise_coupon_fraction import coupon_fraction
 from ingot.cashflows.native_path_book import OvernightPathCoupon
@@ -56,17 +60,11 @@ class BermudanOvernightCouponBinding:
         object.__setattr__(self, "observed_fixings", MappingProxyType(history))
 
 
-def _curve_discount(times, log_nodes, maturity):
-    """Native log-linear term-structure query by numeric time, flat fwd tail."""
-    index = min(len(times)-2, max(0, int(np.searchsorted(times, maturity, side="right"))-1))
-    weight = (maturity-times[index])/(times[index+1]-times[index])
-    return np.exp((1-weight)*log_nodes[:, index] + weight*log_nodes[:, index+1])
-
-
 def _rollback_option_observation(*, flows, valuation, periods, notices, solver,
         model_clock, paths, disc, proj, known_rate, notice_days, mid_coupon,
         notice_calendar, notice_convention, rebates, american_steps_per_year,
-        overnight_coupons=(), overnight_fixings=None, overnight_cashflow_ids=()):
+        overnight_coupons=(), overnight_fixings=None, overnight_cashflow_ids=(),
+        overnight_projection_date=None):
     """Shared LGM rollback on one observation, with independent curve queries."""
     american = american_steps_per_year is not None
     model = solver.model
@@ -153,28 +151,20 @@ def _rollback_option_observation(*, flows, valuation, periods, notices, solver,
                 pv=overnight_cached[i]
             else:
                 payment=time(coupon.pay_date)
-                compound=np.ones((paths,solver.size))
-                first_future=0
-                while (first_future < len(coupon.fixing_dates)
-                       and coupon.fixing_dates[first_future] <= valuation):
-                    key=(coupon.index,coupon.fixing_dates[first_future])
-                    if key not in overnight_fixings:
-                        raise ValueError(f"missing source historical Bermudan overnight fixing {key}")
-                    known=np.asarray(overnight_fixings[key],dtype=float)
-                    if known.ndim==1:
-                        known=known[:,None]
-                    compound *= 1.0 + known*coupon.weights[first_future]
-                    first_future+=1
-                for j in range(first_future,len(coupon.weights)):
-                    start_date,end_date=coupon.value_dates[j:j+2]
-                    start=time(start_date); end=time(end_date)
-                    start_lgm=start+max(0.,t-start)
-                    end_lgm=end+max(0.,t-start)
-                    start_df=reduced(t,start_lgm,state,proj)*(
-                        proj(start)[:,None]/proj(start_lgm)[:,None])
-                    end_df=reduced(t,end_lgm,state,proj)*(
-                        proj(end)[:,None]/proj(end_lgm)[:,None])
-                    compound *= start_df/end_df
+                compound, first_future = overnight_prefix(coupon, valuation, overnight_fixings)
+                compound = np.broadcast_to(np.asarray(compound).reshape(-1, 1), (paths, solver.size))
+                if first_future < len(coupon.weights):
+                    # LgmVectorised::compoundedOnRate projects the entire suffix
+                    # with one displacement, not one displacement per daily fixing.
+                    start_date, end_date = coupon.value_dates[first_future], coupon.value_dates[-1]
+                    start, end = time(start_date), time(end_date)
+                    displacement = max(0., t - start)
+                    start_lgm, end_lgm = start + displacement, end + displacement
+                    start_df = reduced(t, start_lgm, state, proj) * (
+                        overnight_projection_date(start_date)[:,None] / proj(start_lgm)[:,None])
+                    end_df = reduced(t, end_lgm, state, proj) * (
+                        overnight_projection_date(end_date)[:,None] / proj(end_lgm)[:,None])
+                    compound = compound * start_df / end_df
                 rate=coupon.gearing*(compound-1.)/coupon.rate_accrual+coupon.spread
                 factor=coupon.notional*coupon.accrual*(-1. if coupon.payer else 1.)
                 pv=factor*rate*reduced(t,payment,state,disc)
@@ -281,38 +271,32 @@ def native_lgm_option_continuation(*, bindings: LgmSwapPathBindings, trade_id: s
                             period.value_date,period.maturity_date,period.accrual)
     def q(d): return ql.Date.from_date(d)
 
+    overnight_history = {key:value for key,value in overnight_fixings.items() if key[1] <= asof}
+    overnight_dates = sorted({day for c in overnight for day in c.fixing_dates})
+    projection_clock = market.projection_curves[index_name].curve.term_structure.dayCounter()
+    discount_clock = market.discount_curves[currency].curve.term_structure.dayCounter()
+    projection_knots = fixed_curve_knots(grid,asof,projection_clock)
+    discount_knots = fixed_curve_knots(grid,asof,discount_clock)
     for row, valuation in enumerate(dates):
         if valuation >= notices[-1]:
             continue
-        qv=q(valuation)
         # ORE local LGM functions query curves by numeric time on the LGM
-        # parameterisation clock; the curve node clocks remain separately bound.
-        def curve_view(curve, source):
+        # parameterisation clock. ORE keeps its as-of reference knots fixed
+        # while scenario tenor dates move with each valuation row.
+        def curve_view(curve, node_times):
             nodes = market.moving_curve_discount_nodes(currency, valuation, curve=curve)
-            clock = source.term_structure.dayCounter()
-            node_times = np.array([clock.yearFraction(qv,q(d)) for d in grid.node_dates(valuation)])
             logs = np.log(nodes)
-            return lambda maturity: _curve_discount(node_times, logs, maturity)
-        disc = curve_view(None,market.discount_curves[currency].curve)
-        proj = curve_view(projection,market.projection_curves[index_name].curve)
+            return lambda maturity: curve_discount(node_times, logs, maturity)
+        disc = curve_view(None,discount_knots)
+        proj = curve_view(projection,projection_knots)
 
-        row_overnight_fixings=dict(overnight_fixings)
-        if overnight:
-            previous=dates[row-1] if row else asof
-            for coupon in overnight:
-                if coupon.pay_date<=valuation:
-                    continue
-                for fixing_no,fixing_date in enumerate(coupon.fixing_dates):
-                    key=(coupon.index,fixing_date)
-                    if fixing_date<=asof:
-                        if key not in row_overnight_fixings:
-                            raise ValueError(f"missing source historical Bermudan overnight fixing {key}")
-                    elif previous < fixing_date <= valuation:
-                        start_date,end_date=coupon.value_dates[fixing_no:fixing_no+2]
-                        tau=coupon.weights[fixing_no]
-                        start_df=proj(float(model_clock.yearFraction(qv,q(start_date))))
-                        end_df=proj(float(model_clock.yearFraction(qv,q(end_date))))
-                        row_overnight_fixings[key]=(start_df/end_df-1.)/tau
+        def projection_date(day):
+            return proj(float(projection_clock.yearFraction(q(valuation), q(day))))
+
+        if overnight and row:
+            update_overnight_fixing_history(history=overnight_history,
+                index_name=index_name, index=index, fixing_dates=overnight_dates,
+                previous=dates[row-1], valuation=valuation, date_discount=projection_date)
 
         def known_rate(f):
             if f.fixing_date <= asof:
@@ -333,8 +317,8 @@ def native_lgm_option_continuation(*, bindings: LgmSwapPathBindings, trade_id: s
             mid_coupon=mid_coupon, notice_calendar=notice_calendar,
             notice_convention=notice_convention, rebates=rebates,
             american_steps_per_year=american_steps_per_year,
-            overnight_coupons=overnight, overnight_fixings=row_overnight_fixings,
-            overnight_cashflow_ids=on_ids)
+            overnight_coupons=overnight, overnight_fixings=overnight_history,
+            overnight_cashflow_ids=on_ids, overnight_projection_date=projection_date)
     return result
 
 

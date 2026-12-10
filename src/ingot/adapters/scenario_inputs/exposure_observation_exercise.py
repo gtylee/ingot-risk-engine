@@ -259,7 +259,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 old_on[flow.trade_id][row]+=mark
         all_on=tuple(coupon for binding in overnight_map.values() for coupon in binding.coupons)
         resolved_on=mark_observation_overnight_coupons(
-            all_on,dates,market,fixings)
+            all_on,dates,market,fixings,indices)
         for key in overnight_map:
             underlying_marks[key]+=resolved_on[key]-old_on[key]
     exercises, marks, trade_models = {}, {}, {}

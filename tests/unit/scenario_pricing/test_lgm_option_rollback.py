@@ -7,6 +7,7 @@ import QuantLib as ql
 from types import SimpleNamespace
 
 from ingot.domain.cashflows import CashflowSpec
+from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
 from ingot.scenario_pricing.lgm_option_rollback import (BermudanOvernightCouponBinding,
     native_lgm_option_continuation)
@@ -73,7 +74,7 @@ def test_broken_coupon_and_signed_penalty_numeric_engine_against_cash_payoff():
     market=SimpleNamespace(paths=SimpleNamespace(grid=SimpleNamespace(calendar_dates=dts),path_ids=(0,1)),
         measure_currency="EUR", projection_curves={name:bind},
         conditional_projection_curves={name:curve}, discount_curves={"EUR":bind},
-        conditional_curve_grid=SimpleNamespace(node_dates=lambda d:(d,d+timedelta(days=365),d+timedelta(days=730))),
+        conditional_curve_grid=ScenarioCurveGrid(("1Y","2Y"),"LogLinear","FlatFwd","a"*64),
         moving_curve_discount_nodes=lambda *a,**k:np.ones((paths,3)),
         process_time=lambda _:0., forward_rate=lambda *a,**k:np.zeros(paths))
     bindings=SimpleNamespace(market=market,cashflows=(fixed,floating),ibor_indices={name:index},
@@ -180,7 +181,7 @@ def test_compounded_overnight_continuation_and_scenario_identity_binding():
         measure_currency="EUR",conditional_projection_curves={name:curve},
         projection_curves={name:SimpleNamespace(curve=source)},
         discount_curves={"EUR":SimpleNamespace(curve=source)},conditional_discount_curves={},
-        conditional_curve_grid=SimpleNamespace(node_dates=lambda d:(d,d+timedelta(days=365),d+timedelta(days=730))),
+        conditional_curve_grid=ScenarioCurveGrid(("1Y","2Y"),"LogLinear","FlatFwd","a"*64),
         moving_curve_discount_nodes=lambda *a,**k:np.ones((1,3)))
     bindings=SimpleNamespace(market=market,cashflows=(fixed,on),ibor_indices={name:index},
         index_backfills={},observed_fixings={})
@@ -194,3 +195,56 @@ def test_compounded_overnight_continuation_and_scenario_identity_binding():
         native_lgm_option_continuation(bindings=bindings,trade_id="option",
             notices=(notice1,notice2),solver=LgmConvolution(LGM1F(LGMParams.constant(0.,.03)),
             3.,10,3.,10),model_clock=clock,overnight_binding=wrong)
+
+
+def test_overnight_fixing_updates_are_half_open_and_persist_across_observations():
+    from ingot.scenario_pricing.lgm_observation_curve import update_overnight_fixing_history
+    index=ql.Sonia()
+    name="GBP-SONIA"
+    previous=date(2030,1,7); valuation=date(2030,1,10)
+    clock=ql.Actual365Fixed()
+    history={}
+    fixings=tuple(previous+timedelta(days=i) for i in range(5))
+    def update(previous,valuation,rate):
+        def discount(day):
+            return np.exp(-np.array(rate)*clock.yearFraction(ql.Date.from_date(valuation),ql.Date.from_date(day)))
+        update_overnight_fixing_history(history=history,index_name=name,index=index,
+            fixing_dates=fixings,previous=previous,valuation=valuation,date_discount=discount)
+    update(previous,valuation,[.01,.03])
+    expected=np.expm1(np.array([.01,.03])/365)*365
+    assert set(history)=={(name,d) for d in fixings[:3]}
+    for day in fixings[:3]:
+        np.testing.assert_allclose(history[name,day],expected,atol=1e-12,rtol=0)
+    update(valuation,valuation+timedelta(days=1),[.02,.04])
+    np.testing.assert_allclose(history[name,valuation],np.expm1(np.array([.02,.04])*3/365)*365/3,atol=1e-12,rtol=0)
+    np.testing.assert_allclose(history[name,previous],expected,atol=1e-12,rtol=0)
+    assert (name,valuation+timedelta(days=1)) not in history
+
+
+def test_moved_curve_view_uses_fixed_original_interpolation_knots():
+    from ingot.scenario_pricing.lgm_observation_curve import fixed_curve_knots, curve_discount
+    asof=date(2030,1,2); observation=date(2030,2,5)
+    clock=ql.Actual365Fixed()
+    grid=ScenarioCurveGrid(("1M","3M"),"LogLinear","FlatFwd","a"*64)
+    knots=fixed_curve_knots(grid,asof,clock)
+    moved=tuple(clock.yearFraction(ql.Date.from_date(observation),ql.Date.from_date(d)) for d in grid.node_dates(observation))
+    assert knots[1] != moved[1]
+    nodes=np.log(np.array([[1.,.99,.98]]))
+    np.testing.assert_allclose(curve_discount(knots,nodes,31/365),[.99],rtol=0,atol=1e-15)
+
+
+def test_overnight_prefix_today_known_only_when_published_and_missing_history_fails():
+    from ingot.scenario_pricing.lgm_observation_curve import overnight_prefix
+    past=date(2030,1,7); today=date(2030,1,8)
+    coupon=SimpleNamespace(index="GBP-SONIA",fixing_dates=(past,today),weights=(1/365,1/365))
+    yesterday=np.array([.01,.02])
+    history={(coupon.index,past):yesterday}
+    factor,count=overnight_prefix(coupon,today,history)
+    assert count==1
+    np.testing.assert_array_equal(factor,1+yesterday/365)
+    history[coupon.index,today]=.03
+    factor,count=overnight_prefix(coupon,today,history)
+    assert count==2
+    np.testing.assert_array_equal(factor,(1+yesterday/365)*(1+.03/365))
+    with pytest.raises(ValueError,match="missing source historical Bermudan overnight fixing"):
+        overnight_prefix(coupon,today,{})
