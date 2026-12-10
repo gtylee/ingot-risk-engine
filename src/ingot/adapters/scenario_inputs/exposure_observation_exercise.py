@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from typing import Mapping
+from types import MappingProxyType
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -16,11 +17,31 @@ import QuantLib as ql
 
 from ingot.adapters.scenario_inputs.exposure_exercise_credit import ExerciseCsaSource
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import ExposureLinearCalibratedRun
+from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.exposure import (
     CreditInputs, DeflatedExposureProfiles, DiscountedMarkCube, ExposureProfiles,
     NettingAssignments, NumerairePaths, XvaResult,
 )
 from ingot.scenario_pricing.ore_observation_exercise import ObservationExerciseMarks
+
+
+@dataclass(frozen=True, slots=True)
+class ObservationExercisePartition:
+    """Selected exercise marks with their caller's exact scenario identity."""
+    marks: ExposureLinearPortfolioMarks
+    exercises: Mapping[str, ObservationExerciseMarks]
+    excluded: Mapping[str, str]
+    native_wrapper_noncontractual_trades: tuple[str, ...]
+    source: ExposureLinearCalibratedRun
+
+    def __post_init__(self):
+        exercises, excluded = dict(self.exercises), dict(self.excluded)
+        if (not self.marks or set(exercises) != set(self.marks) or excluded
+                or self.marks.identity != self.source.calibrated_run.pricing_market.paths.identity
+                or self.marks.model_spec_fingerprint != self.source.calibrated_run.pricing_market.paths.model_spec_fingerprint):
+            raise ValueError("exercise partition must cover selected trades on caller scenarios")
+        object.__setattr__(self, "exercises", MappingProxyType(exercises))
+        object.__setattr__(self, "excluded", MappingProxyType(excluded))
 
 
 @dataclass(frozen=True, slots=True)

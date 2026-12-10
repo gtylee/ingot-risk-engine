@@ -42,10 +42,9 @@ def build_ore_lgm_scenario_market(
         tuple((currency, model_views[currency]) for currency in cross.currencies),
         source.fx_factors, cross.correlation, cross.measure, source.grid.model_clock,
     )
-    curve_views = {
-        ("discount", reference): model_views[currency]
-        for currency, reference in model_refs.items()
-    }
+    # Market bindings carry the raw source role curve and its role fingerprint.
+    # The model-discount views remain attached only to the LGM spec above.
+    curve_views = {}
     conditional_cache = {}
 
     def view(reference: str, *, forwarding: bool = False):
@@ -83,8 +82,12 @@ def build_ore_lgm_scenario_market(
             reference, sampled, source, selected_market.object_provenance[reference],
             model_day_counter=rate_params[currency].model_day_counter,
         )
+        # Path generation fingerprints the selected raw role curve, not the
+        # model-discount view (which may carry a model day-counter override).
+        role_fingerprint_view = _GridCurveView(
+            reference, raw_curve, source, selected_market.object_provenance[reference])
         source_fingerprint = curve_fingerprint(
-            raw, generated.scenarios.grid.calendar_dates,
+            role_fingerprint_view, generated.scenarios.grid.calendar_dates,
             generated.scenarios.grid.model_times,
         )
         role = "projection" if forwarding else "discount"

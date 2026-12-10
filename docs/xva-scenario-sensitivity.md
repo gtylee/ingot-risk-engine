@@ -20,9 +20,12 @@ only when requested. Factor quote/node binding remains in the existing risk
 factor adapter, while par conversion remains in
 `ingot.sensitivity.par_conversion`.
 
-The public ORE XML dispatcher and the shared MPOR closeout producer are not
-part of this module. Wiring the analytic into those shared routes requires
-their scenario-result contract: a complete source-state XVA valuation with
-the same ordered common-draw identity. Until that contract is connected, this
-module is an independently testable calculation boundary, not an end-to-end
-ORE `xvaSensitivity` implementation.
+The public ORE XML dispatcher now recognizes the classic source
+`xvaSensitivity` analytic even when standalone `xva` is inactive and uses its
+own source-built XVA base. Its bounded source adapter evaluates the supported
+credit and market-factor states through the existing source valuation path;
+it does not route through the generic callback above or imply NoLag support.
+The MPOR closeout producer remains a separate calculation path. Broader
+scenario-repriced XVA still requires a complete source-state valuation on
+common ordered paths, and arbitrary MPOR/CSA state combinations remain
+unsupported.

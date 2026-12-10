@@ -18,8 +18,9 @@ These share financial components but have different validated capability
 boundaries. The optional tensor and compressed paths do not silently replace
 the ordinary dispatcher. The eleven original ORE acceptance results below
 remain historical, economically scoped comparisons, not fresh complete
-reruns at this candidate. The previous full-suite receipt is retained at the end of this page. The
-current integration has focused evidence, not a fresh full-suite or eleven-example rerun.
+reruns at this candidate. The previous full-suite receipt is retained at the
+end of this page. The current integration has focused native evidence and a
+four-shard portable unit run; it is not an eleven-example rerun.
 
 ## How to read evidence
 
@@ -70,9 +71,9 @@ focused evidence for this candidate and the scope still outside it.
 | Reprice selected Black cap/floor optionlets along scenarios | Focused direct Black source-selection and compounded overnight caplet marking tests cover represented contracts. Fresh native raw-state acceptance for compounded ON cap/floor scenario marks remains open. |
 | Price and stress an option on a volatility smile | [Normal swaption SensiSmile](market-risk-swaption-native-reconciliation.md) matches named ATM-only and strike-spread factor rows in fresh native cases through the dedicated adapter. [FX BFRR](fx-bfrr-surface-adapter.md) checks strike-aware vol and RR/BF mutations with supplied selected curves; full Products raw-curve/option parity is open. The combined MarketRisk and option-only public XML paths have separate gates. |
 
-MPOR and active-CVA changes are still in flight outside this integration.
-Their older evidence below remains valid only for its original scope; no new
-parity claim is made for those pending lanes.
+The StickyDate/NoLag MPOR bridge and classic `xvaSensitivity` dispatch are
+integrated locally with bounded raw-source evidence. See the integration
+checkpoint and [MPOR CLI contract](ore-mpor-cli.md) for scope and residuals.
 
 ## Optional tensor/AAD lanes (separate from the default dispatcher)
 

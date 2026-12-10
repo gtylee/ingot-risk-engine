@@ -24,7 +24,9 @@ from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import _DISPATC
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_exposure_linear_calibrated_run
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import build_original_exposure_linear_lgm_xva
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
-from ingot.adapters.scenario_inputs.exposure_observation_exercise import price_observation_exercise_partition
+from ingot.adapters.scenario_inputs.exposure_observation_exercise_partition import (
+    price_observation_exercise_partition,
+)
 from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
     price_exposure_heterogeneous_closeout_marks, price_exposure_heterogeneous_marks,
 )

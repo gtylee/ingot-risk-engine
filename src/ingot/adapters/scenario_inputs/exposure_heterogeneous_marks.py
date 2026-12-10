@@ -27,7 +27,9 @@ from ingot.scenario_pricing.ccs_lgm import price_ccs_lgm_sticky_date_closeout_ma
 from ingot.scenario_pricing.lgm_sticky_swap_paths import LgmStickyDateScenarioView
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_fra import price_exposure_lgm_fra
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_fra import price_exposure_fra_sticky_date_closeout_marks
-from ingot.adapters.scenario_inputs.exposure_observation_exercise import price_observation_exercise_partition
+from ingot.adapters.scenario_inputs.exposure_observation_exercise_partition import (
+    price_observation_exercise_partition,
+)
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_pricing.lgm_fx import price_lgm_fx_forward
 

@@ -5,8 +5,9 @@ This local integration candidate starts from approved `main` at
 `9b606ea8fe8a026a1905e179ab8e516c8bf274a2`. It combines the ordinary XML,
 FX settlement, fixed/float TRY CCS, swaption smile, Bermudan historical
 exercise, compounded overnight Bermudan, and cap/floor scenario-mark lanes.
-The duplicated ordinary report patch was included once. MPOR and CVA lanes
-remain outside this integration.
+The duplicated ordinary report patch was included once. The classic CVA
+sensitivity dispatcher and StickyDate/NoLag active-CSA report bridge were
+subsequently integrated locally; no changes were published.
 
 ## FX fixing follow-up
 
@@ -44,14 +45,13 @@ validation tests and architecture gate pass; no FX tolerance was changed.
 
 ## Remaining scope gaps
 
-The pending MPOR/CVA lanes are not included. At integration of those commits,
-update the [current capability matrix](current-status.md), the MPOR convention
-and evidence notes ([MPOR CLI](ore-mpor-cli.md),
-[source diagnostics](ore-mpor-cva-diagnostic.md)), and the
-[active CVA sensitivity contract](active-cva-sensitivity.md) from their exact
-new native receipts. Keep gap-flow mode, collateral currency, allocation,
-scenario identity and sensitivity recalibration boundaries explicit. Do not
-infer parity from a portable test pass.
+The MPOR and classic-CVA lanes are integrated locally. Their bounded route
+contracts and evidence are summarized below and in the [MPOR CLI](ore-mpor-cli.md),
+[source diagnostics](ore-mpor-cva-diagnostic.md), and
+[active CVA sensitivity contract](active-cva-sensitivity.md). Keep gap-flow
+mode, collateral currency, allocation, scenario identity and sensitivity
+recalibration boundaries explicit. Do not infer parity from a portable test
+pass.
 
 - **FX BFRR source pricing:** the public source-smile parser retains ORE's
   first duplicate quote with provenance, but the ordinary BFRR option's
@@ -70,8 +70,46 @@ infer parity from a portable test pass.
   exit 0 for completed core analytics and asserts the manifest still reports
   an incomplete overall request with explicit supplemental artifact gaps.
   Other bounded routes that reject unsupported core calculations retain their
-  existing nonzero status expectations.
+  existing nonzero status expectations. The four portable unit shards passed
+  3,750 tests with 158 skips and no failures; the architecture gate passed.
+  Integration collection found 170 tests with no import errors. A fresh raw
+  MPOR gate compared 18,144 paired default/closeout cells with zero tolerance
+  violations and retained only its documented €0.0325 strict PFE xfail.
+  The full public classic-sensitivity CLI run remains unverified: its prior
+  attempt spent more than eight minutes in scenario repricing without
+  completing, while the bounded native state/output comparisons are recorded
+  separately in the CVA sensitivity note.
 - **Other bounded behavior:** each source adapter remains limited to its
   documented product, market-role, exercise, simulation, and analytic scope;
-  unsupported source combinations continue to fail closed. This candidate did
-  not run the full repository suite.
+  unsupported source combinations continue to fail closed. This wave does not
+  claim a full repository integration or eleven-example rerun.
+
+## Integrated CVA and MPOR follow-up
+
+The active typed dispatcher forwards `OreReportRequest` to the ordinary XVA
+and sensitivity adapters. An inactive standalone XVA analytic can serve as
+the internal base for an active `xvaSensitivity` request. For StickyDate
+NoLag, omitted `mporCashFlowMode` on that inactive base follows pinned ORE's
+default behavior; active standalone NoLag remains bounded to explicit
+`NonePay`.
+
+The exercise partition entrypoint now delegates to the moved exercise report
+builder and checks regenerated path arrays, dates, IDs, and model identity
+against the caller's calibrated paths before publishing marks. MPOR simulation
+scenario-data serialization receives the default observation date subset.
+Role-curve lineage checks fingerprint the same raw role curves used during
+scenario generation; LGM model-discount views remain separate.
+
+A fresh pinned-native `StickyDate/NonePay/NoLag` test on the 28-trade ordinary
+slice compared **18,144 paired default/closeout cells** across swaps, CCS, FX
+forwards, FRAs, and cap/floors with zero float32 tolerance violations. Native
+and candidate CVA/DVA and active collateral profiles matched as previously
+recorded. The test remains an expected strict-profile xfail for one
+inactive-net PFE point: 58,684.9375 versus 58,684.97 (0.0325). No thresholds
+were changed. Exercise trades, flow modes other than `NonePay`, and stored
+flows/credit-state depth remain outside this bridge.
+
+Dormant credit-template correlations are filtered by the existing
+rates/FX-marginal resolver when the source has no active credit factors. The
+cross-engine path still rejects active credit-state inputs and nonzero
+unsupported trailing-factor correlations.

@@ -14,7 +14,7 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 )
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view, _pydate
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
-from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
 from ingot.adapters.scenario_inputs.ore_exposure_model_config import transform_lgm_parameters
 from ingot.adapters.scenario_inputs.ore_exposure_lgm_market import build_ore_lgm_scenario_market
@@ -73,6 +73,14 @@ def _selected_role_market(
     # the two ORE structures have distinct spreaded offsets.
     simulation_discounts = {}
     simulation_forwards = {}
+    # Preserve the exact resolved calibration discount curves for source-
+    # faithful diagnostics comparing calibration-model and final simulation-
+    # model FX carry. Production still selects its explicit simulation refs.
+    calibration_discounts = {
+        basket.discount_curve_reference: assembly.available_curves[basket.discount_curve_reference]
+        for basket in ir_inputs.baskets.values()
+        if basket.discount_curve_reference in assembly.available_curves
+    }
     for market_key, reference in simulation.selector.objects["DiscountingCurves"].values.items():
         curve = simulation.discount_curves.get(market_key)
         if curve is not None:
@@ -86,6 +94,8 @@ def _selected_role_market(
         for reference, spot in ccs_market.fx_spots.items():
             source_spots.setdefault(reference, spot.value)
     selected_discounts = {reference: simulation_discounts.get(reference) for reference in discount_refs}
+    selected_discounts.update(calibration_discounts)
+    all_refs.update(calibration_discounts)
     selected_forwards = {reference: simulation_forwards.get(reference) for reference in forward_refs}
     if ccs_market is not None:
         for reference in discount_refs:
@@ -119,7 +129,8 @@ def _selected_role_market(
     )
     return OreExposureScenarioMarket(
         assembly.asof,
-        {reference: selected_discounts[reference] for reference in discount_refs},
+        {reference: curve for reference, curve in selected_discounts.items()
+         if curve is not None},
         {reference: selected_forwards[reference] for reference in forward_refs},
         {reference: source_spots[reference] for reference in spot_refs},
         role_configs, provenance, source_hashes, grid,
@@ -130,8 +141,8 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
     if set(ir_inputs.baskets) != set(ir_results):
         raise UnsupportedInputError("CCS IR results must cover all selected calibration baskets")
     source_hashes = tuple(sorted(market.source_sha256.items()))
-    simulation_model = parse_ore_simulation_model(
-        assembly.source_files["simulationFile"].read_bytes())
+    simulation_model = resolve_rates_fx_marginal(
+        assembly.source_files["simulationFile"].read_bytes()).model
     if simulation_model.source_sha256 != market.source_sha256.get("simulationFile"):
         raise UnsupportedInputError("CCS LGM transformation source differs from selected simulation")
     configurations = {model.currency: model

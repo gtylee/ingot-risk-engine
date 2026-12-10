@@ -120,7 +120,7 @@ def test_rejects_non_swap_trade_before_market_compilation(tmp_path):
     root = ET.parse(portfolio).getroot()
     root.find("./Trade/TradeType").text = "Swaption"
     ET.ElementTree(root).write(portfolio)
-    with pytest.raises(UnsupportedInputError, match="supported types are Swap, FxForward and CapFloor"):
+    with pytest.raises(UnsupportedInputError, match="supported types are Swap, FxForward, FxSwap and CapFloor"):
         read_request(ore_xml)
 
 
