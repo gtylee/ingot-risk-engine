@@ -16,6 +16,7 @@ from ingot.adapters.market_inputs.exposure_usd_in_eur import (
     build_exposure_usd_in_eur_closure,
 )
 from ingot.market_types import BuiltMarket
+from ingot.products.fx_option import FxOptionContract
 from ingot.market.fx import fx_spot_conversion_factor
 from ingot.pricing import price
 from ingot.adapters.report_inputs.fx_forward_additional_results import (populate_fx_forward_additional_results)
@@ -71,7 +72,8 @@ class ExposureFxOptionEvaluation:
 
     def __post_init__(self) -> None:
         if (not isinstance(self.trade_id, str) or not self.trade_id.strip()
-                or self.npv_currency != "USD" or type(self.expired) is not bool):
+                or not isinstance(self.npv_currency, str) or len(self.npv_currency) != 3
+                or not self.npv_currency.isalpha() or type(self.expired) is not bool):
             raise ExposureFxAdditionalResultsError("invalid source FX option evaluation identity")
         if (not isinstance(self.expiry, date) or isinstance(self.strike, bool)
                 or not isinstance(self.strike, (int, float))
@@ -123,18 +125,4 @@ class ExposureFxOptionPopulation:
         object.__setattr__(self, "evaluations", evaluations)
         object.__setattr__(self, "rows", rows)
 
-@dataclass(frozen=True, slots=True)
-class _ExposureFxOptionTerms:
-    trade_id: str
-    counterparty: str
-    netting_set: str
-    expiry: date
-    call_put: str
-    bought_currency: str
-    bought_amount: float
-    sold_currency: str
-    sold_amount: float
-
-    @property
-    def strike(self) -> float:
-        return self.sold_amount / self.bought_amount
+_ExposureFxOptionTerms = FxOptionContract

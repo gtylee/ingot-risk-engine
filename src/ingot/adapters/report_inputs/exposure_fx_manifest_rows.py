@@ -133,12 +133,12 @@ def _npv_rows(source_order, forwards, forward_population,
             value, terms = options.get(trade_id), terms_by_id.get(trade_id)
             if value is None or terms is None:
                 raise ExposureFxManifestError(f"option result is missing for {trade_id}")
-            factor = _market_fx_to_base(option_population.market, terms.bought_currency)
+            factor = _market_fx_to_base(option_population.market, terms.sold_currency)
             rows.append(OreNpvReportRow(
                 trade_id, trade_type, value.expiry, _maturity_time(asof, value.expiry),
                 value.npv_local, value.npv_currency, value.npv_base,
                 option_population.market.base_currency,
-                terms.bought_amount, terms.bought_currency, terms.bought_amount * factor,
+                terms.sold_amount, terms.sold_currency, terms.sold_amount * factor,
                 terms.netting_set, terms.counterparty,
             ))
     return tuple(rows)

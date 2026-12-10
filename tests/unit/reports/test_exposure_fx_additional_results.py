@@ -404,6 +404,95 @@ def test_fx_option_adapter_restores_quantlib_global_settings(tmp_path):
         settings.includeTodaysCashFlows = previous_cashflows
 
 
+def test_fx_option_source_uses_product_terms_and_not_fixture_membership(tmp_path):
+    from ingot.adapters.report_inputs.exposure_fx_source import _source_fx_options
+
+    source = ET.parse(RAW_EXPOSURE / "portfolio_fx.xml").getroot()
+    options = [node for node in source.findall("./Trade")
+               if node.findtext("./TradeType") == "FxOption"]
+    for number, node in enumerate(options, start=1):
+        node.set("id", f"arbitrary-option-{number}")
+    extra = deepcopy(options[0])
+    extra.set("id", "short-option-with-premium")
+    extra.find("./FxOptionData/OptionData/LongShort").text = "Short"
+    premium = ET.SubElement(extra.find("./FxOptionData/OptionData"), "Premiums")
+    item = ET.SubElement(premium, "Premium")
+    ET.SubElement(item, "Amount").text = "2500"
+    ET.SubElement(item, "Currency").text = "USD"
+    ET.SubElement(item, "PayDate").text = "2016-03-01"
+    source.append(extra)
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    ET.ElementTree(source).write(input_dir / "portfolio_fx.xml", encoding="utf-8")
+
+    request = replace(_empty_request(tmp_path), input_dir=input_dir)
+    contracts, digest = _source_fx_options(request)
+    assert len(digest) == 64
+    assert tuple(item.trade_id for item in contracts) == (
+        "arbitrary-option-1", "arbitrary-option-2", "arbitrary-option-3",
+        "short-option-with-premium",
+    )
+    short = contracts[-1]
+    assert short.position == -1
+    assert (short.premium_amount, short.premium_currency, short.premium_pay_date) == (
+        2500.0, "USD", date(2016, 3, 1),
+    )
+    assert (short.exercise_dates, short.expiry, short.strike) == (
+        (date(2026, 3, 1),), date(2026, 3, 1), 1.1,
+    )
+
+
+def test_fx_option_adapter_prices_dynamic_ids_short_positions_and_premiums(tmp_path):
+    source = ET.parse(RAW_EXPOSURE / "portfolio_fx.xml").getroot()
+    options = [node for node in source.findall("./Trade")
+               if node.findtext("./TradeType") == "FxOption"]
+    for number, node in enumerate(options, start=1):
+        node.set("id", f"arbitrary-option-{number}")
+    extra = deepcopy(options[0])
+    extra.set("id", "short-option-with-premium")
+    extra.find("./FxOptionData/OptionData/LongShort").text = "Short"
+    premium = ET.SubElement(extra.find("./FxOptionData/OptionData"), "Premiums")
+    item = ET.SubElement(premium, "Premium")
+    ET.SubElement(item, "Amount").text = "2500"
+    ET.SubElement(item, "Currency").text = "USD"
+    ET.SubElement(item, "PayDate").text = "2016-03-01"
+    source.append(extra)
+
+    case = tmp_path / "Examples"
+    input_dir = case / "Exposure" / "Input"
+    input_dir.mkdir(parents=True)
+    market_dir = case / "Input"
+    shutil.copytree(RAW_INPUT, market_dir)
+    for path in RAW_EXPOSURE.iterdir():
+        if path.is_file():
+            shutil.copyfile(path, input_dir / path.name)
+    ET.ElementTree(source).write(input_dir / "portfolio_fx.xml", encoding="utf-8")
+
+    request = _request(
+        tmp_path, (), input_dir=input_dir,
+        market_config_file=market_dir / "todaysmarket.xml",
+    )
+    request = replace(
+        request,
+        market_data_file=market_dir / "market_20160205.txt",
+        fixing_data_file=market_dir / "fixings_20160205.txt",
+        curve_config_file=market_dir / "curveconfig.xml",
+        conventions_file=market_dir / "conventions.xml",
+    )
+    population = populate_exposure_fx_option_additional_results(request)
+    assert tuple(item.trade_id for item in population.evaluations) == (
+        "arbitrary-option-1", "arbitrary-option-2", "arbitrary-option-3",
+        "short-option-with-premium",
+    )
+    assert population.evaluations[-1].npv_local < 0.0
+    assert population.rows[-1].multiplier == -1_000_000.0
+    premium_date = ql.Date(1, 3, 2016)
+    premium_pv = 2500.0 * population.market.discount_curves["USD"].discount(premium_date)
+    assert population.evaluations[-1].npv_local == pytest.approx(
+        -population.evaluations[0].npv_local + premium_pv, abs=1e-8,
+    )
+
+
 def test_caller_mutated_original_trade_terms_are_rejected_before_market_build(tmp_path):
     from dataclasses import replace
 
