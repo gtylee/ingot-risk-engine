@@ -17,9 +17,11 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.domain.cashflows import CashflowSpec
+from ingot.cashflows.native_path_book import OvernightPathCoupon, _ql_compounded_rate_basis
 from ingot.products.bermudan_swaption import BermudanUnderlying, _schedules
 from ingot.products.swap_leg_builder import build_nonstandard_swap, coupon_legs
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.scenario_pricing.lgm_option_rollback import _curve_discount
 
 
 def _pydate(day):
@@ -131,6 +133,125 @@ def compile_observation_swap_flows(underlying: BermudanUnderlying, trade_id: str
                             fixing_date=_pydate(u.index.fixingDate(floating[i])))
             result.append(CashflowSpec(**spec))
     return tuple(result)
+
+
+def compile_observation_swap_overnight_coupons(underlying: BermudanUnderlying,
+        floating_flows: Sequence[CashflowSpec], *, trade_id: str) -> tuple[OvernightPathCoupon, ...]:
+    """Compile source QL daily observation geometry for compounded ON coupons.
+
+    The source schedule/payment dates come from the same coupon compiler used
+    by the term leg. Averaging, lookback, lockout and spread-in-compounding are
+    outside this minimal Bermudan binding.
+    """
+    u=underlying
+    if not isinstance(u.index,ql.OvernightIndex) or not floating_flows:
+        raise ValueError("Bermudan ON geometry requires a named overnight index and floating coupons")
+    rate_basis=_ql_compounded_rate_basis(u.index)
+    day_counter=u.floating_day_counter or ql.Actual360()
+    result=[]
+    for flow in floating_flows:
+        start,end,pay=map(_qldate,(flow.accrual_start,flow.accrual_end,flow.pay_date))
+        coupon=ql.OvernightIndexedCoupon(pay,flow.notional,start,end,u.index,
+            flow.gearing,flow.spread,dayCounter=day_counter)
+        fixings,values,weights=tuple(coupon.fixingDates()),tuple(coupon.valueDates()),tuple(coupon.dt())
+        if (not fixings or len(values)!=len(weights)+1 or len(fixings)!=len(weights)
+                or values[0]!=start or values[-1]!=end
+                or any(not u.index.isValidFixingDate(d) for d in fixings)
+                or any(u.index.valueDate(f)!=a or u.index.maturityDate(a)!=b
+                       or not np.isclose(u.index.dayCounter().yearFraction(a,b),w,rtol=0.,atol=1e-13)
+                       for f,a,b,w in zip(fixings,values[:-1],values[1:],weights,strict=True))):
+            raise ValueError("Bermudan compounded ON coupon has unsupported daily fixing geometry")
+        rate_accrual=(u.index.dayCounter().yearFraction(values[0],values[-1])
+                      if rate_basis=="index" else coupon.accrualPeriod())
+        result.append(OvernightPathCoupon(trade_id,flow.leg_no,flow.cashflow_no,
+            flow.pay_date,flow.accrual_start,flow.accrual_end,float(coupon.accrualPeriod()),
+            float(rate_accrual),rate_basis,flow.notional,flow.payer,flow.currency,
+            u.projection_index_id,flow.spread,
+            tuple(_pydate(d) for d in fixings),tuple(_pydate(d) for d in values),
+            tuple(float(w) for w in weights),flow.gearing))
+    return tuple(result)
+
+
+def mark_observation_overnight_coupons(coupons, dates, market, observed_fixings):
+    """Mark simple compounded ON coupons with ORE's next-update fixing policy.
+
+    A fixing released between two observation dates is resolved from the next
+    observation's moved projection curve and retained in the coupon prefix.
+    Only the unresolved suffix is forecast from the current moved curve.
+    """
+    coupons,dates=tuple(coupons),tuple(dates)
+    count=len(market.paths.path_ids)
+    marks={trade:np.zeros((len(dates),count)) for trade in dict.fromkeys(c.trade_id for c in coupons)}
+    known={}
+    for row,valuation in enumerate(dates):
+        previous=dates[row-1] if row else dates[0]
+        qv=_qldate(valuation)
+        for coupon_no,coupon in enumerate(coupons):
+            if coupon.pay_date<=valuation:
+                continue
+            key=(coupon.trade_id,coupon.leg_no,coupon.cashflow_no)
+            rates=known.setdefault(key,{})
+            for i,fixing in enumerate(coupon.fixing_dates):
+                if fixing<=dates[0]:
+                    history_key=(coupon.index,fixing)
+                    if history_key not in observed_fixings:
+                        raise ValueError(f"missing source historical Bermudan overnight fixing {history_key}")
+                    rates.setdefault(i,float(observed_fixings[history_key]))
+        if row:
+            for coupon in coupons:
+                if coupon.pay_date<=valuation:
+                    continue
+                key=(coupon.trade_id,coupon.leg_no,coupon.cashflow_no)
+                rates=known[key]
+                binding=market.projection_curves.get(coupon.index)
+                grid=market.conditional_curve_grid
+                if binding is None or grid is None:
+                    raise ValueError("Bermudan ON marks require the selected moved projection curve grid")
+                projection=market.conditional_projection_curves.get(coupon.index,binding.curve)
+                nodes=market.moving_curve_discount_nodes(coupon.currency,valuation,curve=projection)
+                clock=binding.curve.term_structure.dayCounter()
+                node_times=np.array([clock.yearFraction(qv,_qldate(d)) for d in grid.node_dates(valuation)])
+                logs=np.log(nodes)
+                view=lambda t,nt=node_times,ln=logs:_curve_discount(nt,ln,t)
+                for i,fixing in enumerate(coupon.fixing_dates):
+                    if previous < fixing <= valuation and i not in rates:
+                        start,end=coupon.value_dates[i:i+2]
+                        t1=clock.yearFraction(qv,_qldate(start))
+                        t2=clock.yearFraction(qv,_qldate(end))
+                        rates[i]=(view(t1)/view(t2)-1.)/coupon.weights[i]
+        for coupon in coupons:
+            if coupon.pay_date<=valuation:
+                continue
+            key=(coupon.trade_id,coupon.leg_no,coupon.cashflow_no)
+            rates=known[key]
+            if coupon.pay_date<=valuation:
+                continue
+            fixed_count=0
+            while fixed_count<len(coupon.fixing_dates) and coupon.fixing_dates[fixed_count]<=valuation:
+                if fixed_count not in rates:
+                    raise ValueError("Bermudan ON fixing is missing its source update forecast")
+                fixed_count+=1
+            realized=1.
+            for i in range(fixed_count):
+                realized=realized*(1.+np.asarray(rates[i])*coupon.weights[i])
+            remaining=1.
+            if fixed_count<len(coupon.weights):
+                binding=market.projection_curves[coupon.index]
+                grid=market.conditional_curve_grid
+                projection=market.conditional_projection_curves.get(coupon.index,binding.curve)
+                nodes=market.moving_curve_discount_nodes(coupon.currency,valuation,curve=projection)
+                clock=binding.curve.term_structure.dayCounter()
+                node_times=np.array([clock.yearFraction(qv,_qldate(d)) for d in grid.node_dates(valuation)])
+                logs=np.log(nodes)
+                view=lambda t,nt=node_times,ln=logs:_curve_discount(nt,ln,t)
+                start=clock.yearFraction(qv,_qldate(coupon.value_dates[fixed_count]))
+                end=clock.yearFraction(qv,_qldate(coupon.value_dates[-1]))
+                remaining=view(start)/view(end)
+            rate=coupon.gearing*(realized*remaining-1.)/coupon.rate_accrual+coupon.spread
+            scale=coupon.notional*coupon.accrual*(-1. if coupon.payer else 1.)
+            marks[coupon.trade_id][row]+=market.cashflow_mark(
+                coupon.currency,scale*rate,valuation,coupon.pay_date)
+    return marks
 
 
 def normal_option_continuation(underlying_marks: np.ndarray, fixed_annuity: np.ndarray,

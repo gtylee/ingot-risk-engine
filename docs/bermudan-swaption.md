@@ -73,11 +73,30 @@ and explicitly selected payment calendars.
 
 The source-calibrated exposure route uses `native_lgm_option_continuation` for
 the unexercised option and applies exercise on the first configured observation
-on or after each contractual notice. Its residual delivered-swap marks retain
-the full coupon contract. It resolves ORE day/week `PaymentLag` values and an
-optional `PaymentCalendar` for those observation cashflows. This observation
-policy is separate from the contractual exercise and post-exercise settlement
-lifecycle; it does not rewrite contractual dates.
+on or after each contractual notice. Its term-index residual delivered-swap
+marks retain the full coupon contract. It resolves ORE day/week `PaymentLag`
+values and an optional `PaymentCalendar` for those observation cashflows. This
+observation policy is separate from the contractual exercise and post-exercise
+settlement lifecycle; it does not rewrite contractual dates.
+
+The local Bermudan rollback accepts a separate `BermudanOvernightCouponBinding`
+for simple compounded overnight coupons. It reuses `OvernightPathCoupon` daily
+fixing/value-date/weight geometry, requires the binding's `ScenarioIdentity` to
+match the selected LGM path set, resolves fixings in each source scenario-update
+interval into the known prefix, then values remaining periods with the local
+LGM projection curve and original-curve correction. This typed geometry is the
+shared contract for future ON coupon consumers; cap/floor and Bermudan rollback
+must agree on index name, dates, weights, rate denominator, gearing, and spread
+placement.
+
+This Bermudan slice accepts only uncapped compounded ON with zero lookback,
+zero rate cutoff, no averaged mode, and no spread compounding. It fails closed
+on averaged, capped/floored, lookback, cutoff, or irregular last-recent-period
+terms. Partial observations use source update forecasts for fixings released
+since the prior observation; future fixings remain local LGM forecasts. It does
+not broaden the daily-grid ON swap-mark route. Physical residual ON marks use
+the same next-update forecast policy; they were exercised in the four-path run
+but were not independently gated against native residual marks.
 
 ## Numerical evidence
 
@@ -96,3 +115,14 @@ INGOT source observation entrypoint returned EUR `1,324,027.245846`, a EUR
 `0.004154` difference within the route's existing EUR `0.15` tolerance. The
 maximum LGM calibration price residual was `2.8e-17`. Inputs and outputs stayed
 in `/tmp`; no oracle records were changed. Tests use QuantLib 1.44.
+
+A copied native ORE Bermudan with an EUR-EONIA underlying, quarterly compounded
+daily observations, and a source gearing step was run at the same native
+revision. ORE's first raw cube value was EUR `1,366,430.6250`; the INGOT source
+entrypoint, run with four paths, returned EUR `1,366,430.625143` on every path
+(difference `0.000143`). The four-path run completed rollback through all 82
+observations with no source trade exclusions. This validates the first mark and
+ON continuation path. A four-path native run also completed; its later
+pathwise exposure profile was not within the prior EUR `0.15` term-case gate,
+so later observation values and exercise decisions remain a calibration target,
+not a claimed match. No fitting adjustment was added.

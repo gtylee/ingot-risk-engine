@@ -31,7 +31,8 @@ from ingot.adapters.scenario_inputs.exposure_exercise_credit import (
     ExerciseCsaSource, bind_exercise_csa_source, resolve_exercise_credit,
 )
 from ingot.adapters.scenario_inputs.trade_coterminal_calibration import TradeCoterminalCalibration, fit_trade_bermudan
-from ingot.scenario_pricing.lgm_option_rollback import native_lgm_option_continuation
+from ingot.scenario_pricing.lgm_option_rollback import (BermudanOvernightCouponBinding,
+    native_lgm_option_continuation)
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     ExposureLinearCalibratedRun, build_exposure_linear_calibrated_run,
 )
@@ -47,9 +48,11 @@ from ingot.products.swap_leg_builder import option_underlying_payer
 from ingot.scenario_pricing.ore_cash_swaption import (
     apply_cash_observation_exercise, cash_european_continuation, cash_par_yield_annuity_paths,
 )
-from ingot.scenario_pricing.lgm_swap_paths import build_lgm_swap_path_bindings, price_lgm_swap_path_marks
+from ingot.scenario_pricing.lgm_swap_paths import (build_lgm_swap_path_bindings,
+    price_lgm_swap_path_marks, _iter_term_path_contributions)
 from ingot.scenario_pricing.ore_observation_exercise import (ObservationExerciseMarks,
     apply_observation_exercise, compile_observation_swap_flows, fixed_annuity_paths,
+    compile_observation_swap_overnight_coupons, mark_observation_overnight_coupons,
     normal_option_continuation, rolled_normal_stddev)
 
 
@@ -83,6 +86,22 @@ class ObservationExerciseExposure:
 
 def _qdate(day):
     return ql.Date(day.day, day.month, day.year)
+
+
+def _require_simple_compounded_overnight(floating_data):
+    """Reject ORE ON features outside the native-backed Bermudan slice."""
+    averaged=(floating_data.findtext("IsAveraged") or "false").strip().lower()
+    include_spread=(floating_data.findtext("IncludeSpread") or "false").strip().lower()
+    lookback=(floating_data.findtext("Lookback") or "0D").strip().upper()
+    cutoff=(floating_data.findtext("RateCutoff") or "0").strip()
+    in_arrears=(floating_data.findtext("IsInArrears") or "true").strip().lower()
+    if (averaged not in {"false","0","no"} or include_spread not in {"false","0","no"}
+            or lookback not in {"0D","0 DAYS","0 DAY"} or cutoff not in {"0",""}
+            or in_arrears not in {"true","1","yes"}
+            or floating_data.findall("Caps/Cap") or floating_data.findall("Floors/Floor")
+            or (floating_data.findtext("LastRecentPeriod") or "").strip()
+            or (floating_data.findtext("LastRecentPeriodCalendar") or "").strip()):
+        raise ValueError("Bermudan ON supports only uncapped simple compounding without lookback or cutoff")
 
 
 def _volatility_inputs(assembly, currency):
@@ -136,7 +155,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     vol_surface, decay = _volatility_inputs(assembly, currency)
     fixings = load_exposure_fixings(assembly)
     resolver = dict(calendar_resolver=_calendar, day_counter_resolver=day_counter, index_resolver=make_index)
-    live, options, flow_map, assignments, counterparties, exclusions, all_assignments = {}, {}, {}, {}, {}, {}, {}
+    live, options, flow_map, overnight_map, assignments, counterparties, exclusions, all_assignments = {}, {}, {}, {}, {}, {}, {}, {}
     indices, fixing_days = {}, {}
 
     def compile(u, key, *, payer, cutoff=None, previous=False):
@@ -148,6 +167,25 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
         indices[u.projection_index_id] = u.index
         fixing_days[(key, 1)] = int(u.index.fixingDays())
         flow_map[key] = flows
+        if isinstance(u.index, ql.OvernightIndex):
+            source_trade=max((node for node in root.findall("./Trade")
+                              if key==node.get("id") or key.startswith(node.get("id","")+"/")),
+                             key=lambda node:len(node.get("id", "")),default=None)
+            source_data=(source_trade.find("./SwaptionData") if source_trade is not None else None)
+            if source_data is None:
+                raise ValueError("Bermudan compounded ON binding is scoped to source swaptions")
+            floating_data=None
+            if source_data is not None:
+                floating_leg=next((node for node in source_data.findall("./LegData")
+                                   if node.findtext("LegType")=="Floating"),None)
+                floating_data=(floating_leg.find("FloatingLegData") if floating_leg is not None else None)
+            if floating_data is None:
+                raise ValueError("Bermudan compounded ON requires explicit FloatingLegData")
+            _require_simple_compounded_overnight(floating_data)
+            overnight_map[key] = BermudanOvernightCouponBinding(
+                compile_observation_swap_overnight_coupons(u,
+                    tuple(flow for flow in flows if flow.leg_no == 1),trade_id=key),
+                u.index, u.projection_index_id, fixings, market.paths.identity)
         return key
 
     for trade in root.findall("./Trade"):
@@ -192,7 +230,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
             exclusions[tid] = str(exc)
             live.pop(tid,None); options.pop(tid,None)
             for key in (tid, tid+"/option", *(key for key in flow_map if key.startswith(tid+"/residual/"))):
-                flow_map.pop(key,None); fixing_days.pop((key,1),None)
+                flow_map.pop(key,None); overnight_map.pop(key,None); fixing_days.pop((key,1),None)
     if not options:
         raise ValueError("no supported observation exercise source trades")
     # Report identities are contract IDs; internal synthetic residual IDs
@@ -207,7 +245,23 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
         ibor_indices={key:indices[key] for key in live_indices},
         fixing_days_by_leg={key:fixing_days[key] for key in active_legs},
         observed_fixings=fixings)
-    underlying_marks = price_lgm_swap_path_marks(bound).marks
+    underlying_marks = {key:np.array(value,copy=True)
+                        for key,value in price_lgm_swap_path_marks(bound).marks.items()}
+    if overnight_map:
+        on_ids={(coupon.trade_id,coupon.leg_no,coupon.cashflow_no)
+                for binding in overnight_map.values() for coupon in binding.coupons}
+        old_on={key:np.zeros((len(dates),len(market.paths.path_ids))) for key in overnight_map}
+        for flow,row,mark in _iter_term_path_contributions(
+                bound.cashflows,dates,market,bound.observed_fixings,bound.index_periods,
+                bound.index_backfills,bound.asof_fixing_treatment):
+            key=(flow.trade_id,flow.leg_no,flow.cashflow_no)
+            if key in on_ids:
+                old_on[flow.trade_id][row]+=mark
+        all_on=tuple(coupon for binding in overnight_map.values() for coupon in binding.coupons)
+        resolved_on=mark_observation_overnight_coupons(
+            all_on,dates,market,fixings)
+        for key in overnight_map:
+            underlying_marks[key]+=resolved_on[key]-old_on[key]
     exercises, marks, trade_models = {}, {}, {}
     count = len(market.paths.path_ids)
     for tid in assignments:
@@ -222,7 +276,8 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 fit, steps = fit_trade_american(assembly, market, item, max(flow.pay_date for flow in flows))
                 trade_models[tid] = fit
                 continuation = native_lgm_option_continuation(bindings=bound, trade_id=key,
-                    notices=notices, solver=fit.solver, model_clock=fit.clock, american_steps_per_year=steps)
+                    notices=notices, solver=fit.solver, model_clock=fit.clock, american_steps_per_year=steps,
+                    overnight_binding=overnight_map.get(key))
             elif item.terms.style == ExerciseStyle.BERMUDAN:
                 # ORE NumericLgmMultiLegOptionEngine uses the same residual
                 # swap continuation for cash and physical settlement. Delivery
@@ -232,6 +287,7 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
                 trade_models[tid] = fit
                 continuation = native_lgm_option_continuation(bindings=bound, trade_id=key,
                     notices=notices, solver=fit.solver, model_clock=fit.clock,
+                    overnight_binding=overnight_map.get(key),
                     **native_observation_rollback_terms(item, calendar_resolver=_calendar))
             else:
                 notice = notices[0]

@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 from ingot.domain.cashflows import CashflowSpec
 from ingot.scenario_pricing.lgm_convolution import LgmConvolution
-from ingot.scenario_pricing.lgm_option_rollback import native_lgm_option_continuation
+from ingot.scenario_pricing.lgm_option_rollback import (BermudanOvernightCouponBinding,
+    native_lgm_option_continuation)
+from ingot.cashflows.native_path_book import OvernightPathCoupon
+from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.exercise_coupon_fraction import coupon_fraction
 from ingot.simulation.lgm import LGM1F, LGMParams
 
@@ -141,3 +144,53 @@ def test_direct_pricing_curves_broken_coupon_and_delayed_penalty():
     assert price_lgm_option_on_curves(**args,rebates=((fee_date,-1000.),))==0
     with pytest.raises(ValueError,match="invalid numerical swaption notice or rebate"):
         price_lgm_option_on_curves(**args,rebates=((notice-timedelta(days=1),-10.),))
+
+
+def test_compounded_overnight_continuation_and_scenario_identity_binding():
+    from ingot.cashflows.native_path_book import _ql_compounded_rate_basis
+    asof=date(2030,1,2); notice1=asof+timedelta(days=100); notice2=asof+timedelta(days=200)
+    index=ql.Eonia()
+    calendar=index.fixingCalendar()
+    start=calendar.advance(ql.Date.from_date(notice2),10,ql.Days)
+    end=calendar.advance(start,90,ql.Days)
+    pay=end
+    coupon=ql.OvernightIndexedCoupon(pay,1000.,start,end,index,1.,.01,dayCounter=ql.Actual360())
+    pydate=lambda d:date(d.year(),d.month(),d.dayOfMonth())
+    fixings,values,weights=tuple(coupon.fixingDates()),tuple(coupon.valueDates()),tuple(coupon.dt())
+    basis=_ql_compounded_rate_basis(index)
+    rate_accrual=(index.dayCounter().yearFraction(values[0],values[-1]) if basis=="index"
+                  else coupon.accrualPeriod())
+    scenario=ScenarioIdentity("on-bermudan","EUR","EUR","LGM",asof,
+                              "Actual/365 (Fixed)",(0,))
+    geometry=OvernightPathCoupon("option",1,0,pydate(pay),pydate(start),pydate(end),
+        coupon.accrualPeriod(),rate_accrual,basis,1000.,True,"EUR","EUR-EONIA",.01,
+        tuple(map(pydate,fixings)),tuple(map(pydate,values)),tuple(weights))
+    on=CashflowSpec("option",1,0,pydate(pay),pydate(start),pydate(end),
+        coupon.accrualPeriod(),1000.,True,"EUR",index="EUR-EONIA",fixing_date=pydate(fixings[0]))
+    fixed=CashflowSpec("option",0,0,pydate(pay),pydate(start),pydate(end),
+        coupon.accrualPeriod(),1000.,False,"EUR",fixed_rate=.02)
+    identity=scenario
+    clock=ql.Actual365Fixed(); qasof=ql.Date.from_date(asof)
+    curve=ql.FlatForward(qasof,0.,clock)
+    source=SimpleNamespace(term_structure=curve)
+    name="EUR-EONIA"
+    dates=(asof,notice1,notice2,pydate(pay))
+    market=SimpleNamespace(
+        paths=SimpleNamespace(grid=SimpleNamespace(calendar_dates=dates),path_ids=(0,),identity=identity),
+        measure_currency="EUR",conditional_projection_curves={name:curve},
+        projection_curves={name:SimpleNamespace(curve=source)},
+        discount_curves={"EUR":SimpleNamespace(curve=source)},conditional_discount_curves={},
+        conditional_curve_grid=SimpleNamespace(node_dates=lambda d:(d,d+timedelta(days=365),d+timedelta(days=730))),
+        moving_curve_discount_nodes=lambda *a,**k:np.ones((1,3)))
+    bindings=SimpleNamespace(market=market,cashflows=(fixed,on),ibor_indices={name:index},
+        index_backfills={},observed_fixings={})
+    binding=BermudanOvernightCouponBinding((geometry,),index,name,{},identity)
+    result=native_lgm_option_continuation(bindings=bindings,trade_id="option",
+        notices=(notice1,notice2),solver=LgmConvolution(LGM1F(LGMParams.constant(0.,.03)),
+        3.,10,3.,10),model_clock=clock,overnight_binding=binding)
+    assert result[0,0]==pytest.approx(1000.*coupon.accrualPeriod()*.01,abs=1e-10)
+    wrong=replace(binding,scenario_identity=replace(identity,run_id="different-run"))
+    with pytest.raises(ValueError,match="scenario identity"):
+        native_lgm_option_continuation(bindings=bindings,trade_id="option",
+            notices=(notice1,notice2),solver=LgmConvolution(LGM1F(LGMParams.constant(0.,.03)),
+            3.,10,3.,10),model_clock=clock,overnight_binding=wrong)

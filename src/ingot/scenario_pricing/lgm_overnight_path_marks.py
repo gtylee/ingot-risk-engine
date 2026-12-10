@@ -41,7 +41,7 @@ def validate_overnight_path_source(market, coupons, observed, treatment):
 def compounded_coupon_amount(coupon, realized, remaining):
     """Resolved QL rate denominator and additive spread on the coupon clock."""
     scale = -coupon.notional*coupon.accrual if coupon.payer else coupon.notional*coupon.accrual
-    return scale*((realized*remaining-1.)/coupon.rate_accrual+coupon.spread)
+    return scale*(coupon.gearing*(realized*remaining-1.)/coupon.rate_accrual+coupon.spread)
 
 
 def iter_overnight_path_contributions(coupons, dates, market, observed_fixings):

@@ -43,6 +43,7 @@ class OvernightPathCoupon:
     fixing_dates: tuple[date, ...]
     value_dates: tuple[date, ...]
     weights: tuple[float, ...]
+    gearing: float = 1.0
 
     def __post_init__(self):
         fixings, values, weights = map(tuple, (self.fixing_dates, self.value_dates, self.weights))
@@ -61,10 +62,10 @@ class OvernightPathCoupon:
                 or not isclose(self.rate_accrual, fsum(weights) if self.rate_basis == "index"
                                else self.accrual, abs_tol=1e-13, rel_tol=1e-12)
                 or not isfinite(self.notional) or self.notional <= 0
-                or not isfinite(self.spread) or type(self.payer) is not bool
+                or not isfinite(self.spread) or not isfinite(self.gearing) or type(self.payer) is not bool
                 or not self.trade_id or not self.index or not self.currency
                 or type(self.leg_no) is not int or self.leg_no <= 0
-                or type(self.cashflow_no) is not int or self.cashflow_no <= 0):
+                or type(self.cashflow_no) is not int or self.cashflow_no < 0):
             raise ValueError("invalid native compounded overnight path geometry")
         for name, value in (("fixing_dates", fixings), ("value_dates", values), ("weights", weights)):
             object.__setattr__(self, name, value)
