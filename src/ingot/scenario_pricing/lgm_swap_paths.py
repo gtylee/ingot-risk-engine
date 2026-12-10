@@ -217,9 +217,7 @@ def _coupon_period(index: ql.IborIndex, flow: CashflowSpec, fixing_days: int, *,
                    at_par: bool = True) -> IndexPeriod:
     if flow.fixing_date is None:
         raise ValueError("floating swap cashflow has no fixing date")
-    # Match the native IborCouponPricer: value-date lag is the INDEX lag,
-    # while next fixing derives from the explicit coupon lag. These differ
-    # for e.g. a 2-day coupon on a 0-day index. Reuse deterministic convention.
+    # Match native IborCouponPricer lag rules; reuse deterministic convention.
     value, maturity, accrual = ql_ibor_coupon_projection_period(
         index, _qdate(flow.fixing_date), _qdate(flow.accrual_end),
         fixing_days=fixing_days, at_par=at_par)
