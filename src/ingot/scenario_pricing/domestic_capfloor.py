@@ -29,18 +29,24 @@ def price_domestic_capfloor_paths(
     projection_curve: DiscountCurve,
     volatility_for_remaining: Callable[[date, date, float], float],
     historical_fixings: Mapping[date, float],
+    *, volatility_type: str = "Normal", displacement: float = 0.0,
 ) -> ScenarioTradePathValues:
     """Reprice optionlets from an external volatility surface for diagnostics.
 
     This route deliberately accepts market volatility independent of the LGM
     path model. Its result is tagged ``market-surface-diagnostic`` and must not
-    be treated as a model-consistent XVA conditional value.
+    be treated as a model-consistent XVA conditional value. The callback
+    supplies annualized remaining volatility on the index-rate strike; it may
+    query term-stripped or direct optionlet nodes. Black and shifted-Black
+    use the same remaining-time clock and source displacement.
     """
     if not callable(volatility_for_remaining):
         raise TypeError("diagnostic surface volatility query is required")
+    _validate_surface_convention(volatility_type, displacement)
     return _price_domestic_capfloor_paths(
         contract, paths, models, curves, discount_curve, projection_curve,
         historical_fixings, volatility_for_remaining, model_consistent=False,
+        volatility_type=volatility_type, displacement=displacement,
     )
 
 
@@ -80,6 +86,8 @@ def _price_domestic_capfloor_paths(
     volatility_for_remaining: Callable[[date, date, float], float] | None,
     *,
     model_consistent: bool,
+    volatility_type: str = "Normal",
+    displacement: float = 0.0,
 ) -> ScenarioTradePathValues:
     if not isinstance(contract, CapFloorContract) or not isinstance(paths, DomesticGaussianPaths):
         raise TypeError("resolved cap/floor contract and domestic paths are required")
@@ -243,12 +251,27 @@ def _price_domestic_capfloor_paths(
                     else:
                         volatility = float(volatility_for_remaining(day, fixing, index_strike))
                         if not isfinite(volatility) or volatility < 0:
-                            raise ValueError("optionlet normal volatility must be finite and nonnegative")
-                        unit = bachelier_optionlet_unit_value(
-                            contract.gearing * forward + contract.spread,
-                            strike,
-                            abs(contract.gearing) * volatility * sqrt(max(ftime-time, 0.0)),
-                            is_cap)
+                            raise ValueError("optionlet volatility must be finite and nonnegative")
+                        stddev = volatility * sqrt(max(ftime-time, 0.0))
+                        if volatility_type == "Normal":
+                            unit = bachelier_optionlet_unit_value(
+                                contract.gearing * forward + contract.spread,
+                                strike, abs(contract.gearing) * stddev, is_cap)
+                        else:
+                            shifted_forward = forward + displacement
+                            shifted_strike = index_strike + displacement
+                            if (not np.isfinite(shifted_forward).all()
+                                    or np.any(shifted_forward <= 0)
+                                    or not isfinite(shifted_strike) or shifted_strike <= 0):
+                                raise ValueError("Black optionlet forward and strike must be positive after displacement")
+                            call_on_index = ((is_cap and contract.gearing > 0)
+                                             or (not is_cap and contract.gearing < 0))
+                            option_type = ql.Option.Call if call_on_index else ql.Option.Put
+                            unit = abs(contract.gearing) * np.fromiter((
+                                ql.blackFormula(option_type, index_strike, float(fwd), stddev,
+                                                1.0, displacement)
+                                for fwd in forward
+                            ), dtype=float, count=len(paths.identity.path_ids))
                     values[row] += contract.position*leg_sign*contract.notional*accrual*pay_bond*unit
         return ScenarioTradePathValues(dates, values, paid, contract.trade_id,
             currency, paths.identity,
@@ -260,3 +283,10 @@ def _price_domestic_capfloor_paths(
             ql.IborCoupon.createAtParCoupons()
         else:
             ql.IborCoupon.createIndexedCoupons()
+
+
+def _validate_surface_convention(volatility_type: str, displacement: float) -> None:
+    if (volatility_type not in {"Normal", "Lognormal", "ShiftedLognormal"}
+            or not isfinite(displacement) or displacement < 0
+            or (volatility_type != "ShiftedLognormal" and displacement != 0)):
+        raise ValueError("invalid cap/floor volatility type or displacement")
