@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite, sqrt
+from types import SimpleNamespace
 from typing import Mapping
 from types import MappingProxyType
 from xml.etree import ElementTree as ET
@@ -12,11 +13,13 @@ import QuantLib as ql
 
 from ingot.adapters.ore_capfloor_vol import (CapFloorQuoteSelection, capfloor_stripping_discount_reference,
                                              _include_atm, _quote_currency)
+from ingot.adapters.ore_capfloor_vol import _flag
 from ingot.adapters.ore_exposure_source import require_static_simulation_volatility
 from ingot.adapters.ore_trade_input import _use_at_par_coupons_curves
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar, _day_counter, _market_quotes, _one
+from ingot.capfloor import CapFloorCalibrationSpec, CapFloorMarket, build_optionlet_market
 from ingot.capfloor.cubic_stripping import CubicOptionletGrid, strip_cubic_normal_optionlets
-from ingot.capfloor.surface import NormalOptionletSurface
+from ingot.capfloor.surface import NormalOptionletSurface, OptionletSurface
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday
@@ -30,18 +33,24 @@ class SelectedExposureOptionlets:
     reference: str
     projection_reference: str
     stripping_discount_reference: str
-    grid: CubicOptionletGrid
+    grid: CubicOptionletGrid | None
     source_quote_keys: tuple[str, ...]
     decay: str
     term_expiry_dates: tuple[date, ...]
     term_quote_ids: tuple[tuple[tuple[float,str], ...], ...]
+    asof: date | None = None
+    optionlet_surface: OptionletSurface | None = None
 
     def __post_init__(self):
         if self.decay != "ConstantVariance" or not self.source_quote_keys:
             raise UnsupportedInputError("unsupported source optionlet volatility decay or empty quote grid")
 
-    def ordinary_surface(self) -> NormalOptionletSurface:
+    def ordinary_surface(self) -> OptionletSurface:
         """Build a normal source surface on its original term grid/vol clock."""
+        if self.optionlet_surface is not None:
+            return self.optionlet_surface
+        if self.grid is None:
+            raise UnsupportedInputError("cap/floor surface has no resolved optionlet grid")
         grid = self.grid
         fixing_dates = tuple(day.to_date() for day in grid.fixing_dates)
         source_rows = tuple(tuple(quote_id for _,quote_id in self.term_quote_ids[min(
@@ -53,10 +62,104 @@ class SelectedExposureOptionlets:
             allow_extrapolation=True)
 
     def stddev(self, today: date, fixing: date, strike: float) -> float:
-        if not self.grid.asof.to_date() <= today < fixing:
+        asof = self.asof or (self.grid.asof.to_date() if self.grid is not None else None)
+        if asof is None or not asof <= today < fixing:
             raise UnsupportedInputError("source optionlet decay requires valuation before fixing")
-        t = self.grid.day_counter.yearFraction(ql.Date.from_date(today), ql.Date.from_date(fixing))
-        return self.grid.volatility_at_time(t, strike, extrapolate=True) * sqrt(t)
+        if self.grid is not None:
+            t = self.grid.day_counter.yearFraction(ql.Date.from_date(today), ql.Date.from_date(fixing))
+            return self.grid.volatility_at_time(t, strike, extrapolate=True) * sqrt(t)
+        surface = self.optionlet_surface
+        if surface is None:
+            raise UnsupportedInputError("source optionlet surface is unavailable")
+        source_expiry = asof + (fixing-today)
+        t = _day_counter(surface.day_counter).yearFraction(
+            ql.Date.from_date(asof), ql.Date.from_date(source_expiry))
+        return surface.volatility(source_expiry, strike, extrapolate=True) * sqrt(max(t, 0.0))
+
+    @property
+    def volatility_type(self) -> str:
+        return "Normal" if self.optionlet_surface is None else self.optionlet_surface.volatility_type
+
+    @property
+    def displacement(self) -> float:
+        return 0.0 if self.optionlet_surface is None else self.optionlet_surface.displacement
+
+
+def _resolve_interpolated_optionlet_surface(assembly, node, *, index, currency, contract,
+                                            projection_ref, stripping_ref, at_par):
+    """Use the shared source-calibration kernel for direct/linear source grids."""
+    input_type = _one(node, "InputType", required=False) or "TermVolatilities"
+    volatility_type = _one(node, "VolatilityType")
+    interpolate_on = ("OptionletVolatilities" if input_type == "OptionletVolatilities"
+                      else _one(node, "InterpolateOn", required=False) or "TermVolatilities")
+    if input_type != "OptionletVolatilities" and interpolate_on != "OptionletVolatilities":
+        raise UnsupportedInputError("cap/floor source requires normal bicubic term stripping or optionlet interpolation")
+    time_interpolation = _one(node, "TimeInterpolation", required=False) or "LinearFlat"
+    strike_interpolation = _one(node, "StrikeInterpolation", required=False) or "LinearFlat"
+    if _include_atm(node):
+        raise UnsupportedInputError("ATM cap/floor surfaces are outside absolute-strike scenario scope")
+    quote_includes_index = _flag(node, "QuoteIncludesIndexName", "false")
+    expiries = _csv(_one(node, "Tenors"), "expiries")
+    strikes = tuple(float(x) for x in _one(node, "Strikes").split(","))
+    if (not strikes or len(set(strikes)) != len(strikes)
+            or any(not isfinite(x) for x in strikes)
+            or tuple(sorted(strikes)) != strikes):
+        raise UnsupportedInputError("cap/floor strike grid must be finite and strictly increasing")
+    selection = CapFloorQuoteSelection(currency, index, contract.index_period,
+        frozenset(expiries), frozenset(strikes), volatility_type, quote_includes_index)
+    quote_ids = []
+    market_path = assembly.source_files["marketDataFile"]
+    for line in market_path.read_text(encoding="utf-8").splitlines():
+        fields = line.partition("#")[0].split()
+        if len(fields) == 3 and fields[0] == assembly.asof.strftime("%Y%m%d"):
+            if selection.coordinate(fields[1]) is not None:
+                quote_ids.append(fields[1])
+    selection.validate_quotes(quote_ids)
+    quotes = _market_quotes(market_path, assembly.asof, set(quote_ids),
+                            nonnegative=frozenset(quote_ids))
+    model_shift_text = _one(node, "ModelShift", required=False)
+    output_shift_text = _one(node, "OutputShift", required=False)
+    spec = CapFloorCalibrationSpec(
+        index=index, curve_id=_one(node, "CurveId"), rate_period=contract.index_period,
+        calendar=_one(node, "Calendar"), business_day_convention=_one(node, "BusinessDayConvention"),
+        day_counter=_one(node, "DayCounter"),
+        settlement_days=int(_one(node, "SettlementDays", required=False) or "0"),
+        input_type=input_type, volatility_type=volatility_type, interpolate_on=interpolate_on,
+        include_atm=False, quote_currency=_quote_currency(node, index, currency),
+        stripping_discount_reference=stripping_ref, at_par_coupons=at_par,
+        output_volatility_type=_one(node, "OutputVolatilityType", required=False) or "Normal",
+        time_interpolation=time_interpolation, strike_interpolation=strike_interpolation,
+        allow_extrapolation=True, quote_includes_index_name=quote_includes_index,
+        projection_reference=projection_ref,
+        source_model_shift=None if model_shift_text is None else float(model_shift_text),
+        source_output_shift=None if output_shift_text is None else float(output_shift_text),
+    )
+    pricing = assembly.roles["pricing"]
+    pricing_curve_id = pricing.selector.objects["DiscountingCurves"].values[currency]
+    projection_id = projection_ref.rsplit("/", 1)[-1]
+    stripping_id = stripping_ref.rsplit("/", 1)[-1]
+    digest = assembly.source_sha256
+    snapshot = SimpleNamespace(
+        asof=assembly.asof, quote_values=quotes, source_sha256=digest,
+        currency_discount_curves={currency: pricing_curve_id},
+        capfloor_stripping_curves={index: stripping_id},
+        index_forward_curves={index: projection_id},
+    )
+    built_market = SimpleNamespace(
+        asof=assembly.asof,
+        discount_curves={currency: pricing.discount_curves[currency]},
+        forwarding_curves={index: pricing.index_curves[index]},
+        capfloor_stripping_curves={index: assembly.available_curves[stripping_ref]},
+        index_overrides={index: contract.index_override} if contract.index_override else {},
+        provenance={
+            f"discount:{currency}": {"curve_id": pricing_curve_id, "source_sha256": digest},
+            f"capfloor-stripping:{index}": {"curve_id": stripping_id,
+                "object_reference": stripping_ref, "source_sha256": digest},
+            f"forward:{index}": {"curve_id": projection_id,
+                "object_reference": projection_ref, "source_sha256": digest},
+        },
+    )
+    return build_optionlet_market(snapshot, built_market, spec).surface(index)
 
 
 def _csv(text: str, label: str) -> tuple[str, ...]:
@@ -99,19 +202,38 @@ def resolve_exposure_optionlets(assembly, contracts: tuple[CapFloorContract, ...
         if len(nodes) != 1:
             raise UnsupportedInputError("selected cap/floor surface is missing or ambiguous")
         node = nodes[0]
-        allowed = {"CurveId", "CurveDescription", "VolatilityType", "Extrapolation", "InterpolationMethod",
-                   "InterpolateOn", "IncludeAtm", "DayCounter", "Calendar", "BusinessDayConvention",
-                   "Tenors", "Strikes", "IborIndex", "DiscountCurve", "Currency"}
+        allowed = {"CurveId", "CurveDescription", "VolatilityType", "OutputVolatilityType", "Extrapolation",
+                   "InterpolationMethod", "InterpolateOn", "InputType", "TimeInterpolation",
+                   "StrikeInterpolation", "IncludeAtm", "DayCounter", "Calendar", "BusinessDayConvention",
+                   "Tenors", "Strikes", "IborIndex", "Index", "DiscountCurve", "Currency",
+                   "QuoteIncludesIndexName", "SettlementDays", "ModelShift", "OutputShift"}
         tags = [item.tag for item in node]
-        if (len(tags) != len(set(tags)) or set(tags) - allowed or _one(node,"VolatilityType") != "Normal"
-                or _one(node,"Extrapolation") != "Linear"
-                or (_one(node,"InterpolationMethod",required=False) or "BicubicSpline") != "BicubicSpline"
-                or (_one(node,"InterpolateOn",required=False) or "TermVolatilities") != "TermVolatilities"
-                or _include_atm(node) or _one(node,"IborIndex") != index):
-            raise UnsupportedInputError("mixed exposure requires selected normal bicubic absolute term-vol configuration")
+        input_type = _one(node,"InputType",required=False) or "TermVolatilities"
+        volatility_type = _one(node,"VolatilityType")
+        interpolate_on = ("OptionletVolatilities" if input_type == "OptionletVolatilities" else
+                          _one(node,"InterpolateOn",required=False) or "TermVolatilities")
+        legacy_cubic = (input_type == "TermVolatilities" and interpolate_on == "TermVolatilities"
+            and volatility_type == "Normal" and _one(node,"Extrapolation") == "Linear"
+            and (_one(node,"InterpolationMethod",required=False) or "BicubicSpline") == "BicubicSpline")
+        if (len(tags) != len(set(tags)) or set(tags) - allowed
+                or not (legacy_cubic or input_type == "OptionletVolatilities"
+                        or interpolate_on == "OptionletVolatilities")
+                or _include_atm(node) or _one(node,"IborIndex",required=False) != index
+                and _one(node,"Index",required=False) != index):
+            raise UnsupportedInputError("unsupported selected cap/floor source surface configuration")
         strip_ref = capfloor_stripping_discount_reference(root, node, currency)
         if strip_ref not in assembly.available_curves or projection not in assembly.available_curves:
             raise UnsupportedInputError("selected optionlet stripping/forwarding curves are not built")
+        if not legacy_cubic:
+            surface = _resolve_interpolated_optionlet_surface(
+                assembly,node,index=index,currency=currency,contract=contract,
+                projection_ref=projection,stripping_ref=strip_ref,at_par=at_par)
+            quote_ids = tuple(surface.calibration_input_quote_ids)
+            term_dates = tuple(surface.term_expiry_dates)
+            result[index] = SelectedExposureOptionlets(
+                index,currency,ref,projection,strip_ref,None,quote_ids,"ConstantVariance",
+                term_dates,tuple(surface.term_quote_ids),assembly.asof,surface)
+            continue
         index_handle = make_index(index, forwarding_curve=assembly.available_curves[projection],
                                   override=contract.index_override)
         expiries = _csv(_one(node,"Tenors"), "expiries")
@@ -143,6 +265,6 @@ def resolve_exposure_optionlets(assembly, contracts: tuple[CapFloorContract, ...
         term_dates = tuple(calendar.advance(grid.asof,ql.Period(e),convention).to_date() for e in expiries)
         quote_ids = tuple(tuple((k,by_coord[e,k]) for k in strikes) for e in expiries)
         result[index] = SelectedExposureOptionlets(index,currency,ref,projection,strip_ref,grid,keys,
-                                                  "ConstantVariance",term_dates,quote_ids)
+                                                  "ConstantVariance",term_dates,quote_ids,assembly.asof)
     assembly.assert_sources_unchanged()
     return MappingProxyType(result)

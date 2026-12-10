@@ -43,6 +43,28 @@ def _mixed_stage(source, destination):
     return case
 
 
+def _direct_lognormal_optionlets(case):
+    """Replace only the selected USD surface with a complete direct grid."""
+    config=case.parent/"Input/curveconfig.xml"
+    tree=ET.parse(config)
+    node=next(row for row in tree.getroot().findall("./CapFloorVolatilities/CapFloorVolatility")
+              if row.findtext("CurveId")=="USD_CF_N")
+    for tag,value in (("VolatilityType","Lognormal"),("InputType","OptionletVolatilities"),
+                      ("InterpolateOn","OptionletVolatilities"),
+                      ("TimeInterpolation","LinearFlat"),("StrikeInterpolation","LinearFlat")):
+        child=node.find(tag)
+        if child is None: child=ET.SubElement(node,tag)
+        child.text=value
+    tree.write(config)
+    period=node.findtext("IborIndex").rsplit("-",1)[-1]
+    rows=[]
+    for expiry in node.findtext("Tenors").split(","):
+        for strike in node.findtext("Strikes").split(","):
+            rows.append(f"20160205 CAPFLOOR/RATE_LNVOL/USD/{expiry}/{period}/0/0/{strike.strip()} 0.20")
+    market=case.parent/"Input/market_20160205.txt"
+    market.write_text(market.read_text().rstrip()+"\n"+"\n".join(rows)+"\n")
+
+
 def _stored_values(case, filename, keys):
     raw=(case/"Output"/filename).read_bytes()
     if raw[:2]==b"\x1f\x8b": raw=gzip.decompress(raw)
@@ -104,6 +126,26 @@ def test_new_optionlet_and_foreign_irs_cross_product_xva(original_sources,tmp_pa
     assert receipt["complete"]
     assert {"npv.csv","flows.csv","rawcube.csv","netcube.csv","cube.csv.gz",
             "scenariodata.csv.gz","xva.csv"}<=set(receipt["computed_report_files"])
+
+
+def test_direct_lognormal_raw_case_is_pinned_closed_but_native_valid(original_sources,tmp_path):
+    candidate=_mixed_stage(original_sources,tmp_path/"candidate")
+    _direct_lognormal_optionlets(candidate)
+    shutil.copytree(tmp_path/"candidate",tmp_path/"native")
+    native=tmp_path/"native/Examples/Case"
+    assert _raw_hashes(candidate)==_raw_hashes(native)
+    actual=_execute(candidate)
+    expected=_execute(native,native=True)
+    # The supported reporter must preserve its pinned-source gate when this
+    # experimental raw configuration changes both source input files.
+    assert actual.returncode != 0
+    assert "curveconfig differs from pinned Exposure source" in actual.stdout+actual.stderr
+    receipt=json.loads((candidate/"Output/ingot_original_report_manifest.json").read_text())
+    assert not receipt["complete"] and not receipt["computed_report_files"]
+    assert expected.returncode==0,expected.stdout+expected.stderr
+    assert {"npv.csv","flows.csv","rawcube.csv","xva.csv"} <= {
+        p.name for p in (native/"Output").iterdir() if p.is_file()
+    }
 
 
 def test_mixed_capfloor_irs_rejects_non_at_par_curve_source(original_sources,tmp_path):

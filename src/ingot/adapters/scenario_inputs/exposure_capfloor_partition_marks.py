@@ -31,7 +31,10 @@ def price_exposure_capfloor_partition(run, book: ExposureCapFloorPartition):
             ql.Period(contract.tenor), contract.calendar, contract.schedule_convention,
             contract.term_convention, contract.schedule_rule, contract.end_of_month)
         maturities[contract.trade_id] = pydate(contract.calendar.adjust(schedule[-1],contract.payment_convention))
-        result[contract.trade_id] = price_lgm_capfloor(contract,market,by_index[index],surfaces[index].stddev)
+        selected = surfaces[index]
+        result[contract.trade_id] = price_lgm_capfloor(
+            contract,market,by_index[index],selected.stddev,
+            volatility_type=selected.volatility_type,displacement=selected.displacement)
     assembly.assert_sources_unchanged()
     return ExposureLinearPortfolioMarks(result,maturities,
         market.paths.grid.calendar_dates, market.paths.identity, market.paths.model_spec_fingerprint)
