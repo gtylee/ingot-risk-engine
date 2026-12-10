@@ -188,7 +188,7 @@ def reprice_market_risk_fx_options(ore_xml: Path, *, aligned: MarketRiskRatesFxV
         pair = "".join(matching[0].fx_spot_binding.node_pair)
         option_pairs[contract.trade_id] = pair
         if pair not in vols:
-            vol = build_market_risk_fx_volatility(scope, pair)
+            vol = build_market_risk_fx_volatility(scope, pair, pricing_market=market)
             vols[pair] = vol
             all_shifts.extend(vol.shifts)
             all_base.update(vol.base_nodes)
@@ -215,7 +215,7 @@ def reprice_market_risk_fx_options(ore_xml: Path, *, aligned: MarketRiskRatesFxV
                 return ScenarioValuation(value_cache[coord], identity, reused=1)
             state = states.state(nodes).market
             if vol_coordinate not in variance_cache:
-                variance_cache[vol_coordinate] = (vol.variance(expiry, nodes)
+                variance_cache[vol_coordinate] = (vol.variance(expiry, nodes, contract.strike)
                     if contract.expiry > market.asof else 0.)
             value = _value(option, state, variance_cache[vol_coordinate])
             value_cache[coord] = value
