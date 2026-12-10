@@ -11,11 +11,11 @@ import xml.etree.ElementTree as ET
 import QuantLib as ql
 
 from ingot.lifecycle.exercise import HistoricalExercise, PaymentRelativeTo
+from ingot.adapters.product_inputs.ore_exercise_xml import (
+    _bool, _calendar, _calendar_date, _convention, _parse_date, _python_date, _single, _text,
+)
 
 def resolve_exercise_dates(option: ET.Element, calendar_resolver: Callable[[str], ql.Calendar]) -> tuple[date, ...]:
-    from ingot.adapters.product_inputs.ore_exercise import (
-        _bool, _calendar, _calendar_date, _convention, _parse_date, _python_date, _single, _text,
-    )
     explicit = _single(option, "ExerciseDates")
     rules = _single(option, "ExerciseSchedule")
     if (explicit is None) == (rules is None):
@@ -89,9 +89,6 @@ def resolve_exercise_dates(option: ET.Element, calendar_resolver: Callable[[str]
 
 def resolve_option_payment_dates(option: ET.Element, exercises: tuple[date, ...],
                    calendar_resolver: Callable[[str], ql.Calendar]) -> tuple[date, ...]:
-    from ingot.adapters.product_inputs.ore_exercise import (
-        _bool, _calendar, _calendar_date, _convention, _parse_date, _python_date, _single, _text,
-    )
     node = _single(option, "PaymentData")
     if node is None:
         return exercises
@@ -138,9 +135,6 @@ def resolve_option_payment_dates(option: ET.Element, exercises: tuple[date, ...]
 def resolve_historical_exercise(option: ET.Element, exercises: tuple[date, ...],
                                 calendar_resolver: Callable[[str], ql.Calendar]
                                 ) -> HistoricalExercise | None:
-    from ingot.adapters.product_inputs.ore_exercise import (
-        _bool, _calendar, _calendar_date, _convention, _parse_date, _python_date, _single, _text,
-    )
     node = _single(option, "ExerciseData")
     if node is None:
         return None

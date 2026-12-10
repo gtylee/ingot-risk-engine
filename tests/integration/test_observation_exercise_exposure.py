@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ingot.adapters.scenario_inputs.exposure_observation_exercise import build_observation_exercise_exposure
+from ingot.adapters.scenario_inputs.exposure_observation_exercise_builder import build_observation_exercise_exposure
 
 
 @pytest.mark.skipif(os.environ.get("INGOT_EXERCISE_SOURCE") != "1",

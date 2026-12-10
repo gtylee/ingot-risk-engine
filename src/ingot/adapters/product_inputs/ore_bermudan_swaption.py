@@ -20,6 +20,9 @@ from ingot.products.bermudan_swaption import (
     BermudanUnderlying,
     ExerciseFee,
 )
+from ingot.adapters.product_inputs.ore_bermudan_payment_lag import (
+    exercise_period_days, payment_lag_days,
+)
 
 
 def _date(text: str) -> date:
@@ -213,7 +216,7 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
                         if payment_calendar_name else None)
     result = {"kind": kind, "schedule": schedule, "notionals": notionals,
               "day_counter": day_counter, "payment": payment,
-              "payment_lag": _payment_lag_days(leg),
+              "payment_lag": payment_lag_days(leg),
               "payment_calendar": payment_calendar,
               "currency": _text(leg, "Currency"), "payer": _bool(_text(leg, "Payer"))}
     if kind == "Fixed":
@@ -232,39 +235,6 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
         result["spreads"] = _scheduled_values(_child(nested, "Spreads", required=False),
                                                "Spread", schedule, 0.0)
     return result
-
-
-def _period_days(parent: ET.Element, name: str) -> int:
-    raw = _text(parent, name, required=False, default="")
-    if not raw:
-        return 0
-    try:
-        period = ql.Period(raw)
-    except RuntimeError as exc:
-        raise ValueError(f"unsupported ORE period {raw!r}") from exc
-    if period.units() != ql.Days or period.length() < 0:
-        raise ValueError(f"ORE {name} supports only nonnegative day periods")
-    return period.length()
-
-
-def _payment_lag_days(leg: ET.Element) -> int:
-    """Resolve ORE's supported natural or day/week business-day lag."""
-    raw = _text(leg, "PaymentLag", required=False, default="").upper()
-    if not raw:
-        return 0
-    if raw.isdecimal():
-        return int(raw)
-    try:
-        period = ql.Period(raw)
-    except RuntimeError as exc:
-        raise ValueError(f"unsupported ORE payment lag {raw!r}") from exc
-    if period.length() < 0:
-        raise ValueError("ORE payment lag must be nonnegative")
-    if period.units() == ql.Days:
-        return period.length()
-    if period.units() == ql.Weeks:
-        return 7 * period.length()
-    raise ValueError("ORE payment lag supports day and week periods")
 
 
 def _option_node(root: ET.Element | str | bytes) -> tuple[ET.Element, ET.Element]:
@@ -364,7 +334,7 @@ def resolve_ore_callable_swaption(
 
     if _bool(_text(option, "MidCouponExercise", required=False, default="false")):
         raise ValueError("ORE MidCouponExercise is unsupported; only whole-coupon Bermudan exercise is priced")
-    notice_days = _period_days(option, "NoticePeriod")
+    notice_days = exercise_period_days(option, "NoticePeriod")
     notice_calendar_name = _text(option, "NoticeCalendar", required=False, default="")
     notice_calendar = _calendar(notice_calendar_name, calendar_resolver) if notice_calendar_name else ql.NullCalendar()
     notice_convention_text = _text(option, "NoticeConvention", required=False, default="Unadjusted")
@@ -388,7 +358,7 @@ def resolve_ore_callable_swaption(
             start_date = _date(node.get("startDate")) if node.get("startDate") else None
             fee_nodes.append(ExerciseFee(amount, kind, currency=underlying.currency,
                                          start_date=start_date))
-    fee_days = _period_days(option, "ExerciseFeeSettlementPeriod")
+    fee_days = exercise_period_days(option, "ExerciseFeeSettlementPeriod")
     fee_calendar_name = _text(option, "ExerciseFeeSettlementCalendar", required=False, default="")
     fee_calendar = _calendar(fee_calendar_name, calendar_resolver) if fee_calendar_name else ql.NullCalendar()
     fee_convention_text = _text(option, "ExerciseFeeSettlementConvention", required=False,

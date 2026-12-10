@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from ingot.adapters.scenario_inputs.exposure_observation_exercise import build_observation_exercise_exposure
+from ingot.adapters.scenario_inputs.exposure_observation_exercise_builder import build_observation_exercise_exposure
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.report_inputs.exposure_exercise_ordinary import build_pricing_market_exercise_reports
 

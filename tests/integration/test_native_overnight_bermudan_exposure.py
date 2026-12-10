@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from tests.fixtures.test_source_roots import ORE_GIT_ROOT
-from ingot.adapters.scenario_inputs.exposure_observation_exercise import build_observation_exercise_exposure
+from ingot.adapters.scenario_inputs.exposure_observation_exercise_builder import build_observation_exercise_exposure
 from ingot.reports.ore_cube import render_ore_cube_reports
 
 
