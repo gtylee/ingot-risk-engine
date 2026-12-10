@@ -13,6 +13,9 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
+from ingot.adapters.report_inputs.exposure_linear_xva_credit_scenarios import (
+    apply_xva_credit_survival_overrides,
+)
 from ingot.adapters.report_inputs.exposure_fx_source import _source_fx_options
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
@@ -69,8 +72,6 @@ class ExposureLinearLgmXvaRun:
     computed_adjustments: tuple[str, ...]
     unsupported_outputs: tuple[str, ...]
     credit_provenance: str
-    # In the active diagnostic lane trade profiles/CVA are standalone
-    # uncollateralised calculations, not allocated active CSA adjustments.
     active_exposure_by_netting_set: Mapping[str, OreSymmetricDefaultExposure] = field(default_factory=dict)
     active_collateral_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
 
@@ -188,6 +189,8 @@ def build_original_exposure_linear_lgm_xva(
     ore_xml: str | Path, *, path_count: int | None = None,
     allow_sensitivity_base: bool = False,
     calibrated_source: ExposureLinearCalibratedRun | None = None,
+    credit_curve_overrides: Mapping[str, object] | None = None,
+    credit_survival_overrides: Mapping[str, tuple[float, ...]] | None = None,
 ) -> ExposureLinearLgmXvaRun:
     """Calibrate and price source FX/FRA/CapFloor, then net and integrate static credit."""
     read_linear_xva_source_controls(ore_xml, allow_sensitivity_base=allow_sensitivity_base)
@@ -244,6 +247,10 @@ def build_original_exposure_linear_lgm_xva(
     obligors = tuple(sorted({*counterparties.values(), *([own] if own else [])}))
     survival, recovery, references, credit_digest = build_selected_ccs_credit(
         assembly, obligors, dates)
+    survival = apply_xva_credit_survival_overrides(
+        survival, dates, curve_overrides=credit_curve_overrides,
+        survival_overrides=credit_survival_overrides,
+    )
 
     def credit_input(counterparty: str):
         reference = references[counterparty]
@@ -333,14 +340,13 @@ def build_original_exposure_linear_lgm_xva(
 def build_classic_xva_sensitivity_base(
     ore_xml: str | Path, *, path_count: int | None = None,
     calibrated_source: ExposureLinearCalibratedRun | None = None,
+    credit_curve_overrides: Mapping[str, object] | None = None,
+    credit_survival_overrides: Mapping[str, tuple[float, ...]] | None = None,
 ) -> ExposureLinearLgmXvaRun:
-    """Price the ordinary inactive-CSA XVA settings backing xvaSensitivity.
-
-    Classic ORE requests leave the ordinary xva analytic inactive while the
-    xvaSensitivity analytic is active. For this bounded base route the former
-    still supplies the XVA report parameters and source netting contract.
-    """
+    """Price the ordinary inactive-CSA XVA settings backing xvaSensitivity."""
     return build_original_exposure_linear_lgm_xva(
         ore_xml, path_count=path_count, allow_sensitivity_base=True,
         calibrated_source=calibrated_source,
+        credit_curve_overrides=credit_curve_overrides,
+        credit_survival_overrides=credit_survival_overrides,
     )

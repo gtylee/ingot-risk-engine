@@ -89,7 +89,16 @@ def build_exposure_linear_calibrated_run(
     if assembly.ccs_calibration_market is not None:
         role_curves = dict(calibration.role_curve_objects)
         role_curves.update(assembly.ccs_calibration_market.role_curve_objects)
-        calibration = replace(calibration, role_curve_objects=role_curves)
+        targets = dict(calibration.target_surface_volatilities)
+        targets.update(assembly.ccs_calibration_market.target_surface_volatilities)
+        swaption_surfaces = dict(calibration.swaption_surfaces)
+        swaption_surfaces.update(assembly.ccs_calibration_market.swaption_surfaces)
+        fx_vol_surfaces = dict(calibration.fx_vol_surfaces)
+        fx_vol_surfaces.update(assembly.ccs_calibration_market.fx_vol_surfaces)
+        calibration = replace(calibration, role_curve_objects=role_curves,
+                              target_surface_volatilities=targets,
+                              swaption_surfaces=swaption_surfaces,
+                              fx_vol_surfaces=fx_vol_surfaces)
     assembly = replace(assembly, ccs_calibration_market=calibration)
     ir_inputs = build_exposure_ccs_ir_calibration_inputs(
         market=calibration, role=assembly.roles["lgmcalibration"].selector,
