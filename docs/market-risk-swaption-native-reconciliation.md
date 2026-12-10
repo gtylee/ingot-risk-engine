@@ -131,16 +131,24 @@ and whitespace separators) and duplicate handling: the first quote for a
 date/name wins, with source and kept/skipped line/value evidence retained.
 The authoritative EUR/USD spot is therefore `1.03181717` (line 41186), not the
 later duplicate `1.02615295` (line 49179). A strict regression checks the
-first-wins value and provenance. The native ordinary BFRR oracle remains
-`128544.278579 USD`; direct candidate option-price parity is still unverified
-because the isolated source market build stops at the unrelated malformed
-`IMM_FRA/RATE/NOK/1/2` curve quote before producing the EUR/USD discount curves.
-No flat-curve approximation is reported as native parity.
+first-wins value and provenance. The native ordinary BFRR oracle remains `128544.278579 USD`; direct candidate
+option-price parity is still unverified. The NOK identifier is valid native
+`IMM_FRA` data, and ORE's calibration report shows it used to build
+`NOK-NIBOR-6M`. Candidate assembly first rejected that quote as an unsupported
+key. A focused selected-product dependency probe then exposed additional
+unsupported source curve recipes needed for the configured EUR/USD BFRR surface
+(`IborFallback`, `FX Forward`, and special overnight deposit formats). No
+malformed input was silently skipped and no flat-curve approximation is
+reported as native parity.
 
-The ATM-only entrypoint's fresh candidate row was also compared: native delta / gamma
-is `5245.67 / 2.81 EUR`; candidate is `5232.41 / 3.20 EUR`. Its candidate
-sensitivity base is `393885.62 EUR` versus native `417384.56 EUR`, despite the
-raw pricing NPV matching. That ATM-only risk-grid base divergence is unresolved;
-the strict source-centre regression is therefore pinned to the full surface
-entrypoint, whose risk base and non-ATM rows now match. The generic public
-`ore_sensi.xml` CLI publication test passed on the fresh staged raw source.
+Native ORE uses `SwaptionVolatilityConstantSpread` when simulating ATM-only
+scenarios over a source cube: it shocks the ATM plane while retaining the
+initial cube's source smile spread. The candidate now applies that same static
+spread for ATM-only risk. Here the contractual strike's initial spread is
+`0.000346142209` (cube vol `0.008182931769` minus ATM vol
+`0.007836789560`). The fresh candidate base, 1Y/10Y ATM delta and gamma
+are `417384.555459 EUR`, `5245.67 EUR`, and `2.81`, matching native
+`417384.56 EUR`, `5245.67 EUR`, and `2.81` at report precision. The full-surface
+path is unchanged and its non-ATM row regression still passes. The generic
+public `ore_sensi.xml` CLI publication test passed on the fresh staged raw
+source.

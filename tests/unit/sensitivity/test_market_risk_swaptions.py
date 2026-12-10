@@ -113,6 +113,15 @@ def test_option_only_market_risk_builds_zero_rate_state_and_swaption_strike_fact
         assert [shift.label.index for shift in factors[:15]] == list(range(0, 15))
         assert next(shift for shift in factors if shift.label.index == 11).key.coordinate_value("strike") == "-0.01"
         assert next(shift for shift in factors if shift.label.index == 12).key.coordinate_value("strike") == "ATM"
+    else:
+        trade = swaption.trades[0]
+        assert trade.repricing.base_npv == pytest.approx(417384.56, abs=0.00501)
+        atm = next(f for f in trade.repricing.factors
+            if f.shift.key.kind == "SWAPTION_VOLATILITY"
+            and f.shift.key.coordinate_value("expiry") == "1Y"
+            and f.shift.key.coordinate_value("term") == "10Y")
+        assert atm.delta_pnl == pytest.approx(5245.67, abs=0.00501)
+        assert atm.gamma_pnl == pytest.approx(2.81, abs=0.00501)
 
 
 @pytest.mark.skipif(not SOURCE.is_file() or not (REFERENCE / "sensitivity.csv").is_file(),

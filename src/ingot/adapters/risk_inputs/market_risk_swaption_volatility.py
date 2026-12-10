@@ -47,8 +47,6 @@ def _times(asof, dc, tenors):
 
 @dataclass(frozen=True, slots=True)
 class SwaptionRiskVolatility:
-    """ATM volatility on simulation dates, with source configured rectangular risk hats."""
-
     currency: str
     source_reference: str
     source_quote_keys: tuple[str, ...]
@@ -71,10 +69,10 @@ class SwaptionRiskVolatility:
     base_nodes: Mapping[RiskFactorKey, float]
     native_shift_size_available: bool
     flat_extrapolation: bool
+    retain_source_smile_spreads: bool
 
     def volatility(self, expiry: ql.Date, term: ql.Period, strike_spread: float,
                    nodes: Mapping[RiskFactorKey, float]) -> float:
-        """Rebuild the native simulated vol grid and interpolate the trade point."""
         expiry_time = float(self.source_surface.timeFromReference(expiry))
         term_time = _tenor_length(term)
         scenario_exp_times, term_times = self.simulation_times
@@ -119,16 +117,15 @@ class SwaptionRiskVolatility:
                         else ew * tw * original * bump_ratio)
                     row.append(tuple(strike_row))
                 bumped_grid.append(tuple(row))
-            # Interpolate the changed data after applying the shift at each
-            # simulation expiry/term/strike node, matching ORE's scenario
-            # market reconstruction order.
             vol += interpolate_grid(tuple(bumped_grid)) - base_vol
+        if self.retain_source_smile_spreads:
+            vol += (self.source_volatility(expiry, term, strike_spread)
+                    - self.source_volatility(expiry, term, 0.0))
         if not isfinite(vol) or vol <= 0:
             raise UnsupportedSensitivityError("invalid bumped swaption volatility matrix")
         return float(vol)
 
     def source_volatility(self, expiry: ql.Date, term: ql.Period, strike_spread: float) -> float:
-        """Interpolate ATM quote surface plus raw ORE smile vol-spread quotes."""
         return source_swaption_volatility(self.source_surface, self.smile_expiries, self.smile_terms,
             self.smile_strikes, self.smile_vol_spreads, expiry, term, strike_spread)
 
@@ -341,4 +338,4 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
     return SwaptionRiskVolatility(currency, ref, tuple(raw.quote_keys) + tuple(smile_quote_keys), hashes,
         surface, se, st, simulation_spreads, sim_times, sim_risk_times, base, simulation_vols,
         smile_expiries, smile_terms, smile_strikes, smile_grid, tuple(shifts), shift_times, strikes,
-        MappingProxyType(nodes), available, flat)
+        MappingProxyType(nodes), available, flat, dimension == "smile" and atm_only == "true")
