@@ -37,8 +37,12 @@ def price_conditional_bond(market: LgmScenarioMarket, currency: str, valuation_d
     if maturity == t:
         result = np.ones(len(market.paths.path_ids), dtype=float)
     elif market.conditional_curve_grid is not None:
+        node_date = valuation_date if scenario_date is None else scenario_date
+        node_time = (t if scenario_date is None else
+                     market._clock.process_time(scenario_date))
         result = market._moving_curve.discount(
-            code, state_row, t, valuation_date, maturity_date, curve=curve)
+            code, state_row, t, valuation_date, maturity_date, curve=curve,
+            scenario_date=node_date, scenario_time=node_time)
     else:
         selected = ((market.conditional_discount_curves or {}).get(
             code, market.discount_curves[code].curve) if curve is None else curve)

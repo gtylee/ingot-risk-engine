@@ -64,6 +64,7 @@ class LgmScenarioMarket:
     conditional_projection_curves: Mapping[str, DiscountCurve] | None = None
     conditional_curve_grid: ScenarioCurveGrid | None = None
     additional_yield_curves: Mapping[str, LgmCurveBinding] | None = None
+    fixing_update_dates: tuple[date, ...] | None = None
     _clock: LgmMarketClock = field(init=False, repr=False, compare=False)
     _moving_curve: MovingLgmCurveGrid = field(init=False, repr=False, compare=False)
     _row_bonds: RowBondCache = field(init=False, repr=False, compare=False)
@@ -147,7 +148,15 @@ class LgmScenarioMarket:
         additional = validate_additional_yield_roles(
             paths, spec, discounts, projections, self.additional_yield_curves,
             self.conditional_curve_grid, binding_type=LgmCurveBinding)
+        fixing_dates = (tuple(self.fixing_update_dates) if self.fixing_update_dates is not None
+                        else tuple(paths.grid.calendar_dates))
+        path_dates = tuple(paths.grid.calendar_dates)
+        if (not fixing_dates or fixing_dates[0] != path_dates[0]
+                or any(a >= b for a, b in zip(fixing_dates, fixing_dates[1:]))
+                or not set(fixing_dates) <= set(path_dates)):
+            raise ValueError("fixing-update dates must be an ordered subset of the scenario path grid")
         object.__setattr__(self, "additional_yield_curves", MappingProxyType(additional))
+        object.__setattr__(self, "fixing_update_dates", fixing_dates)
         object.__setattr__(self, "discount_curves", MappingProxyType(discounts))
         object.__setattr__(self, "projection_curves", MappingProxyType(projections))
         object.__setattr__(self, "conditional_discount_curves",

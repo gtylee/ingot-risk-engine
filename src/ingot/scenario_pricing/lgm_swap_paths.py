@@ -243,6 +243,7 @@ def build_lgm_swap_path_bindings(
     if not isinstance(market, LgmScenarioMarket):
         raise TypeError("source-configured LgmScenarioMarket is required")
     asof, dates = market.paths.grid.calendar_dates[0], market.paths.grid.calendar_dates
+    update_dates = tuple(market.fixing_update_dates)
     indices = dict(ibor_indices)
     fixing_days = dict(fixing_days_by_leg)
     periods: dict[CashflowKey, IndexPeriod] = {}
@@ -258,11 +259,11 @@ def build_lgm_swap_path_bindings(
             raise ValueError(f"missing resolved swap index or fixing-day setting: {exc.args[0]}") from exc
         key = flow.trade_id, flow.leg_no, flow.cashflow_no
         periods[key] = _coupon_period(index, flow, days, at_par=use_at_par_coupons)
-        if flow.fixing_date < dates[-1]:
-            update_index = bisect_right(dates, flow.fixing_date)
-            if update_index >= len(dates):
+        if flow.fixing_date < update_dates[-1]:
+            update_index = bisect_right(update_dates, flow.fixing_date)
+            if update_index >= len(update_dates):
                 raise ValueError("future swap fixing has no later ORE scenario update")
-            update_date = dates[update_index]
+            update_date = update_dates[update_index]
             forecast_date = _next_valid_fixing(index, update_date)
             backfills[key] = IndexBackfill(update_date, forecast_date,
                                            _index_period(index, forecast_date))

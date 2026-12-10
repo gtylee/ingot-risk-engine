@@ -124,6 +124,11 @@ def build_ore_lgm_scenario_market(
     return LgmScenarioMarket(
         generated.scenarios, spec, discounts, projections,
         conditional_discounts, conditional_projections, selected_market.scenario_curve_grid,
+        fixing_update_dates=(
+            (generated.scenarios.identity.clock_reference_date,
+             *generated.closeout_grid.valuation_dates)
+            if generated.closeout_grid is not None
+            else generated.scenarios.grid.calendar_dates),
     )
 
 

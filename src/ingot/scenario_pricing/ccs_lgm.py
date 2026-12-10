@@ -10,6 +10,7 @@ from .ccs_lgm_types import (
     CouponKey, FixingKey, LgmCCSCashflowPathLedger, LgmCCSPathBindings,
     LgmCCSPathMarks, LgmCCSPathValues,
 )
+from .lgm_sticky_swap_paths import LgmStickyDateScenarioView
 
 
 def _flows(contract: CCSContract):
@@ -109,4 +110,45 @@ def price_ccs_lgm_paths(bindings: LgmCCSPathBindings) -> LgmCCSPathValues:
                else "source_ccs_lgm_raw_revaluation_not_domestic_bank_account_xva"))
 
 
-__all__ = ["price_ccs_lgm_marks", "price_ccs_lgm_paths"]
+def price_ccs_lgm_sticky_date_closeout_marks(bindings: LgmCCSPathBindings,
+                                               closeout_grid) -> LgmCCSPathMarks:
+    """Price CCS on paired closeout states with default fixings frozen."""
+    if (not isinstance(bindings,LgmCCSPathBindings)
+            or getattr(closeout_grid,"mode",None)!="StickyDate"):
+        raise ValueError("StickyDate closeout marks require source CCS bindings and grid")
+    market=bindings.market
+    dates=market.paths.grid.calendar_dates
+    date_index={day:row for row,day in enumerate(dates)}
+    pairs=tuple(getattr(closeout_grid,"valuation_to_close_out",()))
+    if not pairs or any(default not in date_index or closeout not in date_index
+                        for default,closeout in pairs):
+        raise ValueError("CCS closeout pairs must lie on the exact generated scenario grid")
+    marks={contract.trade_id:np.zeros((len(dates),len(market.paths.path_ids)),dtype=float)
+           for contract in bindings.book.contracts}
+    evaluator=CcsPathCashflows(bindings)
+    # Pseudo fixings are evaluated on ordered default updates, then reused at
+    # every closeout date. Closeout dates never enter the fixing history.
+    pseudo_rates=evaluator.backfilled_rates()
+    pseudo_fx=evaluator.backfilled_fx()
+    flows=tuple((contract.trade_id,payment_date,kind,flow)
+        for contract in bindings.book.contracts
+        for payment_date,kind,flow in _flows(contract))
+    with market.reuse_bonds_by_row():
+        for default_date,closeout_date in pairs:
+            closeout_row=date_index[closeout_date]
+            view=LgmStickyDateScenarioView(market,closeout_date)
+            evaluator.market=view
+            for trade_id,payment_date,kind,flow in flows:
+                if payment_date<=default_date:
+                    continue
+                amount=evaluator.flow_amount(flow,kind,default_date,pseudo_rates,pseudo_fx)
+                marks[trade_id][closeout_row]+=view.cashflow_mark(
+                    flow.currency,amount,default_date,payment_date)
+            evaluator.market=market
+    return LgmCCSPathMarks(dates,market.paths.identity,market.measure_currency,marks,
+        market.paths.model_spec_fingerprint,_source_hashes(bindings),
+        scope="source_ccs_sticky_date_closeout_marks_frozen_default_fixings")
+
+
+__all__ = ["price_ccs_lgm_marks", "price_ccs_lgm_paths",
+           "price_ccs_lgm_sticky_date_closeout_marks"]

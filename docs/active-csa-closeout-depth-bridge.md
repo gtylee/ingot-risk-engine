@@ -49,14 +49,15 @@ date pairing; `ActualDate` uses the legal calendar lag. Native ORE acceptance
 must independently prove which flow modes each mode accepts before the adapter
 claims support.
 
-The first calculation kernel is deliberately restricted to the verified
-`StickyDate/NonePay/NoLag` tuple. It takes margin marks from depth zero, settles
-NoLag calls on valuation dates, reads exposure from explicit depth one, and
-deflates that raw closeout value by the paired default-date numeraire once.
-It does not yet produce closeout marks for the mixed product book or publish
-the full active-CSA XVA report. The report adapter must bind exercise lifecycle
-identity and product-specific closeout marks before the kernel can be used by
-the public entrypoint.
+The verified mark route is deliberately restricted to the
+`StickyDate/NonePay/NoLag` tuple. It takes default margin marks from depth zero,
+settles NoLag calls on valuation dates, reads exposure marks from explicit
+depth one, and deflates that raw closeout value by the paired default-date
+numeraire once. A typed heterogeneous closeout-mark entrypoint now supports
+term swaps, CCS, FX forwards, simple FRAs, and cap/floors. It still does not
+publish the full active-CSA XVA report: exercise lifecycle identity, fees, and
+the candidate collateral/EPE/ENE/PFE/CVA/DVA/net integration remain to be
+bound and independently verified.
 
 ## Latest native probe
 
@@ -65,16 +66,25 @@ default dates, 4 scenarios, and depth 0/1 pairs for every non-asof cell. The
 active-CSA netting profiles had nonzero future collateral. That establishes the
 native source fixture and paired rawcube shape only.
 
-An independent candidate StickyDate term-swap pricer was then compared against
-the same native rawcube. Its first term-swap cell did not match: for
-`IRS-00-0`, default `2016-05-06`, closeout `2016-05-20`, sample 1, candidate
-depth one was `-243249.07207032514` versus native `-235412.2656` (absolute
-gap `7836.806470325129`). The candidate ordinary default mark was
-`-236671.0371348987` versus native depth zero `-236806.25`. This is an
-economic/pricing discrepancy, not float32 storage error. The candidate route
-was not wired into public active NoLag XVA and the comparison is not accepted
-as parity. Investigate the source StickyDate valuation state and path-to-sample
-mapping before adding a closeout route. The 32-trade exercise lifecycle is also
+The original exploratory comparison showed a large first-cell mismatch. This
+was traced to generating moving curve nodes at the default date/time instead of
+the closeout scenario date/time. The fix now builds nodes from the closeout
+scenario and interpolates them using the retained default valuation date with
+fixed as-of geometry. The separate fixing-update schedule uses only ordered
+default observations, excluding closeout dates from pseudo-fixing backfills.
+Closeout FX is read at the closeout row. Native depth zero is compared as
+`NPV / N(default)`; depth one is compared as raw closeout NPV and is divided by
+the paired default numeraire once when building exposure.
+
+The rerun passed **6,480 term-swap cells** (10 trades) with zero float32
+tolerance violations. The same comparison then passed CCS (8), FX forward
+(4), FRA (2), and cap/floor (4) marks, for **18,144 default/closeout cells**
+across 28 trades, 81 date pairs, four paths, and both depths. Depth-zero
+candidate marks are converted to the native `NPV / N(default)` cube coordinate;
+depth-one candidate marks match raw closeout NPV. This verifies these product
+mark partitions only. Candidate settled/pending collateral, EPE/ENE/PFE,
+CVA/DVA/net XVA parity remains unverified. Exercise/callable lifecycle marks
+and fees remain outside the validated route; the 32-trade exercise state is
 not yet frozen into candidate closeout marks.
 
 ## Acceptance evidence

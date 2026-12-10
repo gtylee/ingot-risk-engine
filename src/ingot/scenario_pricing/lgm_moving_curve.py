@@ -118,8 +118,8 @@ class MovingLgmCurveGrid:
             raise ValueError("conditional bond source discounts must be finite and positive")
         return result
 
-    def _node_recipe(self, binding: _CurveBinding, row: int, valuation_date: date,
-                     time: float, projection: bool) -> tuple[tuple[float, float, float], ...]:
+    def _node_recipe(self, binding: _CurveBinding, row: int, scenario_date: date,
+                     scenario_time: float, projection: bool) -> tuple[tuple[float, float, float], ...]:
         """Prepare source-clock scalar coefficients independent of path count."""
         grid = self.grid
         if grid is None:
@@ -134,36 +134,36 @@ class MovingLgmCurveGrid:
         if domestic_term is None:
             raise ValueError("selected domestic simulation curve lacks its QuantLib day counter")
         generator_clock = domestic_term.dayCounter()
-        q_valuation = ql.Date(valuation_date.day, valuation_date.month, valuation_date.year)
+        q_scenario = ql.Date(scenario_date.day, scenario_date.month, scenario_date.year)
         q_asof = ql.Date(
             self.paths.identity.clock_reference_date.day,
             self.paths.identity.clock_reference_date.month,
             self.paths.identity.clock_reference_date.year,
         )
-        curve_time = time
+        curve_time = scenario_time
         if projection:
-            curve_time = float(generator_clock.yearFraction(q_asof, q_valuation))
+            curve_time = float(generator_clock.yearFraction(q_asof, q_scenario))
 
         model = LGM1F(dict(self.spec.rate_params)[binding.currency])
         p0_t = self._source_discount(source_term, curve_time)
         h_t, zeta_t = model.H(curve_time), model.zeta(curve_time)
         tenor_dates = self._tenor_dates.get(row)
         if tenor_dates is None:
-            tenor_dates = grid.node_dates(valuation_date)
+            tenor_dates = grid.node_dates(scenario_date)
             self._tenor_dates[row] = tenor_dates
         terms = []
         for maturity_date in tenor_dates[1:]:
             q_maturity = ql.Date(
                 maturity_date.day, maturity_date.month, maturity_date.year)
-            maturity = curve_time + generator_clock.yearFraction(q_valuation, q_maturity)
+            maturity = curve_time + generator_clock.yearFraction(q_scenario, q_maturity)
             p0_maturity = self._source_discount(source_term, maturity)
             h_maturity = model.H(maturity)
             terms.append((p0_maturity / p0_t, h_maturity - h_t,
                           0.5 * (h_maturity**2 - h_t**2) * zeta_t))
         return tuple(terms)
 
-    def _nodes(self, binding: _CurveBinding, row: int, valuation_date: date,
-               time: float) -> tuple[np.ndarray, PreparedMovingDiscounts]:
+    def _nodes(self, binding: _CurveBinding, row: int, scenario_date: date,
+               scenario_time: float) -> tuple[np.ndarray, PreparedMovingDiscounts]:
         grid = self.grid
         if grid is None:
             raise ValueError("moving curve nodes require a configured scenario grid")
@@ -175,7 +175,7 @@ class MovingLgmCurveGrid:
             return cached
         recipe = self._recipes.get(key)
         if recipe is None:
-            recipe = self._node_recipe(binding, row, valuation_date, time, projection)
+            recipe = self._node_recipe(binding, row, scenario_date, scenario_time, projection)
             self._recipes[key] = recipe
             if len(self._recipes) > _RECIPE_CACHE_CAPACITY:
                 self._recipes.popitem(last=False)
@@ -224,7 +224,9 @@ class MovingLgmCurveGrid:
 
     def discount(self, currency: str, row: int, time: float,
                  valuation_date: date, maturity_date: date,
-                 *, curve: object | None = None) -> np.ndarray:
+                 *, curve: object | None = None,
+                 scenario_date: date | None = None,
+                 scenario_time: float | None = None) -> np.ndarray:
         grid = self.grid
         if grid is None:
             raise ValueError("moving curve interpolation requires a configured scenario grid")
@@ -232,7 +234,9 @@ class MovingLgmCurveGrid:
         source = getattr(binding.curve, "term_structure", None)
         if source is None:
             raise ValueError(f"selected curve lacks its source term structure: {binding.reference}")
-        _, prepared = self._nodes(binding, row, valuation_date, time)
+        node_date = valuation_date if scenario_date is None else scenario_date
+        node_time = time if scenario_time is None else scenario_time
+        _, prepared = self._nodes(binding, row, node_date, node_time)
         return prepared.discount(valuation_date, maturity_date,
                                  allow_extrapolation=bool(source.allowsExtrapolation()))
 

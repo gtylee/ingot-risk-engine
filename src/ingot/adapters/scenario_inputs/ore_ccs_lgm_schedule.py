@@ -192,7 +192,9 @@ def build_lgm_ccs_path_bindings(
     configured grid update after its contractual fixing date, then reused for
     that coupon when later monthly marks are valued.
     """
-    dates = market.paths.grid.calendar_dates
+    # ORE updates fixings on valuation/default dates only. StickyDate
+    # closeout rows are scenario states, not additional fixing updates.
+    dates = tuple(market.fixing_update_dates)
     asof, horizon = dates[0], dates[-1]
     if not isinstance(asof_fixing_treatment, AsOfFixingTreatment):
         raise ValueError("explicit CCS as-of fixing treatment is required")

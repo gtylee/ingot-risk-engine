@@ -12,6 +12,20 @@ import pytest
 from .active_mixed_stress_cases import stage_active_mixed
 from .cases import original_sources, _execute, _raw_hashes, _rows, _matching_cells, FLOW_KEYS, FLOW_TOL
 from .gross_offset_cases import NETS
+from ingot.adapters.product_inputs.exposure_capfloor_terms import compile_exposure_capfloor_partition
+from ingot.adapters.product_inputs.exposure_trade_partition import (
+    ExposureTradeKind, partition_exposure_portfolio,
+)
+from ingot.adapters.scenario_inputs.exposure_capfloor_partition_marks import price_exposure_capfloor_partition
+from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import _DISPATCH
+from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_exposure_linear_calibrated_run
+from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
+from ingot.adapters.scenario_inputs.exposure_observation_exercise import price_observation_exercise_partition
+from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
+    price_exposure_heterogeneous_closeout_marks, price_exposure_heterogeneous_marks,
+)
+from ingot.adapters.scenario_inputs.exposure_portfolio_mark_composition import merge_exposure_partition_marks
+from ingot.errors import UnsupportedInputError
 
 pytestmark = pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
     reason="independent fresh native active-CSA stress is opt-in")
@@ -172,6 +186,52 @@ def test_native_sticky_nonepay_nolag_has_paired_closeout_depth(original_sources,
         active_profiles.extend(float(row["ExpectedCollateral"]) for day,row in profile.items()
                                if day!="2016-02-05")
     assert any(value!=0 for value in active_profiles)
+
+    candidate=build_exposure_linear_calibrated_run(case/"Input/ore.xml",path_count=4)
+    selection=partition_exposure_portfolio(candidate.assembly)
+    term_ids=selection.select(ExposureTradeKind.TERM_SWAP)
+    ccs_ids=selection.select(ExposureTradeKind.CCS)
+    fx_ids=selection.select(ExposureTradeKind.FX_FORWARD)
+    fra_ids=selection.select(ExposureTradeKind.FRA)
+    option_ids=selection.select(ExposureTradeKind.CAPFLOOR)
+    default_marks=price_exposure_heterogeneous_marks(candidate)
+    closeout_ids=(*term_ids,*ccs_ids,*fx_ids,*fra_ids,*option_ids)
+    closeout_marks,pairs=price_exposure_heterogeneous_closeout_marks(candidate,closeout_ids)
+    exercise_ids=selection.select(ExposureTradeKind.EXERCISE)
+    with pytest.raises(UnsupportedInputError,match="does not support every selected product"):
+        price_exposure_heterogeneous_closeout_marks(candidate,(*closeout_ids,*exercise_ids))
+    assert (len(term_ids)==10 and len(ccs_ids)==8 and len(fx_ids)==4 and len(fra_ids)==2
+            and len(option_ids)==4 and len(pairs)==81)
+    dates=default_marks.dates
+    date_index={day:index for index,day in enumerate(dates)}
+    native_by_date={(key[0],row["Date"],key[2],key[3]):row
+                     for key,row in raw.items()}
+    violations=[]
+    compared_cells=0
+    for default_day,closeout_day in pairs:
+        default_row=date_index[default_day]
+        closeout_row=date_index[closeout_day]
+        for trade_id in closeout_ids:
+            for path_row in range(4):
+                sample=str(path_row+1)  # ORE CSV samples are one-based.
+                # The native cube's default NPVCalculator stores NPV/N(default).
+                # Closeout depth stores the candidate conditional closeout NPV.
+                default_numeraire=float(candidate.calibrated_run.generated_paths.scenarios
+                    .numeraires[candidate.calibrated_run.generated_paths.scenarios.measure_currency]
+                    [date_index[default_day],path_row])
+                for depth,mark in (("0",default_marks[trade_id][default_row,path_row]/default_numeraire),
+                                   ("1",closeout_marks[trade_id][closeout_row,path_row])):
+                    compared_cells+=1
+                    reference=float(native_by_date[(trade_id,default_day.isoformat(),sample,depth)]["Value"])
+                    value=float(mark)
+                    tolerance=abs(float(np.spacing(np.float32(reference))))+.000101
+                    if abs(value-reference)>tolerance:
+                        violations.append((trade_id,default_day,closeout_day,sample,depth,value,reference))
+    assert not violations, violations[:3]
+    assert compared_cells==len(closeout_ids)*81*4*2
+    assert compared_cells==18144
+    print(f"independent StickyDate swaps/CCS/FX/FRA/capfloor depth 0/1: {compared_cells} cells, "
+          "zero float32 tolerance violations")
 
 
 def test_native_active_linear_own_credit_and_funding_match(original_sources,tmp_path):
