@@ -20,9 +20,17 @@ adapter follows that implementation behavior.
 `ExerciseData` becomes the optional `HistoricalExercise` record: the recorded
 date, next contractual date selected by ORE's lower-bound lookup, and, when
 present, the cash amount and corresponding explicit/rules payment date. This is
-source data only. It does not create a valuation cashflow or alter event replay.
-Consumers must continue to fail closed when they cannot represent that history
-or an outstanding settlement obligation.
+source data only until a caller with trade identity, netting set, currency and
+long/short direction explicitly converts a historical cash amount with
+`historical_exercise_settlement`. The resulting
+`ExerciseSettlementObligation` is an immutable scheduled payment consumed by
+`compile_lifecycle` and the existing paid-flow ledger. Its payment date controls
+settlement even when the exercise date is before as-of. The adapter does not
+create an exercise decision or infer an amount when history is absent.
+
+This lifecycle path records contractual payment events only. It does not change
+observation-grid exercise policy, option marks or exercise decisions. Callers
+must keep those modes separate and provide a collision-free `CashflowId`.
 
 Exercise fees remain `ExerciseFeeTerm` values and are resolved to
 `fee_payment_dates`; their amounts and exercise eligibility stay with existing

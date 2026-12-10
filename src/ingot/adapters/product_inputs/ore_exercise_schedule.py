@@ -23,8 +23,12 @@ def resolve_exercise_dates(option: ET.Element, calendar_resolver: Callable[[str]
     if rules is not None:
         if rules.attrib:
             raise ValueError("ORE ExerciseSchedule attributes are unsupported")
+        if len(rules) != 1 or rules[0].tag != "Rules":
+            raise ValueError("ORE ExerciseSchedule requires exactly one Rules block")
         rules_node = _single(rules, "Rules", required=True)
         assert rules_node is not None
+        if any(child.attrib or list(child) for child in rules_node):
+            raise ValueError("ORE ExerciseSchedule Rules values must be plain text")
         allowed = {"StartDate", "EndDate", "Tenor", "Calendar", "Convention", "TermConvention",
                    "Rule", "EndOfMonth", "FirstDate", "LastDate"}
         unknown = sorted({child.tag for child in rules_node if child.tag not in allowed})

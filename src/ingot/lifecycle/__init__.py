@@ -16,6 +16,7 @@ from ingot.lifecycle.types import (
     AsOfPaymentTreatment,
     CashflowId,
     EventKind,
+    ExerciseSettlementObligation,
     FixingKey,
     FixingRecord,
     FixingRequirement,
@@ -35,6 +36,7 @@ from ingot.lifecycle.types import (
 
 __all__ = [
     "AsOfPaymentTreatment", "CashflowId", "EventKind", "ExerciseFeeTerm", "ExerciseLifecycleTerms",
+    "ExerciseSettlementObligation",
     "ExercisePeriod", "ExerciseSettlement", "ExerciseStyle", "FeeSettlementReference",
     "FixingKey", "FixingRecord", "FixingRequirement",
     "FixingStatus", "LifecycleError", "LifecycleEvent", "LifecyclePlan", "LifecycleState",

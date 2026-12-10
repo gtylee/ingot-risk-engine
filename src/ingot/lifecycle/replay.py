@@ -18,6 +18,7 @@ from ingot.lifecycle.types import (
     LifecycleError,
     LifecyclePlan,
     LifecycleState,
+    ExerciseSettlementObligation,
     MissingFixingError,
     OffGridEventError,
     PaidCashflow,
@@ -47,9 +48,13 @@ def _cashflow_schedule(plan: LifecyclePlan) -> dict[CashflowId, tuple[date, str,
                 settlement_date, trade.bought_currency, trade.netting_set, (trade, 0))
             schedule[CashflowId(trade.trade_id, 1, 0)] = (
                 settlement_date, trade.sold_currency, trade.netting_set, (trade, 1))
+    for obligation in plan.exercise_settlements:
+        schedule[obligation.cashflow_id] = (
+            obligation.payment_date, obligation.currency, obligation.netting_set, obligation)
     if len(schedule) != (len(plan.cashflows)
                          + sum(len(contract.optionlets) for contract in plan.capfloor_contracts)
-                         + 2 * sum(isinstance(trade, FXForward) for trade in plan.trades)):
+                 + 2 * sum(isinstance(trade, FXForward) for trade in plan.trades)
+                 + len(plan.exercise_settlements)):
         raise LifecycleError("duplicate cashflow IDs in compiled lifecycle plan")
     return schedule
 
@@ -91,6 +96,8 @@ def _signed_amount(cashflow_id: CashflowId, terms: object,
     if isinstance(terms, tuple) and len(terms) == 2 and isinstance(terms[0], FXForward):
         trade, leg_no = terms
         return trade.bought_amount if leg_no == 0 else -trade.sold_amount
+    if isinstance(terms, ExerciseSettlementObligation):
+        return terms.signed_amount
     raise UnsupportedLifecycleError(f"unsupported cashflow terms for {cashflow_id}")
 
 

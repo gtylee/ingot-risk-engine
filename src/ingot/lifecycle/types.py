@@ -180,6 +180,33 @@ class PaidCashflow:
 
 
 @dataclass(frozen=True, slots=True)
+class ExerciseSettlementObligation:
+    """Fixed cash obligation from a source-recorded exercise, pending or paid."""
+
+    cashflow_id: CashflowId
+    payment_date: date
+    netting_set: str
+    currency: str
+    signed_amount: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.cashflow_id, CashflowId):
+            raise ValueError("cashflow_id must be a CashflowId")
+        _calendar_date(self.payment_date, "exercise settlement payment_date")
+        if not isinstance(self.netting_set, str) or not self.netting_set.strip():
+            raise ValueError("exercise settlement netting_set must be non-empty")
+        object.__setattr__(self, "netting_set", self.netting_set.strip())
+        currency = self.currency.strip().upper() if isinstance(self.currency, str) else ""
+        if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+            raise ValueError("exercise settlement currency must be a three-letter code")
+        object.__setattr__(self, "currency", currency)
+        if isinstance(self.signed_amount, bool) or not isinstance(self.signed_amount, (int, float)) \
+                or not isfinite(self.signed_amount):
+            raise ValueError("exercise settlement signed_amount must be finite")
+        object.__setattr__(self, "signed_amount", float(self.signed_amount))
+
+
+@dataclass(frozen=True, slots=True)
 class PathObservation:
     """One exact path date, with actual fixings and optional current projections."""
     observation_date: date
@@ -212,6 +239,7 @@ class LifecyclePlan:
     off_grid_policy: OffGridPolicy
     asof_payment_treatment: AsOfPaymentTreatment
     observation_dates: tuple[date, ...]
+    exercise_settlements: tuple[ExerciseSettlementObligation, ...] = ()
 
     def __post_init__(self) -> None:
         _calendar_date(self.asof, "asof")
@@ -220,6 +248,12 @@ class LifecyclePlan:
         object.__setattr__(self, "capfloor_contracts", tuple(self.capfloor_contracts))
         object.__setattr__(self, "events", tuple(self.events))
         object.__setattr__(self, "fixing_requirements", tuple(self.fixing_requirements))
+        settlements = tuple(self.exercise_settlements)
+        if any(not isinstance(item, ExerciseSettlementObligation) for item in settlements):
+            raise ValueError("exercise_settlements must contain ExerciseSettlementObligation values")
+        if len({item.cashflow_id for item in settlements}) != len(settlements):
+            raise ValueError("exercise settlement cashflow IDs must be unique")
+        object.__setattr__(self, "exercise_settlements", settlements)
         object.__setattr__(self, "historical_fixings", MappingProxyType(dict(self.historical_fixings)))
         object.__setattr__(self, "projected_fixings", MappingProxyType(dict(self.projected_fixings)))
         settlement_dates = dict(self.fx_settlement_dates)
@@ -254,6 +288,7 @@ class LifecyclePlan:
             self.trades,
             self.cashflows,
             self.capfloor_contracts,
+            self.exercise_settlements,
             self.events,
             self.fixing_requirements,
             tuple(sorted(self.historical_fixings.items())),

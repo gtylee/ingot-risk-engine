@@ -19,6 +19,7 @@ from ingot.lifecycle.exercise import (
     PaymentRelativeTo,
     SettlementMethod,
 )
+from ingot.lifecycle.types import CashflowId, ExerciseSettlementObligation
 
 
 _OPTION_CHILDREN = {
@@ -272,3 +273,32 @@ def resolve_ore_exercise_terms(
                              and _single(option, "PaymentData")[0].tag == "Rules" else PaymentRelativeTo.EXPIRY),
         historical_exercise=history,
     )
+
+
+def historical_exercise_settlement(
+    terms: ExerciseLifecycleTerms,
+    *,
+    cashflow_id: CashflowId,
+    netting_set: str,
+    currency: str,
+    long_position: bool,
+) -> ExerciseSettlementObligation | None:
+    """Translate a source-recorded cash exercise into a fixed lifecycle payment.
+
+    The caller supplies trade identity, netting and currency from its resolved
+    source contract. No exercise decision or mark is inferred here.
+    """
+    if not isinstance(terms, ExerciseLifecycleTerms):
+        raise TypeError("ExerciseLifecycleTerms required")
+    if type(long_position) is not bool:
+        raise ValueError("long_position must be bool")
+    history = terms.historical_exercise
+    if history is None or history.cash_amount is None:
+        return None
+    if terms.settlement is not ExerciseSettlement.CASH:
+        raise ValueError("historical exercise cash amount requires ORE Cash settlement")
+    if history.cash_payment_date is None:
+        raise ValueError("historical cash exercise is missing its resolved payment date")
+    amount = history.cash_amount if long_position else -history.cash_amount
+    return ExerciseSettlementObligation(cashflow_id, history.cash_payment_date, netting_set,
+                                        currency, amount)

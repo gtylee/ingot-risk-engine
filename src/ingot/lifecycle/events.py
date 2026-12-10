@@ -21,6 +21,7 @@ from ingot.lifecycle.types import (
     LifecycleError,
     LifecycleEvent,
     LifecyclePlan,
+    ExerciseSettlementObligation,
     MissingFixingError,
     MissingTodayFixing,
     OffGridEventError,
@@ -97,6 +98,7 @@ def compile_lifecycle(
     observation_dates: Iterable[date] | None = None,
     off_grid_policy: OffGridPolicy | str = OffGridPolicy.REJECT,
     asof_payment_treatment: AsOfPaymentTreatment | str = AsOfPaymentTreatment.SETTLED,
+    exercise_settlements: Iterable[ExerciseSettlementObligation] = (),
 ) -> LifecyclePlan:
     """Compile event dates and fixing requirements without repricing the market.
 
@@ -157,6 +159,22 @@ def compile_lifecycle(
         raise ValueError("fx_settlement_dates contains unknown or non-FX trade IDs")
 
     cashflows, capfloors = _compile_contracts(trade_tuple, contract_context)
+    exercise_settlement_tuple = tuple(exercise_settlements)
+    if any(not isinstance(item, ExerciseSettlementObligation) for item in exercise_settlement_tuple):
+        raise ValueError("exercise_settlements must contain ExerciseSettlementObligation values")
+    scheduled_ids = {
+        CashflowId(spec.trade_id, spec.leg_no, spec.cashflow_no) for spec in cashflows
+    }
+    scheduled_ids.update(
+        CashflowId(contract.trade_id, 0, number)
+        for contract in capfloors for number, _ in enumerate(contract.optionlets, start=1)
+    )
+    scheduled_ids.update(
+        CashflowId(trade.trade_id, leg_no, 0)
+        for trade in trade_tuple if isinstance(trade, FXForward) for leg_no in (0, 1)
+    )
+    if scheduled_ids.intersection(item.cashflow_id for item in exercise_settlement_tuple):
+        raise ValueError("exercise settlement cashflow IDs collide with scheduled trade cashflows")
     events: list[LifecycleEvent] = []
     requirements: list[FixingRequirement] = []
     requirements_by_key: dict[FixingKey, list[CashflowId]] = {}
@@ -186,6 +204,12 @@ def compile_lifecycle(
             events.append(LifecycleEvent(
                 f"PAYMENT|{cashflow_id.trade_id}|{cashflow_id.leg_no}|{cashflow_id.cashflow_no}",
                 row.pay_date, EventKind.PAYMENT, contract.trade_id, (cashflow_id,)))
+
+    for obligation in exercise_settlement_tuple:
+        cashflow_id = obligation.cashflow_id
+        events.append(LifecycleEvent(
+            f"PAYMENT|{cashflow_id.trade_id}|{cashflow_id.leg_no}|{cashflow_id.cashflow_no}",
+            obligation.payment_date, EventKind.PAYMENT, cashflow_id.trade_id, (cashflow_id,)))
 
     for trade in trade_tuple:
         if isinstance(trade, FXForward):
@@ -257,7 +281,8 @@ def compile_lifecycle(
 
     return LifecyclePlan(
         asof, trade_tuple, cashflows, tuple(capfloors), tuple(events), tuple(requirements),
-        history, projections, settlement_dates, today_policy, grid_policy, payment_treatment, grid)
+        history, projections, settlement_dates, today_policy, grid_policy, payment_treatment, grid,
+        exercise_settlement_tuple)
 
 
 __all__ = ["compile_lifecycle"]
