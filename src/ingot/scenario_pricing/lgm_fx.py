@@ -45,8 +45,6 @@ def price_lgm_fx_option(contract: FxOptionContract, market: LgmScenarioMarket,
     """
     contract.require_cash_at_expiry()
     dates = market.paths.grid.calendar_dates
-    if contract.expiry > dates[0] and contract.expiry not in dates:
-        raise ValueError("FX option expiry must be an exact scenario-grid date")
     if (contract.premium_amount and contract.premium_pay_date is not None
             and contract.premium_pay_date > dates[0]
             and contract.premium_pay_date not in dates):

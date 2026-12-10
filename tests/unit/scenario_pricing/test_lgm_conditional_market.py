@@ -130,6 +130,21 @@ def test_lgm_fx_option_preserves_position_and_unpaid_premium_lifecycle():
     assert np.count_nonzero(same_day_marks) == 0
 
 
+def test_lgm_fx_option_expiry_need_not_be_an_exact_path_date():
+    market, _params, _curves = _market()
+    expiry = ASOF + timedelta(days=30)  # between the first two path dates
+    contract = FxOptionContract(
+        "off-grid-expiry", expiry, "Call", "EUR", 1_000_000.0,
+        "USD", 1_100_000.0,
+    )
+    stddev = lambda today, exercise, _strike: 0.12 * np.sqrt(
+        max(0.0, (exercise-today).days/365.0))
+    marks = price_lgm_fx_option(contract, market, stddev)
+    assert np.all(np.isfinite(marks))
+    assert np.count_nonzero(marks[0]) > 0
+    assert np.count_nonzero(marks[1:]) == 0
+
+
 class _QuantLibCurveView:
     """Small dated source-curve view for moving-grid acceptance tests."""
 
