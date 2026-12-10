@@ -122,7 +122,7 @@ def build_exposure_ccs_ir_calibration_inputs(
                 raise ExposureCcsMarketError(f"selected CCS swaption surface is missing for {request.factor}")
             long_discount_index = _swap_index_discount_reference(
                 surface.swap_index_base, swap_index_group, role)
-            discount_curve = market.curve_objects.get(long_discount_index)
+            discount_curve = market.curve_for("DiscountingCurves", long_discount_index)
             if discount_curve is None:
                 raise ExposureCcsMarketError(
                     f"selected ORE swap-index discount curve is unavailable for {request.factor}: "
@@ -148,7 +148,7 @@ def build_exposure_ccs_ir_calibration_inputs(
                 if not projection_reference:
                     raise ExposureCcsMarketError(
                         f"selected ORE projection index {schedule.index_name!r} has no role curve")
-                projection_qcurve = market.curve_objects.get(projection_reference)
+                projection_qcurve = market.curve_for("IndexForwardingCurves", projection_reference)
                 if projection_qcurve is None:
                     raise ExposureCcsMarketError(
                         f"selected ORE projection curve is unavailable for {request.factor}: "

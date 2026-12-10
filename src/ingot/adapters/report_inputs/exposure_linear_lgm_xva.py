@@ -187,10 +187,17 @@ def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_ba
 def build_original_exposure_linear_lgm_xva(
     ore_xml: str | Path, *, path_count: int | None = None,
     allow_sensitivity_base: bool = False,
+    calibrated_source: ExposureLinearCalibratedRun | None = None,
 ) -> ExposureLinearLgmXvaRun:
     """Calibrate and price source FX/FRA/CapFloor, then net and integrate static credit."""
     read_linear_xva_source_controls(ore_xml, allow_sensitivity_base=allow_sensitivity_base)
-    source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
+    if calibrated_source is None:
+        source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
+    else:
+        if (not isinstance(calibrated_source, ExposureLinearCalibratedRun)
+                or calibrated_source.assembly.entrypoint.resolve() != Path(ore_xml).resolve()):
+            raise UnsupportedInputError("supplied calibrated market belongs to another raw entrypoint")
+        source = calibrated_source
     assembly = source.assembly
     paths = source.calibrated_run.generated_paths.scenarios
     params, bindings, expired, counterparties, csa_path, csa_digest, active_terms = _source_binding(
@@ -325,6 +332,7 @@ def build_original_exposure_linear_lgm_xva(
 
 def build_classic_xva_sensitivity_base(
     ore_xml: str | Path, *, path_count: int | None = None,
+    calibrated_source: ExposureLinearCalibratedRun | None = None,
 ) -> ExposureLinearLgmXvaRun:
     """Price the ordinary inactive-CSA XVA settings backing xvaSensitivity.
 
@@ -334,4 +342,5 @@ def build_classic_xva_sensitivity_base(
     """
     return build_original_exposure_linear_lgm_xva(
         ore_xml, path_count=path_count, allow_sensitivity_base=True,
+        calibrated_source=calibrated_source,
     )

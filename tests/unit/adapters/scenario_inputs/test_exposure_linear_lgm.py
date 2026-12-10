@@ -15,7 +15,8 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
-    build_xva_offset_scenario_state, build_xva_sensitivity_market,
+    apply_xva_offset_scenario_to_assembly, build_xva_offset_scenario_state,
+    build_xva_sensitivity_market,
 )
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
@@ -148,8 +149,12 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
         run.assembly, sensitivity, sensitivity_market, sensitivity_market.base_values,
         fine_dates=(run.assembly.asof, *scenario.grid.calendar_dates[1:]),
     ).offsets is None
+    applied = apply_xva_offset_scenario_to_assembly(run.assembly, bumped_state)
+    assert applied.roles["pricing"].discount_curves["EUR"].discount(one_year) == pytest.approx(
+        fine_curve.discount(one_year), abs=1e-12)
     xva = build_classic_xva_sensitivity_base(
-        CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml", path_count=100)
+        CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml", path_count=100,
+        calibrated_source=run)
     assert xva.raw_cube.dates == (scenario.grid.calendar_dates[0],
                                   *generated.closeout_grid.valuation_dates)
     assert set(xva.adjustments_by_netting_set) == {"CPTY_A"}

@@ -369,5 +369,14 @@ def build_xva_offset_scenario_state(
     return OreXvaOffsetScenarioState(coarse, values, built_offsets, role_curve_objects)
 
 
+def apply_xva_offset_scenario_to_assembly(assembly, state: OreXvaOffsetScenarioState):
+    """Bind fine offset curves back to each selected ORE role and CCS fitter."""
+    from ingot.adapters.risk_inputs.ore_xva_sensitivity_scenarios import (
+        apply_xva_offset_scenario_to_assembly as bind_scenario,
+    )
+    return bind_scenario(assembly, state)
+
+
 __all__ = ["OreXvaOffsetScenarioState", "OreXvaSensitivityMarketState",
-           "build_xva_offset_scenario_state", "build_xva_sensitivity_market"]
+           "apply_xva_offset_scenario_to_assembly", "build_xva_offset_scenario_state",
+           "build_xva_sensitivity_market"]

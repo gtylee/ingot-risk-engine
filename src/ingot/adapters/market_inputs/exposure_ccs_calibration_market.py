@@ -1,7 +1,7 @@
 """Resolve the original CCS calibration market from selected ORE roles."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from hashlib import sha256
 from math import isfinite
@@ -54,6 +54,7 @@ class ExposureCcsCalibrationMarket:
     quote_key_sha256: Mapping[str, str]
     source_sha256: Mapping[str, str]
     rates_fx_marginal: bool = False
+    role_curve_objects: Mapping[tuple[str, str], ql.YieldTermStructure] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         swaps, fxvols, spots, curves, blockers, curve_quote_hashes, curve_residuals = (
@@ -61,9 +62,13 @@ class ExposureCcsCalibrationMarket:
             dict(self.curve_objects), dict(self.curve_blockers),
             dict(self.curve_quote_key_sha256), dict(self.curve_max_abs_quote_residual))
         selected = tuple(self.selected_curve_references)
+        role_curves = dict(self.role_curve_objects)
         if (not self.requests.requests or len(selected) != len(set(selected))
                 or set(curves) & set(blockers)
-                or set(curves) | set(blockers) != set(selected)):
+                or set(curves) | set(blockers) != set(selected)
+                or any(not isinstance(key, tuple) or len(key) != 2
+                       or key[0] not in {"DiscountingCurves", "IndexForwardingCurves"}
+                       or key[1] not in selected for key in role_curves)):
             raise ValueError("CCS curve selection must be completely built or explicitly blocked")
         targets = {key: tuple(values) for key, values in self.target_surface_volatilities.items()}
         if set(targets) != {request.factor for request in self.requests.requests}:
@@ -92,8 +97,15 @@ class ExposureCcsCalibrationMarket:
                              ("curve_quote_key_sha256", curve_quote_hashes),
                              ("curve_max_abs_quote_residual", curve_residuals),
                              ("target_surface_volatilities", targets),
-                             ("quote_key_sha256", quote_hashes), ("source_sha256", hashes)):
+                             ("quote_key_sha256", quote_hashes), ("source_sha256", hashes),
+                             ("role_curve_objects", role_curves)):
             object.__setattr__(self, name, MappingProxyType(values))
+
+    def curve_for(self, role: str, reference: str):
+        """Return an explicitly role-bound scenario curve or base source curve."""
+        if role not in {"DiscountingCurves", "IndexForwardingCurves"}:
+            raise ExposureCcsMarketError(f"unsupported CCS curve role {role!r}")
+        return self.role_curve_objects.get((role, reference), self.curve_objects.get(reference))
 
     @property
     def factor_surface_references(self) -> Mapping[str, str]:

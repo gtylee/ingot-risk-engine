@@ -70,14 +70,34 @@ def _selected_role_market(
     all_refs = discount_refs | forward_refs | spot_refs
     if not discount_refs or not forward_refs or not spot_refs:
         raise UnsupportedInputError("selected CCS simulation role is missing curves or FX spots")
-    source_curves = dict(assembly.available_curves)
+    # Preserve the selected discount/index role all the way into the path
+    # market. A raw reference may legitimately be reused in both roles while
+    # the two ORE structures have distinct spreaded offsets.
+    simulation_discounts = {}
+    simulation_forwards = {}
+    for market_key, reference in simulation.selector.objects["DiscountingCurves"].values.items():
+        curve = simulation.discount_curves.get(market_key)
+        if curve is not None:
+            simulation_discounts[reference] = curve
+    for market_key, reference in simulation.selector.objects["IndexForwardingCurves"].values.items():
+        curve = simulation.index_curves.get(market_key)
+        if curve is not None:
+            simulation_forwards[reference] = curve
     source_spots = dict(assembly.available_fx_spots)
     if ccs_market is not None:
-        for reference, curve in ccs_market.curve_objects.items():
-            source_curves.setdefault(reference, curve)
         for reference, spot in ccs_market.fx_spots.items():
             source_spots.setdefault(reference, spot.value)
-    missing_curves = (discount_refs | forward_refs) - set(source_curves)
+    selected_discounts = {reference: simulation_discounts.get(reference) for reference in discount_refs}
+    selected_forwards = {reference: simulation_forwards.get(reference) for reference in forward_refs}
+    if ccs_market is not None:
+        for reference in discount_refs:
+            selected_discounts[reference] = selected_discounts[reference] or ccs_market.curve_for(
+                "DiscountingCurves", reference)
+        for reference in forward_refs:
+            selected_forwards[reference] = selected_forwards[reference] or ccs_market.curve_for(
+                "IndexForwardingCurves", reference)
+    missing_curves = ({reference for reference, curve in selected_discounts.items() if curve is None}
+                      | {reference for reference, curve in selected_forwards.items() if curve is None})
     missing_spots = spot_refs - set(source_spots)
     if missing_curves or missing_spots:
         raise UnsupportedInputError(
@@ -101,8 +121,8 @@ def _selected_role_market(
     )
     return OreExposureScenarioMarket(
         assembly.asof,
-        {reference: source_curves[reference] for reference in discount_refs},
-        {reference: source_curves[reference] for reference in forward_refs},
+        {reference: selected_discounts[reference] for reference in discount_refs},
+        {reference: selected_forwards[reference] for reference in forward_refs},
         {reference: source_spots[reference] for reference in spot_refs},
         role_configs, provenance, source_hashes, grid,
     )
@@ -147,7 +167,9 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
                 basket.instruments, basket.projection_curve_references, strict=True)
         }
         for reference in references:
-            ql_curve = market.curve_objects.get(reference)
+            curve_role = ("DiscountingCurves" if reference == basket.discount_curve_reference
+                          else "IndexForwardingCurves")
+            ql_curve = market.curve_for(curve_role, reference)
             if ql_curve is None:
                 ql_curve = assembly.available_curves.get(reference)
             if ql_curve is None:
@@ -241,7 +263,7 @@ def _resolve_exposure_ccs_model_market(
             )
             curve_digests = dict(basket.inputs.curve_digests)
             for reference, role in reference_curves:
-                ql_curve = market.curve_objects.get(reference)
+                ql_curve = market.curve_for("DiscountingCurves", reference)
                 if ql_curve is None:
                     ql_curve = assembly.available_curves.get(reference)
                 if ql_curve is None:
