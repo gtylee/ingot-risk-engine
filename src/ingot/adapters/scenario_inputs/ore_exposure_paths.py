@@ -13,6 +13,9 @@ import numpy as np
 
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.curve_views import curve_fingerprint
+from ingot.adapters.scenario_inputs.ore_exposure_curve_identity import (
+    exposure_curve_fingerprints,
+)
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions import CloseOutGrid
 from ingot.ore_definitions._grid import _day_counter
@@ -327,18 +330,12 @@ def generate_ore_exposure_paths(
     for currency, reference in model_ref_by_currency.items():
         curve_ids[currency] = curve_fingerprint(
             curve_views[currency], source.grid.calendar_dates, source.grid.model_times)
-    all_refs = discount_refs | forward_refs
-    fingerprint_views = dict(curve_views)
-    for reference in all_refs:
-        if reference in market.discount_curves:
-            curve = market.discount_curves[reference]
-        else:
-            curve = market.forward_curves[reference]
-        if reference not in fingerprint_views:
-            fingerprint_views[reference] = _GridCurveView(
-                reference, curve, source, market.object_provenance[reference])
-        curve_ids[reference] = curve_fingerprint(
-            fingerprint_views[reference], source.grid.calendar_dates, source.grid.model_times)
+    def fingerprint_view(reference, curve):
+        return _GridCurveView(reference, curve, source, market.object_provenance[reference])
+
+    curve_ids.update(exposure_curve_fingerprints(
+        discount_refs, forward_refs, market.discount_curves, market.forward_curves,
+        fingerprint_view, source.grid.calendar_dates, source.grid.model_times))
 
     content = (
         source.source_sha256, tuple((key, market.source_sha256[key])

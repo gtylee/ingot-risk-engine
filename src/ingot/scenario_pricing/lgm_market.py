@@ -1,12 +1,4 @@
-"""Measure-preserving conditional market views for ORE LGM scenarios.
-
-ORE's cross-asset scenario generator moves each currency discount curve and
-each named index forwarding curve to the current scenario state. Product
-engines revalue against those curves, convert to the domestic currency, and
-divide by the LGM numeraire once. This module provides that curve view without
-turning LGM paths into domestic bank-account paths or adding a covariance
-adjustment that the ordinary discounting engine does not apply.
-"""
+"""Measure-preserving conditional curve views for ORE LGM scenarios."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -22,6 +14,7 @@ from ingot.curve_views import curve_fingerprint
 from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
+from ingot.scenario_pricing.curve_grid_validation import scenario_curve_fingerprint_key
 from ingot.scenario_pricing.lgm_market_clock import LgmMarketClock
 from ingot.scenario_pricing.lgm_conditional_bonds import RowBondCache, RowVectorCache
 from ingot.scenario_pricing.lgm_moving_curve import MovingLgmCurveGrid
@@ -132,17 +125,23 @@ class LgmScenarioMarket:
         if set(paths.fx_spots) != set(expected_pairs):
             raise ValueError("conditional market FX factors differ from the generated path factors")
         for index, binding in projections.items():
+            projection_fingerprint = paths.curve_fingerprints.get(
+                scenario_curve_fingerprint_key("projection", binding.reference),
+                paths.curve_fingerprints.get(binding.reference))
             if (not index or binding.currency not in currencies
                     or binding.curve.reference_date != paths.identity.clock_reference_date
-                    or paths.curve_fingerprints.get(binding.reference) != curve_fingerprint(
+                    or projection_fingerprint != curve_fingerprint(
                         binding.curve, paths.grid.calendar_dates, paths.grid.model_times)):
                 raise ValueError(f"selected projection curve differs from the generated paths: {index}")
         if set(discounts) != set(currencies):
             raise ValueError("conditional market requires each selected scenario discount curve")
         for currency, binding in discounts.items():
+            discount_fingerprint = paths.curve_fingerprints.get(
+                scenario_curve_fingerprint_key("discount", binding.reference),
+                paths.curve_fingerprints.get(binding.reference))
             if (binding.currency != currency
                     or binding.curve.reference_date != paths.identity.clock_reference_date
-                    or paths.curve_fingerprints.get(binding.reference) != curve_fingerprint(
+                    or discount_fingerprint != curve_fingerprint(
                         binding.curve, paths.grid.calendar_dates, paths.grid.model_times)):
                 raise ValueError(f"selected scenario discount curve differs from generated paths: {currency}")
         additional = validate_additional_yield_roles(

@@ -2,6 +2,7 @@
 
 from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
+from datetime import date, timedelta
 import os
 from xml.etree import ElementTree as ET
 
@@ -20,6 +21,7 @@ from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
 )
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_curve_identity import exposure_curve_fingerprints
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     build_exposure_linear_calibrated_run,
 )
@@ -28,6 +30,7 @@ from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import render_original_exposure_linear_lgm_reports
 from ingot.errors import UnsupportedInputError
+from ingot.curve_views import ContinuousCurveView
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor
 
@@ -35,6 +38,31 @@ SOURCE = NATIVE_ROOT / 'Examples/Exposure/Input'
 CLASSIC_XVA_SOURCE = Path(os.environ.get(
     "INGOT_PINNED_ENGINE_SOURCE", str(NATIVE_ROOT.parent / "ore-git"),
 )) / "Examples/XvaRisk/Input"
+
+
+def test_role_curve_fingerprints_keep_same_reference_structures_distinct():
+    asof = date(2016, 2, 5)
+    dates = (asof, asof + timedelta(days=365))
+    times = (0.0, 1.0)
+
+    def curve(rate, provenance):
+        return ContinuousCurveView(
+            asof, "ACT/365F", "FlatForward", 2.0, provenance,
+            lambda day: (day - asof).days / 365.0,
+            lambda time: np.exp(-rate * time),
+        )
+
+    discount = curve(0.01, "discount-role")
+    forwarding = curve(0.02, "index-role")
+    fingerprints = exposure_curve_fingerprints(
+        ("shared/reference",), ("shared/reference",),
+        {"shared/reference": discount}, {"shared/reference": forwarding},
+        lambda _reference, selected: selected, dates, times,
+    )
+    assert fingerprints["ore-scenario-role:discount:shared/reference"] != fingerprints[
+        "ore-scenario-role:projection:shared/reference"]
+    assert fingerprints["shared/reference"] == fingerprints[
+        "ore-scenario-role:discount:shared/reference"]
 
 
 def test_sobol_prefix_is_full_dimensional_not_reduced_stream():
@@ -160,6 +188,60 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
     assert set(xva.adjustments_by_netting_set) == {"CPTY_A"}
     assert xva.adjustments_by_netting_set["CPTY_A"].cva == pytest.approx(
         60903.11458061968, abs=0.01)
+
+
+@pytest.mark.skipif(not (CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml").is_file(),
+                    reason="pinned classic XVA raw source unavailable")
+def test_classic_xva_discount_bump_preserves_grid_and_base_bump_base_identity():
+    entrypoint = CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml"
+    base = build_exposure_linear_calibrated_run(entrypoint, path_count=100)
+    active = base.assembly.report_request.active_by_name["xvaSensitivity"]
+    sensitivity = resolve_xva_sensitivity(
+        parse_sensitivity_xml(base.assembly.entrypoint.parent /
+                              active.parameter("sensitivityConfigFile")),
+        base.assembly, base_currency=base.assembly.report_request.base_currency,
+    )
+    coarse = build_xva_sensitivity_market(base.assembly, sensitivity)
+    key = next(shift.key for shift in sensitivity.shifts
+               if shift.key.kind == "DISCOUNT_CURVE" and shift.key.qualifier == "EUR"
+               and shift.key.coordinate_value("pillar") == "1Y")
+    fine_dates = (base.assembly.asof,
+                  *base.calibrated_run.generated_paths.scenarios.grid.calendar_dates[1:])
+
+    def recalibrate(values):
+        state = build_xva_offset_scenario_state(
+            base.assembly, sensitivity, coarse, values, fine_dates=fine_dates)
+        shocked_assembly = apply_xva_offset_scenario_to_assembly(base.assembly, state)
+        return build_exposure_linear_calibrated_run(
+            entrypoint, path_count=100, assembly_override=shocked_assembly)
+
+    base_again = recalibrate(dict(coarse.base_values))
+    bumped_values = dict(coarse.base_values)
+    bumped_values[key] += 0.0001
+    bumped = recalibrate(bumped_values)
+    base_paths = base.calibrated_run.generated_paths
+    bumped_paths = bumped.calibrated_run.generated_paths
+    reset_paths = base_again.calibrated_run.generated_paths
+    assert base_paths.stream_seed == bumped_paths.stream_seed == reset_paths.stream_seed == 42
+    assert base_paths.stream_algorithm == bumped_paths.stream_algorithm == reset_paths.stream_algorithm
+    assert base_paths.full_factor_order == bumped_paths.full_factor_order == reset_paths.full_factor_order
+    assert base_paths.scenarios.path_ids == bumped_paths.scenarios.path_ids == reset_paths.scenarios.path_ids
+    assert base_paths.scenarios.grid.calendar_dates == bumped_paths.scenarios.grid.calendar_dates
+    assert base_paths.scenarios.grid.model_times == bumped_paths.scenarios.grid.model_times
+    assert base_paths.scenarios.grid.calendar_dates == reset_paths.scenarios.grid.calendar_dates
+    assert base_paths.scenarios.grid.model_times == reset_paths.scenarios.grid.model_times
+    base_xva = build_classic_xva_sensitivity_base(
+        entrypoint, path_count=100, calibrated_source=base)
+    bump_xva = build_classic_xva_sensitivity_base(
+        entrypoint, path_count=100, calibrated_source=bumped)
+    reset_xva = build_classic_xva_sensitivity_base(
+        entrypoint, path_count=100, calibrated_source=base_again)
+    base_cva = base_xva.adjustments_by_netting_set["CPTY_A"].cva
+    bump_cva = bump_xva.adjustments_by_netting_set["CPTY_A"].cva
+    reset_cva = reset_xva.adjustments_by_netting_set["CPTY_A"].cva
+    assert base_cva == pytest.approx(60903.11458061968, abs=0.01)
+    assert reset_cva == pytest.approx(base_cva, abs=1e-10)
+    assert bump_cva != pytest.approx(base_cva, abs=1e-5)
 
 
 @pytest.mark.parametrize("case,trade_count,net_count", [
