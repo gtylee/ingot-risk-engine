@@ -23,6 +23,7 @@ from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
                            CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
 from ingot.reports.ore_csv import write_reports
+from ingot.reports.ore_request import OreReportRequest
 
 if TYPE_CHECKING:
     from ingot.adapters.minimal_setup_request import MinimalSetupRequest
@@ -36,11 +37,18 @@ class EngineCapabilityStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class EngineCapabilityDispatch:
+    """One capability decision and the typed source analytic selection.
+
+    Report-driven adapters share ``report_request`` so the dispatcher, CLI,
+    and neighboring analytic lanes can consume the same parsed ORE selector.
+    """
+
     capability: str
     status: EngineCapabilityStatus
     request: MinimalSetupRequest | None = None
     error: str | None = None
     prepared_result: object | None = None
+    report_request: OreReportRequest | None = None
 
 
 def _entrypoint_working_directory(
@@ -78,6 +86,9 @@ def dispatch_ore_capability(
         if scenario_backend != "torch-cpu" or capability != "exposure_ccs_original":
             return EngineCapabilityDispatch("scenario_backend", EngineCapabilityStatus.INVALID_SUPPORTED,
                 error="CPU Torch scenario backend currently supports only configured CCS-containing swap portfolios with inactive CSA")
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
+        report_request = read_ore_report_request(ET.parse(Path(ore_xml)).getroot())
         prepared = build_original_cli_reports(Path(ore_xml), capability, scenario_backend=scenario_backend)
         if not prepared.complete:
             blockers = tuple(reason for item in prepared.artifacts for reason in item.get("blockers", ())
@@ -85,7 +96,7 @@ def dispatch_ore_capability(
             return EngineCapabilityDispatch("scenario_backend", EngineCapabilityStatus.INVALID_SUPPORTED,
                 error=prepared.error or "; ".join(blockers) or prepared.diagnostic)
         return EngineCapabilityDispatch("original_cli_reports", EngineCapabilityStatus.RESOLVED,
-                                        prepared_result=prepared)
+                                        prepared_result=prepared, report_request=report_request)
     from ingot.adapters.minimal_setup_profile import minimal_setup_profile_matches
     from ingot.adapters.minimal_setup_request import (
         MinimalSetupRequest, resolve_minimal_setup_request,
@@ -124,18 +135,24 @@ def dispatch_ore_capability(
         except Exception as exc:
             return EngineCapabilityDispatch(
                 ratio_capability, EngineCapabilityStatus.INVALID_SUPPORTED, error=str(exc))
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
         return EngineCapabilityDispatch(
-            ratio_capability, EngineCapabilityStatus.RESOLVED, prepared_result=prepared)
+            ratio_capability, EngineCapabilityStatus.RESOLVED, prepared_result=prepared,
+            report_request=read_ore_report_request(ET.parse(Path(ore_xml)).getroot()))
 
     from ingot.adapters.original_cli_reports import (
         build_original_cli_reports, select_original_cli_capability,
     )
     original_capability = select_original_cli_capability(Path(ore_xml))
     if original_capability is not None:
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
+        report_request = read_ore_report_request(ET.parse(Path(ore_xml)).getroot())
         prepared = build_original_cli_reports(Path(ore_xml), original_capability)
         return EngineCapabilityDispatch(
             "original_cli_reports", EngineCapabilityStatus.RESOLVED,
-            prepared_result=prepared)
+            prepared_result=prepared, report_request=report_request)
     return EngineCapabilityDispatch(capability, EngineCapabilityStatus.NOT_APPLICABLE)
 
 

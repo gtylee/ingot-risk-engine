@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio,
-    configured_curvebuilding_scope, heterogeneous_linear_candidate,
+    configured_curvebuilding_scope, generic_linear_exposure_candidate,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot.adapters.original_cli_completion import core_analytics_complete
@@ -129,7 +129,7 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
     if ("forwardrateagreement" in product_kinds
             and product_kinds <= {"forwardrateagreement", "swap"} and "npv" in analytics):
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
-    if linear_lgm and heterogeneous_linear_candidate(product_kinds,source,root):
+    if linear_lgm and generic_linear_exposure_candidate(product_kinds,source,root):
         return "exposure_linear_lgm_original"
     if product_kinds == {"capfloor"} and "npv" in analytics:
         if linear_lgm:
@@ -309,14 +309,14 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
         ordinary = _build_fx(source, native_live=True)
     elif kinds == {"capfloor"}:
         ordinary = _build_capfloor(source)
-    elif heterogeneous_linear_candidate(kinds,source,root):
+    elif generic_linear_exposure_candidate(kinds,source,root):
         from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_artifacts
         reports, artifacts, active = build_heterogeneous_cli_artifacts(source)
         return _bundle("exposure_linear_lgm_original", source, active, reports,
             all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
-            ("mixed active CSA CVA diagnostic"
+            ("active CSA CVA diagnostic"
              if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
-             "source-selected heterogeneous portfolio on shared paths and static credit"), artifacts)
+             "source-selected linear portfolio on shared paths and static credit"), artifacts)
     elif "forwardrateagreement" in kinds:
         ordinary = _build_fra(source)
     else:

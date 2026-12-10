@@ -74,8 +74,8 @@ def configured_curvebuilding_scope(source: Path, root: ET.Element,
         return False
 
 
-def heterogeneous_linear_candidate(products: set[str], source: Path, root: ET.Element) -> bool:
-    """Route actual mixed source families, preserving specialized report scopes."""
+def generic_linear_exposure_candidate(products: set[str], source: Path, root: ET.Element) -> bool:
+    """Route supported linear source families, including a single term swap."""
     if not products or not products <= {"capfloor","swap","fxforward","forwardrateagreement"}:
         return False
     from ingot.adapters.product_inputs.exposure_trade_partition import (
@@ -90,4 +90,7 @@ def heterogeneous_linear_candidate(products: set[str], source: Path, root: ET.El
         # Known raw mixed families still enter the typed source validator
         # rather than silently falling through to narrower ordinary pricing.
         return len(products)>1 and not products <= {"swap","forwardrateagreement"}
-    return len(families)>1 and not families <= {ExposureTradeKind.FRA,ExposureTradeKind.OVERNIGHT_SWAP,ExposureTradeKind.FIXED_SWAP}
+    return (ExposureTradeKind.TERM_SWAP in families or
+            (len(families)>1 and not families <= {
+                ExposureTradeKind.FRA, ExposureTradeKind.OVERNIGHT_SWAP,
+                ExposureTradeKind.FIXED_SWAP}))
