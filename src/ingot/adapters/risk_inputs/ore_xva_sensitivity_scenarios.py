@@ -46,10 +46,31 @@ def apply_xva_offset_scenario_to_assembly(assembly, state):
     if (not isinstance(getattr(state, "role_curve_objects", None), Mapping)
             or not hasattr(state, "offsets")):
         raise TypeError("resolved XVA offset scenario state is required")
-    if not state.role_curve_objects:
-        return assembly
     roles = dict(assembly.roles)
     ccs_role_curves = dict(assembly.ccs_calibration_market.role_curve_objects)
+    available_spots = dict(assembly.available_fx_spots)
+    ccs_spots = dict(assembly.ccs_calibration_market.fx_spots)
+    coarse_spots = state.coarse_market.market.fx_spots_asof
+    for role_name, role in tuple(roles.items()):
+        selected_spots = role.selector.objects.get("FxSpots")
+        if selected_spots is None:
+            continue
+        role_spots = dict(role.fx_spots)
+        changed = False
+        for pair, reference in selected_spots.values.items():
+            raw_pair = (pair[:3], pair[3:]) if len(pair) == 6 else None
+            if raw_pair is None or raw_pair not in coarse_spots or reference not in available_spots:
+                continue
+            value = float(coarse_spots[raw_pair])
+            if value == assembly.available_fx_spots[reference]:
+                continue
+            available_spots[reference] = value
+            role_spots[pair] = value
+            if reference in ccs_spots:
+                ccs_spots[reference] = replace(ccs_spots[reference], value=value)
+            changed = True
+        if changed:
+            roles[role_name] = replace(role, fx_spots=role_spots)
     for (role_name, section, market_key, reference), curve in state.role_curve_objects.items():
         role = roles.get(role_name)
         if role is None or role.selector.objects.get(section) is None:
@@ -80,8 +101,10 @@ def apply_xva_offset_scenario_to_assembly(assembly, state):
             selected[market_key] = curve
             role = replace(role, index_curves=selected)
         roles[role_name] = role
-    ccs_market = replace(assembly.ccs_calibration_market, role_curve_objects=ccs_role_curves)
-    return replace(assembly, roles=roles, ccs_calibration_market=ccs_market)
+    ccs_market = replace(assembly.ccs_calibration_market, role_curve_objects=ccs_role_curves,
+                         fx_spots=ccs_spots)
+    return replace(assembly, roles=roles, available_fx_spots=available_spots,
+                   ccs_calibration_market=ccs_market)
 
 
 def apply_xva_volatility_scenario_to_assembly(assembly, sensitivity, factor_values):
@@ -140,9 +163,16 @@ def apply_xva_volatility_scenario_to_assembly(assembly, sensitivity, factor_valu
             matrix = [list(surface.quote_values[i * len(source_terms):(i + 1) * len(source_terms)])
                       for i in range(len(source_expiries))]
             i, j = source_expiries.index(expiry), source_terms.index(term)
-            if node_value == matrix[i][j]:
+            source_node = matrix[i][j]
+            if node_value == source_node:
                 continue
-            matrix[i][j] = node_value
+            relative_move = (node_value / source_node - 1.0
+                             if shift.kind == "relative" else None)
+            absolute_move = node_value - source_node
+            matrix = [[(value * (1.0 + relative_move) if relative_move is not None
+                        else value + absolute_move) for value in row] for row in matrix]
+            if any(value <= 0.0 or not isfinite(value) for row in matrix for value in row):
+                raise UnsupportedInputError("parallel XVA swaption volatility shift is invalid")
             bumped = build_swaption_matrix(
                 asof=assembly.asof, calendar=calendar,
                 business_day_convention=bdc, day_counter=dc,
@@ -170,12 +200,23 @@ def apply_xva_volatility_scenario_to_assembly(assembly, sensitivity, factor_valu
             if expiry not in expiries:
                 raise UnsupportedInputError("XVA FX volatility factor is absent from its configured market grid")
             surface = market.fx_vol_surfaces[reference]
-            dates = tuple(asof + ql.Period(value) for value in expiries)
-            vols = [float(surface.surface.blackVol(day, 0.0, True)) for day in dates]
-            i = expiries.index(expiry)
-            if node_value == vols[i]:
+            source_expiries = tuple(key.split("/")[-2] for key in surface.quote_keys)
+            if len(source_expiries) != len(surface.quote_values):
+                raise UnsupportedInputError("selected FX volatility surface has incomplete source quotes")
+            dates = tuple(surface.calendar.advance(asof, ql.Period(value))
+                          for value in source_expiries)
+            vols = list(surface.quote_values)
+            source_node = float(surface.surface.blackVol(
+                asof + ql.Period(expiry), 0.0, True))
+            if node_value == source_node:
                 continue
-            vols[i] = node_value
+            relative_move = (node_value / source_node - 1.0
+                             if shift.kind == "relative" else None)
+            absolute_move = node_value - source_node
+            vols = [(value * (1.0 + relative_move) if relative_move is not None
+                     else value + absolute_move) for value in vols]
+            if any(value <= 0.0 or not isfinite(value) for value in vols):
+                raise UnsupportedInputError("parallel XVA FX volatility shift is invalid")
             bumped = ql.BlackVarianceCurve(asof, list(dates), vols,
                                            surface.surface.dayCounter(), False)
             bumped.enableExtrapolation()
