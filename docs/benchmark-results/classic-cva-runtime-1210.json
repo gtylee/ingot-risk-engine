@@ -1,0 +1,128 @@
+{
+  "task": "Classic scenario-repriced CVA sensitivity runtime and raw ORE comparison",
+  "reviewed_base_sha": "0fd2d3fb8175569824c2342aa738767d96a057ed",
+  "implementation_branch": "codex/classic-cva-runtime-1210",
+  "source": {
+    "engine_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+    "entrypoint": "Examples/XvaRisk/Input/ore_sensi_classic.xml",
+    "raw_input_tree_sha256": {
+      "Examples/Input": {
+        "files": 9,
+        "sha256": "38838759e91c56dc0ae1a85efa2c4774430599b59bddf3f6f20c6eea9dda2b1f"
+      },
+      "Examples/XvaRisk/Input": {
+        "files": 36,
+        "sha256": "8d5b96cc247ac79132ce582734bcf1bc4c6664d66c216b5036242f2721090fe1"
+      },
+      "OREData/ored": {
+        "files": 839,
+        "sha256": "0a64ff7eb654382ae2ecca0c8faed591305a51d813f10dfabab2982e5a8eef22"
+      }
+    },
+    "native_executable_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+    "native_executable_processes": 1,
+    "simulation_samples": 100,
+    "seed": 42,
+    "configured_factor_buckets": 14,
+    "valuation_states": 16
+  },
+  "runtime": {
+    "profile": {
+      "method": "cProfile around build_classic_xva_sensitivity_base(path_count=100)",
+      "baseline_wall_seconds": 135.182,
+      "baseline_function_calls": 304559798,
+      "candidate_wall_seconds": 8.516,
+      "candidate_function_calls": 21683472,
+      "base_cva_baseline_and_candidate_eur": 60903.11458061968,
+      "base_cva_absolute_difference_eur": 0.0,
+      "profiled_speedup": 15.88,
+      "baseline_hotspots": {
+        "closeout_mark_pricing_cumulative_seconds": 128.311,
+        "conditional_bond_calls": 2892316,
+        "term_contribution_iterator_calls": 1182009
+      },
+      "change": "StickyDate closeout repricing now resolves coupon terms only for the requested default valuation row instead of regenerating all grid rows for each default/closeout pair."
+    },
+    "full_public_cli": {
+      "command": "python -m ingot <fresh staged ore_sensi_classic.xml>",
+      "exit_code": 0,
+      "wall_seconds": 46.87,
+      "manifest_complete": true,
+      "manifest_core_analytics_complete": true,
+      "scenario_output_rows": 48,
+      "zero_sensitivity_rows": 33,
+      "par_sensitivity_rows": 39,
+      "jacobian_entries": 23,
+      "inverse_jacobian_entries": 28
+    },
+    "native_ore_cli": {
+      "command": "<pinned Engine build>/App/ore Input/ore_sensi_classic.xml",
+      "exit_code": 0,
+      "wall_seconds": 34.20
+    },
+    "baseline_full_cli": {
+      "status": "interrupted_before_first_bumped_state_completed",
+      "elapsed_lower_bound_seconds": 570,
+      "profiled": true,
+      "stack_at_interrupt": "Repeated StickyDate closeout conditional-bond pricing while processing the first discount-curve bump."
+    }
+  },
+  "comparison": {
+    "scenario_cva": {
+      "candidate_rows": 48,
+      "native_rows": 48,
+      "matching_state_factor_entity_keys": 48,
+      "maximum_absolute_difference_eur": 0.1611345274,
+      "maximum_non_fx_volatility_difference_eur": 0.0051663507,
+      "largest_residual_factor": "FXVolatility/EURUSD/0/5Y/ATM"
+    },
+    "zero_sensitivity_cva": {
+      "candidate_rows": 33,
+      "native_rows": 33,
+      "matching_factor_entity_keys": 33,
+      "maximum_base_xva_difference_eur": 0.0,
+      "maximum_delta_difference_eur": 0.16,
+      "maximum_non_fx_volatility_delta_difference_eur": 0.0,
+      "csv_delta_precision_eur": 0.01
+    },
+    "par_sensitivity_cva": {
+      "candidate_rows": 39,
+      "native_rows": 39,
+      "matching_factor_entity_keys": 39,
+      "maximum_base_xva_difference_eur": 0.0001,
+      "maximum_delta_difference_eur": 0.1608,
+      "maximum_non_fx_volatility_delta_difference_eur": 0.0006,
+      "csv_delta_precision_eur": 0.0001
+    },
+    "jacobian": {
+      "candidate_entries": 23,
+      "native_entries": 23,
+      "matching_keys": 23,
+      "maximum_absolute_difference": 5.1e-12
+    },
+    "inverse_jacobian": {
+      "candidate_entries": 28,
+      "native_entries": 28,
+      "matching_keys": 28,
+      "maximum_absolute_difference": 4.1e-12
+    },
+    "report_metadata": "Numeric rows were matched by factor and entity keys. Native ORE writes zero ShiftSize values for volatility rows; output shift-size fields are therefore not used as numeric comparison keys. No acceptance tolerance was widened."
+  },
+  "validation": {
+    "command": "pytest tests/unit/scenario_pricing/test_lgm_sticky_swap_paths.py tests/unit/adapters/report_inputs/test_xva_sensitivity_cli.py tests/unit/adapters/scenario_inputs/test_exposure_linear_lgm.py -k 'sticky_swap_paths or xva_jacobian_csv_axes or xva_scenario_csv or classic_xva'",
+    "result": "9 passed, 6 deselected",
+    "coverage": [
+      "single-row term selection preserves date/trade/coupon order",
+      "invalid selected rows are rejected",
+      "inverse Jacobian raw/par label orientation",
+      "scenario factor report labels use the ORE source notation",
+      "common seed and path identity across bumped valuations",
+      "role-specific curve bindings and source-helper par Jacobian"
+    ]
+  },
+  "remaining_scope": [
+    "Fresh native parity is established only for this pinned classic EUR/USD XvaRisk source and its 100-sample configuration.",
+    "The FX-volatility residual remains about EUR 0.16; no threshold was relaxed.",
+    "General arbitrary CSA/MPOR state combinations and broad cross-product xvaSensitivity support remain unsupported."
+  ]
+}

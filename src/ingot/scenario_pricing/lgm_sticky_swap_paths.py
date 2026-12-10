@@ -134,7 +134,8 @@ def price_lgm_swap_path_marks_sticky_date(bindings: LgmSwapPathBindings,
             rows = _iter_term_path_contributions(
                 bindings.cashflows, dates, view, bindings.observed_fixings,
                 bindings.index_periods, bindings.index_backfills,
-                bindings.asof_fixing_treatment, backfill_market=market)
+                bindings.asof_fixing_treatment, backfill_market=market,
+                valuation_row=default_row)
             for flow, row, amount in rows:
                 if row == default_row:
                     results[flow.trade_id][closeout_row] += amount

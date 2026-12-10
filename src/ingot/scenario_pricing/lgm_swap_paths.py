@@ -308,12 +308,16 @@ def _backfill_sources(cashflows, index_backfills):
 
 
 def iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
-                             index_backfills, asof_fixing_treatment, *, backfill_sources=None):
+                             index_backfills, asof_fixing_treatment, *, backfill_sources=None,
+                             valuation_row=None):
     """Resolve fixing/payment branches without touching any scenario vectors.
 
     Terms are date-major, then original trade-major and coupon order; the
     ordinal counts only live coupon contributions for each trade/date.
     """
+    if (valuation_row is not None
+            and (type(valuation_row) is not int or not 0 <= valuation_row < len(dates))):
+        raise ValueError("selected swap valuation row must lie on the scenario grid")
     asof = dates[0]
     backfill_sources = (_backfill_sources(cashflows, index_backfills)
                         if backfill_sources is None else backfill_sources)
@@ -322,6 +326,8 @@ def iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
         by_trade.setdefault(flow.trade_id, []).append(
             (flow, (flow.trade_id, flow.leg_no, flow.cashflow_no)))
     for row, valuation_date in enumerate(dates):
+        if valuation_row is not None and row != valuation_row:
+            continue
         for trade_flows in by_trade.values():
             ordinal = 0
             for flow, key in trade_flows:
@@ -362,13 +368,14 @@ def local_swap_coupon_amount(scale, rate, spread, gearing=1.0):
 
 def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
                                  index_periods, index_backfills, asof_fixing_treatment,
-                                 *, backfill_market=None):
+                                 *, backfill_market=None, valuation_row=None):
     sources = _backfill_sources(cashflows, index_backfills)
     # Preserve the native eager backfill evaluation order and errors.
     fixing_market = market if backfill_market is None else backfill_market
     backfilled = {key: _evaluate_forward(fixing_market, source) for key, source in sources.items()}
     for term in iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
-            index_backfills, asof_fixing_treatment, backfill_sources=sources):
+            index_backfills, asof_fixing_treatment, backfill_sources=sources,
+            valuation_row=valuation_row):
         flow, rate = term.flow, term.rate
         if term.backfill_key is not None:
             rate = backfilled[term.backfill_key]

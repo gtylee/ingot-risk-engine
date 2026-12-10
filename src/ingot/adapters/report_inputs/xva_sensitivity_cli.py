@@ -56,12 +56,35 @@ def _factor_name(shift) -> str:
     return f"{label.ore_type}/{label.name}/{label.index}/{coordinate}"
 
 
+def _scenario_factor_name(key, shifts) -> str:
+    if key is None:
+        return ""
+    try:
+        return _factor_name(shifts[key])
+    except KeyError as exc:
+        raise UnsupportedInputError("XVA sensitivity scenario has an unresolved factor") from exc
+
+
 def _csv(header, rows) -> str:
     stream = StringIO(newline="")
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(header)
     writer.writerows(rows)
     return stream.getvalue()
+
+
+def _jacobian_rows(labels, jacobian, inverse, threshold):
+    jacobi_rows = [
+        (labels[column], labels[row], f"{jacobian[row, column]:.12f}")
+        for row in range(len(labels)) for column in range(len(labels))
+        if abs(jacobian[row, column]) >= threshold
+    ]
+    inverse_rows = [
+        (labels[column], labels[row], f"{inverse[row, column]:.12f}")
+        for row in range(len(labels)) for column in range(len(labels))
+        if abs(inverse[row, column]) >= threshold
+    ]
+    return jacobi_rows, inverse_rows
 
 
 def _base_valuation(run, draws_id: str) -> XvaScenarioValuation:
@@ -156,7 +179,7 @@ def build_classic_xva_sensitivity_cli_reports(
         valuation = cached[scenario.valuation_id]
         for entity, components in valuation.values.items():
             scenario_rows.append((scenario.direction,
-                                  "" if scenario.factor is None else str(scenario.factor),
+                                  _scenario_factor_name(scenario.factor, shifts),
                                   entity.netting_set_id, entity.trade_id or "",
                                   result.reporting_currency, f"{components['CVA']:.10f}"))
     reports = {
@@ -231,12 +254,8 @@ def build_classic_xva_sensitivity_cli_reports(
             names = {shift.key: _factor_name(shift).rsplit("/", 1)[0]
                      for shift in sensitivity.shifts}
             labels = [names[key] for key in rates_keys]
-            jacobi_rows = [(labels[column], labels[row], f"{jacobian[row, column]:.12f}")
-                           for row in range(len(labels)) for column in range(len(labels))
-                           if abs(jacobian[row, column]) >= threshold]
-            inverse_rows = [(labels[row], labels[column], f"{inverse[row, column]:.12f}")
-                            for row in range(len(labels)) for column in range(len(labels))
-                            if abs(inverse[row, column]) >= threshold]
+            jacobi_rows, inverse_rows = _jacobian_rows(
+                labels, jacobian, inverse, threshold)
             jacobi_file = request.parameter("jacobiOutputFile", "xva_sensi_jacobi.csv")
             inverse_file = request.parameter(
                 "jacobiInverseOutputFile", "xva_sensi_jacobi_inverse.csv")
