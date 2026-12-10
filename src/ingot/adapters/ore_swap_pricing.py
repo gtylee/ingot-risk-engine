@@ -15,6 +15,7 @@ from ingot.adapters.ore_swap_portfolio import (
 from ingot.cashflows.ore_swap import DatedSwapCouponValue, evaluate_ore_swap_leg
 from ingot.cashflows.schedules import compile_schedule
 from ingot.adapters.ore_eur_swap_curves import build_eur_swap_curve_closure
+from ingot.conventions.calendar_adjustments import applied_calendar_adjustments
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,15 +55,17 @@ def price_configured_eur_swaps(ore_xml: Path) -> ConfiguredEurSwapPricingResult:
         raise ValueError("configured EUR curve asof differs from the ORE request")
     discount, projections = dated_inputs_from_market_closure(closure)
     fixings = parse_global_fixings(request.fixing_file.read_text())
-    coupons = tuple(row for leg in request.legs for row in evaluate_ore_swap_leg(
-        leg, asof=request.asof, global_fixings=fixings, discount_curve=discount,
-        projection_curves=projections, today_fixing="projected",
-        use_at_par_coupons_curves=request.use_at_par_coupons_curves,
-        use_at_par_coupons_trades=request.use_at_par_coupons_trades))
-    expected_coupon_count = sum(len(compile_schedule(
-        replace(leg.terms, index_name=None, fixed_rate=0.0)
-        if leg.terms.index_name == "EUR-EONIA" else leg.terms))
-        for leg in request.legs)
+    with applied_calendar_adjustments(request.calendar_adjustments):
+        coupons = tuple(row for leg in request.legs for row in evaluate_ore_swap_leg(
+            leg, asof=request.asof, global_fixings=fixings, discount_curve=discount,
+            projection_curves=projections, today_fixing="projected",
+            use_at_par_coupons_curves=request.use_at_par_coupons_curves,
+            use_at_par_coupons_trades=request.use_at_par_coupons_trades,
+            calendar_adjustments=request.calendar_adjustments))
+        expected_coupon_count = sum(len(compile_schedule(
+            replace(leg.terms, index_name=None, fixed_rate=0.0)
+            if leg.terms.index_name == "EUR-EONIA" else leg.terms))
+            for leg in request.legs)
     if (len(coupons) != expected_coupon_count
             or any(row.settled != (row.payment_date <= request.asof) for row in coupons)):
         raise ValueError("ORE swap coupon schedule or settled-payment selection differs")

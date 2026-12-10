@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index
+from ingot.conventions.calendar_adjustments import CalendarAdjustment
 from .schedules import ScheduleCoupon, ScheduleTerms, compile_schedule, notional_exchange_payment_dates
 from .ql_evaluation import (HistoricalIborCashflow, HistoricalOvernightCashflow,
                             DatedDiscountCurveInput, HistoricalIborEvaluationRequest,
@@ -163,6 +164,7 @@ def evaluate_ore_swap_leg(
     use_at_par_coupons_trades: bool,
     prepared_geometry: PreparedSwapLegGeometry | None = None,
     coupon_terms_by_number: Mapping[int, ScheduleTerms] | None = None,
+    calendar_adjustments: tuple[CalendarAdjustment, ...] = (),
 ) -> tuple[DatedSwapCouponValue, ...]:
     """Value one resolved leg, optionally with coupon-specific economics.
 
@@ -235,6 +237,7 @@ def evaluate_ore_swap_leg(
             use_at_par_coupons_curves=use_at_par_coupons_curves,
             use_at_par_coupons_trades=use_at_par_coupons_trades,
             calendar_identity=_calendar_identity(terms),
+            calendar_adjustments=calendar_adjustments,
         )
         if index.overnight:
             requests = tuple(HistoricalOvernightEvaluationRequest(

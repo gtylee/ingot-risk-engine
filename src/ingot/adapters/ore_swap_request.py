@@ -14,6 +14,7 @@ from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_swap_portfolio import OreSwapLegSpec, parse_ore_swap_portfolio
 from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources
 from ingot.market_types import ResolvedMarketRole
+from ingot.conventions.calendar_adjustments import CalendarAdjustment, read_calendar_adjustments
 
 
 _SUPPORTED_SETUP_PARAMETERS = frozenset({
@@ -41,6 +42,7 @@ class ConfiguredEurSwapRequest:
     reports: dict[str, str]
     ore_file: Path
     source_files: tuple[tuple[str, Path], ...]
+    calendar_adjustments: tuple[CalendarAdjustment, ...]
     use_at_par_coupons_curves: bool
     use_at_par_coupons_trades: bool
 
@@ -90,9 +92,6 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
     unsupported_setup = set(setup) - _SUPPORTED_SETUP_PARAMETERS
     if unsupported_setup:
         raise ValueError(f"unsupported ORE Setup parameter(s): {sorted(unsupported_setup)}")
-    if setup.get("calendarAdjustment", ""):
-        raise ValueError(
-            "calendarAdjustment is not represented by the deterministic product schedule adapter")
     use_at_par_curves = _use_at_par_coupons_curves(setup_node)
     use_at_par_trades = _use_at_par_coupons_trades(setup_node)
     if not use_at_par_curves:
@@ -114,6 +113,9 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
     fixings = _regular(input_dir / setup["fixingDataFile"])
     source_paths = {key: _regular(input_dir / setup[key]) for key in
                     ("curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile", "pricingEnginesFile")}
+    adjustment_path = (_regular(input_dir / setup["calendarAdjustment"])
+                       if setup.get("calendarAdjustment", "") else None)
+    calendar_adjustments = read_calendar_adjustments(adjustment_path) if adjustment_path else ()
     try:
         pricing_role = resolve_pricing_configuration(source_paths["marketConfigFile"],
                                                      pricing_selector)
@@ -156,10 +158,14 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
         raise ValueError("supported EUR swaps require EUR NPV and cashflow analytics")
     market_sources = EurSwapMarketSources(
         source_paths["curveConfigFile"], source_paths["conventionsFile"],
-        source_paths["marketDataFile"], source_paths["marketConfigFile"])
-    sources = (("ore.xml", path), ("portfolio", portfolio), ("fixings", fixings),
-               *((key, source_paths[key]) for key in sorted(source_paths)))
+        source_paths["marketDataFile"], source_paths["marketConfigFile"],
+        calendar_adjustments)
+    sources = [("ore.xml", path), ("portfolio", portfolio), ("fixings", fixings)]
+    sources.extend((key, source_paths[key]) for key in sorted(source_paths))
+    if adjustment_path is not None:
+        sources.append(("calendarAdjustment", adjustment_path))
     return ConfiguredEurSwapRequest(asof, base, legs, tuple(counterparties), input_dir,
                                     output_dir, market_sources, pricing_role, portfolio,
-                                    fixings, reports, path, sources,
+                                    fixings, reports, path, tuple(sources),
+                                    calendar_adjustments,
                                     use_at_par_curves, use_at_par_trades)

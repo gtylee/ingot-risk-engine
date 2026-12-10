@@ -207,13 +207,50 @@ def test_fixing_aware_route_rejects_unsupported_curve_coupon_mode(tmp_path):
         read_configured_eur_swap_request(copy)
 
 
-def test_calendar_adjustment_is_not_silently_ignored(tmp_path):
+def test_calendar_adjustment_matches_native_example51_custom_target_holiday(tmp_path, result):
     copy = _copied_ore(tmp_path)
     root = ET.parse(copy).getroot()
     ET.SubElement(root.find("./Setup"), "Parameter", {"name": "calendarAdjustment"}).text = "calendar.xml"
     copy.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
-    with pytest.raises(ValueError, match="calendarAdjustment is not represented"):
-        read_configured_eur_swap_request(copy)
+    (copy.parent / "calendar.xml").write_text(
+        "<CalendarAdjustments><Calendar name='TARGET'><AdditionalHolidays>"
+        "<Date>2016-03-01</Date></AdditionalHolidays><AdditionalBusinessDays/>"
+        "</Calendar></CalendarAdjustments>")
+    request = read_configured_eur_swap_request(copy)
+    assert request.calendar_adjustments == (("TARGET", ("2016-03-01",), ()),)
+    adjusted = price_configured_eur_swaps(copy)
+    assert dict(adjusted.npvs) == pytest.approx({
+        "Swap_Euribor": -378127.979981, "Swap_OIS": 282677.792314}, abs=1e-6)
+    moved = next(row for row in adjusted.coupons
+                 if row.trade_id == "Swap_Euribor" and row.leg_number == 1
+                 and row.coupon_number == 1)
+    assert (moved.payment_date.isoformat(), moved.accrual_start.isoformat(),
+            moved.accrual_end.isoformat()) == ("2016-03-02", "2015-03-02", "2016-03-02")
+    assert moved.signed_amount == pytest.approx(98510.0, abs=1e-8)
+    assert dict(adjusted.npvs)["Swap_Euribor"] - dict(result.npvs)["Swap_Euribor"] == pytest.approx(
+        -1384.141264, abs=1e-6)
+
+
+def test_conflicting_calendar_inputs_a_b_a_are_isolated(tmp_path):
+    copy = _copied_ore(tmp_path)
+    root = ET.parse(copy).getroot()
+    ET.SubElement(root.find("./Setup"), "Parameter", {"name": "calendarAdjustment"}).text = "calendar.xml"
+    copy.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    calendar_file = copy.parent / "calendar.xml"
+    holiday = ("<CalendarAdjustments><Calendar name='TARGET'><AdditionalHolidays>"
+               "<Date>2016-03-01</Date></AdditionalHolidays><AdditionalBusinessDays/>"
+               "</Calendar></CalendarAdjustments>")
+    business_day = ("<CalendarAdjustments><Calendar name='TARGET'><AdditionalHolidays/>"
+                    "<AdditionalBusinessDays><Date>2016-03-01</Date></AdditionalBusinessDays>"
+                    "</Calendar></CalendarAdjustments>")
+    calendar_file.write_text(holiday)
+    first_a = price_configured_eur_swaps(copy)
+    calendar_file.write_text(business_day)
+    b = price_configured_eur_swaps(copy)
+    calendar_file.write_text(holiday)
+    second_a = price_configured_eur_swaps(copy)
+    assert first_a.npvs == second_a.npvs
+    assert dict(b.npvs)["Swap_Euribor"] != dict(first_a.npvs)["Swap_Euribor"]
 
 
 def test_unknown_setup_settings_fail_closed_instead_of_being_ignored(tmp_path):
