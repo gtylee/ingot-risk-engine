@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
+import numpy as np
 import pytest
 
 from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
@@ -35,6 +36,100 @@ def test_cubic_grid_uses_selected_clock_for_dynamic_time_queries():
     assert grid.volatility_at_time(.75,.015)==grid.volatility(asof+270,.015)
     with pytest.raises(ValueError,match="invalid"):
         grid.volatility_at_time(float("nan"),.015)
+
+
+@pytest.mark.parametrize(("vol_type", "quote_type", "shift"), [
+    ("Lognormal", "RATE_LNVOL", None),
+    ("ShiftedLognormal", "RATE_SLNVOL", .03),
+])
+def test_public_source_selected_scenario_resolver_builds_direct_black_optionlets(
+        tmp_path, vol_type, quote_type, shift):
+    """Exercise selected surface routing without altering pinned Exposure inputs."""
+    from ingot.products.capfloor import CapFloorContract
+    from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
+
+    asof=date(2016, 2, 5)
+    qd=ql.Date.from_date(asof)
+    curve=ql.FlatForward(qd, .02, ql.Actual365Fixed())
+    curve.enableExtrapolation()
+    discount_ref="Yield/USD/USD1D"
+    forward_ref="Yield/USD/USD3M"
+    ref="CapFloorVolatility/USD/USD_CF_B"
+    values={"DiscountingCurves":SimpleNamespace(values={"USD":discount_ref}),
+            "IndexForwardingCurves":SimpleNamespace(values={"USD-LIBOR-3M":forward_ref}),
+            "CapFloorVolatilities":SimpleNamespace(values={"USD":ref})}
+    selector=SimpleNamespace(objects=values)
+    pricing=SimpleNamespace(selector=selector, discount_curves={"USD":curve},
+                            index_curves={"USD-LIBOR-3M":curve})
+    simulation=SimpleNamespace(selector=SimpleNamespace(objects=values))
+    config=tmp_path/"curveconfig.xml"
+    config.write_text(f"""<CurveConfiguration>
+      <YieldCurves><YieldCurve><CurveId>USD1D</CurveId><Currency>USD</Currency></YieldCurve></YieldCurves>
+      <CapFloorVolatilities><CapFloorVolatility>
+        <CurveId>USD_CF_B</CurveId><VolatilityType>{vol_type}</VolatilityType>
+        <Extrapolation>Linear</Extrapolation><InterpolateOn>OptionletVolatilities</InterpolateOn>
+        <InputType>OptionletVolatilities</InputType><TimeInterpolation>LinearFlat</TimeInterpolation>
+        <StrikeInterpolation>LinearFlat</StrikeInterpolation><IncludeAtm>FALSE</IncludeAtm>
+        <DayCounter>Actual/365 (Fixed)</DayCounter><Calendar>UnitedStates</Calendar>
+        <BusinessDayConvention>Following</BusinessDayConvention><Tenors>1Y,2Y</Tenors>
+        <Strikes>0.01,0.02</Strikes><IborIndex>USD-LIBOR-3M</IborIndex>
+        <DiscountCurve>{discount_ref}</DiscountCurve></CapFloorVolatility></CapFloorVolatilities>
+      </CurveConfiguration>""")
+    market=tmp_path/"market.txt"
+    quotes=[f"{asof:%Y%m%d} CAPFLOOR/{quote_type}/USD/{expiry}/3M/0/0/{strike} 0.20"
+            for expiry in ("1Y", "2Y") for strike in ("0.01", "0.02")]
+    if shift is not None:
+        quotes.append(f"{asof:%Y%m%d} CAPFLOOR/SHIFT/USD/3M {shift}")
+    market.write_text("\n".join(quotes)+"\n")
+    simulation_file=tmp_path/"simulation.xml"
+    simulation_file.write_text("""<Simulation><Market><CapFloorVolatilities>
+      <Simulate>false</Simulate><ReactionToTimeDecay>ConstantVariance</ReactionToTimeDecay>
+      <Currencies><Currency>USD</Currency></Currencies></CapFloorVolatilities></Market></Simulation>""")
+    ore=tmp_path/"ore.xml"
+    ore.write_text("<ORE><Setup><Parameter name='useAtParCouponsCurves'>Y</Parameter></Setup></ORE>")
+    contract=CapFloorContract("cap", "cap", 1, asof, date(2026,2,5), 1e6,
+        .02, None, "USD", "USD-LIBOR-3M", "3M", ql.UnitedStates(ql.UnitedStates.GovernmentBond),
+        ql.UnitedStates(ql.UnitedStates.GovernmentBond), ql.Following, ql.ModifiedFollowing,
+        ql.Following, ql.DateGeneration.Forward, False, ql.Actual360(), 2, 1., 0.)
+    assembly=SimpleNamespace(asof=asof, entrypoint=ore, roles={"pricing":pricing,"simulation":simulation},
+        source_files={"curveConfigFile":config,"marketDataFile":market,"simulationFile":simulation_file},
+        available_curves={discount_ref:curve,forward_ref:curve}, source_sha256={"fixture":"raw"},
+        assert_sources_unchanged=lambda:None)
+    selected=resolve_exposure_optionlets(assembly,(contract,))["USD-LIBOR-3M"]
+    surface=selected.ordinary_surface()
+    assert surface.volatility_type==vol_type
+    assert surface.displacement==(shift or 0.)
+    assert surface.volatility(date(2017,2,5),.02)==pytest.approx(.20)
+
+
+@pytest.mark.parametrize(("vol_type", "shift"), [("Lognormal", 0.), ("ShiftedLognormal", .03)])
+def test_lgm_capfloor_black_scenario_mark_uses_index_rate_distribution(vol_type, shift):
+    from ingot.products.capfloor import CapFloorContract
+    from ingot.scenario_pricing.lgm_capfloor import price_lgm_capfloor
+
+    asof=date(2016,2,5)
+    currency_calendar=ql.UnitedStates(ql.UnitedStates.GovernmentBond)
+    contract=CapFloorContract("black-cap", "cap", 1, date(2016,5,9), date(2016,8,9), 1e6,
+        .02, None, "USD", "USD-LIBOR-3M", "3M", currency_calendar, currency_calendar,
+        ql.Following, ql.ModifiedFollowing, ql.Following, ql.DateGeneration.Forward,
+        False, ql.Actual360(), 2, 1., 0.)
+    dates=(asof,date(2016,8,9))
+    market=SimpleNamespace(paths=SimpleNamespace(
+        grid=SimpleNamespace(calendar_dates=dates),path_ids=(0,1,2,3)),
+        cashflow_mark=lambda currency,amount,today,payment:amount)
+    index=ql.USDLibor(ql.Period("3M"))
+    fixings=SimpleNamespace(name="USD-LIBOR-3M",index=index,
+        rate=lambda today,fixing,start,end,accrual:np.full(4,.03))
+    sigma=.12
+    actual=price_lgm_capfloor(contract,market,fixings,lambda *_:sigma,
+        volatility_type=vol_type,displacement=shift)
+    schedule=ql.Schedule(ql.Date.from_date(contract.start),ql.Date.from_date(contract.end),ql.Period("3M"),
+        currency_calendar,ql.Following,ql.ModifiedFollowing,ql.DateGeneration.Forward,False)
+    coupons=ql.IborLeg([1e6],schedule,index,ql.Actual360(),ql.Following,[2],[1.],[0.],
+                       withIndexedCoupons=False)
+    unit=ql.blackFormula(ql.Option.Call,.02,.03,sigma,1.,shift)
+    expected=1e6*sum(ql.as_floating_rate_coupon(coupon).accrualPeriod()*unit for coupon in coupons)
+    np.testing.assert_allclose(actual[0],expected,rtol=0,atol=1e-8)
 
 
 @pytest.mark.parametrize("simulate,decay",[("true","ConstantVariance"),("false","ForwardVariance")])

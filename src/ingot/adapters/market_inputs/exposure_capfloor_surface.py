@@ -105,7 +105,7 @@ def _resolve_interpolated_optionlet_surface(assembly, node, *, index, currency, 
             or any(not isfinite(x) for x in strikes)
             or tuple(sorted(strikes)) != strikes):
         raise UnsupportedInputError("cap/floor strike grid must be finite and strictly increasing")
-    selection = CapFloorQuoteSelection(currency, index, contract.index_period,
+    selection = CapFloorQuoteSelection(currency, index, contract.tenor,
         frozenset(expiries), frozenset(strikes), volatility_type, quote_includes_index)
     quote_ids = []
     market_path = assembly.source_files["marketDataFile"]
@@ -120,7 +120,7 @@ def _resolve_interpolated_optionlet_surface(assembly, node, *, index, currency, 
     model_shift_text = _one(node, "ModelShift", required=False)
     output_shift_text = _one(node, "OutputShift", required=False)
     spec = CapFloorCalibrationSpec(
-        index=index, curve_id=_one(node, "CurveId"), rate_period=contract.index_period,
+        index=index, curve_id=_one(node, "CurveId"), rate_period=contract.tenor,
         calendar=_one(node, "Calendar"), business_day_convention=_one(node, "BusinessDayConvention"),
         day_counter=_one(node, "DayCounter"),
         settlement_days=int(_one(node, "SettlementDays", required=False) or "0"),
@@ -131,8 +131,8 @@ def _resolve_interpolated_optionlet_surface(assembly, node, *, index, currency, 
         time_interpolation=time_interpolation, strike_interpolation=strike_interpolation,
         allow_extrapolation=True, quote_includes_index_name=quote_includes_index,
         projection_reference=projection_ref,
-        source_model_shift=None if model_shift_text is None else float(model_shift_text),
-        source_output_shift=None if output_shift_text is None else float(output_shift_text),
+        source_model_shift=None if not model_shift_text else float(model_shift_text),
+        source_output_shift=None if not output_shift_text else float(output_shift_text),
     )
     pricing = assembly.roles["pricing"]
     pricing_curve_id = pricing.selector.objects["DiscountingCurves"].values[currency]
