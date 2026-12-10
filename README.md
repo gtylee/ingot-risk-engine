@@ -40,9 +40,11 @@ current source boundaries and dated native comparisons.
 
 ## Get started
 
-Python 3.11+ is required. The current portable source checks use
-QuantLib-Python 1.44; older bindings may lack helpers needed by selected
-products. Install from this repository checkout:
+Python 3.11+ and QuantLib-Python 1.44+ are required. The source cap/floor
+helper construction uses the binding that sets an effective date and excludes
+the first caplet; that helper is unavailable in QuantLib-Python 1.38. The
+public factory does not expose the same two-argument operation, so a fallback
+would change the helper schedule. Install from this repository checkout:
 
 ```sh
 python -m venv .venv

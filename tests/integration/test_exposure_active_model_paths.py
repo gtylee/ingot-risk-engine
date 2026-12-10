@@ -2,6 +2,7 @@
 from dataclasses import replace
 import csv
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import shutil
@@ -215,11 +216,19 @@ def test_original_ccs_cli_matches_fresh_native_pathwise_outputs(tmp_path):
         [sys.executable, "-m", "ingot", "Input/ore_ccs.xml"], cwd=candidate,
         env=env, capture_output=True, text=True, check=False,
     )
-    # The CLI writes the supported NPV/path/XVA reports, then exits 255 because
-    # this full source request also contains unsupported market reports.
-    assert candidate_run.returncode == 255, candidate_run.stdout + candidate_run.stderr
+    # The public CLI returns success once requested core analytics complete;
+    # supplemental market reports remain explicitly incomplete in the receipt.
+    assert candidate_run.returncode == 0, candidate_run.stdout + candidate_run.stderr
     candidate_output = candidate / "Output/ccs"
     native_output = native / "Output/ccs"
+    manifest = json.loads((candidate_output / "ingot_original_report_manifest.json").read_text())
+    assert manifest["core_analytics_complete"] is True
+    assert manifest["complete"] is False
+    artifact_status = {row["name"]: row["status"] for row in manifest["artifacts"]}
+    assert artifact_status["npv"] == "COMPLETE"
+    assert artifact_status["scenario_cube"] == "COMPLETE"
+    assert artifact_status["cva_and_exposure"] == "COMPLETE"
+    assert any(status in {"PARTIAL", "UNSUPPORTED"} for status in artifact_status.values())
     for name in ("npv.csv", "rawcube.csv", "xva.csv"):
         assert (candidate_output / name).is_file()
         assert (native_output / name).is_file()
