@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -127,6 +128,59 @@ def test_active_ccs_fx_fit_uses_exact_selected_curve_from_source_assembly(tmp_pa
         left, right = getattr(paths.scenarios, field), getattr(replay.scenarios, field)
         assert left.keys() == right.keys()
         assert all((left[key] == right[key]).all() for key in left)
+
+
+@pytest.mark.parametrize(("field", "value"), (("PaymentLag", "30"), ("EOM", "true")))
+def test_active_resettable_ccs_curve_rejects_unimplemented_convention_fields(
+    tmp_path, field, value,
+):
+    """Unsupported resettable fields become selected-curve blockers, not ignored inputs."""
+    from ingot.adapters.ore_exposure_market import assemble_exposure_market
+
+    examples = tmp_path / "Examples"
+    shutil.copytree(NATIVE_EXAMPLES / "Input", examples / "Input")
+    shutil.copytree(NATIVE_EXAMPLES / "Exposure/Input", examples / "Exposure/Input")
+    conventions = examples / "Input/conventions.xml"
+    tree = ET.parse(conventions)
+    selected = next(node for node in tree.getroot().findall("./CrossCurrencyBasis")
+                    if node.findtext("./Id") == "EUR-USD-XCCY-BASIS-CONVENTIONS")
+    ET.SubElement(selected, field).text = value
+    tree.write(conventions, encoding="utf-8", xml_declaration=True)
+
+    assembly = assemble_exposure_market(examples / "Exposure/Input/ore_ccs.xml")
+    assert assembly.ccs_calibration_market is not None
+    blocker = assembly.ccs_calibration_market.curve_blockers[
+        "Yield/USD/USD-IN-EUR"
+    ]
+    assert f"unsupported fields: {field}" in blocker
+
+
+@pytest.mark.parametrize(("quote", "replacement", "reason"), (
+    ("FXFWD/RATE/EUR/USD/3M", "FXFWD/RATE/USD/EUR/3M", "pair orientation"),
+    ("CC_BASIS_SWAP/BASIS_SPREAD/USD/3M/EUR/3M/2Y",
+     "CC_BASIS_SWAP/BASIS_SPREAD/USD/6M/EUR/3M/2Y", "tenor differs"),
+))
+def test_active_resettable_ccs_curve_rejects_wrong_quote_orientation_or_tenor(
+    tmp_path, quote, replacement, reason,
+):
+    from ingot.adapters.ore_exposure_market import assemble_exposure_market
+
+    examples = tmp_path / "Examples"
+    shutil.copytree(NATIVE_EXAMPLES / "Input", examples / "Input")
+    shutil.copytree(NATIVE_EXAMPLES / "Exposure/Input", examples / "Exposure/Input")
+    curve_config = examples / "Input/curveconfig.xml"
+    tree = ET.parse(curve_config)
+    selected_curve = next(node for node in tree.getroot().findall("./YieldCurves/YieldCurve")
+                          if node.findtext("./CurveId") == "USD-IN-EUR")
+    matches = [node for node in selected_curve.findall(".//Quote") if node.text == quote]
+    assert len(matches) == 1
+    matches[0].text = replacement
+    tree.write(curve_config, encoding="utf-8", xml_declaration=True)
+
+    assembly = assemble_exposure_market(examples / "Exposure/Input/ore_ccs.xml")
+    assert assembly.ccs_calibration_market is not None
+    blocker = assembly.ccs_calibration_market.curve_blockers["Yield/USD/USD-IN-EUR"]
+    assert reason in blocker
 
 
 @pytest.mark.skipif(

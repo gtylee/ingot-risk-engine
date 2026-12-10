@@ -30,6 +30,83 @@ class ConfiguredCrossCurrencySegment:
     projection_foreign_id: str = ""
 
 
+def validate_resettable_cross_currency_declarations(
+    *, asof: ql.Date, fx_segment: ConfiguredCrossCurrencySegment,
+    basis_segment: ConfiguredCrossCurrencySegment, fx_fields: Mapping[str, str],
+    basis_fields: Mapping[str, str],
+) -> None:
+    """Validate selected resettable convention and quote axes before quote loading."""
+    allowed_fx = {"Id", "SpotDays", "SourceCurrency", "TargetCurrency", "PointsFactor",
+                  "AdvanceCalendar", "SpotRelative", "Convention"}
+    allowed_basis = {"Id", "SettlementDays", "SettlementCalendar", "RollConvention",
+                     "FlatIndex", "SpreadIndex", "IsResettable", "FlatIndexIsResettable"}
+    unsupported = (set(fx_fields) - allowed_fx) | (set(basis_fields) - allowed_basis)
+    if unsupported:
+        raise UnsupportedSensitivityError(
+            "selected cross-currency conventions declare unsupported fields: "
+            + ", ".join(sorted(unsupported)))
+    source, target = _currency_pair(fx_segment.spot_rate_id)
+    if ((fx_fields.get("SourceCurrency", "").upper(),
+         fx_fields.get("TargetCurrency", "").upper()) != (source, target)
+            or basis_segment.spot_rate_id != fx_segment.spot_rate_id):
+        raise UnsupportedSensitivityError("FX-forward convention orientation differs from its spot quote")
+
+    def ascending(ids: tuple[str, ...], prefix: tuple[str, ...], tenor_at: int, label: str):
+        maturities = []
+        for quote_id in ids:
+            parts = quote_id.split("/")
+            if len(parts) != len(prefix) + 1 or tuple(parts[:len(prefix)]) != prefix:
+                raise UnsupportedSensitivityError(
+                    f"selected {label} quote {quote_id!r} has unsupported pair orientation"
+                )
+            try:
+                maturity = asof + _period(parts[tenor_at])
+            except Exception as exc:
+                raise UnsupportedSensitivityError(
+                    f"selected {label} quote {quote_id!r} has invalid tenor"
+                ) from exc
+            if maturity <= asof or (maturities and maturity <= maturities[-1]):
+                raise UnsupportedSensitivityError(f"selected {label} tenors must be unique and ascending")
+            maturities.append(maturity)
+
+    ascending(fx_segment.quote_ids, ("FXFWD", "RATE", source, target), 4, "FX-forward")
+    try:
+        flat_index = resolve_index(basis_fields["FlatIndex"])
+        spread_index = resolve_index(basis_fields["SpreadIndex"])
+    except (KeyError, ValueError) as exc:
+        raise UnsupportedSensitivityError("resettable basis index convention is unsupported") from exc
+    if not _source_flag(basis_fields.get("FlatIndexIsResettable", ""),
+                        "FlatIndexIsResettable"):
+        raise UnsupportedSensitivityError(
+            "resettable cross-currency basis requires a resettable flat index")
+    if (flat_index.currency != target or spread_index.currency != source
+            or not _source_flag(basis_fields.get("IsResettable", ""), "IsResettable")):
+        raise UnsupportedSensitivityError("resettable basis orientation differs from the FX quote")
+    maturities = []
+    for quote_id in basis_segment.quote_ids:
+        parts = quote_id.split("/")
+        if (len(parts) != 7 or parts[:2] != ["CC_BASIS_SWAP", "BASIS_SPREAD"]
+                or parts[2].upper() != flat_index.currency
+                or parts[4].upper() != spread_index.currency):
+            raise UnsupportedSensitivityError(
+                f"selected cross-currency basis quote {quote_id!r} has unsupported currency orientation"
+            )
+        try:
+            flat_tenor, spread_tenor, maturity_tenor = map(_period, (parts[3], parts[5], parts[6]))
+        except Exception as exc:
+            raise UnsupportedSensitivityError(
+                f"selected cross-currency basis quote {quote_id!r} has invalid tenor"
+            ) from exc
+        if flat_tenor != _period(flat_index.tenor) or spread_tenor != _period(spread_index.tenor):
+            raise UnsupportedSensitivityError(
+                f"selected cross-currency basis quote {quote_id!r} tenor differs from its index convention"
+            )
+        maturity = asof + maturity_tenor
+        if maturity <= asof or (maturities and maturity <= maturities[-1]):
+            raise UnsupportedSensitivityError("selected cross-currency basis tenors must be unique and ascending")
+        maturities.append(maturity)
+
+
 def _source_flag(value: str, label: str) -> bool:
     normalized = value.strip().casefold()
     if normalized in {"y", "yes", "true", "1"}:
@@ -79,7 +156,23 @@ def _fx_curve(asof: ql.Date, curve_id: str, curve_currency: str,
     spot_handle = ql.QuoteHandle(ql.SimpleQuote(float(spot_value)))
     external = ql.YieldTermStructureHandle(dependencies[segment.discount_curve_id])
     helper_rows = []
+    maturities = []
     for quote_id in segment.quote_ids:
+        parts = quote_id.split("/")
+        if (len(parts) != 5 or parts[:2] != ["FXFWD", "RATE"]
+                or (parts[2].upper(), parts[3].upper()) != (source, target)):
+            raise UnsupportedSensitivityError(
+                f"selected FX-forward quote {quote_id!r} has unsupported pair orientation"
+            )
+        try:
+            maturity = asof + _period(parts[4])
+        except Exception as exc:
+            raise UnsupportedSensitivityError(
+                f"selected FX-forward quote {quote_id!r} has invalid tenor"
+            ) from exc
+        if maturity <= asof or (maturities and maturity <= maturities[-1]):
+            raise UnsupportedSensitivityError("selected FX-forward tenors must be unique and ascending")
+        maturities.append(maturity)
         quote_value = quote_values.get(quote_id)
         if quote_value is None or not isfinite(quote_value):
             raise UnsupportedSensitivityError(f"selected FX-forward quote {quote_id!r} is missing or invalid")
@@ -161,10 +254,34 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
     roll = _bday(basis_fields.get("RollConvention", ""))
     reset_reference = basis_calendar.advance(asof, settlement_days, ql.Days)
     spot = float(quote_values[segment.spot_rate_id])
-    rows = tuple(ResettableBasisQuote(key, key.rsplit("/", 1)[-1], float(quote_values[key]))
-                 for key in segment.quote_ids if key in quote_values)
-    if len(rows) != len(segment.quote_ids):
-        raise UnsupportedSensitivityError("resettable basis curve is missing a selected source quote")
+    rows_list = []
+    maturities = []
+    for key in segment.quote_ids:
+        parts = key.split("/")
+        if (len(parts) != 7 or parts[:2] != ["CC_BASIS_SWAP", "BASIS_SPREAD"]
+                or parts[2].upper() != flat_convention.currency
+                or parts[4].upper() != spread_convention.currency):
+            raise UnsupportedSensitivityError(
+                f"selected cross-currency basis quote {key!r} has unsupported currency orientation"
+            )
+        try:
+            flat_tenor, spread_tenor, maturity_tenor = map(_period, (parts[3], parts[5], parts[6]))
+        except Exception as exc:
+            raise UnsupportedSensitivityError(
+                f"selected cross-currency basis quote {key!r} has unsupported tenor declaration"
+            ) from exc
+        if (flat_tenor != flat_index.tenor() or spread_tenor != spread_index.tenor()):
+            raise UnsupportedSensitivityError(
+                f"selected cross-currency basis quote {key!r} tenor differs from its index convention"
+            )
+        maturity = asof + maturity_tenor
+        if maturity <= asof or (maturities and maturity <= maturities[-1]):
+            raise UnsupportedSensitivityError("selected cross-currency basis tenors must be unique and ascending")
+        maturities.append(maturity)
+        if key not in quote_values:
+            raise UnsupportedSensitivityError("resettable basis curve is missing a selected source quote")
+        rows_list.append(ResettableBasisQuote(key, parts[-1], float(quote_values[key])))
+    rows = tuple(rows_list)
     return bootstrap_resettable_cross_currency_basis_curve(
         asof=asof, base_dates=tuple(fx_curve.dates()),
         base_discounts=tuple(float(fx_curve.discount(day)) for day in fx_curve.dates()),
@@ -189,6 +306,17 @@ def build_cross_currency_curve(
     day_counter_name: str, extrapolate: bool,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...], tuple[ResettableBasisPillar, ...]]:
     """Apply source-resolved helper conventions and the shared curve kernels."""
+    allowed_fx = {"Id", "SpotDays", "SourceCurrency", "TargetCurrency", "PointsFactor",
+                  "AdvanceCalendar", "SpotRelative", "Convention"}
+    allowed_basis = {"Id", "SettlementDays", "SettlementCalendar", "RollConvention",
+                     "FlatIndex", "SpreadIndex", "IsResettable", "FlatIndexIsResettable"}
+    unsupported_fx = set(fx_fields) - allowed_fx
+    unsupported_basis = set(basis_fields) - allowed_basis
+    if unsupported_fx or unsupported_basis:
+        fields = sorted(unsupported_fx | unsupported_basis)
+        raise UnsupportedSensitivityError(
+            "selected cross-currency conventions declare unsupported fields: " + ", ".join(fields)
+        )
     settings = ql.Settings.instance()
     old_date = settings.evaluationDate
     settings.evaluationDate = _date(asof)

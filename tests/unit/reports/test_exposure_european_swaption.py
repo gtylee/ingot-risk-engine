@@ -51,6 +51,7 @@ def test_prices_are_source_bound_to_resolved_market_and_full_normal_surface(repo
     assert set(report.source_sha256) == {
         "oreXml", "portfolioFile", "marketConfigFile", "fixingDataFile",
         "pricingEnginesFile", "curveConfigFile", "conventionsFile", "marketDataFile",
+        "calendarAdjustment",
     }
     assert len(report.prices) == 5
 

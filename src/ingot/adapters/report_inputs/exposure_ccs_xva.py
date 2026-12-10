@@ -17,8 +17,8 @@ from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
     _source_remuneration_ledger, build_active_csa_mpor_netting_result,
-    active_collateral_adjustments,
 )
+from ingot.collateral.active_adjustments import active_collateral_adjustments
 from ingot.exposure.kernels import (
     CreditInputs, NettingAssignments, aggregate_exposures, compute_cva_dva,
 )

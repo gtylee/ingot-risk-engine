@@ -1,0 +1,81 @@
+"""Native regression for bought-currency FX option premiums."""
+from __future__ import annotations
+
+from tests.fixtures.test_source_roots import PYTHONORE_ROOT
+
+import csv
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+import pytest
+
+
+ORACLE = Path(os.environ.get(
+    "INGOT_ORE_EXECUTABLE",
+    os.environ.get("INGOT_PINNED_ENGINE_SOURCE", "/Users/gordonlee/Documents/Engine")
+    + "/build/apple-make-relwithdebinfo-arm64/App/ore",
+))
+
+
+@pytest.mark.skipif(
+    os.environ.get("INGOT_NATIVE_ORACLE") != "1" or not ORACLE.is_file(),
+    reason="fresh native ORE FX premium regression is opt-in",
+)
+def test_eur_premium_npv_and_cashflow_reconcile_with_fresh_native_ore(tmp_path):
+    source = PYTHONORE_ROOT / "Examples"
+    candidate_root, native_root = tmp_path / "Candidate", tmp_path / "Native"
+    for root in (candidate_root, native_root):
+        examples = root / "Examples"
+        shutil.copytree(source / "Input", examples / "Input")
+        shutil.copytree(source / "Exposure/Input", examples / "Exposure/Input")
+        portfolio = examples / "Exposure/Input/portfolio_fx.xml"
+        tree = ET.parse(portfolio)
+        trade = next(node for node in tree.getroot().findall("./Trade")
+                     if node.get("id") == "FX_CALL_OPTION_EURUSD_10Y")
+        option = trade.find("./FxOptionData/OptionData")
+        premiums = ET.SubElement(option, "Premiums")
+        premium = ET.SubElement(premiums, "Premium")
+        ET.SubElement(premium, "Amount").text = "10000"
+        ET.SubElement(premium, "Currency").text = "EUR"
+        ET.SubElement(premium, "PayDate").text = "2016-03-01"
+        tree.write(portfolio, encoding="utf-8", xml_declaration=True)
+
+    native_case = native_root / "Examples/Exposure"
+    native = subprocess.run(
+        [str(ORACLE), "Input/ore_fx.xml"], cwd=native_case,
+        capture_output=True, text=True, check=False,
+    )
+    assert native.returncode == 0, native.stdout + native.stderr
+
+    candidate_case = candidate_root / "Examples/Exposure"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    result = subprocess.run(
+        [sys.executable, "-m", "ingot", "Input/ore_fx.xml"], cwd=candidate_case,
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 255, result.stdout + result.stderr
+
+    def read_rows(root: Path, report: str):
+        with (root / "Examples/Exposure/Output/fx" / report).open(newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    npv_rows = [read_rows(root, "npv.csv") for root in (native_root, candidate_root)]
+    flow_rows = [read_rows(root, "flows.csv") for root in (native_root, candidate_root)]
+    option_npv = [next(row for row in rows if row["#TradeId"] == "FX_CALL_OPTION_EURUSD_10Y")
+                  for rows in npv_rows]
+    assert float(option_npv[0]["NPV"]) == pytest.approx(277527.893996, abs=1e-6)
+    assert float(option_npv[1]["NPV"]) == pytest.approx(float(option_npv[0]["NPV"]), abs=1e-6)
+    assert float(option_npv[1]["NPV(Base)"]) == pytest.approx(
+        float(option_npv[0]["NPV(Base)"]), abs=1e-6)
+    for rows, npv in zip(flow_rows, option_npv, strict=True):
+        option_flows = [row for row in rows if row["#TradeId"] == "FX_CALL_OPTION_EURUSD_10Y"]
+        premium = next(row for row in option_flows if row["FlowType"] == "Premium")
+        assert premium["Currency"] == "EUR"
+        assert float(premium["PresentValue"]) == pytest.approx(-10001.04978364, abs=1e-8)
+        assert sum(float(row["PresentValue(Base)"]) for row in option_flows) == pytest.approx(
+            float(npv["NPV(Base)"],), abs=1e-6)

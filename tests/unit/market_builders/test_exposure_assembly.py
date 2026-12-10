@@ -128,7 +128,7 @@ def test_changed_engine_source_is_retained_and_checked_after_assembly(tmp_path):
     shared_input.mkdir(parents=True)
     copy2(INPUT / "ore_fx.xml", exposure_input / "ore_fx.xml")
     copy2(INPUT / "portfolio_fx.xml", exposure_input / "portfolio_fx.xml")
-    for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt",
+    for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt", "calendaradjustment.xml",
                  "todaysmarket.xml", "fixings_20160205.txt", "pricingengine.xml"):
         copy2((INPUT / "../../Input" / name).resolve(), shared_input / name)
     copy2(INPUT / "simulation.xml", exposure_input / "simulation.xml")

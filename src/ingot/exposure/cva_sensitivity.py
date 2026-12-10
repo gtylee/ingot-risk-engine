@@ -52,7 +52,7 @@ def calculate_cva_spread_sensitivity(
     calculator.
 
     CDS spread conversion uses the pinned ORE helper convention: half-year
-    premium periods, midpoint default payment, and the caller's explicit
+    premium periods, period-end default payment, and the caller's explicit
     discount curve. Unsupported non-half-year tenors fail closed.
     """
     t = np.asarray(tuple(dates), dtype=np.float64)

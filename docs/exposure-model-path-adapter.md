@@ -17,6 +17,13 @@ resolved jointly and the pinned calendar adjustments are applied before the
 242-month grid is built. The FX bindings preserve that the raw market quotes
 are opposite the model-factor orientation.
 
+When the Exposure `Setup` selects `calendarAdjustment`, the shared source
+resolver now retains and hashes that file with the other selected inputs.
+Applying its date shifts is scoped to this LGM simulation-grid adapter; the
+general market resolver does not apply calendar adjustments to every product,
+curve helper, or option expiry. Those routes must continue to use their own
+selected convention calendars unless they explicitly consume this file.
+
 The adapter translates fixed one-factor Hagan LGM rates and cross-currency LGM
 volatilities while retaining inactive calibration basket descriptors. The
 selected CCS source route constructs configured market curves, including the

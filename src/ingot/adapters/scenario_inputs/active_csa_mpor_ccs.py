@@ -30,7 +30,7 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
 )
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import _next_fixing, _pydate
 from ingot.conventions.indices import make_overnight_index
-from ingot.conventions.daycounts import day_counter
+from ingot.collateral.active_adjustments import active_collateral_adjustments
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, NettingAssignments, XvaResult, compute_cva_dva,
@@ -38,7 +38,6 @@ from ingot.exposure.kernels import (
 from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure
 from ingot.reports.xva import XVA_FIELDS, XvaRow, render_xva
 import QuantLib as ql
-import numpy as np
 
 
 def build_active_csa_mpor_netting_result(
@@ -87,30 +86,6 @@ def build_active_csa_mpor_netting_result(
     # Use the common credit kernel without applying another numeraire factor.
     adjustments = compute_cva_dva(exposure.profiles, credit)
     return ActiveCsaMporNettingResult(terms.netting_set_id, exposure, credit, adjustments)
-
-
-def active_collateral_adjustments(exposure, terms, remuneration, numeraires):
-    """Compute ORE's pathwise active-CSA COLVA and collateral-floor totals."""
-    balances = np.asarray(exposure.settled_collateral, dtype=float).T
-    rates = np.asarray(remuneration.rates, dtype=float)[1:].T
-    nums = np.asarray(numeraires, dtype=float)
-    dates = exposure.profiles.dates
-    if (balances.shape != rates.shape or nums.shape != (len(exposure.identity.path_ids), len(dates))
-            or balances.shape[1] != len(dates) - 1):
-        raise UnsupportedInputError("active collateral adjustment axes differ from the source paths")
-    dc = day_counter(remuneration.index_day_counter)
-    colva = floor = 0.0
-    for j, (previous, current) in enumerate(zip(dates, dates[1:])):
-        accrual = dc.yearFraction(ql.Date.from_date(previous), ql.Date.from_date(current))
-        balance = balances[:, j]
-        rate = rates[:, j]
-        spread = np.where(balance >= 0.0, terms.remuneration_spread_receive,
-                          terms.remuneration_spread_pay)
-        numeraire = nums[:, j + 1]
-        colva += float(np.mean(-balance * spread * accrual / numeraire))
-        floor += float(np.mean(-balance * np.maximum(-(rate - spread), 0.0)
-                               * accrual / numeraire))
-    return {"COLVA": colva, "CollateralFloor": floor}
 
 
 def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:

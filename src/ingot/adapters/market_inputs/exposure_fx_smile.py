@@ -8,6 +8,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import QuantLib as ql
+from ingot.errors import UnsupportedInputError
 
 from ingot.market.fx_bfrr import FxBfrrPillar, FxBfrrSurface
 

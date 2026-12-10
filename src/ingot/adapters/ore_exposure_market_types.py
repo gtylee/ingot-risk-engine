@@ -83,7 +83,8 @@ class ExposureMarketAssembly:
             "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
             "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",
         }
-        if (set(self.source_files) != required_files
+        if (not required_files.issubset(self.source_files)
+                or set(self.source_files) - required_files - {"calendarAdjustment"}
                 or self.source_files["simulationFile"] != self.simulation_source.path
                 or not self.roles or not isinstance(self.report_request, OreReportRequest)
                 or (self.curves_request is None and self.curve_columns)):

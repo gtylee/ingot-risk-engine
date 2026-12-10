@@ -10,10 +10,8 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
-from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import (
-    CcsYieldRecipe,
-    build_ccs_source_yield_curve,
-)
+from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import build_ccs_source_yield_curve
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import CcsYieldRecipe
 from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import (
     _compounding,
     _frequency,

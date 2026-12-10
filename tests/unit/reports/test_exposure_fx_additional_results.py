@@ -442,6 +442,31 @@ def test_fx_option_source_uses_product_terms_and_not_fixture_membership(tmp_path
     )
 
 
+@pytest.mark.parametrize("mutation", ("physical", "method", "delayed"))
+def test_fx_option_source_rejects_unimplemented_settlement_contracts(tmp_path, mutation):
+    from ingot.adapters.report_inputs.exposure_fx_source import _source_fx_options
+
+    source = ET.parse(RAW_EXPOSURE / "portfolio_fx.xml").getroot()
+    option = next(node for node in source.findall("./Trade")
+                  if node.findtext("./TradeType") == "FxOption")
+    data = option.find("./FxOptionData/OptionData")
+    if mutation == "physical":
+        data.find("./Settlement").text = "Physical"
+    elif mutation == "method":
+        ET.SubElement(data, "SettlementMethod").text = "Cash"
+    else:
+        payment = ET.SubElement(data, "PaymentData")
+        dates = ET.SubElement(payment, "Dates")
+        ET.SubElement(dates, "Date").text = "2026-03-02"
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    ET.ElementTree(source).write(input_dir / "portfolio_fx.xml", encoding="utf-8")
+
+    request = replace(_empty_request(tmp_path), input_dir=input_dir)
+    with pytest.raises(ExposureFxAdditionalResultsError, match="cash-at-expiry"):
+        _source_fx_options(request)
+
+
 def test_fx_option_adapter_prices_dynamic_ids_short_positions_and_premiums(tmp_path):
     source = ET.parse(RAW_EXPOSURE / "portfolio_fx.xml").getroot()
     options = [node for node in source.findall("./Trade")
@@ -454,7 +479,7 @@ def test_fx_option_adapter_prices_dynamic_ids_short_positions_and_premiums(tmp_p
     premium = ET.SubElement(extra.find("./FxOptionData/OptionData"), "Premiums")
     item = ET.SubElement(premium, "Premium")
     ET.SubElement(item, "Amount").text = "2500"
-    ET.SubElement(item, "Currency").text = "USD"
+    ET.SubElement(item, "Currency").text = "EUR"
     ET.SubElement(item, "PayDate").text = "2016-03-01"
     source.append(extra)
 
@@ -487,10 +512,31 @@ def test_fx_option_adapter_prices_dynamic_ids_short_positions_and_premiums(tmp_p
     assert population.evaluations[-1].npv_local < 0.0
     assert population.rows[-1].multiplier == -1_000_000.0
     premium_date = ql.Date(1, 3, 2016)
-    premium_pv = 2500.0 * population.market.discount_curves["USD"].discount(premium_date)
+    premium_pv = (
+        2500.0 * population.market.discount_curves["EUR"].discount(premium_date)
+        * population.market.fx_spots_asof[("EUR", "USD")]
+    )
     assert population.evaluations[-1].npv_local == pytest.approx(
         -population.evaluations[0].npv_local + premium_pv, abs=1e-8,
     )
+
+
+def test_fx_option_adapter_explicitly_rejects_bfrr_without_native_option_gate(
+    tmp_path, monkeypatch,
+):
+    from dataclasses import replace as dataclass_replace
+    from ingot.adapters.report_inputs import exposure_fx_option
+
+    request = _request(tmp_path, ())
+    original_assembly, market, volatilities = exposure_fx_option._resolve_selected_market(request)
+    selected = dict(volatilities)
+    selected["EURUSD"] = dataclass_replace(selected["EURUSD"], dimension="Smile")
+    monkeypatch.setattr(
+        exposure_fx_option, "_resolve_selected_market",
+        lambda _request, assembly=None: (assembly or original_assembly, market, selected),
+    )
+    with pytest.raises(ExposureFxAdditionalResultsError, match="BFRR FX volatility is not enabled"):
+        populate_exposure_fx_option_additional_results(request, assembly=original_assembly)
 
 
 def test_caller_mutated_original_trade_terms_are_rejected_before_market_build(tmp_path):

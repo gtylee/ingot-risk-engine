@@ -6,9 +6,10 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
-    active_terms_from_source, _source_remuneration_ledger, active_collateral_adjustments,
+    active_terms_from_source, _source_remuneration_ledger,
     build_active_csa_mpor_netting_result,
 )
+from ingot.collateral.active_adjustments import active_collateral_adjustments
 from ingot.errors import UnsupportedInputError
 
 

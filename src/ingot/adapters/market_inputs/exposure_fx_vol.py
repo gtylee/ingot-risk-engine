@@ -56,6 +56,27 @@ class ExposureFxVolClosure:
         qdate = ql.Date(expiry.day, expiry.month, expiry.year)
         return float(self.surface.blackVol(qdate, strike, True))
 
+    def time_from_reference(self, expiry: date) -> float:
+        if expiry < self.asof:
+            raise ValueError('FX vol expiry precedes valuation date')
+        qdate = ql.Date.from_date(expiry)
+        if hasattr(self.surface, "timeFromReference"):
+            return float(self.surface.timeFromReference(qdate))
+        day_counter = getattr(self.surface, "day_counter", None)
+        if day_counter is None:
+            raise ValueError("selected FX volatility has no time basis")
+        return float(day_counter.yearFraction(ql.Date.from_date(self.asof), qdate))
+
+    def black_variance(self, expiry: date, strike: float) -> float:
+        qdate = ql.Date.from_date(expiry)
+        # The raw BFRR surface is strike dependent and deliberately remains a
+        # Python implementation.  Convert its actual strike vol to variance
+        # for pricing; ATM QuantLib surfaces retain their native variance.
+        if self.dimension.casefold() == "smile":
+            t = self.time_from_reference(expiry)
+            return self.black_vol(expiry, strike) ** 2 * t
+        return float(self.surface.blackVariance(qdate, strike, True))
+
 
 
 

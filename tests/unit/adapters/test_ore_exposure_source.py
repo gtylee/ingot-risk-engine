@@ -108,6 +108,13 @@ def test_source_file_resolution_requires_the_selected_simulation_file(tmp_path):
     assert files["simulationFile"] == simulation.path == (case_input / "simulation.xml").resolve()
     assert set(files) == {*_SETUP_FILES, "simulationFile"}
 
+    adjustment_file = case_input / "adjustment.xml"
+    adjustment_file.write_text("<CalendarAdjustments/>", encoding="utf-8")
+    ET.SubElement(setup, "Parameter", name="calendarAdjustment").text = "adjustment.xml"
+    _, selected_files, _ = resolve_exposure_source_files(
+        entrypoint, root, read_ore_report_request(root))
+    assert selected_files["calendarAdjustment"] == adjustment_file.resolve()
+
     selected.text = "missing.xml"
     with pytest.raises(ExposureSourceError, match="simulationConfigFile is missing"):
         resolve_exposure_source_files(
