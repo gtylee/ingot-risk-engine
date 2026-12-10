@@ -71,7 +71,7 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
 
 
 def test_cli_succeeds_for_complete_core_with_truthful_supplemental_gap(tmp_path, monkeypatch, capsys):
-    source = _stage(tmp_path, "Exposure/Input/ore_swap.xml")
+    source = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
     def builder(path, selected):
         reports = {"npv.csv": "npv\n", "flows.csv": "flows\n",
                    "additional_results.csv": "additional\n",
@@ -89,7 +89,8 @@ def test_cli_succeeds_for_complete_core_with_truthful_supplemental_gap(tmp_path,
     assert main([str(source)]) == 0
     out = capsys.readouterr().out
     assert "supplemental reports incomplete" in out
-    output = source.parent.parent / "Output/swap"
+    configured = ET.parse(source).getroot().findtext("./Setup/Parameter[@name='outputPath']", "Output")
+    output = source.parent.parent / configured
     manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
     assert manifest["complete"] is False and manifest["core_analytics_complete"] is True
     assert "status: partial" in (output / "log.txt").read_text()

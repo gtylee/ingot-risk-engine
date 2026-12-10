@@ -14,6 +14,9 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _period, _swaption_surface
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.risk_inputs.market_risk_swaption_surface import (
+    source_swaption_volatility, swaption_tenor_times,
+)
 from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, RiskFactorKey
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
@@ -39,10 +42,7 @@ def _typed_value(row, name, template):
 
 
 def _times(asof, dc, tenors):
-    result = tuple(dc.yearFraction(asof, asof + _period(t)) for t in tenors)
-    if result[0] <= 0 or any(b <= a for a, b in zip(result, result[1:])):
-        raise UnsupportedSensitivityError("swaption matrix tenors must increase")
-    return result
+    return swaption_tenor_times(asof, dc, tenors)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +59,7 @@ class SwaptionRiskVolatility:
     simulation_strikes: tuple[float, ...]
     simulation_times: tuple[tuple[float, ...], tuple[float, ...]]
     base_volatilities: tuple[tuple[float, ...], ...]
+    simulation_volatilities: tuple[tuple[tuple[float, ...], ...], ...]
     smile_expiries: tuple[str, ...]
     smile_terms: tuple[str, ...]
     smile_strikes: tuple[float, ...]
@@ -72,12 +73,27 @@ class SwaptionRiskVolatility:
 
     def volatility(self, expiry: ql.Date, term: ql.Period, strike_spread: float,
                    nodes: Mapping[RiskFactorKey, float]) -> float:
-        """Interpolate the configured expiry/term/spread hats at a contract point."""
+        """Rebuild the native simulated vol grid and interpolate the trade point."""
         expiry_time = self.source_surface.dayCounter().yearFraction(
             self.source_surface.referenceDate(), expiry)
         term_time = self.source_surface.dayCounter().yearFraction(
             self.source_surface.referenceDate(), self.source_surface.referenceDate() + term)
-        base_vol = self.source_volatility(expiry, term, strike_spread)
+        scenario_exp_times, term_times = self.simulation_times
+        asof, dc = self.source_surface.referenceDate(), self.source_surface.dayCounter()
+        exp_times = tuple(dc.yearFraction(asof, self.source_surface.optionDateFromTenor(_period(expiry)))
+                          for expiry in self.simulation_expiries)
+        strikes = self.simulation_strikes
+
+        def interpolate_grid(grid):
+            at_strikes = []
+            for strike_index in range(len(strikes)):
+                at_expiries = [float(np.interp(term_time, term_times,
+                    [grid[e][t][strike_index] for t in range(len(term_times))]))
+                    for e in range(len(exp_times))]
+                at_strikes.append(float(np.interp(expiry_time, exp_times, at_expiries)))
+            return float(np.interp(strike_spread, strikes, at_strikes))
+
+        base_vol = interpolate_grid(self.simulation_volatilities)
         vol = base_vol
         et, tt, _ = self.shift_times
         for n, shift in enumerate(self.shifts):
@@ -87,57 +103,32 @@ class SwaptionRiskVolatility:
             strike_count, term_count = len(self.shift_strikes), len(tt)
             i, rem = divmod(n, term_count * strike_count)
             j, k = divmod(rem, strike_count)
-            ew_point = np.interp(expiry_time, et, [float(axis_index == i) for axis_index in range(len(et))])
-            tw_point = np.interp(term_time, tt, [float(axis_index == j) for axis_index in range(len(tt))])
-            sw = np.interp(strike_spread, self.shift_strikes,
-                           [float(axis_index == k) for axis_index in range(len(self.shift_strikes))])
-            weight = ew_point * tw_point * sw
-            vol += weight * diff if shift.kind == "absolute" else weight * base_vol * (
-                diff / self.base_nodes[shift.key])
+            bump_ratio = diff / self.base_nodes[shift.key] if shift.kind == "relative" else None
+            bumped_grid = []
+            for e, etime in enumerate(scenario_exp_times):
+                ew = float(np.interp(etime, et, [float(axis_index == i) for axis_index in range(len(et))]))
+                row = []
+                for t, ttime in enumerate(term_times):
+                    tw = float(np.interp(ttime, tt, [float(axis_index == j) for axis_index in range(len(tt))]))
+                    strike_row = list(self.simulation_volatilities[e][t])
+                    sim_strike_index = strikes.index(self.shift_strikes[k])
+                    original = strike_row[sim_strike_index]
+                    strike_row[sim_strike_index] += (ew * tw * diff if shift.kind == "absolute"
+                        else ew * tw * original * bump_ratio)
+                    row.append(tuple(strike_row))
+                bumped_grid.append(tuple(row))
+            # Interpolate the changed data after applying the shift at each
+            # simulation expiry/term/strike node, matching ORE's scenario
+            # market reconstruction order.
+            vol += interpolate_grid(tuple(bumped_grid)) - base_vol
         if not isfinite(vol) or vol <= 0:
             raise UnsupportedSensitivityError("invalid bumped swaption volatility matrix")
         return float(vol)
 
     def source_volatility(self, expiry: ql.Date, term: ql.Period, strike_spread: float) -> float:
         """Interpolate ATM quote surface plus raw ORE smile vol-spread quotes."""
-        atm = float(self.source_surface.volatility(expiry, term, 0.0, True))
-        if not self.smile_expiries:
-            return atm
-        dc, asof = self.source_surface.dayCounter(), self.source_surface.referenceDate()
-        option_time = dc.yearFraction(asof, expiry)
-        term_time = dc.yearFraction(asof, asof + term)
-        smile_option_times = _times(asof, dc, self.smile_expiries)
-        smile_term_times = _times(asof, dc, self.smile_terms)
-        spread_rows = []
-        for i, expiry_tenor in enumerate(self.smile_expiries):
-            line = []
-            for j, term_tenor in enumerate(self.smile_terms):
-                spread_values = self.smile_vol_spreads[i][j]
-                line.append(float(np.interp(strike_spread, self.smile_strikes, spread_values,
-                                            left=spread_values[0], right=spread_values[-1])))
-            spread_rows.append(line)
-        arr = np.asarray(spread_rows)
-        option_index = np.interp(option_time, smile_option_times,
-                                 np.arange(len(smile_option_times)))
-        term_index = np.interp(term_time, smile_term_times, np.arange(len(smile_term_times)))
-        e0, t0 = int(np.floor(option_index)), int(np.floor(term_index))
-        e1, t1 = min(e0 + 1, arr.shape[0] - 1), min(t0 + 1, arr.shape[1] - 1)
-        ew, tw = option_index - e0, term_index - t0
-        spread = float((1.0-ew) * ((1.0-tw)*arr[e0,t0] + tw*arr[e0,t1])
-                       + ew * ((1.0-tw)*arr[e1,t0] + tw*arr[e1,t1]))
-        value = atm + spread
-        if not isfinite(value) or value <= 0:
-            raise UnsupportedSensitivityError("invalid source smile swaption volatility")
-        return value
-
-
-def _interpolate_matrix(values, expiry_index: float, term_index: float) -> float:
-    """Bilinearly interpolate on the configured simulation tenor lattice."""
-    e0, t0 = int(np.floor(expiry_index)), int(np.floor(term_index))
-    e1, t1 = min(e0 + 1, values.shape[0] - 1), min(t0 + 1, values.shape[1] - 1)
-    ew, tw = expiry_index - e0, term_index - t0
-    return float((1.0 - ew) * ((1.0 - tw) * values[e0, t0] + tw * values[e0, t1])
-                 + ew * ((1.0 - tw) * values[e1, t0] + tw * values[e1, t1]))
+        return source_swaption_volatility(self.source_surface, self.smile_expiries, self.smile_terms,
+            self.smile_strikes, self.smile_vol_spreads, expiry, term, strike_spread)
 
 
 def _tenor_grid(node, name):
@@ -317,6 +308,9 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
     sim_surface = ql.SwaptionVolatilityMatrix(asof, surface.calendar(), surface.businessDayConvention(),
         [_period(v) for v in se], [_period(v) for v in st], handles, dc, flat, ql.Normal)
     sim_surface.enableExtrapolation()
+    simulation_vols = tuple(tuple(tuple(source_swaption_volatility(surface, smile_expiries, smile_terms,
+        smile_strikes, smile_grid, sim_surface.optionDateFromTenor(_period(expiry)), _period(term), strike)
+        for strike in simulation_spreads) for term in st) for expiry in se)
     shifts, nodes = [], {}
     for i, expiry in enumerate(e):
         for j, term in enumerate(t):
@@ -329,8 +323,9 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
                     BuiltNodeKey(f"swaption-volatility/{ref}/{expiry}/{term}/{strike_label}"),
                     "SwaptionVolatilities", "normal_volatility", "decimal", None,
                     "rate", size, kind, scheme))
-                nodes[key] = float(sim_surface.volatility(
-                    sim_surface.optionDateFromTenor(_period(expiry)), _period(term), 0.0, True))
+                option_date = sim_surface.optionDateFromTenor(_period(expiry))
+                nodes[key] = source_swaption_volatility(surface, smile_expiries, smile_terms, smile_strikes,
+                    smile_grid, option_date, _period(term), strike)
     if any(sha256(Path(path).read_bytes()).hexdigest() != digest for path, digest in hashes):
         raise UnsupportedSensitivityError("swaption volatility source changed during assembly")
     available = all(set(a) <= set(b) for a, b in zip(shift_times, sim_times))
@@ -338,6 +333,6 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
     # cells have zero spread; repeat the configured ATM matrix along the
     # simulation strike-spread axis.
     return SwaptionRiskVolatility(currency, ref, tuple(raw.quote_keys) + tuple(smile_quote_keys), hashes,
-        surface, se, st, simulation_spreads, sim_times, base,
+        surface, se, st, simulation_spreads, sim_times, base, simulation_vols,
         smile_expiries, smile_terms, smile_strikes, smile_grid, tuple(shifts), shift_times, strikes,
         MappingProxyType(nodes), available, flat)

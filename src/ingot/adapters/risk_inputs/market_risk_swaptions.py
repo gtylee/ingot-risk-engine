@@ -198,6 +198,14 @@ def _volatility_structure(source, expiry, term, spread, nodes):
         value, source.source_surface.dayCounter(), ql.Normal)
 
 
+def _source_volatility_structure(source, expiry, term, spread):
+    """Use the raw pricing cube for ordinary NPV, before simulation-grid rebuild."""
+    value = source.source_volatility(expiry, term, spread)
+    return ql.ConstantSwaptionVolatility(source.source_surface.referenceDate(),
+        source.source_surface.calendar(), source.source_surface.businessDayConvention(),
+        value, source.source_surface.dayCounter(), ql.Normal)
+
+
 def reprice_market_risk_swaptions(ore_xml: Path, *, aligned: MarketRiskRatesFxValuation | None = None,
                                   trade_ids: tuple[str, ...] | None = None) -> MarketRiskSwaptionsValuation:
     """Reprice raw European physical swaptions on aligned ORE risk states.
@@ -246,7 +254,7 @@ def reprice_market_risk_swaptions(ore_xml: Path, *, aligned: MarketRiskRatesFxVa
             vol = vols[u.currency]
             expiry, term, spread = _strike_spread(contract, raw_market)
             pricing[contract.trade_id] = _value(contract, raw_market,
-                _volatility_structure(vol, expiry, term, spread, vol.base_nodes))
+                _source_volatility_structure(vol, expiry, term, spread))
             needed = tuple(s.key for s in scope.sensitivity.shifts if
                 (s.key.kind == "DISCOUNT_CURVE" and s.key.qualifier == u.currency)
                 or (s.key.kind == "INDEX_CURVE" and s.key.qualifier == u.projection_index_id)
