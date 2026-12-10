@@ -13,7 +13,7 @@ from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market.build import build_market_from_snapshot
 from ingot.pricing import price
 from ingot.ore_definitions import parse_sensitivity_xml
-from ingot.risk_factors import (OREFactorLabel, ORELayout, ORELayoutEntry, QuoteKey,
+from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayoutEntry, QuoteKey,
                                 RiskFactorDefinition, RiskFactorKey, RiskFactorRegistry)
 from ingot.sensitivity.types import UnsupportedSensitivityError
 from ingot.sensitivity.fx_spot import FxSpotOrientation
@@ -62,6 +62,27 @@ def _fx_sensitivity(node_pair, quote_id, shift_type, shift_size, scheme="Central
       <ShiftType>{shift_type}</ShiftType><ShiftSize>{shift_size}</ShiftSize>
       <ShiftScheme>{scheme}</ShiftScheme></FxSpot></FxSpots></SensitivityAnalysis>'''
     return registry, resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
+
+
+def test_credit_curve_sensitivity_uses_explicit_obligor_currency_and_average_hazard_node():
+    key = RiskFactorKey("SURVIVAL_PROBABILITY", "CPTY_A", {"pillar": "5Y"})
+    registry = RiskFactorRegistry((RiskFactorDefinition(
+        key, "average_hazard", "decimal", "USD", "credit",
+        BuiltNodeKey("DefaultCurves/CPTY_A/5Y")),),
+        (ORELayout("raw-v1", (ORELayoutEntry(
+            OREFactorLabel("SurvivalProbability", "CPTY_A", 0), key),)),))
+    xml = '''<SensitivityAnalysis><CreditCurves><CreditCurve name="CPTY_A">
+      <Currency>USD</Currency><ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+      <ShiftScheme>Forward</ShiftScheme><ShiftTenors>5Y</ShiftTenors>
+    </CreditCurve></CreditCurves><ComputeGamma>false</ComputeGamma></SensitivityAnalysis>'''
+    resolved, = resolve_sensitivity(parse_sensitivity_xml(xml), registry, "raw-v1").shifts
+    assert resolved.key == key
+    assert resolved.source_role == "DefaultCurves"
+    assert resolved.representation == "average_hazard"
+    assert resolved.currency == "USD"
+    with pytest.raises(UnsupportedSensitivityError, match="explicit source currency"):
+        resolve_sensitivity(parse_sensitivity_xml(xml.replace("<Currency>USD</Currency>",
+                              "<Currency>EUR</Currency>")), registry, "raw-v1")
 
 
 def _synthetic_fx_case(tmp_path):

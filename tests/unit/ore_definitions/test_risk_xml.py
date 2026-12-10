@@ -75,6 +75,24 @@ def test_par_conversion_and_relative_vol_request_are_preserved():
     assert parsed.shifts[1].is_relative is False
 
 
+def test_sensitivity_parses_credit_curve_buckets_with_explicit_currency_and_par_recipe():
+    parsed = parse_sensitivity_xml('''<SensitivityAnalysis>
+      <CreditCurves><CreditCurve name="BANK-A"><Currency>USD</Currency>
+        <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize>
+        <ShiftScheme>Forward</ShiftScheme><ShiftTenors>1Y,5Y</ShiftTenors>
+        <ParConversion><Instruments>CDS,CDS</Instruments><SingleCurve>false</SingleCurve>
+          <Conventions><Convention id="CDS">CDS-STANDARD</Convention></Conventions>
+        </ParConversion>
+      </CreditCurve></CreditCurves><ComputeGamma>false</ComputeGamma>
+    </SensitivityAnalysis>''')
+    (credit,) = parsed.shifts
+    assert credit.family == "CreditCurves"
+    assert credit.qualifier == "BANK-A"
+    assert credit.currency == "USD"
+    assert credit.tenors == ("1Y", "5Y")
+    assert '<Convention id="CDS">CDS-STANDARD</Convention>' in credit.par_conversion_xml
+
+
 @pytest.mark.parametrize("xml", [
     SENSITIVITY.replace("<ShiftType>Absolute</ShiftType>", "<ShiftType>Multiplicative</ShiftType>"),
     SENSITIVITY.replace('<ShiftSize key="IR_FD">0.001</ShiftSize>', '<ShiftSize key="IR_FD">nan</ShiftSize>'),

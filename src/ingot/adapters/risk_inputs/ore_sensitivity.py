@@ -39,6 +39,8 @@ _PROFILES = {
                                   "index", "tenor", ("zero_rate", "market_rate"), "decimal", "interest_rate"),
     "FxSpots": _SourceProfile("FX_SPOT", "FXSpot", "FxSpots",
                               "ccypair", None, ("spot",), "quote_per_base", "fx"),
+    "CreditCurves": _SourceProfile("SURVIVAL_PROBABILITY", "SurvivalProbability", "DefaultCurves",
+                                    "name", "pillar", ("average_hazard",), "decimal", "credit"),
 }
 _CURRENCY = re.compile(r"[A-Z]{3}\Z")
 
@@ -88,6 +90,13 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                 if (currency is None or not _CURRENCY.fullmatch(currency)
                         or definition.key.qualifier != shift.qualifier):
                     raise UnsupportedSensitivityError("index factor needs explicit currency and matching configured key")
+            elif kind == "SURVIVAL_PROBABILITY":
+                currency = definition.currency
+                if (shift.currency is None or not _CURRENCY.fullmatch(shift.currency)
+                        or currency != shift.currency.upper()
+                        or definition.key.qualifier != shift.qualifier):
+                    raise UnsupportedSensitivityError(
+                        "credit factor needs explicit source currency and matching configured obligor")
             else:
                 raw_pair = shift.qualifier.upper()
                 if (len(raw_pair) != 6 or not raw_pair.isascii() or not raw_pair.isalpha()
@@ -101,7 +110,7 @@ def resolve_sensitivity(definitions: SensitivityDefinitions, registry: RiskFacto
                     raise UnsupportedSensitivityError(
                         "FX source quote must explicitly map directly or inversely to the ORE risk pair") from exc
             source_type_supported = isinstance(definition.source_key, QuoteKey) or (
-                kind in {"DISCOUNT_CURVE", "INDEX_CURVE"}
+                kind in {"DISCOUNT_CURVE", "INDEX_CURVE", "SURVIVAL_PROBABILITY"}
                 and isinstance(definition.source_key, BuiltNodeKey))
             if (definition.representation not in profile.representations or definition.unit != profile.unit
                     or definition.domain != profile.domain or not source_type_supported):
