@@ -44,17 +44,7 @@ class LgmCurveBinding:
 
 @dataclass(frozen=True, slots=True)
 class LgmScenarioMarket:
-    """Selected conditional discount, projection, FX, and numeraire views.
-
-    The process clock remains the path-grid clock. Each currency's model
-    clock is retained separately from its parameterisation and exposed via
-    :meth:`model_time`; native conditional bonds use the process coordinate
-    supplied to ORE's scenario generator, just as its ``timeGrid_`` does.
-    Valuation dates must be present on the exact scenario grid. Curve
-    maturities may be exact off-grid dates supported by the selected source
-    term structure. The scenario numeraire is the LGM numeraire for the first
-    (domestic/measure) currency only.
-    """
+    """Source-selected conditional curves, FX views, and measure numeraire."""
 
     paths: ScenarioPaths
     spec: CrossAssetLgmSpec
@@ -296,13 +286,7 @@ class LgmScenarioMarket:
     def fx_index_forward(self, base_currency: str, quote_currency: str,
                          valuation_date: date, spot_value_date: date,
                          fixing_value_date: date) -> np.ndarray:
-        """Forecast an ORE FX-index fixing using its spot settlement date.
-
-        ORE's ``FxIndex::forecastFixing`` treats the scenario spot as a quote
-        for ``spot_value_date`` and carries it to the fixing's value date.
-        This is distinct from a spot-start FX forward when the index has a
-        settlement lag.
-        """
+        """Forecast an ORE FX-index fixing from spot date to fixing value date."""
         if (spot_value_date < valuation_date
                 or fixing_value_date < spot_value_date):
             raise ValueError("FX-index value dates must be ordered after valuation")

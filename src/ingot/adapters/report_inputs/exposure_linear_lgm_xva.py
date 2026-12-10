@@ -45,12 +45,7 @@ from ingot.exposure import (
 
 @dataclass(frozen=True, slots=True)
 class ExposureLinearLgmXvaRun:
-    """Original configured market, native-storage deflated cube and credit result.
-
-    The retained IR/FX model supports inactive static credit and configured
-    active-CSA exposure/XVA with native no-allocation or Symmetric Marginal
-    trade allocation. Initial-margin adjustments remain unsupported.
-    """
+    """Configured LGM exposure, credit, funding, and active-CSA results."""
 
     source: ExposureLinearCalibratedRun
     raw_cube: TradeMarkCube
@@ -190,6 +185,7 @@ def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_ba
     active_terms = select_linear_active_terms(
         assembly, controls, cp_by_net,
         closeout_grid=source.calibrated_run.generated_paths.closeout_grid,
+        inactive_sensitivity_base=(allow_sensitivity_base and params.get("active") == "N"),
     )
     return params, bindings, tuple(expired), cp_by_net, path, controls.csa_digest, active_terms
 
@@ -354,18 +350,3 @@ def build_original_exposure_linear_lgm_xva(
         {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
         tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest,
         active_exposures, active_collateral_adjustments,paired_closeout_raw_cube)
-
-
-def build_classic_xva_sensitivity_base(
-    ore_xml: str | Path, *, path_count: int | None = None,
-    calibrated_source: ExposureLinearCalibratedRun | None = None,
-    credit_curve_overrides: Mapping[str, object] | None = None,
-    credit_survival_overrides: Mapping[str, tuple[float, ...]] | None = None,
-) -> ExposureLinearLgmXvaRun:
-    """Price the ordinary inactive-CSA XVA settings backing xvaSensitivity."""
-    return build_original_exposure_linear_lgm_xva(
-        ore_xml, path_count=path_count, allow_sensitivity_base=True,
-        calibrated_source=calibrated_source,
-        credit_curve_overrides=credit_curve_overrides,
-        credit_survival_overrides=credit_survival_overrides,
-    )

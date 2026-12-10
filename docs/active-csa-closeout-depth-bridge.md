@@ -1,6 +1,6 @@
 # Active CSA default/closeout depth bridge design
 
-This is a separate follow-up to the current depth-one `ActualDate/Symmetric`
+This work extends the prior depth-one `ActualDate/Symmetric`
 route. It does not change the shared scenario-mark lane. Stage one now proves
 that pinned native ORE publishes paired default/closeout depths for the
 four-path active-CSA exercise book under `StickyDate/NonePay/NoLag`, and adds a
@@ -53,11 +53,12 @@ The verified mark route is deliberately restricted to the
 `StickyDate/NonePay/NoLag` tuple. It takes default margin marks from depth zero,
 settles NoLag calls on valuation dates, reads exposure marks from explicit
 depth one, and deflates that raw closeout value by the paired default-date
-numeraire once. A typed heterogeneous closeout-mark entrypoint now supports
-term swaps, CCS, FX forwards, simple FRAs, and cap/floors. It still does not
-publish the full active-CSA XVA report: exercise lifecycle identity, fees, and
-the candidate collateral/EPE/ENE/PFE/CVA/DVA/net integration remain to be
-bound and independently verified.
+numeraire once. A typed heterogeneous closeout-mark entrypoint supports term
+swaps, CCS, FX forwards, simple FRAs, and cap/floors. The public linear XVA
+route now emits paired raw trade-cube depths and depth-aware net exposure for
+active CSA sets, then uses those exposures in CVA/DVA aggregation. This route
+remains bounded to the tested ordinary 28-trade subset; exercise lifecycle
+closeout identity and fees are not claimed.
 
 ## Latest native probe
 
@@ -101,9 +102,26 @@ netting sets; all active `ExpectedCollateral` profile points met the existing
 2022-02-07, candidate 58,684.9375 versus native 58,684.97 (difference
 0.0325). No tolerance was changed. The focused native test records this as an
 expected strict-profile failure after validating the CVA and collateral
-comparisons. This is bounded 28-trade aggregation evidence; it does not wire
-NoLag into the public report route, and does not verify exercise lifecycle or
-32-trade XVA.
+comparisons. This is bounded 28-trade aggregation evidence; it does not verify
+exercise lifecycle or 32-trade XVA. Public reporting retains the pointwise PFE
+residual as a disclosed scope gap.
+
+## Public route integration and scope
+
+The public source CLI selects active NoLag requests through the typed report
+request and runs the StickyDate closeout mark bridge for supported ordinary
+product families. Paired cube metadata identifies depth meaning and the
+default/closeout date pairs. Unsupported flow modes, exercise closeout state,
+and products without a native-backed closeout pricer remain fail-closed. The
+separate classic `xvaSensitivity` dispatch can build its source sensitivity
+base when standalone `xva` is inactive; this does not imply that this
+sensitivity request supports NoLag.
+
+Known bounded gaps remain: full raw FX smile BFRR source support is absent;
+overnight cap/floor raw-state support is not established; exercise trades are
+excluded from the 28-trade NoLag parity evidence. The strict inactive-net PFE
+profile point differs by €0.0325 at approximately €58.7k. Keep it visible in
+diagnostics rather than changing acceptance tolerances.
 
 ## Acceptance evidence
 

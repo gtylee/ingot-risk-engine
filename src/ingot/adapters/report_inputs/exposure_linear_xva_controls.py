@@ -132,7 +132,12 @@ def read_linear_xva_source_controls(
     if params.get("mporDays","0") not in {"","0"}:
         raise UnsupportedInputError("unsupported nonzero or nondefault source XVA MPOR control")
     if calculation_type == "NoLag":
-        if cash_flow_mode != "NonePay":
+        # In StickyDate, pinned ORE does not add MPOR cashflows to exposure;
+        # an inactive XVA analytic can therefore omit the mode while
+        # xvaSensitivity uses its internal XVA base. Keep explicit active
+        # standalone requests constrained to the tested NonePay contract.
+        implicit_sticky_base = (sensitivity_base and cash_flow_mode in {"", "None"})
+        if cash_flow_mode != "NonePay" and not implicit_sticky_base:
             raise UnsupportedInputError("StickyDate NoLag XVA supports only mporCashFlowMode=NonePay")
     elif cash_flow_mode not in {"","None","BothPay"}:
         raise UnsupportedInputError("unsupported nonzero or nondefault source XVA MPOR control")

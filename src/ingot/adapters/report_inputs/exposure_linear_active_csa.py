@@ -13,11 +13,14 @@ from ingot.collateral.active_adjustments import active_collateral_adjustments
 from ingot.errors import UnsupportedInputError
 
 
-def select_linear_active_terms(assembly, controls, counterparties, *, closeout_grid=None):
+def select_linear_active_terms(assembly, controls, counterparties, *, closeout_grid=None,
+                               inactive_sensitivity_base=False):
     """Apply the bounded source CSA ledger to supported selected legal nets."""
     active = tuple(net for net in counterparties if controls.csa_active_flags[net] == "true")
     calculation_type=controls.params.get("calculationType", "Symmetric")
     if not active:
+        if inactive_sensitivity_base and controls.params.get("active") == "N":
+            return {}
         if (controls.params.get("mporCashFlowMode") == "BothPay"
                 or calculation_type not in {"Symmetric", "NoLag"}):
             raise UnsupportedInputError("nondefault source XVA MPOR control requires selected active CSA")

@@ -12,7 +12,10 @@ import QuantLib as ql
 
 from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
-    build_original_exposure_linear_lgm_xva, build_classic_xva_sensitivity_base,
+    build_original_exposure_linear_lgm_xva,
+)
+from ingot.adapters.report_inputs.exposure_linear_xva_sensitivity_base import (
+    build_classic_xva_sensitivity_base,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (

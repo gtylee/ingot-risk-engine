@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
+from ingot.adapters.report_inputs.exposure_linear_xva_sensitivity_base import (
     build_classic_xva_sensitivity_base,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
