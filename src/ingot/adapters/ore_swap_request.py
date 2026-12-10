@@ -16,6 +16,16 @@ from ingot.adapters.ore_eur_swap_curves import EurSwapMarketSources
 from ingot.market_types import ResolvedMarketRole
 
 
+_SUPPORTED_SETUP_PARAMETERS = frozenset({
+    "asofDate", "inputPath", "outputPath", "logFile", "logMask",
+    "marketDataFile", "fixingDataFile", "implyTodaysFixings",
+    "curveConfigFile", "conventionsFile", "marketConfigFile",
+    "pricingEnginesFile", "observationModel", "portfolioFile",
+    "useAtParCouponsCurves", "useAtParCouponsTrades",
+    "calendarAdjustment",
+})
+
+
 @dataclass(frozen=True, slots=True)
 class ConfiguredEurSwapRequest:
     asof: date
@@ -38,7 +48,9 @@ class ConfiguredEurSwapRequest:
 def _parameters(parent: ET.Element) -> dict[str, str]:
     rows = parent.findall("./Parameter")
     result = {row.get("name", ""): (row.text or "").strip() for row in rows}
-    if len(result) != len(rows) or "" in result:
+    if (len(result) != len(rows) or "" in result
+            or any(row.attrib != {"name": row.get("name")} or list(row) for row in rows)
+            or len(rows) != len(list(parent))):
         raise ValueError("duplicate or empty ORE parameter")
     return result
 
@@ -75,6 +87,9 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
     if setup_node is None:
         raise ValueError("ORE Setup is required")
     setup = _parameters(setup_node)
+    unsupported_setup = set(setup) - _SUPPORTED_SETUP_PARAMETERS
+    if unsupported_setup:
+        raise ValueError(f"unsupported ORE Setup parameter(s): {sorted(unsupported_setup)}")
     if setup.get("calendarAdjustment", ""):
         raise ValueError(
             "calendarAdjustment is not represented by the deterministic product schedule adapter")

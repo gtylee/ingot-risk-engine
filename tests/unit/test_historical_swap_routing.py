@@ -216,6 +216,24 @@ def test_calendar_adjustment_is_not_silently_ignored(tmp_path):
         read_configured_eur_swap_request(copy)
 
 
+def test_unknown_setup_settings_fail_closed_instead_of_being_ignored(tmp_path):
+    copy = _copied_ore(tmp_path)
+    root = ET.parse(copy).getroot()
+    ET.SubElement(root.find("./Setup"), "Parameter", {"name": "unmodeledEconomicSetting"}).text = "Y"
+    copy.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    with pytest.raises(ValueError, match="unsupported ORE Setup parameter"):
+        read_configured_eur_swap_request(copy)
+
+
+def test_unknown_setup_settings_fail_closed_instead_of_being_ignored(tmp_path):
+    copy = _copied_ore(tmp_path)
+    root = ET.parse(copy).getroot()
+    ET.SubElement(root.find("./Setup"), "Parameter", {"name": "unmodeledEconomicSetting"}).text = "Y"
+    copy.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    with pytest.raises(ValueError, match="unsupported ORE Setup parameter"):
+        read_configured_eur_swap_request(copy)
+
+
 def test_alternate_raw_market_configuration_routes_by_selected_curve_ids(result, tmp_path):
     alternate = _alternate_config_ore(tmp_path)
     alt_result = price_configured_eur_swaps(alternate)
