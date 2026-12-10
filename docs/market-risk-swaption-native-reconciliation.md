@@ -54,3 +54,54 @@ the swaption. The combined dispatcher retains its source-product guard and
 does not skip the equity adapter for this portfolio. The ordinary report
 dispatcher prerequisite was cherry-picked from `88d83e3f39fc4131447cc0f890e5f62493de94f9`
 as commit `d68e4e4e62c7ab716414d63ad03d351ec49a4971`.
+
+## Follow-up: raw valuation divergence and composed dispatch
+
+On the same unmodified SensiSmile source, the native cashflow report and the
+candidate raw pricing path agree on the underlying EUR swap cashflows:
+
+| Intermediate | Pinned ORE | Candidate |
+| --- | ---: | ---: |
+| Fixed-leg PV | 1,781,903.373507 EUR | 1,781,903.373507 EUR |
+| Floating-leg PV (payer sign) | −2,139,804.771462 EUR | −2,139,804.771462 EUR |
+| EUR curve reference date | 2016-02-05 | 2016-02-05 |
+
+The candidate's raw swap geometry is forward `1.2008534263%`, strike `1.0%`,
+19Y schedule length, 1.068493 years to expiry, normal vol `0.81821615%`, and
+par-yield cash annuity `169,605,754.456743 EUR`. Candidate raw NPV remains
+`418,006.920963 EUR` against native `418,059.295912 EUR`. The native flow and
+NPV files do not report the cash-annuity, expiry time, or swaption engine
+volatility, so the remaining `−52.374949 EUR` is localized after the matched
+underlying leg PVs but cannot be assigned conclusively among cash annuity,
+expiry-time, and option-volatility geometry from these artifacts alone. The
+sensitivity base also remains `417,442.810835 EUR` against native `417,384.56
+EUR`. No tolerance or model correction was changed.
+
+For public-dispatch validation, a temporary copy of the public
+`ore_sensi.xml`/`portfolio_parsensi.xml` was reduced to rates and FX product
+families (`Swap`, `Swaption`, `CapFloor`, `FxForward`, `FxOption`) and then the
+two CPI/YY swaps were removed because their source helper dependency is not
+proved by the current slice. The pinned ORE executable completed the public
+NPV, cashflow, curves, and sensitivity analytics on that source. The Python
+public CLI selected its combined source-bound rates/FX dispatch and returned
+rows for 15/16 trades with 205 raw axes and 188 par axes; one trade is
+unsupported because its source simulation market omits `USD-SIFMA`. This
+proves the combined rates/FX path runs without invoking the absent equity
+adapter, but it is a partial report, not full-portfolio parity. No equity
+trades were present in this temporary portfolio.
+
+The separate SensiSmile file remains unsuitable for public CLI validation:
+it contains no FX forward for the ordinary CLI route. Calling its combined
+dispatcher directly also fails because its sensitivity setup does not
+provide the par-risk Jacobian required by that composition.
+
+## BFRR raw-price test status
+
+The product-example CSV has two same-date rows with the identical
+`FX/RATE/EUR/USD` identifier (`1.03181717` and `1.02615295`). The pinned ORE
+ordinary BFRR option oracle reports `128544.278579 USD`, but the isolated
+candidate pricing build has no source role metadata that identifies which
+duplicate spot row is authoritative. The whitespace-only parser rejects this
+CSV, and selecting either row by order would be an unproved quote choice. No
+ordinary-price parity assertion or parser change was added on that ambiguous
+source.
