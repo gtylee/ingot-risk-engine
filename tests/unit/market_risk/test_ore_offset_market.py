@@ -70,6 +70,30 @@ def test_offset_term_structure_sampler_captures_spreaded_to_source_ratio():
     assert sampled.log_ratios == pytest.approx((0.0, -0.001, -0.002))
 
 
+def test_materialized_discount_curve_preserves_source_curve_nodes():
+    asof = date(2026, 1, 1)
+    source_dates = (ql.Date(1, 1, 2026), ql.Date(1, 1, 2027),
+                    ql.Date(1, 1, 2028), ql.Date(1, 1, 2029))
+    source = ql.DiscountCurve(source_dates, (1.0, 0.97, 0.91, 0.86), ql.Actual365Fixed())
+    offset = OreOffsetCurve(
+        "DiscountingCurves", "USD", "Yield/USD/Source", "discount",
+        (asof, date(2028, 1, 1)), (0.0, 2.0), (0.0, -0.02),
+    )
+
+    materialized = offset.materialize_discount_curve(
+        source, (asof, date(2026, 7, 1), date(2028, 7, 1)),
+    )
+
+    assert tuple(materialized.dates()) == tuple(sorted(set((
+        *source_dates, ql.Date(1, 7, 2026), ql.Date(1, 7, 2028), ql.Date(1, 1, 2028),
+    ))))
+    for day in source_dates[1:]:
+        source_df = source.discount(day)
+        time = ql.Actual365Fixed().yearFraction(source_dates[0], day)
+        assert materialized.discount(day) == pytest.approx(
+            source_df * offset.ratio_at(time), abs=1e-12)
+
+
 def test_offset_role_enforces_curve_semantics():
     with pytest.raises(ValueError, match="coarse grid"):
         _curve("DefaultCurves", "CPTY_A", "discount", (0.0, -0.01, -0.03))

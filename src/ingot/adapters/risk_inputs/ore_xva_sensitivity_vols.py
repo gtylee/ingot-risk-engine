@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from bisect import bisect_right
 from math import isfinite
 from xml.etree import ElementTree as ET
 
@@ -60,6 +61,26 @@ def _bilinear_flat(times, terms, values, expiry_time, term_years):
     return _linear_flat(tuple(zip(times, rows, strict=True)), expiry_time)
 
 
+def _ore_pinned_atm_recast_spread(times, terms, values, expiry_time, term_years):
+    """Recast additive ATM spreads using the pinned ORE singleton-strike path.
+
+    ORE's recastScenario interpolatedValue overwrites its weights for each
+    coordinate dimension. With dimensions ordered expiry, term, strike and a
+    singleton ATM strike, the last dimension leaves w1=1. The returned spread
+    is therefore the upper expiry/term node (clamped at either edge), not a
+    bilinear interpolation. This deliberately mirrors that source behavior
+    only for the configured ATM XVA surface path.
+    """
+    if (not times or not terms or len(values) != len(times)
+            or any(len(row) != len(terms) for row in values)):
+        raise UnsupportedInputError("pinned ORE ATM recast grid is malformed")
+    expiry_index = min(bisect_right(times, float(expiry_time)), len(times) - 1)
+    term_index = min(bisect_right(terms, float(term_years)), len(terms) - 1)
+    if expiry_index < 0 or term_index < 0:
+        raise UnsupportedInputError("pinned ORE ATM recast coordinate is invalid")
+    return float(values[expiry_index][term_index])
+
+
 def apply_xva_volatility_scenario_to_assembly(assembly, sensitivity, factor_values):
     """Rebuild calibration targets from the configured coarse ATM vol grid."""
     market = assembly.ccs_calibration_market
@@ -94,6 +115,8 @@ def apply_xva_volatility_scenario_to_assembly(assembly, sensitivity, factor_valu
                 raise UnsupportedInputError("XVA swaption volatility grid must simulate ATM only")
             expiries, terms = _periods(node, "Expiries"), _periods(node, "Terms")
             expiry, term = key.coordinate_value("expiry"), key.coordinate_value("term")
+            if key.coordinate_value("strike") != "ATM":
+                raise UnsupportedInputError("pinned ORE recast supports the singleton ATM strike axis")
             if expiry not in expiries or term not in terms:
                 raise UnsupportedInputError("XVA swaption factor is absent from its configured market grid")
             surface = market.swaption_surfaces[reference]
@@ -137,11 +160,20 @@ def apply_xva_volatility_scenario_to_assembly(assembly, sensitivity, factor_valu
             spread_grid = tuple(tuple(
                 value * relative_move if relative_move is not None else absolute_move
                 for value in row) for row in sampled)
+            # ScenarioSimMarket creates additive quote spreads on the XVA
+            # grid. Its pinned recastScenario path first selects the upper
+            # expiry/term neighbors on that grid, then the spreaded source
+            # surface interpolates those recast spreads to its own quote and
+            # calibration-helper coordinates.
+            recast_spreads = tuple(tuple(_ore_pinned_atm_recast_spread(
+                xva_times, xva_term_times, spread_grid,
+                xva_times[row], xva_term_times[column])
+                for column in range(len(terms))) for row in range(len(expiries)))
             source_times = tuple(float(surface.surface.timeFromReference(
                 surface.surface.optionDateFromTenor(_period(value)))) for value in source_expiries)
             source_term_times = tuple(_swap_length(_period(value)) for value in source_terms)
             matrix = [[value + _bilinear_flat(
-                xva_times, xva_term_times, spread_grid,
+                xva_times, xva_term_times, recast_spreads,
                 source_times[row], source_term_times[column])
                 for column, value in enumerate(row_values)]
                 for row, row_values in enumerate(matrix)]
@@ -163,14 +195,10 @@ def apply_xva_volatility_scenario_to_assembly(assembly, sensitivity, factor_valu
                 for target in request.targets:
                     helper = resolve_helper_coordinates(target, surface, conventions, assembly.asof)
                     pillar = target.term.date if helper.dated_term else target.term.source
-                    source_vol = surface_target_volatility(surface.surface, helper, term=pillar)
-                    helper_time = float(bumped.timeFromReference(helper.surface_expiry))
-                    spread = _bilinear_flat(
-                        xva_times, xva_term_times, spread_grid,
-                        helper_time, helper.surface_term_years)
-                    resolved.append(source_vol + spread)
-                    if not isfinite(spread) or not isfinite(source_vol + spread):
-                        raise UnsupportedInputError("XVA swaption target spread is non-finite")
+                    target_vol = surface_target_volatility(bumped, helper, term=pillar)
+                    resolved.append(target_vol)
+                    if not isfinite(target_vol):
+                        raise UnsupportedInputError("XVA swaption target volatility is non-finite")
                 targets[request.factor] = tuple(resolved)
         else:
             node = market_config.find("./FxVolatilities")

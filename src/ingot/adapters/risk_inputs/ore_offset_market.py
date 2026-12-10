@@ -145,15 +145,18 @@ class OreOffsetCurve:
         """Apply this coarse DF ratio to a caller-supplied fine pricing grid."""
         if self.kind != "discount":
             raise UnsupportedSensitivityError("only discount offsets materialize as yield curves")
-        dates = tuple(sorted(set((*fine_dates, *self.dates))))
         try:
             reference = source_curve.referenceDate()
             source_asof = date(reference.year(), reference.month(), reference.dayOfMonth())
             maximum = source_curve.maxDate()
             allow_extrapolation = bool(source_curve.allowsExtrapolation())
             day_counter = source_curve.dayCounter()
+            source_nodes = tuple(source_curve.dates())
         except (AttributeError, RuntimeError) as exc:
             raise UnsupportedSensitivityError("ORE fine source is not a dated yield term structure") from exc
+        node_dates = tuple(date(node.year(), node.month(), node.dayOfMonth())
+                           for node in source_nodes)
+        dates = tuple(sorted(set((*fine_dates, *self.dates, *node_dates))))
         if (source_asof != self.dates[0] or len(dates) < 2 or dates[0] != source_asof
                 or any(isinstance(day, datetime) or not isinstance(day, date) for day in dates)
                 or any(right <= left for left, right in zip(dates, dates[1:]))):

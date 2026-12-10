@@ -4,7 +4,7 @@ import pytest
 
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_vols import (
-    _bilinear_flat, _linear_flat,
+    _bilinear_flat, _linear_flat, _ore_pinned_atm_recast_spread,
 )
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 
@@ -96,3 +96,17 @@ def test_classic_xva_configured_vol_spread_interpolation_is_linear_and_flat():
     grid = ((0.01, 0.02), (0.03, 0.04))
     assert _bilinear_flat((1.0, 3.0), (12.0, 36.0), grid, 2.0, 24.0) == pytest.approx(0.025)
     assert _bilinear_flat((1.0, 3.0), (12.0, 36.0), grid, 7.0, 48.0) == 0.04
+
+
+def test_classic_xva_atm_vol_recast_matches_pinned_ore_upper_neighbor_behavior():
+    times = (1.0, 5.0, 10.0)
+    terms = (1.0, 5.0, 10.0)
+    grid = ((0.01, 0.02, 0.03), (0.04, 0.05, 0.06),
+            (0.07, 0.08, 0.09))
+
+    # Pinned scenarioutilities.cpp overwrites the expiry/term weights in the
+    # final singleton ATM strike dimension, so it selects upper neighbors.
+    assert _ore_pinned_atm_recast_spread(times, terms, grid, 1.0, 10.0) == 0.06
+    assert _ore_pinned_atm_recast_spread(times, terms, grid, 2.0, 10.0) == 0.06
+    assert _ore_pinned_atm_recast_spread(times, terms, grid, 6.0, 6.0) == 0.09
+    assert _ore_pinned_atm_recast_spread(times, terms, grid, 0.5, 0.5) == 0.01
