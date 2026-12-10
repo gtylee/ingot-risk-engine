@@ -13,11 +13,17 @@ import QuantLib as ql
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.risk_inputs.ore_market import _coupon_policy
+from ingot.adapters.risk_inputs.ore_offset_market import (
+    OreOffsetCurve, OreOffsetMarketState,
+)
 from ingot.adapters.risk_inputs.ore_sensitivity_market import (
-    ORESensitivityMarket, build_ore_sensitivity_market,
+    ORESensitivityMarket, OREDiscountCurveBump, OREFxSpotBump,
+    build_ore_sensitivity_market, bump_ore_discount_curve, bump_ore_fx_spot,
     ore_discount_zero_rate,
 )
-from ingot.adapters.risk_inputs.ore_index_sensitivity_market import ore_index_zero_rate
+from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
+    OREIndexCurveBump, bump_ore_index_curve, ore_index_zero_rate,
+)
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import OreXvaSensitivity
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
@@ -47,6 +53,25 @@ class OreXvaSensitivityMarketState:
         object.__setattr__(self, "credit_survival", MappingProxyType(survival))
         object.__setattr__(self, "credit_recovery", MappingProxyType(dict(self.credit_recovery)))
         object.__setattr__(self, "credit_reference", MappingProxyType(dict(self.credit_reference)))
+
+
+@dataclass(frozen=True, slots=True)
+class OreXvaOffsetScenarioState:
+    """One bumped coarse market plus fine pricing curves keyed by ORE role."""
+
+    coarse_market: ORESensitivityMarket
+    factor_values: Mapping[RiskFactorKey, float]
+    offsets: OreOffsetMarketState | None
+    role_curve_objects: Mapping[tuple[str, str, str, str], object]
+
+    def __post_init__(self) -> None:
+        values, curves = dict(self.factor_values), dict(self.role_curve_objects)
+        if any(not isfinite(value) for value in values.values()):
+            raise ValueError("XVA offset scenario factors must be finite")
+        if self.offsets is None and curves:
+            raise ValueError("fine role curves require their source offset state")
+        object.__setattr__(self, "factor_values", MappingProxyType(values))
+        object.__setattr__(self, "role_curve_objects", MappingProxyType(curves))
 
 
 def _qdate(day: date) -> ql.Date:
@@ -223,4 +248,126 @@ def build_xva_sensitivity_market(assembly, sensitivity: OreXvaSensitivity) -> Or
     return OreXvaSensitivityMarketState(market, base, survival, recovery, references)
 
 
-__all__ = ["OreXvaSensitivityMarketState", "build_xva_sensitivity_market"]
+def build_xva_offset_scenario_state(
+    assembly, sensitivity: OreXvaSensitivity, base_state: OreXvaSensitivityMarketState,
+    factor_values: Mapping[RiskFactorKey, float], *, fine_dates: tuple[date, ...],
+) -> OreXvaOffsetScenarioState:
+    """Apply curve/spot factors on ORE's coarse grid and transfer rate offsets.
+
+    Volatility and credit economics are kept in their own source-bound state
+    builders. This function handles the discount/index/spot market portion;
+    it deliberately leaves every non-rate factor untouched.
+    """
+    values = dict(factor_values)
+    if set(values) != set(base_state.base_values) or any(
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value)
+            for value in values.values()):
+        raise UnsupportedInputError("XVA scenario vector differs from its selected factor axes")
+    base_values = base_state.base_values
+    if all(values[key] == base_values[key] for key in values):
+        return OreXvaOffsetScenarioState(base_state.market, values, None, {})
+
+    coarse = base_state.market
+    all_shifts = sensitivity.shifts
+    for shift in all_shifts:
+        key = shift.key
+        if key.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE", "FX_SPOT"}:
+            continue
+        before, after = base_values[key], values[key]
+        difference = after - before
+        if difference == 0.0:
+            continue
+        if shift.kind == "relative" and before == 0.0:
+            raise UnsupportedInputError("relative XVA node shift has a zero base value")
+        direction = "up" if difference > 0.0 else "down"
+        size = abs(difference) / abs(before) if shift.kind == "relative" else abs(difference)
+        if key.kind == "DISCOUNT_CURVE":
+            grid = coarse.curve_grids.get(key.qualifier)
+            if grid is None:
+                raise UnsupportedInputError("XVA discount factor has no selected coarse grid")
+            tenors = tuple(item.key.coordinate_value("pillar") for item in all_shifts
+                           if item.key.kind == key.kind and item.key.qualifier == key.qualifier)
+            coarse = bump_ore_discount_curve(coarse, OREDiscountCurveBump(
+                key.qualifier, key.coordinate_value("pillar"), tenors, size,
+                shift.kind, direction))
+        elif key.kind == "INDEX_CURVE":
+            grid = coarse.index_curve_grids.get(key.qualifier)
+            if grid is None:
+                raise UnsupportedInputError("XVA index factor has no selected coarse grid")
+            tenors = tuple(item.key.coordinate_value("tenor") for item in all_shifts
+                           if item.key.kind == key.kind and item.key.qualifier == key.qualifier)
+            coarse = bump_ore_index_curve(coarse, OREIndexCurveBump(
+                key.qualifier, key.coordinate_value("tenor"), tenors, size,
+                shift.kind, direction))
+        else:
+            if shift.fx_spot_binding is None:
+                raise UnsupportedInputError("XVA FX spot state lacks its source quote orientation")
+            coarse = bump_ore_fx_spot(coarse, OREFxSpotBump(
+                shift.fx_spot_binding, size, shift.kind, direction))
+
+    offset_curves: dict[tuple[str, str, str], OreOffsetCurve] = {}
+    role_curve_objects: dict[tuple[str, str, str, str], object] = {}
+    coarse_ratio_inputs: dict[tuple[str, str], tuple[object, object, tuple[date, ...], tuple[float, ...]]] = {}
+    for shift in all_shifts:
+        key = shift.key
+        if key.kind == "DISCOUNT_CURVE":
+            grid = base_state.market.curve_grids[key.qualifier]
+            coarse_ratio_inputs[("DiscountingCurves", key.qualifier)] = (
+                base_state.market.market.discount_curves[key.qualifier],
+                coarse.market.discount_curves[key.qualifier],
+                (assembly.asof, *(date(item.year(), item.month(), item.dayOfMonth())
+                                  for item in grid.dates)),
+                (0.0, *grid.times),
+            )
+        elif key.kind == "INDEX_CURVE":
+            grid = base_state.market.index_curve_grids[key.qualifier]
+            coarse_ratio_inputs[("IndexForwardingCurves", key.qualifier)] = (
+                base_state.market.market.forwarding_curves[key.qualifier],
+                coarse.market.forwarding_curves[key.qualifier],
+                (assembly.asof, *(date(item.year(), item.month(), item.dayOfMonth())
+                                  for item in grid.dates)),
+                (0.0, *grid.times),
+            )
+    for (section, market_key), (base_curve, bumped_curve, dates, times) in coarse_ratio_inputs.items():
+        if all(values[shift.key] == base_values[shift.key] for shift in all_shifts
+               if ((section == "DiscountingCurves" and shift.key.kind == "DISCOUNT_CURVE"
+                    and shift.key.qualifier == market_key)
+                   or (section == "IndexForwardingCurves" and shift.key.kind == "INDEX_CURVE"
+                       and shift.key.qualifier == market_key))):
+            continue
+        role_curve_set = False
+        for role_name, role_market in assembly.roles.items():
+            mapping = role_market.selector.objects.get(section)
+            if mapping is None:
+                continue
+            reference = mapping.values.get(market_key)
+            if not reference:
+                continue
+            source_curve = (role_market.discount_curves.get(market_key)
+                            if section == "DiscountingCurves"
+                            else role_market.index_curves.get(market_key))
+            if source_curve is None:
+                source_curve = _source_curve(assembly, reference)
+            offset = OreOffsetCurve.from_term_structures(
+                role=section, market_key=market_key, object_reference=reference,
+                kind="discount", dates=dates, times=times,
+                source_curve=base_curve, spreaded_curve=bumped_curve,
+            )
+            offset_curves.setdefault(offset.binding, offset)
+            binding = (role_name, section, market_key, reference)
+            existing = offset_curves[offset.binding]
+            role_curve_objects[binding] = existing.materialize_discount_curve(
+                source_curve, fine_dates,
+                calendar=(coarse.index_curve_grids[market_key].fixing_calendar
+                          if section == "IndexForwardingCurves" else None),
+            )
+            role_curve_set = True
+        if not role_curve_set:
+            raise UnsupportedInputError(f"XVA bumped {section}/{market_key} has no selected ORE role")
+    built_offsets = OreOffsetMarketState.from_curves(assembly.asof, tuple(offset_curves.values())) \
+        if offset_curves else None
+    return OreXvaOffsetScenarioState(coarse, values, built_offsets, role_curve_objects)
+
+
+__all__ = ["OreXvaOffsetScenarioState", "OreXvaSensitivityMarketState",
+           "build_xva_offset_scenario_state", "build_xva_sensitivity_market"]

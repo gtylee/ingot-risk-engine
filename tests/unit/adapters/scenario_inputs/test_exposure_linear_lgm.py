@@ -7,13 +7,16 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
+import QuantLib as ql
 
 from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
     build_original_exposure_linear_lgm_xva, build_classic_xva_sensitivity_base,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
-from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import build_xva_sensitivity_market
+from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
+    build_xva_offset_scenario_state, build_xva_sensitivity_market,
+)
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
@@ -110,6 +113,41 @@ def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
     sensitivity_market = build_xva_sensitivity_market(run.assembly, sensitivity)
     assert set(sensitivity_market.base_values) == {shift.key for shift in sensitivity.shifts}
     assert all(np.isfinite(value) for value in sensitivity_market.base_values.values())
+    discount_node = next(shift.key for shift in sensitivity.shifts
+                         if shift.key.kind == "DISCOUNT_CURVE"
+                         and shift.key.qualifier == "EUR"
+                         and shift.key.coordinate_value("pillar") == "1Y")
+    base_state = build_xva_offset_scenario_state(
+        run.assembly, sensitivity, sensitivity_market, sensitivity_market.base_values,
+        fine_dates=(run.assembly.asof, *scenario.grid.calendar_dates[1:]),
+    )
+    assert base_state.offsets is None
+    bumped_values = dict(sensitivity_market.base_values)
+    bumped_values[discount_node] += 0.0001
+    bumped_state = build_xva_offset_scenario_state(
+        run.assembly, sensitivity, sensitivity_market, bumped_values,
+        fine_dates=(run.assembly.asof, *scenario.grid.calendar_dates[1:]),
+    )
+    assert bumped_state.offsets is not None
+    assert bumped_state.role_curve_objects
+    bound_reference = run.assembly.roles["pricing"].selector.objects["DiscountingCurves"].values["EUR"]
+    offset = bumped_state.offsets.curve(
+        role="DiscountingCurves", market_key="EUR", object_reference=bound_reference)
+    coarse_grid = sensitivity_market.market.curve_grids["EUR"]
+    node_index = coarse_grid.tenors.index("1Y")
+    assert offset.log_ratio_at(coarse_grid.times[node_index]) == pytest.approx(
+        -0.0001 * coarse_grid.times[node_index], abs=1e-10)
+    fine_curve = bumped_state.role_curve_objects[(
+        "pricing", "DiscountingCurves", "EUR", bound_reference)]
+    source_curve = run.assembly.roles["pricing"].discount_curves["EUR"]
+    one_year = ql.Date.from_date(run.assembly.asof) + ql.Period("1Y")
+    source_time = source_curve.dayCounter().yearFraction(source_curve.referenceDate(), one_year)
+    assert fine_curve.discount(one_year) / source_curve.discount(one_year) == pytest.approx(
+        offset.ratio_at(source_time), abs=1e-10)
+    assert build_xva_offset_scenario_state(
+        run.assembly, sensitivity, sensitivity_market, sensitivity_market.base_values,
+        fine_dates=(run.assembly.asof, *scenario.grid.calendar_dates[1:]),
+    ).offsets is None
     xva = build_classic_xva_sensitivity_base(
         CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml", path_count=100)
     assert xva.raw_cube.dates == (scenario.grid.calendar_dates[0],

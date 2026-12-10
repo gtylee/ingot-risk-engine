@@ -15,6 +15,8 @@ from math import exp, isfinite, log
 from types import MappingProxyType
 from typing import Literal, Mapping, Sequence
 
+import QuantLib as ql
+
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
@@ -137,6 +139,40 @@ class OreOffsetCurve:
         if any(not isfinite(value) or value <= 0.0 for value in result):
             raise UnsupportedSensitivityError("ORE fine-grid offset values are outside their finite range")
         return result
+
+    def materialize_discount_curve(self, source_curve, fine_dates: Sequence[date], *,
+                                   calendar: ql.Calendar | None = None):
+        """Apply this coarse DF ratio to a caller-supplied fine pricing grid."""
+        if self.kind != "discount":
+            raise UnsupportedSensitivityError("only discount offsets materialize as yield curves")
+        dates = tuple(sorted(set((*fine_dates, *self.dates))))
+        try:
+            reference = source_curve.referenceDate()
+            source_asof = date(reference.year(), reference.month(), reference.dayOfMonth())
+            maximum = source_curve.maxDate()
+            allow_extrapolation = bool(source_curve.allowsExtrapolation())
+            day_counter = source_curve.dayCounter()
+        except (AttributeError, RuntimeError) as exc:
+            raise UnsupportedSensitivityError("ORE fine source is not a dated yield term structure") from exc
+        if (source_asof != self.dates[0] or len(dates) < 2 or dates[0] != source_asof
+                or any(isinstance(day, datetime) or not isinstance(day, date) for day in dates)
+                or any(right <= left for left, right in zip(dates, dates[1:]))):
+            raise UnsupportedSensitivityError("ORE fine dates differ from the selected source curve")
+        qdates = tuple(_qdate(day) for day in dates)
+        if qdates[-1] > maximum and not allow_extrapolation:
+            raise UnsupportedSensitivityError("ORE fine pricing grid exceeds source curve horizon")
+        times = tuple(float(day_counter.yearFraction(qdates[0], day)) for day in qdates)
+        if times[0] != 0.0 or any(right <= left for left, right in zip(times, times[1:])):
+            raise UnsupportedSensitivityError("ORE fine pricing dates have an invalid source clock")
+        source_values = tuple(float(source_curve.discount(day, allow_extrapolation)) for day in qdates)
+        values = self.apply(source_values, times)
+        curve = ql.DiscountCurve(
+            list(qdates), [1.0, *values[1:]], day_counter,
+            calendar if calendar is not None else ql.TARGET(),
+        )
+        if allow_extrapolation:
+            curve.enableExtrapolation()
+        return curve
 
 
 @dataclass(frozen=True, slots=True)
