@@ -115,10 +115,15 @@ def evaluate_cashflows(
                             f"{trade.bought_currency}/{trade.sold_currency}"
                         )
                     observed_fixing = market.fixings.get((trade.fixing_index, trade.fixing_date))
-                    if trade.fixing_date < request.context.asof:
+                    fixing_is_historical = (
+                        trade.fixing_date < request.context.asof
+                        or (trade.fixing_date == request.context.asof
+                            and not request.imply_todays_fixings)
+                    )
+                    if fixing_is_historical:
                         if observed_fixing is None:
                             raise UnsupportedInputError(
-                                f"missing historical FX fixing {trade.fixing_index} "
+                                f"missing required historical FX fixing {trade.fixing_index} "
                                 f"for {trade.fixing_date.isoformat()}"
                             )
                         if observed_fixing <= 0:
@@ -156,8 +161,6 @@ def evaluate_cashflows(
                             / (source_curve.discount(reference_value_date_ql)
                                * target_curve.discount(fixing_value_date_ql))
                         )
-                    if trade.fixing_date >= request.context.asof and index_pair == inverse_pair:
-                        cash_fixing_forward = 1.0 / cash_fixing_forward
                     notional = (trade.sold_amount if trade.settlement_currency == trade.sold_currency
                                 else trade.bought_amount)
                     notional_currency = trade.settlement_currency

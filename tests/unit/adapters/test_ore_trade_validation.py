@@ -115,6 +115,103 @@ def test_cash_fx_public_entrypoint_uses_native_raw_index_spot_and_currency_orien
     assert result.context.base_currency == "EUR"
 
 
+def test_cash_fx_future_inverse_index_forecast_stays_in_contract_orientation(tmp_path):
+    from ingot.engine import run
+
+    def make(index):
+        case_dir = tmp_path / index.replace("/", "_")
+        case_dir.mkdir()
+        def edit(root):
+            for extra in root.findall("./Trade")[1:]:
+                root.remove(extra)
+            data = root.find("./Trade/FxForwardData")
+            assert data is not None
+            ET.SubElement(data, "Settlement").text = "Cash"
+            settlement = ET.SubElement(data, "SettlementData")
+            ET.SubElement(settlement, "Currency").text = "USD"
+            ET.SubElement(settlement, "FXIndex").text = index
+            ET.SubElement(settlement, "Date").text = "2017-02-10"
+        return _mutated(case_dir, "fx_gbp_usd", edit)
+
+    direct = run(make("FX-ECB-GBP-USD")).valuations[0]
+    inverse = run(make("FX-ECB-USD-GBP")).valuations[0]
+    assert inverse.npv_local == pytest.approx(direct.npv_local, abs=1e-8)
+    assert direct.npv_local == pytest.approx(36.924223, abs=1e-5)
+
+
+@pytest.mark.parametrize(
+    "imply_today,index,fixing_value,expected_npv,value_date,fixing_date", [
+    ("N", "FX-ECB-GBP-USD", 1.0, -399862.888964, "2016-02-06", "2016-02-05"),
+    ("N", "FX-ECB-USD-GBP", 0.5, 599794.333446, "2016-02-06", "2016-02-05"),
+    ("Y", "FX-ECB-GBP-USD", 1.0, None, "2016-02-06", "2016-02-05"),
+    ("N", "FX-ECB-GBP-USD", 1.0, -399862.888964, "2016-02-04", "2016-02-04"),
+    ("N", "FX-ECB-USD-GBP", 0.5, 599794.333446, "2016-02-04", "2016-02-04"),
+])
+def test_cash_fx_asof_fixing_obeys_imply_today_policy(
+        tmp_path, imply_today, index, fixing_value, expected_npv, value_date, fixing_date):
+    from ingot.engine import run
+
+    def edit(root):
+        for extra in root.findall("./Trade")[1:]:
+            root.remove(extra)
+        data = root.find("./Trade/FxForwardData")
+        assert data is not None
+        data.find("ValueDate").text = value_date
+        ET.SubElement(data, "Settlement").text = "Cash"
+        settlement = ET.SubElement(data, "SettlementData")
+        ET.SubElement(settlement, "Currency").text = "USD"
+        ET.SubElement(settlement, "FXIndex").text = index
+        ET.SubElement(settlement, "Date").text = "2016-02-10"
+
+    case_dir = tmp_path / imply_today
+    case_dir.mkdir()
+    ore = _mutated(case_dir, "fx_gbp_usd", edit)
+    input_dir = ore.parent
+    fixing_file = input_dir / "fixings_20160205.txt"
+    fixing_file.write_text(f"{fixing_date} {index} {fixing_value}\n")
+    tree = ET.parse(ore)
+    tree.getroot().find("./Setup/Parameter[@name='implyTodaysFixings']").text = imply_today
+    tree.write(ore)
+    value = run(ore).valuations[0]
+    if imply_today == "N":
+        assert value.npv_local == pytest.approx(expected_npv, abs=1e-5)
+    else:
+        no_fixing_dir = tmp_path / "Y-no-fixing"
+        no_fixing_dir.mkdir()
+        no_fixing_ore = _mutated(no_fixing_dir, "fx_gbp_usd", edit)
+        no_fixing_path = no_fixing_ore.parent / "fixings_20160205.txt"
+        no_fixing_path.write_text("")
+        tree = ET.parse(no_fixing_ore)
+        tree.getroot().find("./Setup/Parameter[@name='implyTodaysFixings']").text = "Y"
+        tree.write(no_fixing_ore)
+        no_fixing_value = run(no_fixing_ore).valuations[0]
+        assert value.npv_local == pytest.approx(no_fixing_value.npv_local, abs=1e-8)
+
+
+def test_cash_fx_asof_fixing_n_policy_fails_when_source_is_missing(tmp_path):
+    from ingot.engine import run
+
+    def edit(root):
+        for extra in root.findall("./Trade")[1:]:
+            root.remove(extra)
+        data = root.find("./Trade/FxForwardData")
+        data.find("ValueDate").text = "2016-02-06"
+        ET.SubElement(data, "Settlement").text = "Cash"
+        settlement = ET.SubElement(data, "SettlementData")
+        ET.SubElement(settlement, "Currency").text = "USD"
+        ET.SubElement(settlement, "FXIndex").text = "FX-ECB-GBP-USD"
+        ET.SubElement(settlement, "Date").text = "2016-02-10"
+
+    tmp_path.mkdir(exist_ok=True)
+    ore = _mutated(tmp_path, "fx_gbp_usd", edit)
+    (ore.parent / "fixings_20160205.txt").write_text("")
+    tree = ET.parse(ore)
+    tree.getroot().find("./Setup/Parameter[@name='implyTodaysFixings']").text = "N"
+    tree.write(ore)
+    with pytest.raises(UnsupportedInputError, match="missing required historical FX fixing"):
+        run(ore)
+
+
 def test_cash_fx_payment_date_uses_rules_only_when_explicit_date_is_absent(tmp_path):
     def edit(root):
         data = root.find("./Trade/FxForwardData")
