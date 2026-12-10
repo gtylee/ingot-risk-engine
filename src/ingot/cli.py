@@ -14,7 +14,8 @@ import sys
 import tempfile
 from xml.etree import ElementTree as ET
 
-from ingot.engine import EngineCapabilityStatus, dispatch_ore_capability, run
+from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
+                          publish_resolved_report_route, report_output_directory, run)
 
 
 _VERSION = "0.1.0"
@@ -161,13 +162,7 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
         raise ValueError("cannot safely plan ordinary outputs with multiple Logging blocks")
     setup = _parameter_values(setup_blocks[0], "Setup")
     logging = _parameter_values(logging_blocks[0], "Logging") if logging_blocks else {}
-    case_root = _case_root(ore_xml)
-    configured_output = Path(setup.get("outputPath") or "Output")
-    output_candidate = (configured_output if configured_output.is_absolute()
-                        else case_root / configured_output)
-    output_dir = output_candidate.resolve()
-    if not output_dir.is_relative_to(case_root):
-        raise ValueError("outputPath must stay within the ORE case directory")
+    output_dir = report_output_directory(ore_xml)
     request = dispatch.request
     if request is not None and output_dir != request.output_root:
         raise ValueError("CLI output plan differs from the resolved MinimalSetup outputPath")
@@ -181,7 +176,7 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
             raise ValueError("DiscountRatio dispatch did not prepare a source-bound result")
         report_names = tuple(
             filename for filename, _ in available_report_contents(dispatch.prepared_result)
-        )
+        ) + ("ingot_original_report_manifest.json",)
     elif request is not None:
         report_names = _minimal_setup_report_names(request)
     else:
@@ -269,11 +264,8 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
             raise ValueError(dispatch.error or "invalid supported ORE request")
         configuration = _plan_ordinary_publication(ore_xml, dispatch)
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
-            if dispatch.capability == "original_cli_reports":
-                from ingot.adapters.original_cli_reports import publish_original_cli_reports
-
-                manifest = publish_original_cli_reports(
-                    dispatch.prepared_result, configuration.output_dir)
+            if dispatch.capability in {"original_cli_reports", "curvebuilding_discount_ratio"}:
+                manifest = publish_resolved_report_route(dispatch, configuration.output_dir)
                 missing = _missing_publications(configuration)
                 if missing:
                     message = f"Planned reports were not published: {', '.join(missing)}."
@@ -287,7 +279,8 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
                     print(f"INGOT priced requested deterministic analytics; wrote outputs to "
                           f"{manifest.get('output_path', 'configured outputPath')}.")
                     return 0
-                core_complete = manifest.get("core_analytics_complete") is True
+                core_complete = (dispatch.capability == "original_cli_reports"
+                                 and manifest.get("core_analytics_complete") is True)
                 message = f"Core analytics complete; supplemental reports remain incomplete ({manifest.get('diagnostic', '')})." if core_complete else f"Original request remains incomplete ({manifest.get('diagnostic', '')})."
                 _write_cli_log(ore_xml, status="partial" if core_complete else "incomplete",
                                message=message, configuration=configuration)
@@ -295,33 +288,6 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
                     print(f"INGOT core analytics priced; supplemental reports incomplete. Output: {manifest.get('output_path', 'configured outputPath')}.")
                     return 0
                 return _error(f"INGOT published supported raw reports; {message}")
-
-            if dispatch.capability == "curvebuilding_discount_ratio":
-                from ingot.adapters.curvebuilding_discountratio_cli import (
-                    run_discountratio_reports,
-                )
-
-                manifest = run_discountratio_reports(
-                    dispatch.prepared_result, configuration.output_dir)
-                missing = _missing_publications(configuration)
-                if missing:
-                    message = f"Planned reports were not published: {', '.join(missing)}."
-                    _write_cli_log(ore_xml, status="incomplete", message=message,
-                                   configuration=configuration)
-                    return _error(message)
-                if manifest.get("ordinary_request_complete") is True:
-                    message = "Computed requested deterministic analytics."
-                    _write_cli_log(ore_xml, status="complete", message=message,
-                                   configuration=configuration)
-                    print(f"INGOT priced requested deterministic analytics; wrote outputs to "
-                          f"{manifest.get('output_path', 'configured outputPath')}.")
-                    return 0
-                unavailable = manifest.get("unavailable_report_details", ())
-                remaining = "; ".join(f"{name}: {reason}" for name, reason in unavailable)
-                message = f"Original request remains incomplete ({remaining})."
-                _write_cli_log(ore_xml, status="incomplete", message=message,
-                               configuration=configuration)
-                return _error(f"INGOT computed available raw reports; {message}")
 
             from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
 

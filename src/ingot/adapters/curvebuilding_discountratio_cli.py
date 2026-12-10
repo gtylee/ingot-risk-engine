@@ -1,14 +1,13 @@
 """Publish available reports from the source-bound DiscountRatio route."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
-import tempfile
 
 from ingot.adapters.report_inputs.curvebuilding_discountratio_contracts import (
     CurveBuildingDiscountRatioExample,
 )
 from ingot.reports.curves import render_curves_csv
+from ingot.reports.publication import publish_report_generation
 
 
 _CALIBRATION_REPORT = "todaysmarketcalibration.csv"
@@ -38,35 +37,35 @@ def available_report_contents(
 def publish_reports(
     example: CurveBuildingDiscountRatioExample,
     output_dir: Path,
-) -> tuple[str, ...]:
-    """Atomically publish the available report subset after name validation."""
+) -> dict[str, object]:
+    """Publish one transactional generation with the selected source lineage."""
     output_dir = Path(output_dir).resolve()
-    rendered: list[tuple[Path, str]] = []
-    for filename, content in available_report_contents(example):
-        name = Path(filename)
-        if not filename or name.name != filename or filename in {".", ".."}:
-            raise ValueError(f"report destination must be a plain filename: {filename!r}")
-        target = output_dir / name
-        if target.is_symlink() or (target.exists() and not target.is_file()):
-            raise ValueError(f"report destination must be a regular file: {target}")
-        rendered.append((target, content))
-
-    staged: list[tuple[Path, Path]] = []
-    try:
-        for target, content in rendered:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(
-                prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-            temporary_path = Path(temporary)
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
-                stream.write(content)
-            staged.append((temporary_path, target))
-        for temporary, target in staged:
-            os.replace(temporary, target)
-    finally:
-        for temporary, _ in staged:
-            temporary.unlink(missing_ok=True)
-    return tuple(target.name for target, _ in rendered)
+    reports = dict(available_report_contents(example))
+    metadata = {
+        "capability": "curvebuilding_discount_ratio",
+        "scope": "source-bound DiscountRatio curvebuilding reports",
+        "source_commit": example.source_commit,
+        "source_sha256": dict(example.source_sha256),
+        "ratio_bindings": [
+            {"curve_id": binding.curve_id, "coordinates": [
+                {"role": item.role, "reference": item.reference,
+                 "reference_date": item.reference_date.isoformat(),
+                 "day_counter": item.day_counter, "knot_times": item.knot_times}
+                for item in binding.coordinates]}
+            for binding in example.ratio_bindings
+        ],
+        "requested_analytics": ("npv", "cashflow", "curves") + (
+            ("market_calibration",) if example.coverage.request.output_todays_market_calibration else ()),
+        "complete": example.complete,
+        "unsupported_outputs": example.unsupported_outputs,
+    }
+    names = publish_report_generation(
+        reports, output_dir, manifest_name="ingot_original_report_manifest.json",
+        schema="ingot-original-cli-report-manifest-v2", metadata=metadata)
+    return {"published_report_names": names, "output_path": str(output_dir),
+            "ordinary_request_complete": example.complete,
+            "core_analytics_complete": example.complete,
+            "diagnostic": "" if example.complete else "DiscountRatio request is incomplete"}
 
 
 def run_discountratio_reports(
@@ -74,7 +73,7 @@ def run_discountratio_reports(
     output_dir: Path,
 ) -> dict[str, object]:
     """Publish available reports and expose the incomplete original request."""
-    published = publish_reports(example, output_dir)
+    publication = publish_reports(example, output_dir)
     unavailable = [
         (_CALIBRATION_CASHFLOWS_REPORT, detail)
         for detail in example.unsupported_outputs
@@ -91,11 +90,9 @@ def run_discountratio_reports(
         ))
     blocked = tuple(unavailable)
     return {
-        "ordinary_request_complete": example.complete,
+        **publication,
         "blocked_analytics": blocked,
         "unavailable_report_details": blocked,
-        "published_report_names": published,
-        "output_path": str(Path(output_dir).resolve()),
     }
 
 

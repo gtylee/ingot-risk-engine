@@ -17,9 +17,93 @@ from ingot.adapters.original_cli_reports import (
 )
 from ingot.cli import main
 from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
+from ingot.adapters.original_cli_completion import core_analytics_complete
 
 
 EXAMPLES = PYTHONORE_ROOT / 'Examples'
+
+
+@pytest.mark.parametrize("missing", ("sensitivity", "xva"))
+def test_core_completion_requires_every_requested_economic_analytic(missing):
+    artifacts = ({"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+                 {"name": missing, "analytic": missing, "status": "UNSUPPORTED"})
+    assert not core_analytics_complete(("npv", missing), artifacts)
+
+
+def test_supplemental_only_missing_artifact_does_not_block_core_completion():
+    artifacts = ({"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+                 {"name": "curves", "analytic": "curves", "status": "PARTIAL"},)
+    assert core_analytics_complete(("npv", "curves"), artifacts)
+    assert not core_analytics_complete(("curves",), artifacts)
+
+
+def test_missing_required_analytic_artifact_fails_closed():
+    assert not core_analytics_complete(("npv", "xva"), (
+        {"name": "npv", "analytic": "npv", "status": "COMPLETE"},))
+
+
+def _prepared_route_case(tmp_path: Path):
+    source = tmp_path / "Input" / "request.xml"
+    source.parent.mkdir()
+    source.write_text("""<ORE><Setup>
+      <Parameter name="outputPath">Output</Parameter>
+    </Setup><Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter>
+    </Analytic></Analytics></ORE>""")
+    bundle = OriginalCliReportBundle(
+        "test-route", source.resolve(), sha256(source.read_bytes()).hexdigest(),
+        ("npv", "sensitivity"), {"npv.csv": "npv\\n"}, False,
+        "required sensitivity unsupported", (
+            {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+            {"name": "sensitivity", "analytic": "sensitivity", "status": "UNSUPPORTED"},
+        ))
+    return source, bundle
+
+
+def test_cli_dispatches_and_publishes_prepared_report_generation_once(
+    tmp_path, monkeypatch, capsys,
+):
+    source, bundle = _prepared_route_case(tmp_path)
+    dispatch_calls = []
+    publish_calls = []
+    dispatch = EngineCapabilityDispatch(
+        "original_cli_reports", EngineCapabilityStatus.RESOLVED, prepared_result=bundle)
+
+    def resolve(*args, **kwargs):
+        dispatch_calls.append(args)
+        return dispatch
+
+    from ingot.engine import publish_resolved_report_route
+
+    def publish_once(*args, **kwargs):
+        publish_calls.append(args)
+        return publish_resolved_report_route(*args, **kwargs)
+
+    monkeypatch.setattr(cli_module, "dispatch_ore_capability", resolve)
+    monkeypatch.setattr(cli_module, "publish_resolved_report_route", publish_once)
+    assert main([str(source)]) == 255
+    assert len(dispatch_calls) == len(publish_calls) == 1
+    manifest = json.loads((tmp_path / "Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["core_analytics_complete"] is False
+    assert "Original request remains incomplete" in capsys.readouterr().out
+
+
+def test_engine_publishes_prepared_route_once_without_redispatch(tmp_path, monkeypatch):
+    from ingot import engine
+
+    source, bundle = _prepared_route_case(tmp_path)
+    dispatch = EngineCapabilityDispatch(
+        "original_cli_reports", EngineCapabilityStatus.RESOLVED, prepared_result=bundle)
+    dispatch_calls = []
+
+    def resolve(*args, **kwargs):
+        dispatch_calls.append(args)
+        return dispatch
+
+    monkeypatch.setattr(engine, "dispatch_ore_capability", resolve)
+    manifest = engine.run(source)
+    assert len(dispatch_calls) == 1
+    assert manifest["core_analytics_complete"] is False
+    assert manifest["published_report_names"] == ("npv.csv", "ingot_original_report_manifest.json")
 
 
 def _stage(tmp_path: Path, relative: str) -> Path:
