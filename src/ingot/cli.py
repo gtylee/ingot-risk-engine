@@ -287,9 +287,13 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
                     print(f"INGOT priced requested deterministic analytics; wrote outputs to "
                           f"{manifest.get('output_path', 'configured outputPath')}.")
                     return 0
-                message = f"Original request remains incomplete ({manifest.get('diagnostic', '')})."
-                _write_cli_log(ore_xml, status="incomplete", message=message,
-                               configuration=configuration)
+                core_complete = manifest.get("core_analytics_complete") is True
+                message = f"Core analytics complete; supplemental reports remain incomplete ({manifest.get('diagnostic', '')})." if core_complete else f"Original request remains incomplete ({manifest.get('diagnostic', '')})."
+                _write_cli_log(ore_xml, status="partial" if core_complete else "incomplete",
+                               message=message, configuration=configuration)
+                if core_complete:
+                    print(f"INGOT core analytics priced; supplemental reports incomplete. Output: {manifest.get('output_path', 'configured outputPath')}.")
+                    return 0
                 return _error(f"INGOT published supported raw reports; {message}")
 
             if dispatch.capability == "curvebuilding_discount_ratio":

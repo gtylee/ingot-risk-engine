@@ -70,6 +70,31 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
     assert "Original request remains incomplete" in captured.out and not captured.err
 
 
+def test_cli_succeeds_for_complete_core_with_truthful_supplemental_gap(tmp_path, monkeypatch, capsys):
+    source = _stage(tmp_path, "Exposure/Input/ore_swap.xml")
+    def builder(path, selected):
+        reports = {"npv.csv": "npv\n", "flows.csv": "flows\n",
+                   "additional_results.csv": "additional\n",
+                   "curves_supported.csv": "curve\n", "curves_coverage.csv": "coverage\n"}
+        artifacts = (
+            {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+            {"name": "cashflow", "analytic": "cashflow", "status": "COMPLETE"},
+            {"name": "additional_results", "analytic": "additional_results", "status": "COMPLETE"},
+            {"name": "curves", "analytic": "curves", "status": "PARTIAL", "blockers": ("coverage gap",)},
+        )
+        return OriginalCliReportBundle(selected, path.resolve(), sha256(path.read_bytes()).hexdigest(),
+            ("npv", "cashflow", "additional_results", "curves"), reports, False,
+            "supplemental coverage gap", artifacts)
+    monkeypatch.setattr("ingot.adapters.original_cli_reports.build_original_cli_reports", builder)
+    assert main([str(source)]) == 0
+    out = capsys.readouterr().out
+    assert "supplemental reports incomplete" in out
+    output = source.parent.parent / "Output/swap"
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is False and manifest["core_analytics_complete"] is True
+    assert "status: partial" in (output / "log.txt").read_text()
+
+
 def test_capability_selection_uses_active_analytics_and_product_types(tmp_path):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fx.xml")
     assert select_original_cli_capability(ore_xml) == "exposure_linear_lgm_original"

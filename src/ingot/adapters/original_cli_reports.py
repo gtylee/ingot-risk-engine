@@ -13,16 +13,14 @@ from ingot.adapters.original_cli_source import (
     configured_curvebuilding_scope, heterogeneous_linear_candidate,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
+from ingot.adapters.original_cli_completion import core_analytics_complete
+from ingot.adapters.original_cli_publisher import publish_original_cli_reports as _publish
 
 from ingot.reports.chunks import ReportChunks, ReportContent
-from ingot.reports.publication import (
-    publish_report_generation, report_filename,
-)
+from ingot.reports.publication import report_filename
 
 
 MANIFEST_FILENAME = "ingot_original_report_manifest.json"
-_MANIFEST_SCHEMA = "ingot-original-cli-report-manifest-v2"
-_LEGACY_SCHEMA = "ingot-original-cli-report-manifest-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +63,7 @@ class OriginalCliReportBundle:
             "source_entrypoint_sha256": self.source_sha256,
             "requested_analytics": self.requested_analytics,
             "complete": self.complete,
+            "core_analytics_complete": self.core_analytics_complete,
             "error": self.error,
             "artifacts": [dict(row) for row in self.artifacts],
         }
@@ -72,6 +71,10 @@ class OriginalCliReportBundle:
     @property
     def publication_names(self) -> tuple[str, ...]:
         return (*self.reports, MANIFEST_FILENAME)
+
+    @property
+    def core_analytics_complete(self) -> bool:
+        return core_analytics_complete(self.requested_analytics, self.artifacts)
 
     @property
     def diagnostic(self) -> str:
@@ -409,17 +412,7 @@ def publish_original_cli_reports(
     bundle: OriginalCliReportBundle, output_dir: Path,
 ) -> dict[str, object]:
     """Publish the current generation and retire only its predecessors' owned files."""
-    output_dir = Path(output_dir).resolve()
-    names = publish_report_generation(
-        bundle.reports, output_dir, manifest_name=MANIFEST_FILENAME,
-        schema=_MANIFEST_SCHEMA, legacy_schema=_LEGACY_SCHEMA,
-        metadata=bundle.generation_metadata)
-    return {
-        "ordinary_request_complete": bundle.complete,
-        "published_report_names": names,
-        "output_path": str(output_dir),
-        "diagnostic": bundle.diagnostic,
-    }
+    return _publish(bundle, output_dir)
 
 
 __all__ = [
