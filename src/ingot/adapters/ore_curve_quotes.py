@@ -21,7 +21,7 @@ def resolve_quote_key_fields(
                 f"zero quote {quote_id!r} does not bind to selected curve {curve_id}")
         return parts[-1], None, parts[4], None, None, None, None
     if segment_type == "Deposit":
-        if (len(parts) != 5 or parts[0].upper() != "MM" or parts[1].upper() != "RATE"
+        if (len(parts) not in {5, 6} or parts[0].upper() != "MM" or parts[1].upper() != "RATE"
                 or parts[2].upper() != currency):
             raise UnsupportedInputError(
                 f"deposit quote {quote_id!r} must bind its currency and forward start")
@@ -35,6 +35,18 @@ def resolve_quote_key_fields(
         decode_future_quote_key(quote_id, currency)
         return parts[-1], None, None, None, None, None, None
     if segment_type == "FRA":
+        if (len(parts) == 5 and parts[0].upper() == "IMM_FRA"
+                and parts[1].upper() == "RATE" and parts[2].upper() == currency):
+            try:
+                first, second = int(parts[3]), int(parts[4])
+            except ValueError as exc:
+                raise UnsupportedInputError(f"IMM FRA quote {quote_id!r} has invalid IMM indexes") from exc
+            if first < 0 or second <= first:
+                raise UnsupportedInputError(f"IMM FRA quote {quote_id!r} has invalid IMM indexes")
+            # IMM_FRA has no tenor in its key. The downstream source recipe
+            # binds the helper to the configured FRA index and passes the
+            # IMM counters directly to QuantLib, as ORE YieldCurve does.
+            return "IMM", None, None, None, None, "IMM", None
         if (len(parts) != 5 or parts[0].upper() != "FRA" or parts[1].upper() != "RATE"
                 or parts[2].upper() != currency):
             raise UnsupportedInputError(f"FRA quote {quote_id!r} has an invalid ORE key")
@@ -49,12 +61,12 @@ def resolve_quote_key_fields(
                 f"swap quote {quote_id!r} has an unsupported start tenor")
         return parts[-1], None, None, None, int(start.group(1)), parts[-2], None
     if segment_type == "Tenor Basis Swap":
-        if (len(parts) != 6 or parts[0].upper() != "BASIS_SWAP"
-                or parts[1].upper() != "BASIS_SPREAD" or parts[-2].upper() != currency):
+        if (len(parts) not in {6, 7} or parts[0].upper() != "BASIS_SWAP"
+                or parts[1].upper() != "BASIS_SPREAD" or parts[4].upper() != currency):
             raise UnsupportedInputError(f"basis quote {quote_id!r} has an invalid ORE key")
         return parts[-1], None, None, None, None, None, (parts[2], parts[3])
     if segment_type == "OIS":
-        if (len(parts) != 6 or parts[0].upper() != "IR_SWAP" or parts[1].upper() != "RATE"
+        if (len(parts) not in {6, 7} or parts[0].upper() != "IR_SWAP" or parts[1].upper() != "RATE"
                 or parts[2].upper() != currency):
             raise UnsupportedInputError(f"OIS quote {quote_id!r} has an invalid or dated ORE key")
         start = re.fullmatch(r"(\d+)D", parts[-3].strip().upper())

@@ -212,7 +212,9 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     terms.index_name, currency, convention_id, conventions, index_overrides)
                 terms = ResolvedFraConventionSpec(convention_id, index_name)
                 for quote_spec in segment_quote_specs:
-                    if quote_spec.index_tenor != resolve_index_from_map(index_name, overrides=index_overrides).tenor:
+                    if (quote_spec.index_tenor != "IMM"
+                            and quote_spec.index_tenor != resolve_index_from_map(
+                                index_name, overrides=index_overrides).tenor):
                         raise UnsupportedInputError(
                             f"FRA quote {quote_spec.quote_id!r} index tenor differs from its convention")
                 helper_segments.append(CurveHelperSegmentSpec(

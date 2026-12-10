@@ -12,6 +12,7 @@ from typing import Mapping, Sequence
 import QuantLib as ql
 
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.adapters.market_inputs.ore_market_csv import _date as _ore_date, _tokens as _ore_tokens
 from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedInputError
 from ingot.market.curves import build_helper_curve_with_evidence
@@ -120,7 +121,7 @@ def build_ore_helper_curve(
                          quote_specs=tuple(requested.values()))
     quotes: dict[str, float] = {}
     for line in sources["market_file"].contents.decode("utf-8").splitlines():
-        fields = line.partition("#")[0].split()
+        fields = _ore_tokens(line.partition("#")[0])
         if not fields:
             continue
         if len(fields) != 3:
@@ -128,20 +129,20 @@ def build_ore_helper_curve(
         day, quote_id, raw = fields
         if quote_id not in requested:
             continue
-        if day not in {asof.strftime("%Y%m%d"),asof.isoformat()}:
-            raise UnsupportedInputError(f"selected quote {quote_id!r} has wrong as-of date")
+        try:
+            quote_date = _ore_date(day)
+        except ValueError as exc:
+            raise UnsupportedInputError(f"selected quote {quote_id!r} has invalid date") from exc
+        if quote_date != asof:
+            continue
         try:
             value = float(raw)
         except ValueError as exc:
             raise UnsupportedInputError(f"selected quote {quote_id!r} is invalid") from exc
         if not isfinite(value):
             raise UnsupportedInputError(f"selected quote {quote_id!r} is nonfinite")
-        if quote_id in quotes and quotes[quote_id] != value:
-            raise UnsupportedInputError(f"selected quote {quote_id!r} has conflicting duplicate values")
-        # Native market source files can contain exactly repeated identical
-        # observations (e.g. cross-curve composite rate components). Retain
-        # one economic value, with the original complete file hash.
-        quotes[quote_id] = value
+        # ORE CSVLoader keeps the first market datum for a date/name pair.
+        quotes.setdefault(quote_id, value)
     missing = {key for key, item in requested.items() if key not in quotes and not item.optional}
     if missing:
         raise UnsupportedInputError(f"missing selected ORE helper quote(s): {sorted(missing)}")

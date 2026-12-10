@@ -28,6 +28,7 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_validation import (
     validate_resettable_ccs_source_declarations,
 )
 from ingot.adapters.market_inputs.exposure_ccs_yield_types import CcsYieldRecipe
+from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
 from ingot.adapters.market_inputs.exposure_ccs_yield_basis_two import (
     build_ccs_tenor_basis_two_curve,
 )
@@ -40,26 +41,13 @@ from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup,
 
 
 def _read_quotes(path: Path, asof: date, required: set[str], optional: set[str]) -> dict[str, float]:
-    values: dict[str, float] = {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError) as exc:
-        raise UnsupportedInputError("selected CCS curve quote file is unavailable") from exc
     selected = required | optional
-    for line in lines:
-        fields = line.partition("#")[0].split()
-        if len(fields) < 2 or fields[1] not in selected:
-            continue
-        if len(fields) != 3 or fields[0] != asof.strftime("%Y%m%d") or fields[1] in values:
-            raise UnsupportedInputError(
-                f"selected curve quote {fields[1]!r} is malformed, duplicated or wrong-dated")
-        try:
-            value = float(fields[2])
-        except ValueError as exc:
-            raise UnsupportedInputError(f"selected curve quote {fields[1]!r} is invalid") from exc
-        if not isfinite(value):
-            raise UnsupportedInputError(f"selected curve quote {fields[1]!r} is nonfinite")
-        values[fields[1]] = value
+    try:
+        values, _duplicates = read_ore_market_quotes(path, asof, selected, require_all=False)
+    except ValueError as exc:
+        raise UnsupportedInputError(str(exc)) from exc
+    if any(not isfinite(value) for value in values.values()):
+        raise UnsupportedInputError("selected curve quote is nonfinite")
     missing = required - values.keys()
     if missing:
         raise UnsupportedInputError(f"missing selected CCS curve quote {sorted(missing)[0]!r}")
