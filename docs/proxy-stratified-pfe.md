@@ -128,7 +128,7 @@ def exact_value(requested_point, ordered_ids):
         signed_marks=[exact_net_marks[i] for i in ordered_ids],
     )
 
-receipt = estimate_proxy_stratified_pfe(request, evaluate_exact=exact_value)
+receipt = estimate_proxy_stratified_pfe(request=request, evaluate_exact=exact_value)
 print(receipt.pfe, receipt.exact_count, receipt.selected_ids)
 print(receipt.probability_weights)  # exact Fraction values; sum to one
 print(receipt.cdf_at(10.0))         # fixed-threshold diagnostic

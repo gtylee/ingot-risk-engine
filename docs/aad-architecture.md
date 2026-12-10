@@ -52,9 +52,9 @@ from ingot.aad import (
 
 # request is an ordinary typed native AnalyticsRequest with pricing selected,
 # explicit DatedCurve inputs, and term-fixed/IBOR Swap trades.
-plan = prepare_swap_npv(request)
-pv_by_trade = evaluate_swap_npv(plan, backend=NumericalBackend.numpy())
-result = differentiate_swap_npv(plan, device="cpu")
+plan = prepare_swap_npv(request=request)
+pv_by_trade = evaluate_swap_npv(plan=plan, backend=NumericalBackend.numpy())
+result = differentiate_swap_npv(plan=plan, device="cpu")
 
 print(result.trade_ids, result.npvs)
 for factor, delta in zip(result.gradient.factor_keys, result.delta_per_bp):
@@ -128,18 +128,19 @@ from ingot.aad import (
 )
 
 # Existing typed context, market and configuration select the physical curves.
-fra = AdvanceFraContract("fra-1", "EUR", "EUR-EURIBOR-3M", 1_000_000,
-                         .03, True, date(2025, 4, 2), date(2025, 7, 2))
-fra_plan = prepare_fra_npv(fra, context, market, configuration)
-fra_aad = differentiate_fra_npv(fra_plan)
+fra = AdvanceFraContract(trade_id="fra-1", currency="EUR", index="EUR-EURIBOR-3M", notional=1_000_000,
+                         strike=.03, long=True, start=date(2025, 4, 2), end=date(2025, 7, 2))
+fra_plan = prepare_fra_npv(contract=fra, context=context, market=market, configuration=configuration)
+fra_aad = differentiate_fra_npv(plan=fra_plan)
 print(fra_aad.npv, fra_aad.rate_delta_per_bp)
 
 # fx_trade is an existing typed FXForward. Its two discount curves are
 # selected by configuration; the value date below is already resolved.
-spot = FxSpotQuote("EUR", "USD", 1.125, "asof-source", context.asof)
-fx_plan = prepare_fx_forward_npv(fx_trade, context, market, configuration,
+spot = FxSpotQuote(base_currency="EUR", quote_currency="USD", rate=1.125, provenance="asof-source",
+    asof=context.asof)
+fx_plan = prepare_fx_forward_npv(trade=fx_trade, context=context, market=market, configuration=configuration,
                                  settlement_date=settlement_date, spot=spot)
-fx_aad = differentiate_fx_forward_npv(fx_plan)
+fx_aad = differentiate_fx_forward_npv(plan=fx_plan)
 print(fx_aad.npv, fx_aad.rate_delta_per_bp, fx_aad.spot_delta_per_unit)
 ```
 
@@ -202,12 +203,12 @@ from ingot.aad import (
 
 # cap_trade is a typed term-index CapFloorTrade.
 quote = FlatOptionletVolQuote(
-    "explicit-flat-vol", cap_trade.index, context.asof,
-    .007, "normal", "A365F",
+    source_id="explicit-flat-vol", index=cap_trade.index, asof=context.asof,
+    volatility=.007, model="normal", day_count="A365F",
 )
-plan = prepare_capfloor_npv(cap_trade, context, market, configuration,
+plan = prepare_capfloor_npv(trade=cap_trade, context=context, market=market, configuration=configuration,
                             quote=quote, at_par=False)
-result = differentiate_capfloor_npv(plan)
+result = differentiate_capfloor_npv(plan=plan)
 print(result.npv, result.rate_delta_per_bp, result.volatility_delta_per_unit)
 ```
 
@@ -284,8 +285,8 @@ curve_ids = tuple(dict.fromkeys((
     *request.market_configuration.discount_curves.values(),
     *request.market_configuration.projection_curves.values(),
 )))
-snapshot = prepare_quote_jacobian(request.market, curve_ids=curve_ids)
-result = differentiate_swap_market_quotes(request, snapshot)
+snapshot = prepare_quote_jacobian(market=request.market, curve_ids=curve_ids)
+result = differentiate_swap_market_quotes(request=request, snapshot=snapshot)
 
 for quote, delta in zip(result.quote_axis.keys, result.delta_per_bp):
     print(quote, delta)  # reporting currency per one-bp raw rate quote
@@ -364,8 +365,8 @@ from ingot.aad_implicit import (
 )
 
 # Same raw MarketInputs, curve IDs and native pricing request as above.
-adjoint = prepare_implicit_calibration_adjoint(request.market, curve_ids=curve_ids)
-result = differentiate_swap_implicit_quotes(request, adjoint)
+adjoint = prepare_implicit_calibration_adjoint(market=request.market, curve_ids=curve_ids)
+result = differentiate_swap_implicit_quotes(request=request, adjoint=adjoint)
 
 print(result.method, result.delta_per_bp, result.solve_residual)
 print(adjoint.condition_number, adjoint.max_base_residual)
@@ -461,10 +462,10 @@ from ingot.aad import NumericalBackend
 # request is an existing native AnalyticsRequest with one reporting/model
 # currency, explicit dated curves, manual LGM parameters, Sobol scenario
 # config, static credit and simulation/exposure/XVA selected.
-plan = prepare_lgm_xva(request)
-values = evaluate_lgm_xva(plan, backend=NumericalBackend.numpy())
+plan = prepare_lgm_xva(request=request)
+values = evaluate_lgm_xva(plan=plan, backend=NumericalBackend.numpy())
 # Graph variant supports a caller's float64 Torch zero-rate vector.
-result = differentiate_lgm_xva(plan, path_batch_size=128)
+result = differentiate_lgm_xva(plan=plan, path_batch_size=128)
 print(result.npv, result.cva, result.dva)
 print(result.npv_delta_per_bp, result.cva_delta_per_bp, result.dva_delta_per_bp)
 ```
@@ -512,7 +513,7 @@ the native order-statistic convention in one backend-independent helper:
 from ingot.exposure import native_pfe_order_statistic
 
 # marks are [path, date]; the result is a non-negative [date] vector
-pfe = native_pfe_order_statistic(pathwise_net_marks, 0.95, path_axis=0)
+pfe = native_pfe_order_statistic(values=pathwise_net_marks, quantile=0.95, path_axis=0)
 ```
 
 The selected zero-based path index is exactly

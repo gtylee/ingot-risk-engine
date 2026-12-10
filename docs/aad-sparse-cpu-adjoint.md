@@ -65,9 +65,9 @@ from ingot.aad_lgm_sparse import (
     differentiate_sparse_lgm_xva,
 )
 
-plan = PreparedSparseLgmForward(request, date_block_size=2)
+plan = PreparedSparseLgmForward(request=request, date_block_size=2)
 risk = differentiate_sparse_lgm_xva(
-    plan,
+    plan=plan,
     path_batch_size=512,
     workspace_bytes=64 * 1024**2,
     graph_workspace_bytes=128 * 1024**2,

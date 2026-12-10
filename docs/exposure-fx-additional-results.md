@@ -5,7 +5,11 @@ The scoped APIs are:
 - `ingot.adapters.report_inputs.exposure_fx_forward.populate_exposure_fx_forward_additional_results(request)` for a typed subset of the two raw EUR-bought/USD-sold forwards.
 - `ingot.adapters.report_inputs.exposure_fx_option.populate_exposure_fx_option_additional_results(request)` for the three FX options loaded directly from the pinned source portfolio. This request must have an empty typed portfolio because the general INGOT trade model does not yet represent `FxOption`.
 
-Both build the pinned market through `build_exposure_usd_in_eur_closure`, retain raw source hashes, and produce `AdditionalTradeResults` suitable for the configured NPV additional-results renderer. Neither API changes CLI routing or makes a complete original-portfolio acceptance claim.
+Both consume source-selected market assembly, retain raw source hashes, and
+produce `AdditionalTradeResults` for the configured NPV renderer. The original
+FX source-report dispatcher also uses these product-specific inputs. This
+does not imply that the general typed portfolio reader accepts every FX option
+or that all original side reports are complete.
 
 ## Forwards
 
@@ -31,4 +35,18 @@ The original simulation output has t0 `TimeWeightedBaselEPE` values of EUR 25509
 
 ## Boundaries
 
-The general input parser, domain model, and CLI still do not accept FX options as portfolio trades; the option API is a dedicated source adapter. The EUR/USD ATM option case and standalone EURCHF/EURUSD BFRR points have separate native regression evidence; standalone smile-point agreement does not establish raw-curve plus BFRR-option NPV parity, so the option route fails closed for BFRR. Past-settled forwards, physical option exercise, delayed option settlement, declared settlement methods, alternate engine parameters, and source combinations outside the tested selected market remain unsupported. The source `ore_fx.xml` also activates analytics beyond the current CLI input slice. These results are bounded candidates, not complete portfolio acceptance or general native ORE parity.
+The general typed ordinary portfolio reader does not accept arbitrary FX
+options; the option API is a dedicated source adapter. Strike-aware BFRR
+queries are implemented for ordinary option pricing, but a full raw-source
+BFRR-option NPV regression is still open: the selected Products market
+requires additional curve recipes. See
+[the surface and option evidence](fx-bfrr-surface-adapter.md) and
+[remaining source dependencies](market-risk-swaption-native-reconciliation.md).
+The ATM stochastic routes described above are separately scoped; their
+unmoved volatility models do not establish BFRR pathwise parity. The older
+EUR/USD forward additional-results adapter rejects past-settled forwards;
+the newer general XML settlement lane has separate contracts. Physical
+option exercise, delayed option settlement, declared settlement methods,
+alternate engine parameters, and unrepresented market combinations remain
+unsupported in this option route. See [current status](current-status.md)
+for the broader original-report coverage.

@@ -25,11 +25,13 @@ source fixture.
 These explain the current supported use, API and engineering workflow.
 
 - [Current capability and verification status](current-status.md)
+- [10 December source-compatibility integration](ore-parity-wave-integration-1210.md)
 - [INGOT architecture](architecture.md)
 - [INGOT developer walkthrough](developer-walkthrough.md)
 - [Native Python pricing and analytics](native-python-api.md)
 - [Native exact-event compounded overnight paths](native-overnight-paths.md)
 - [Command-line compatibility](cli-compatibility.md)
+- [ORE report-dispatch and completion contract](architecture/ore-report-dispatch-contract.md)
 - [Performance: matched workload, not a marketing speed claim](performance.md)
 - [Test suites and parallel runs](parallel-unit-tests.md)
 - [Automated architecture gate](architecture-gates.md)
@@ -68,6 +70,8 @@ Curve components and source configuration; use the precise named source recipes,
 - [Raw SpreadCDS calibration](raw-credit-bootstrap.md)
 - [Bounded dual-curve IBOR bootstrap](dual-curve-bootstrap.md)
 - [Bounded futures and basis builders](futures-basis-builders.md)
+- [Fixed/float cross-currency source curve and public report comparison](fixedfloatccs-native-evidence.md)
+- [Strike-aware FX BFRR surfaces and bounded native evidence](fx-bfrr-surface-adapter.md)
 - [QuantLib curve mapping](quantlib-curve-mapping.md)
 - [Pinned Exposure EUR curve prerequisites](exposure-eur-market-closure.md)
 - [Pinned Exposure USD curve closure](exposure-usd-market-closure.md)
@@ -89,6 +93,8 @@ Product math, resolved cashflows and source contract restrictions.
 - [Overnight coupon arithmetic](overnight-coupons.md)
 - [European swaption prerequisite](european-swaption.md)
 - [Bermudan swaption pricing scope](bermudan-swaption.md)
+- [Bermudan source contract](bermudan-source-adapter-contract.md)
+- [Recorded historical exercise and native settlement evidence](bermudan-historical-exercise-native.md)
 - [ORE option exercise lifecycle input contract](option-exercise-lifecycle.md)
 - [Exercise-aware callable swaption pricing slice](exercise-aware-callable-swaption.md)
 - [Original Exposure European swaption report gate](exposure-european-swaption.md)
@@ -169,6 +175,7 @@ Physical P-measure loss-tail risk is a separate native workflow from Q-measure X
 - [Original MarketRisk cap/floor optionlet risk](market-risk-capfloor.md)
 - [MarketRisk FX option extension](market-risk-fx-option-extension.md)
 - [Original MarketRisk European swaption risk](market-risk-swaption.md)
+- [SensiSmile native comparison and dispatcher boundary](market-risk-swaption-native-reconciliation.md)
 - [Raw MarketRisk CDS and index CDS node scope](ore-market-risk-credit.md)
 - [ORE-format report contracts](ore-report-contracts.md)
 - [Bounded ORE curves report contract](ore-curves-report-contract.md)
@@ -216,6 +223,8 @@ Recorded intermediate diagnostics and later source-specific work; do not treat o
 These retain earlier results and design decisions rather than replacing them with present-day claims.
 
 - [Initial acceptance — 4 Dec 2026](acceptance.md)
+- [Historical Bermudan native-report comparison](bermudan-native-report-comparison.md)
+- [Deferred option-only combined risk dispatcher proposal](market-risk-option-only-dispatch-contract.md)
 - [Adapter coupling audit (`da1de7b`)](adapter-coupling-audit.md)
 - [Fast validation and PythonORE comparisons](fast-validation.md)
 - [Original ORE curves-report coverage](original-curves-coverage.md)

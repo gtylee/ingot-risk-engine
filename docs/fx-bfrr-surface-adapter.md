@@ -6,8 +6,10 @@ configured delta axes, FX option conventions, spot quote, calendars, and the
 two named yield curves. Pass the already-built curves selected by ORE as
 `domestic_curve` and `foreign_curve`, and pass their exact `Yield/CCY/ID`
 references. The result implements QuantLib-style `blackVol(date, strike,
-extrapolate=True)` (and `black_vol(date, strike)`) so a pricing adapter can
-consume it anywhere it accepts an FX Black volatility term structure. The
+extrapolate=True)` (and `black_vol(date, strike)`). It is a Python surface,
+not a SWIG QuantLib `BlackVolTermStructure` handle; adapters must query its
+volatility/variance explicitly rather than pass it to a QuantLib handle
+constructor. The
 single-quote `build_exposure_fx_smile_quote` remains available to inspect a
 particular quote row and its delta-derived nodes.
 
@@ -54,9 +56,11 @@ through this builder after the source-selected yield curves are available. The
 MarketRisk FX-option adapter keeps that source BFRR surface and queries it at
 each option's contractual strike. Its existing ATM expiry shocks are applied as
 a parallel volatility change on top of the queried smile. ATM
-`BlackVarianceCurve` handling is unchanged. The BFRR route still rejects
-unsupported smile conventions and configurations rather than substituting an
-ATM curve.
+`BlackVarianceCurve` handling is unchanged. The ordinary FX option adapter now uses the source's strike/expiry total
+variance in a QuantLib Black calculation. Unsupported smile conventions and
+configurations still fail rather than substituting an ATM curve. These are
+ordinary and sensitivity-market adapters; they do not establish stochastic
+BFRR path valuation.
 
 ## Fresh native option and quote-bump comparison
 
@@ -81,4 +85,9 @@ were:
 These option results are a fresh EUR/USD 25-delta quote-bump check. The earlier
 EUR/CHF and held-out EUR/USD ATM/wing volatility-point comparisons above cover
 the 10/25-delta and interpolated-expiry coordinates; they remain separate
-from a full MarketRisk dispatcher parity claim.
+from a full MarketRisk dispatcher or independently built raw-market NPV
+parity claim. The quote-bump exercise used native-calibration curve information
+and native settlement discounting, so it isolates the smile calculation, not
+the whole market construction. The public raw-source Products BFRR option
+still needs the selected curve dependencies documented in
+[scope reconciliation](market-risk-swaption-native-reconciliation.md).

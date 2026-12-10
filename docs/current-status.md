@@ -1,6 +1,6 @@
 # Current capability and verification status
 
-**9 December 2026 · locally verified candidate `5d535c6`**
+**10 December 2026 · source scope reviewed at `2c358dd0`**
 
 INGOT is a developer-stage Python pricing and risk engine. Choose the
 interface to match the calculation:
@@ -18,8 +18,8 @@ These share financial components but have different validated capability
 boundaries. The optional tensor and compressed paths do not silently replace
 the ordinary dispatcher. The eleven original ORE acceptance results below
 remain historical, economically scoped comparisons, not fresh complete
-reruns at this candidate. The latest local engineering checkpoint is at the
-end of this page.
+reruns at this candidate. The previous full-suite receipt is retained at the end of this page. The
+current integration has focused evidence, not a fresh full-suite or eleven-example rerun.
 
 ## How to read evidence
 
@@ -42,9 +42,9 @@ pricing input. See [validation infrastructure](validation-infrastructure.md).
 | Capability | ORE source-file route | Native Python request (`run`) |
 | --- | --- | --- |
 | Curve construction | Configured direct zero, discount/projection OIS/IBOR helpers, selected FRA, tenor-basis, FX-forward/basis and ratio recipes, credit and inflation curves for bounded sources. | Dated log-linear discount curves and typed deposit/swap quote recipes with named dependencies. |
-| Ordinary pricing | Selected fixed/term and overnight IRS, FRA, deliverable forwards, FX options, CCS including reset notionals, caps/floors/collars, swaption/callable and other named source slices; not all combinations. | Same reporting-currency fixed/term and overnight swaps; cash bonds including amortisation, stepped/multi-index coupons and selected ex-coupon terms; CPI-linked bullets, deterministic mortgage pools, bond forwards and established bond repos, Hull–White/G2 callable and convertible bonds and European equity options for selected contracts. |
+| Ordinary pricing | Selected fixed/term and overnight IRS, FRA, deliverable and scoped cash-settled FX forwards, FX swaps, selected FX options, CCS including reset notionals and fixed/float curve recipes, caps/floors/collars, swaption/callable and other named source slices; not all combinations. | Same reporting-currency fixed/term and overnight swaps; cash bonds including amortisation, stepped/multi-index coupons and selected ex-coupon terms; CPI-linked bullets, deterministic mortgage pools, bond forwards and established bond repos, Hull–White/G2 callable and convertible bonds and European equity options for selected contracts. |
 | Simulation | Source-fitted multi-currency LGM/FX, calibrated market roles, exact/moving implied curves and selected Sobol coordinates; scoped trailing-factor projections are identified. | Explicit caller-supplied single-currency LGM parameters and event-date grid for local fixed, term and scoped simple compounded overnight swaps; distinct discount/projection curves and clocks. |
-| Conditional product marks | Named term IRS, averaged/compounded overnight, FRA, FX products, CCS and optionlet/exercise lanes; see actual composable subset below. | Fixed/term-IBOR and scoped simple compounded overnight swap path marks in the ordinary request; the explicit multicurrency, AAD and compressed lanes below have separate scopes. |
+| Conditional product marks | Named term IRS, averaged/compounded overnight, FRA, FX products, CCS, normal and selected Black optionlets, and exercise lanes; see actual composable subset below. | Fixed/term-IBOR and scoped simple compounded overnight swap path marks in the ordinary request; the explicit multicurrency, AAD and compressed lanes below have separate scopes. |
 | Static credit / XVA | Source-bound survival/recovery, netting, once-deflated exposure, unilateral/bilateral CVA/DVA, and explicitly selected funding fields on represented routes. | Static bilateral uncollateralized CVA/DVA over exact netting-set credit configurations. |
 | Exercise | Original physical/cash European, Bermudan and supported American observation conventions, callable swap, source physical Bermudan broken coupons and penalties. | Deterministic selected Hull–White/G2 callable and convertible bonds, not native swaption/XVA integration. |
 | Collateral / MPOR | Source-bounded ordinary ORE XML CLI publishes active cash-CSA reports with native net cubes, profiles, static credit, named funding and Symmetric Marginal trade allocations where configured. | Opening balances/IM, alternate gap-flow modes, first-MPOR adjustment and exercise mixed books remain scoped out; this is not a generic typed `run` CSA/MPOR workflow. |
@@ -55,6 +55,24 @@ the table. A contract and configured market must resolve their actual
 historical fixings, index/calendar/day-count, currency/FX roles, model and
 credit dependencies. An unsupported analytic can make an otherwise valid
 pricing request incomplete.
+
+## 10 December source compatibility wave
+
+The [integration checkpoint](ore-parity-wave-integration-1210.md) records the
+focused evidence for this candidate and the scope still outside it.
+
+| Business objective | Represented route and evidence boundary |
+| --- | --- |
+| Settle an FX forward, or exchange and reverse currencies in an FX swap | Ordinary XML resolves the explicit FX index, fixing and settlement dates, and aggregates near/far legs into one trade. Scoped tests cover signed cash settlement, fixing and physical cashflow rows; no general NDF or stochastic FX-swap parity claim. |
+| Price a fixed/float cross-currency swap with a source-driven foreign discount curve | [TRY fixed/USD floating source](fixedfloatccs-native-evidence.md): native and public CLI base, +10bp coupon, +1bp calibration quote NPVs agree at print precision; 240 sampled discount factors within 4.10e-14. Other cross-currency recipes remain separately scoped. |
+| Report the core ordinary calculation even when a side report is unavailable | [CLI completion](cli-compatibility.md#interpreting-completion) distinguishes core analytics from the complete manifest. The ordinary term-swap source XVA route and fixed/float CCS route have focused integration coverage. |
+| Carry a recorded Bermudan cash settlement or value supported overnight underlying exposure | [Historical exercise](bermudan-historical-exercise-native.md) verifies the exercise record and settlement; [overnight observation rollback](bermudan-swaption.md) has a fresh native raw-cube regression for a bounded compounded-ON trade. No general physical exercise parity or historical pending-premium claim. |
+| Reprice selected Black cap/floor optionlets along scenarios | Focused direct Black source-selection and compounded overnight caplet marking tests cover represented contracts. Fresh native raw-state acceptance for compounded ON cap/floor scenario marks remains open. |
+| Price and stress an option on a volatility smile | [Normal swaption SensiSmile](market-risk-swaption-native-reconciliation.md) matches named ATM-only and strike-spread factor rows in fresh native cases through the dedicated adapter. [FX BFRR](fx-bfrr-surface-adapter.md) checks strike-aware vol and RR/BF mutations with supplied selected curves; full Products raw-curve/option parity is open. The combined MarketRisk and option-only public XML paths have separate gates. |
+
+MPOR and active-CVA changes are still in flight outside this integration.
+Their older evidence below remains valid only for its original scope; no new
+parity claim is made for those pending lanes.
 
 ## Optional tensor/AAD lanes (separate from the default dispatcher)
 
@@ -104,7 +122,7 @@ asserted here. Older matrix and blocker files are historical snapshots.
 | `CurveBuilding/Input/ore_discountratio_eur.xml` | [Ten configured curves](curvebuilding-curves-report.md), both forwards and [calibration-helper evidence](market-calibration-report.md); economic residuals are rounding-scale. | Exact byte equality is not asserted; retain original reported field precision. |
 | `CurveBuilding/Input/ore_consistency_ois.xml` | [All 37 curve columns computed](curvebuilding-curves-report.md) including six native inflation series; core in-scope rate curves agree closely. | BANK credit survival gap, deferred/duplicate portfolio rows and incomplete calibration companion; not a full report gate. |
 | `Exposure/Input/ore_ccs.xml` | [Source calibration and path marks](ccs-xva-zero-mpor-diagnostic.md), 726,000 future marks; net CVA €210,959.66. | Economic storage-scale comparison, not a universal collateral or strict complete side-report gate. |
-| `Exposure/Input/ore_fx.xml` | [Live FX marks, ordinary pricing and CVA](exposure-linear-lgm-xva.md): scoped 1,000-path native comparison; CVA €29,383.59. | Expired trades deliberately excluded; selected curves/calibration side reports remain separately scoped. |
+| `Exposure/Input/ore_fx.xml` | [Live FX marks, ordinary pricing and CVA](exposure-linear-lgm-xva.md): scoped 1,000-path native comparison; CVA €29,383.59. | Trades with no outstanding contractual cashflow are excluded; premium-only option exposure remains live. Selected curves/calibration side reports remain separately scoped. |
 | `Exposure/Input/ore_fra.xml` | [FRA/averaged OIS stochastic and funding](exposure-linear-lgm-xva.md): CVA €69,358.25, DVA €167,799.42, FBA/FCA. | One funding cent residual and broader side-report completeness. |
 | `Exposure/Input/ore_capfloor.xml` | [Calibrated normal optionlet path marks](exposure-linear-lgm-xva.md), 129 cashflows and 1,624 additional-result rows. | Specific optionlet strips, fixing/settlement terms and requested side-report scope. |
 | `Exposure/Input/ore_swaption.xml` | [Original observation exercise families](exercise-aware-callable-swaption.md), separately validated physical/cash and callable lifecycle, plus the new source fees/broken-coupon case. | Economic, not strict stochastic equality; native observation wrapper differs from contractual-date economic fee/coupon ledger. |
@@ -174,7 +192,7 @@ projection counts as acceptance of the full original stressed book.
   dispatch and broad production performance/sign-off. Separately prepared
   curve-quote, model-risk, CCS, and frozen-policy slices are documented above.
 
-## Engineering checkpoint
+## Historical engineering checkpoint (9 December)
 
 At exact local engineering candidate `cf3b9b35edf07e100d762d419b3926ebaa76918c`,
 the portable 24-process unit suite passed **2,720 tests** (141 expected

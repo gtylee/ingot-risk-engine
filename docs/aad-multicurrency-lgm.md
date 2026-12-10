@@ -85,10 +85,10 @@ from ingot.aad_lgm_cross_currency import (
 )
 from ingot.numerical.backend import NumericalBackend
 
-plan = PreparedCrossCurrencyLgm(request, date_block_size=3)
-bound = SparseLgmForwardCpu(plan, backend=NumericalBackend.numpy())
+plan = PreparedCrossCurrencyLgm(request=request, date_block_size=3)
+bound = SparseLgmForwardCpu(plan=plan, backend=NumericalBackend.numpy())
 forward = bound.evaluate()
-risk = differentiate_sparse_lgm_xva(plan, path_batch_size=512)
+risk = differentiate_sparse_lgm_xva(plan=plan, path_batch_size=512)
 
 print(risk.npv, risk.cva, risk.dva)
 print(risk.npv_delta_per_bp)
@@ -97,7 +97,7 @@ print(risk.npv_spot_delta_per_unit)  # typed FX quote keys and raw quote-unit de
 # Exact pair orientation from the modeled source, not an inferred cross.
 pair = request.model.fx_factors[0].pair
 diagnostic = evaluate_cross_currency_path_slice(
-    bound, pair=pair, date_start=0, path_start=0, path_stop=8
+    bound=bound, pair=pair, date_start=0, path_start=0, path_stop=8
 )
 print(diagnostic.spot, diagnostic.domestic_numeraire, diagnostic.foreign_numeraire)
 ```

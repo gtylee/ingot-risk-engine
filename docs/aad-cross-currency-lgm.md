@@ -110,12 +110,12 @@ from ingot.numerical.backend import NumericalBackend
 # Construct request from existing native typed context, portfolio, market,
 # market configuration, model configuration, scenario and credit objects,
 # and one explicitly oriented dated FxSpotQuote (now an ordered spots tuple).
-plan = PreparedCrossCurrencyLgm(request, date_block_size=3)
+plan = PreparedCrossCurrencyLgm(request=request, date_block_size=3)
 
-bound = SparseLgmForwardCpu(plan, backend=NumericalBackend.numpy())
+bound = SparseLgmForwardCpu(plan=plan, backend=NumericalBackend.numpy())
 forward = bound.evaluate()
-risk = differentiate_sparse_lgm_xva(plan, path_batch_size=128)
-native_paths, native_exposure, native_xva = run_cross_currency_lgm(request)
+risk = differentiate_sparse_lgm_xva(plan=plan, path_batch_size=128)
+native_paths, native_exposure, native_xva = run_cross_currency_lgm(request=request)
 
 print(risk.npv, risk.cva, risk.dva)
 print(risk.npv_delta_per_bp)

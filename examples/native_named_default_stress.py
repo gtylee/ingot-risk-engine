@@ -28,19 +28,19 @@ def build_request() -> NamedDefaultStressRequest:
     context = ValuationContext(asof=default, base_currency="USD")
     trades = (
         FXForward(trade_id="buy-eur", counterparty="Dealer A", netting_set="ISDA-1",
-                  maturity=maturity, bought_currency="EUR", bought_amount=1_000_000.,
-                  sold_currency="USD", sold_amount=1_100_000.),
+            maturity=maturity, bought_currency="EUR", bought_amount=1_000_000.,
+            sold_currency="USD", sold_amount=1_100_000.),
         FXForward(trade_id="sell-eur", counterparty="Dealer A", netting_set="ISDA-1",
-                  maturity=maturity, bought_currency="USD", bought_amount=640_000.,
-                  sold_currency="EUR", sold_amount=600_000.),
+            maturity=maturity, bought_currency="USD", bought_amount=640_000.,
+            sold_currency="EUR", sold_amount=600_000.),
     )
     market = MarketInputs(
         asof=default,
         curves=(
             DatedCurve(curve_id="eur-discount", currency="EUR",
-                       knots=((default, 1.), (maturity, .99))),
+                knots=((default, 1.), (maturity, .99))),
             DatedCurve(curve_id="usd-discount", currency="USD",
-                       knots=((default, 1.), (maturity, .98))),
+                knots=((default, 1.), (maturity, .98))),
         ),
         fixings={}, provenance="explicit synthetic scenario discount nodes",
     )
@@ -51,19 +51,19 @@ def build_request() -> NamedDefaultStressRequest:
     )
     spots = (
         FxSpotQuote(base_currency="EUR", quote_currency="USD", rate=1.20,
-                    asof=default, provenance="hypothetical EUR-up shock"),
+            asof=default, provenance="hypothetical EUR-up shock"),
         FxSpotQuote(base_currency="EUR", quote_currency="USD", rate=1.05,
-                    asof=default, provenance="hypothetical EUR-down shock"),
+            asof=default, provenance="hypothetical EUR-down shock"),
     )
 
     # Reprice each trade under each shocked market; same explicit contractual
     # delivery date and selected discount curves, no stochastic model.
     plans = tuple(tuple(
-        prepare_fx_forward_npv(trade, context, market, config,
-                               settlement_date=trade.maturity, spot=spot)
+        prepare_fx_forward_npv(trade=trade, context=context, market=market, configuration=config,
+            settlement_date=trade.maturity, spot=spot)
         for spot in spots) for trade in trades)
     backend = NumericalBackend.numpy()
-    marks = tuple(tuple((float(evaluate_fx_forward_npv(plan, backend=backend)),)
+    marks = tuple(tuple((float(evaluate_fx_forward_npv(plan=plan, backend=backend)),)
                         for plan in pair) for pair in plans)
 
     # Check both cashflow legs independently from the supplied maturity DFs.
@@ -75,7 +75,7 @@ def build_request() -> NamedDefaultStressRequest:
     # This is a coherent explicit conditional scenario axis, not an LGM run.
     # Its fingerprint covers contracts, actual source curve selections,
     # exact spot values, ordered scenarios and valuation convention.
-    source = stable_digest((context, trades, market, config, spots,
+    source = stable_digest(value=(context, trades, market, config, spots,
                             "resolved-deliverable-fx-at-default"))
     paths = ("EUR-up", "EUR-down")
     identity = ScenarioIdentity(
@@ -111,7 +111,7 @@ def build_request() -> NamedDefaultStressRequest:
 
 if __name__ == "__main__":
     request = build_request()
-    result = run_named_default_stress(request)
+    result = run_named_default_stress(request=request)
     net = result.by_netting_set["ISDA-1"]
     for i, name in enumerate(result.path_weights.path_ids):
         print(f"{name:10s}: signed closeout USD {net.raw_closeout.raw_exposure[0][i]:12,.2f}, "

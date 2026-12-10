@@ -63,9 +63,12 @@ def build():
     market_inputs = MarketInputs(
         asof=asof,
         curves=(
-            DatedCurve("usd-discount", "USD", ((asof, 1.), (two_year, .94), (ten_year, .74))),
-            DatedCurve("usd-projection", "USD", ((asof, 1.), (two_year, .92), (ten_year, .70))),
-            DatedCurve("jpy-discount", "JPY", ((asof, 1.), (two_year, .99), (ten_year, .90))),
+            DatedCurve(curve_id="usd-discount", currency="USD",
+                knots=((asof, 1.), (two_year, .94), (ten_year, .74))),
+            DatedCurve(curve_id="usd-projection", currency="USD",
+                knots=((asof, 1.), (two_year, .92), (ten_year, .70))),
+            DatedCurve(curve_id="jpy-discount", currency="JPY",
+                knots=((asof, 1.), (two_year, .99), (ten_year, .90))),
         ),
         fixings={}, provenance="synthetic explicit dated curve knots",
     )
@@ -81,7 +84,7 @@ def build():
 
     # Named tenors are actual source metadata, not guessed from calendar dates.
     metadata = {
-        native_zero_node_factor(curve.curve_id, pillar): StressFactorMetadata(tenor=tenor)
+        native_zero_node_factor(curve_id=curve.curve_id, pillar=pillar): StressFactorMetadata(tenor=tenor)
         for curve in market_inputs.curves
         for pillar, tenor in ((two_year, "2Y"), (ten_year, "10Y"))
     }
@@ -104,8 +107,8 @@ def build():
         provenance="synthetic demonstration movements, seed 42",
     )
 
-    short = native_zero_node_factor("usd-discount", two_year)
-    long = native_zero_node_factor("usd-discount", ten_year)
+    short = native_zero_node_factor(curve_id="usd-discount", pillar=two_year)
+    long = native_zero_node_factor(curve_id="usd-discount", pillar=ten_year)
     slope = JointStressConstraint(
         name="USD discount curve slope change",
         coefficients={short: -1., long: 1.},
@@ -118,15 +121,15 @@ def build():
     domain = StressDomain.from_portfolio(
         portfolio=book, market=market,
         limits=[
-            RatesLimit(move=BasisPoints(-150, 150)),
-            RatesLimit(currency="JPY", move=BasisPoints(-50, 100)),
-            RatesLimit(currency="USD", tenor="10Y", move=BasisPoints(-75, 75)),
-            FxLimit(pair="USDJPY", move=Percent(-10, 10)),
+            RatesLimit(move=BasisPoints(lower=-150, upper=150)),
+            RatesLimit(currency="JPY", move=BasisPoints(lower=-50, upper=100)),
+            RatesLimit(currency="USD", tenor="10Y", move=BasisPoints(lower=-75, upper=75)),
+            FxLimit(pair="USDJPY", move=Percent(lower=-10, upper=10)),
         ],
         dependence=dependence, joint_constraints=(slope,),
     )
     return LinearStressFixture(book=book, prepared=prepared, dependence=dependence,
-                               slope=slope, short=short, long=long, domain=domain)
+        slope=slope, short=short, long=long, domain=domain)
 
 
 def main():
@@ -154,9 +157,9 @@ def main():
         candidate("rates down, USD weaker", -25., -5.),
         candidate("rates down, USD stronger", -25., 5.),
     )
-    worst = search_batched_stress_candidates(domain, prepared=prepared, candidates=candidates)
+    worst = search_batched_stress_candidates(domain=domain, prepared=prepared, candidates=candidates)
     reverse = search_batched_stress_candidates(
-        domain, prepared=prepared, candidates=candidates,
+        domain=domain, prepared=prepared, candidates=candidates,
         objective=StressObjective(kind="reverse_min_severity", loss_target=10_000.),
     )
 
@@ -164,7 +167,8 @@ def main():
     for row in worst.evaluations:
         print(f"{row.candidate_id:26} loss USD {row.loss:>12,.2f}; severity {row.severity:.3f}")
     print(f"Worst supplied candidate: {worst.selected.candidate_id}")
-    print("Reverse stress:", reverse.selected.candidate_id if reverse.target_reached else "target not established")
+    print("Reverse stress:",
+        reverse.selected.candidate_id if reverse.target_reached else "target not established")
     print("No continuous or global optimum is claimed.")
 
 

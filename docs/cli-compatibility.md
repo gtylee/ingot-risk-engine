@@ -1,8 +1,9 @@
 # Command-line compatibility
 
 INGOT accepts the ordinary ORE entrypoint as one positional XML path. It keeps
-its own name and version and reports unsupported or incomplete work as a
-failed process status. The checked-in CLI tests cover missing and extra
+its own name and version. Unsupported core calculations fail; the
+original-report dispatcher can publish complete core analytics with explicitly
+incomplete supplemental coverage. The checked-in CLI tests cover missing and extra
 arguments, version and hash switches, the native `--help` behavior, invalid
 XML, working-directory-relative paths, configured output names, and the actual
 Python module entrypoint on the raw Example 51 input.
@@ -30,6 +31,24 @@ INGOT follows that channel and status. Its usage names INGOT, version output is
 `INGOT version 0.1.0`, and `--help` remains an input path to match the native
 surface. For `--hash`, this Python build says that no source hash is embedded;
 it does not print an ORE version or claim an unavailable revision.
+
+## Interpreting completion
+
+The original-report dispatcher publishes
+`ingot_original_report_manifest.json`. It records overall `complete`,
+`core_analytics_complete`, and individual artifact status and blocker details.
+For the core predicate, the requested analytics among NPV, cashflow,
+simulation and XVA each need a requested main artifact marked `COMPLETE`;
+additional results and market calibration are supplemental. A return code of
+0 can therefore accompany `complete: false` when
+`core_analytics_complete: true`. The CLI prints that supplemental reports
+remain incomplete. Use the overall flag and the artifact inventory if your
+workflow needs every requested file; do not treat exit 0 or an existing CSV
+as proof of complete ORE report coverage. Other routes keep their own
+completion contract and may return 255 with partial reports.
+
+See the [shared dispatch contract](architecture/ore-report-dispatch-contract.md)
+and [current evidence](current-status.md).
 
 ## Lean CCS-containing swap reports
 

@@ -27,11 +27,15 @@ exposure profiles, and XVA CSV. The two simulation intermediates use gzip
 transport; the independently saved native build wrote the same text format
 without compression despite the .gz suffix.
 
-The request remains **incomplete** (nonzero exit status, 255) because complete
-curves and today's-market calibration reports are not implemented for the
-entire requested market. It writes the ordinary original report manifest
-identifying those unavailable artifacts, rather than writing fake or
-incomplete curve reports. Diagnostic DVA is not part of original CVA-only
+The overall request remains **incomplete** because full-market curves and
+today's-market calibration reports are not implemented for every requested
+recipe. The historical run returned 255. The current original-report
+dispatcher returns 0 when core analytics are complete, and keeps the
+supplemental blockers in the manifest. At `2c358dd0`, an eight-path raw-only
+copy of the original case returned 0 with `complete: false` and
+`core_analytics_complete: true`; NPV, flows, simulation and XVA were complete,
+curves unsupported and calibration partial. See
+[completion semantics](cli-compatibility.md#interpreting-completion). Diagnostic DVA is not part of original CVA-only
 output; native inactive fields remain zero or N/A as appropriate.
 
 ## Independent output comparison
@@ -75,9 +79,11 @@ copies the staged raw source files into separate candidate and native
 directories, verifies their file hashes, runs the user-facing Python CLI and
 the pinned native ORE executable, and compares keyed reports. Run it with
 `INGOT_NATIVE_ORACLE=1` and `INGOT_ORE_EXECUTABLE` set to the pinned executable.
-The ordinary CLI writes the supported files and exits 255 because the full
-request still includes unavailable curves and today's-market calibration
-reports.
+This historical regression compared the supported files despite unavailable
+curves and today's-market calibration reports. Its old exit-255 assertion
+needs to be brought in line with the current core-complete success contract
+before treating a fresh run as a gate; the economic tolerances remain
+unchanged.
 
 The fresh run found three keyed NPV rows with maximum absolute difference
 `1.90e-5`; all 726,003 ordered rawcube rows were within one float32 ULP plus

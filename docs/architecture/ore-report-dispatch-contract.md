@@ -17,8 +17,10 @@ be synthesized from a filename or an unrelated active flag. Unsupported
 parameters remain explicit blockers.
 
 For original CLI publication, the report manifest distinguishes overall
-`complete` from `core_analytics_complete`. The latter is true only when all
-requested core NPV, cashflow, simulation, and XVA artifacts are complete.
+`complete` from `core_analytics_complete`. The latter requires each requested core analytic
+(NPV, cashflow, simulation or XVA) to have a requested main artifact marked
+`COMPLETE`; additional results and market calibration do not satisfy that
+predicate.
 Supplemental analytics can remain `PARTIAL` or `UNSUPPORTED`; their artifact
 statuses and blockers remain in the manifest. The CLI returns success when
 core analytics are complete while logging a partial status. Consumers that

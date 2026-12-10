@@ -206,7 +206,7 @@ from ingot.native_cross_currency import run_cross_currency_lgm
 
 request = make_book("USD", 128, 10, 5, 243)
 start = perf_counter()
-paths, exposure, xva = run_cross_currency_lgm(request)
+paths, exposure, xva = run_cross_currency_lgm(request=request)
 print(perf_counter() - start)
 ```
 

@@ -32,15 +32,17 @@ speedups. See [performance](#measured-performance),
 derivative scopes.
 
 **Developer-stage software, not a production-certified ORE replacement.**
-Eleven selected original ORE examples have economically accepted results
-within their documented scopes. Product/market/analytic combinations, report
-coverage, collateral, exercise and risk are not universally supported. Start
-with the [capability and evidence matrix](docs/current-status.md) for the
-exact boundaries.
+Eleven selected original ORE examples have historical, economically accepted
+results within their documented scopes. Product/market/analytic combinations,
+report coverage, collateral, exercise and risk are not universally supported.
+Start with the [capability and evidence matrix](docs/current-status.md) for the
+current source boundaries and dated native comparisons.
 
 ## Get started
 
-Python 3.11+ is required. Install from this repository checkout:
+Python 3.11+ is required. The current portable source checks use
+QuantLib-Python 1.44; older bindings may lack helpers needed by selected
+products. Install from this repository checkout:
 
 ```sh
 python -m venv .venv
@@ -87,11 +89,15 @@ On supported CCS-containing swap books, source XML can request in-memory
 simulation and XVA without multi-gigabyte cube dumps. See the
 [lean report controls](docs/cli-compatibility.md#lean-ccs-containing-swap-reports).
 
-Exit status **0** means the supported requested outputs completed. Exit **255**
-means rejection or incomplete coverage; some bounded source routes publish
-only computed reports with an explicit manifest. Inspect the receipt rather
-than assuming the presence of a CSV proves completeness. See
-[CLI compatibility](docs/cli-compatibility.md).
+Exit status **0** means the route completed its requested calculation, or,
+for original-report routes, that the requested core analytics completed even
+if supplemental reports remain incomplete. Exit **255** means rejection or
+incomplete core coverage (or incomplete coverage on other routes); some
+bounded source routes still publish computed reports. For original-report
+routes, inspect `ingot_original_report_manifest.json`:
+`core_analytics_complete` is not the same as overall `complete`. Check each
+artifact status before consuming a report. See
+[CLI compatibility](docs/cli-compatibility.md#interpreting-completion).
 
 ## Pricing and risk technologies
 

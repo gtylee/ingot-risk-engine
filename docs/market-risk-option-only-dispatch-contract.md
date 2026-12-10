@@ -1,28 +1,21 @@
-# Proposed option-only MarketRisk dispatcher contract
+# Option-only MarketRisk dispatch: deferred composition contract
 
-The XML owner should expose the source portfolio product-type selection to the
-combined MarketRisk dispatcher. The option-only SensiSmile inputs contain
-`FxOption` and `Swaption` trades and request zero-rate factors, so the dispatch
-must not build par instruments or invoke unrelated `EquityOption`, `CapFloor`,
-credit, or inflation adapters.
+The dedicated raw source option adapters can now consume a zero-rate/FX state
+without a par conversion Jacobian; see the
+[SensiSmile native reconciliation](market-risk-swaption-native-reconciliation.md).
+They use actual source portfolio dependencies and retain the contractual
+strike. The **combined** dispatcher still accepts only
+`reprice_combined_market_risk_scope(ore_xml=...)`; it selects product
+adapters from the raw portfolio and its full aligned rates/FX requirements.
+This is not a public option-only combined CLI guarantee.
 
-Suggested interface:
+The original design proposal below remains a follow-up, **not an implemented
+API**: allow a validated source product scope to be passed to the combined
+dispatcher, then build one aligned zero-rate/FX state and invoke only the
+represented adapters. For zero-only requests, a par Jacobian would be absent;
+a product needing par conversion would reject with its missing dependency
+named. The default all-trade dispatch would retain its current semantics.
 
-```python
-reprice_combined_market_risk_scope(
-    ore_xml,
-    *,
-    product_types: frozenset[str] | None = None,
-)
-```
-
-When `product_types` is supplied, validate it against the raw portfolio, build
-one aligned zero-rate/FX state, and invoke only adapters for the selected types.
-The option adapters consume that shared state. The state contract permits
-`par_sensitivity=False`, exposes source zero-rate factor nodes, and represents
-the par Jacobian as absent. A dispatcher request for any adapter that requires
-par conversion must fail with the required adapter named in the error.
-
-When `product_types` is omitted, preserve the existing all-trade dispatch
-behavior. This proposal is separate from the source-adapter changes in this
-branch and does not modify the shared dispatcher.
+SensiSmile contains equity options alongside a swaption; validating its
+dedicated swaption adapter does not validate an all-product request. Do not
+remove or ignore other requested products to manufacture a complete report.

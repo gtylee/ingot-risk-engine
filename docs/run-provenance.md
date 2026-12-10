@@ -98,18 +98,20 @@ def specification(root: Path, quote: float) -> RunSpecification:
         context={"asof": date(2026, 12, 4), "base_currency": "EUR"},
         analytics=("NPV",),
         policies={"fixing_policy": "observed_only", "interpolation": "log_linear"},
-        registry_digest=canonical_digest({"curve_registry": "eur-v1"}),
-        input_artifacts=(InputArtifact.from_file("market_quote_raw", "Input/quote.txt", quote_file),),
-        parsed_input_digests={"market_quotes": semantic_digest({"EUR-OIS-1Y": quote})},
+        registry_digest=canonical_digest(value={"curve_registry": "eur-v1"}),
+        input_artifacts=(InputArtifact.from_file(role="market_quote_raw", logical_name="Input/quote.txt",
+            path=quote_file),),
+        parsed_input_digests={"market_quotes": semantic_digest(value={"EUR-OIS-1Y": quote})},
     )
 
 
 implementation = ImplementationIdentity(
     commit="a" * 40,
-    source_digest=canonical_digest({"source": "synthetic-demo-v1"}),
+    source_digest=canonical_digest(value={"source": "synthetic-demo-v1"}),
     dependencies={"python": "3.11", "quantlib": "1.44"},
 )
-identity = ScenarioIdentity("demo", "EUR", "EUR", "LGM", date(2026, 12, 4), "ACT/365F", (0,))
+identity = ScenarioIdentity(run_id="demo", base_currency="EUR", measure_currency="EUR", measure="LGM",
+    clock_reference_date=date(2026, 12, 4), day_counter="ACT/365F", path_ids=(0,))
 settings = {
     "curve_calibration": {"recipe": "EUR-OIS", "quote_ids": ["EUR-OIS-1Y"], "tolerance": 1e-12},
     "rng": {"algorithm": "PCG64", "seed": 17, "draw_order": ["IR:EUR"], "path_ids": [0]},
@@ -127,8 +129,10 @@ with TemporaryDirectory() as temporary:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps({"trade": "swap-1", "npv": quote}), encoding="utf-8")
         published = publish_run(
-            root / "runs", "demo-run", run_spec, implementation,
-            (ArtifactSource("reports/npv.json", output, "json-v1", (1,), ("trade",)),),
+            output_root=root / "runs", run_name="demo-run", specification=run_spec,
+            implementation=implementation,
+            artifacts=(ArtifactSource(logical_path="reports/npv.json", source_path=output,
+                schema="json-v1", shape=(1,), axes=("trade",)),),
             scenario_identity=identity,
             graph_records=({"node_id": "EUR-OIS", "quote_ids": ["EUR-OIS-1Y"]},),
             numeric_settings=settings,

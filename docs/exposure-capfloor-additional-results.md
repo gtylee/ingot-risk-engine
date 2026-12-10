@@ -16,13 +16,13 @@ from ingot.adapters.report_inputs.exposure_capfloor_additional_results import (
 )
 
 report = build_exposure_capfloor_additional_results(
-    ".../Examples/Exposure/Input/ore_capfloor.xml"
+    ore_xml=".../Examples/Exposure/Input/ore_capfloor.xml"
 )
 for trade in report.pricing.trades:
     print(trade.trade_id, trade.usd_npv, trade.eur_npv)
 
 csv_text = render_exposure_capfloor_additional_results(
-    ".../Examples/Exposure/Input/ore_capfloor.xml"
+    ore_xml=".../Examples/Exposure/Input/ore_capfloor.xml"
 )
 ```
 

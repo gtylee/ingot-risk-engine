@@ -77,9 +77,11 @@ rounding. All 2,739 sparse cube keys match; 6,480 scenario cells differ
 by at most 9.58e-11. All six inactive CVA sensitivity and COLVA files are
 byte-identical. Native unrequested auxiliary market/pricing log files are
 not implied supported. The same source requesting additional results
-is explicitly incomplete (255): ordinary NPV/cashflows and all supported
+was explicitly incomplete (255 at the recorded checkpoint): ordinary NPV/cashflows and all supported
 simulation/XVA artifacts remain complete, but no additional-results file
-is published and the manifest marks it unsupported. Historical cashflow
+is published and the manifest marks it unsupported. The later [core-complete
+CLI contract](cli-compatibility.md#interpreting-completion) permits success
+with such an explicit supplemental gap. Historical cashflow
 publication is also explicitly outside this active-book scope.
 
 ### Static XVA request coverage gate

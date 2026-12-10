@@ -39,85 +39,96 @@ def build_request():
     ):
         discount_id, projection_id = f"{currency}-discount", f"{currency}-projection"
         market_curves.extend((
-            DatedCurve(discount_id, currency,
-                       ((asof, 1.), (date(2025, 6, 1), .96), (horizon, .86)), "ACT/360"),
-            DatedCurve(projection_id, currency,
-                       ((asof, 1.), (date(2025, 6, 1), .94), (horizon, .83)), "ACT/365F"),
+            DatedCurve(curve_id=discount_id, currency=currency,
+                knots=((asof, 1.), (date(2025, 6, 1), .96), (horizon, .86)), day_count="ACT/360"),
+            DatedCurve(curve_id=projection_id, currency=currency,
+                knots=((asof, 1.), (date(2025, 6, 1), .94), (horizon, .83)), day_count="ACT/365F"),
         ))
         discounts[currency] = discount_id
         projections[index] = projection_id
         parameters[currency] = LGMParams.constant(
-            .01, .03, model_reference_date=asof, model_day_counter="ACT/360",
+            alpha=.01, kappa=.03, model_reference_date=asof, model_day_counter="ACT/360",
         )
         swaps.append(Swap(
-            f"swap-{currency}", "counterparty", "net",
-            (
-                SwapLeg(currency == "USD", currency, notional, "fixed", start,
-                        maturity, "1Y", calendar, "MF", "MF", "ACT/365F",
-                        fixed_rate=fixed_rate),
-                SwapLeg(currency != "USD", currency, notional, "float", start,
-                        maturity, "3M", calendar, "MF", "MF", "ACT/365F",
-                        index=index, fixing_days_explicit=False),
+            trade_id=f"swap-{currency}", counterparty="counterparty", netting_set="net",
+            legs=(
+                SwapLeg(payer=currency == "USD", currency=currency, notional=notional, leg_type="fixed",
+                    start=start,
+                    end=maturity, tenor="1Y", calendar=calendar, convention="MF",
+                    term_convention="MF", day_count="ACT/365F",
+                    fixed_rate=fixed_rate),
+                SwapLeg(payer=currency != "USD", currency=currency, notional=notional, leg_type="float",
+                    start=start,
+                    end=maturity, tenor="3M", calendar=calendar, convention="MF",
+                    term_convention="MF", day_count="ACT/365F",
+                    index=index, fixing_days_explicit=False),
             ),
         ))
 
     # GBP/USD means USD quote units for one GBP. The FX factor order
     # follows the foreign currency order after the reporting currency.
-    spot = FxSpotQuote("GBP", "USD", 1.27, "constructed spot", asof)
+    spot = FxSpotQuote(base_currency="GBP", quote_currency="USD", rate=1.27,
+        provenance="constructed spot", asof=asof)
     forward = FXForward(
-        "deliverable-fx", "counterparty", "net", date(2025, 10, 7),
-        "GBP", 330_000, "USD", 422_000,
+        trade_id="deliverable-fx", counterparty="counterparty", netting_set="net", maturity=date(2025, 10, 7),
+        bought_currency="GBP", bought_amount=330_000, sold_currency="USD", sold_amount=422_000,
     )
     model = ModelConfiguration(
-        parameters, discounts, currencies,
-        (FxLgmFactor("GBP", "USD", (), (.13,)),),
-        ((1., .25, -.15), (.25, 1., .35), (-.15, .35, 1.)),
-        "USD", "ACT/ACT",
+        rate_parameters=parameters, model_discount_curves=discounts, currencies=currencies,
+        fx_factors=(FxLgmFactor(base_currency="GBP", quote_currency="USD", sigma_times=(),
+            sigma_values=(.13,)),),
+        correlation=((1., .25, -.15), (.25, 1., .35), (-.15, .35, 1.)),
+        measure_currency="USD", process_clock="ACT/ACT",
     )
     scenario = NativeScenarioConfiguration(
-        (asof, date(2025, 3, 1), date(2026, 5, 1)), path_count=64, seed=42,
+        observation_dates=(asof, date(2025, 3, 1), date(2026, 5, 1)), path_count=64, seed=42,
     )
     counterparty = HazardRateNodes(
-        "counterparty", asof, "ACT/365F", (asof, horizon), (.03, .03),
-        "error", "constructed counterparty hazard",
+        obligor="counterparty", reference_date=asof, day_counter="ACT/365F", dates=(asof, horizon),
+        rates=(.03, .03),
+        extrapolation="error", provenance="constructed counterparty hazard",
     )
     own = HazardRateNodes(
-        "own", asof, "ACT/360", (asof, horizon), (.02, .02),
-        "error", "constructed own hazard",
+        obligor="own", reference_date=asof, day_counter="ACT/360", dates=(asof, horizon), rates=(.02, .02),
+        extrapolation="error", provenance="constructed own hazard",
     )
-    credit = NativeCreditConfiguration((
-        NativeNettingCredit("net", "counterparty", counterparty, own, .4, .3),
+    credit = NativeCreditConfiguration(netting_sets=(
+        NativeNettingCredit(netting_set="net", counterparty="counterparty",
+            counterparty_curve=counterparty, own_curve=own, counterparty_recovery=.4, own_recovery=.3),
     ))
 
     # The opt-in native stochastic request is separate from the default
     # AnalyticsRequest dispatcher. Local swaps and the known FX delivery
     # legs are netted in the reporting currency before exposure clipping.
     return CrossCurrencyLgmRequest(
-        ValuationContext(asof, "USD"), Portfolio((*swaps, forward)),
-        MarketInputs(asof, tuple(market_curves), {}, "constructed native AAD inputs"),
-        MarketConfiguration("native-aad-example", discounts, projections),
-        model, scenario, credit, (spot,),
+        context=ValuationContext(asof=asof, base_currency="USD"),
+        portfolio=Portfolio(trades=(*swaps, forward)),
+        market=MarketInputs(asof=asof, curves=tuple(market_curves), fixings={},
+            provenance="constructed native AAD inputs"),
+        market_configuration=MarketConfiguration(configuration_id="native-aad-example",
+            discount_curves=discounts, projection_curves=projections),
+        model=model, scenario=scenario, credit=credit, spots=(spot,),
     )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--numpy-only", action="store_true",
-                        help="Validate native forward economics without the optional Torch dependency")
+        help="Validate native forward economics without the optional Torch dependency")
     args = parser.parse_args()
 
     request = build_request()
-    plan = PreparedCrossCurrencyLgm(request, date_block_size=3)
+    plan = PreparedCrossCurrencyLgm(request=request, date_block_size=3)
     forward = SparseLgmForwardCpu(
-        plan, backend=NumericalBackend.numpy(), path_batch_size=32,
+        plan=plan, backend=NumericalBackend.numpy(), path_batch_size=32,
     ).evaluate()
-    paths, exposure, xva = run_cross_currency_lgm(request)
+    paths, exposure, xva = run_cross_currency_lgm(request=request)
 
     # Independent native path pricing is the forward oracle, not input
     # to the graph. Both evaluations use the same explicit model and seed.
     assert paths.identity == plan.scenario_identity
     np.testing.assert_allclose(forward.raw_marks, exposure.raw_cube.marks.array,
-                               atol=1e-7, rtol=1e-12)
+        atol=1e-7, rtol=1e-12)
     np.testing.assert_allclose(
         (forward.cva.sum(), forward.dva.sum()), (xva.cva, xva.dva),
         atol=1e-7, rtol=1e-12,
@@ -129,7 +140,7 @@ def main():
         return
 
     # Frozen-model and credit, common-random-number sensitivities.
-    adjoint = differentiate_sparse_lgm_xva(plan, path_batch_size=32)
+    adjoint = differentiate_sparse_lgm_xva(plan=plan, path_batch_size=32)
     np.testing.assert_allclose(
         (adjoint.npv, adjoint.cva, adjoint.dva),
         (forward.npv, xva.cva, xva.dva), atol=1e-7, rtol=1e-12,

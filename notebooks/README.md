@@ -26,7 +26,7 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | [08_raw_exposure_capfloor.ipynb](08_raw_exposure_capfloor.ipynb) | How do historical and projected cap/floor cashflows differ? | Deterministic t0 and coupon fixing/payment dates | Reviewed original Exposure raw input; separate mixed optionlet/IRS native XVA and started overnight caplet gates are linked. External raw input required. |
 | [09_resettable_ccs_cashflows.ipynb](09_resettable_ccs_cashflows.ipynb) | How do FX resets change a cross-currency swap notional? | Deterministic t0 and contractual FX reset dates | Reviewed original Exposure raw input; independent forward/reset arithmetic. External raw input required. |
 | [10_minimalsetup_dual_clock_xva.ipynb](10_minimalsetup_dual_clock_xva.ipynb) | Why can the scenario model and calibration use different clocks? | Q-measure model/calibration clocks over exposure dates | Historical dual-clock diagnostic; current same-grid source validation in lesson 19 is separate. This lesson requires external raw input roots. |
-| `11_csa_margin_and_closeout.ipynb` | What is settled, pending, and frozen at default? Typed synthetic margin and MPOR ledgers. | Synthetic closeout timeline; settlement and MPOR | Synthetic mechanics diagnostic; independently verified source-active CSA/MPOR cases are described in [current status](../docs/current-status.md). |
+| [11_csa_margin_and_closeout.ipynb](11_csa_margin_and_closeout.ipynb) | What is settled, pending, and frozen at default? Typed synthetic margin and MPOR ledgers. | Synthetic closeout timeline; settlement and MPOR | Synthetic mechanics diagnostic; independently verified source-active CSA/MPOR cases are described in [current status](../docs/current-status.md). |
 
 ## Native calibration (lesson 16)
 
@@ -86,7 +86,7 @@ Use explicit keyword arguments for INGOT constructors and function calls, includ
 
 ## Run in fresh kernels
 
-Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, SciPy (lesson 22), pandas, matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install scipy pandas matplotlib jupyter nbformat nbclient ipykernel`. The verified candidate environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
+Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, SciPy (lesson 22), pandas with Jinja2 (styled tables), matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install scipy pandas jinja2 matplotlib jupyter nbformat nbclient ipykernel`. The historical clean-kernel execution environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
 
 From the repository root, run the self-contained native and core lessons (including compression in 15, calibration in 16, market risk in 17, sampled PFE in 18, ten-currency XVA in 19, incremental edits in 20, stress in 21, calibrated two-factor rates in 22 and PFE control variates in 23) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
 
@@ -145,10 +145,10 @@ The expanded lesson 19 also runs a 41-trade source-calibrated active collateral/
 
 ## Evidence labels
 
-**Bounded native acceptance** means a dated native comparison for a specific source and analytic. **Implemented diagnostic** means the mechanics have focused tests or internal repricing checks, without implying ORE parity. **Open acceptance gate** means full source analytics, pathwise simulation, or report parity remains unestablished. MinimalSetup and the other selected originals have since been economically accepted in documented scopes; strict full-source report and stochastic parity is not implied. Outputs saved in an older checkout are historical illustrations, not fresh validation evidence.
+**Bounded native acceptance** means a dated native comparison for a specific source and analytic. **Implemented diagnostic** means the mechanics have focused tests or internal repricing checks, without implying ORE parity. **Open acceptance gate** means full source analytics, pathwise simulation, or report parity remains unestablished. MinimalSetup and the other selected originals have since been economically accepted in documented scopes; strict full-source report and stochastic parity is not implied. Outputs saved in an older checkout are historical illustrations, not fresh validation evidence. Keyword-only display edits do not refresh saved output or benchmark timings.
 
 
-## Recorded clean-kernel execution
+## Recorded execution evidence (historical clean kernels)
 
 At the historical release checkpoint `332aa2ec21a3574cf0cdbf0f3e6e7f0c5860256b`
 (8 December 2026), all **13 notebooks passed** in independent fresh kernels

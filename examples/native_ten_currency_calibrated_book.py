@@ -34,9 +34,9 @@ SOURCE = Path(__file__).resolve().parents[1] / "tests/fixtures/ten_currency_curv
 
 def calibrated_book(*, paths=8, observations=None, source=SOURCE):
     """Return the typed 39-trade request plus two resolved CCS contracts."""
-    source_request = read_request(source / "ore.xml")
-    snapshot = load_market_snapshot(source_request)
-    built = build_source_bound_market(source_request, snapshot)
+    source_request = read_request(ore_xml=source / "ore.xml")
+    snapshot = load_market_snapshot(request=source_request)
+    built = build_source_bound_market(request=source_request, snapshot=snapshot)
     asof = source_request.context.asof
     reporting = source_request.context.base_currency
     currencies = (
@@ -50,7 +50,7 @@ def calibrated_book(*, paths=8, observations=None, source=SOURCE):
     market_root = ET.parse(source / "todaysmarket.xml").getroot()
     for node in market_root.findall("./IndexForwardingCurves[@id='default']/Index"):
         projections[node.attrib["name"].upper()] = node.text.split("/")[-1]
-    registry = IndexConventionRegistry(snapshot.index_overrides)
+    registry = IndexConventionRegistry(definitions=snapshot.index_overrides)
     receipt = sha256(repr(tuple(sorted(snapshot.source_sha256.items()))).encode()).hexdigest()
 
     # Freeze twenty calibrated discount/projection curves as explicit dated nodes.
@@ -197,7 +197,7 @@ if __name__ == "__main__":
     from ingot.native_ccs_scenarios import run_native_ccs_composition
 
     composition = calibrated_book(paths=256)
-    scenario_paths, exposure, xva = run_native_ccs_composition(composition)
+    scenario_paths, exposure, xva = run_native_ccs_composition(composition=composition)
     print(
         f"{len(composition.assignments)} trades, "
         f"{len(scenario_paths.path_ids)} paths, "
