@@ -1,0 +1,167 @@
+"""Staged API uses the exact native LGM swap mark kernel and path identity."""
+from dataclasses import replace
+from datetime import date
+
+import numpy as np
+import pytest
+
+from ingot import (
+    AnalyticsRequest, AnalyticsSelection, DatedCurve, MarketConfiguration,
+    MarketInputs, ModelConfiguration, NativeScenarioConfiguration, Portfolio,
+    FXForward, Swap, SwapLeg, ValuationContext, prepare, simulate, value, exposure,
+    state_coordinate_delta, paid_cashflow_ledger, run,
+)
+from ingot.errors import UnsupportedAnalyticsError
+from ingot.simulation.lgm import LGMParams
+
+
+ASOF = date(2024, 2, 29)
+START = date(2024, 4, 2)
+END = date(2026, 4, 2)
+HORIZON = date(2028, 6, 1)
+
+
+def request(*, sigma=0., observations=None):
+    swap = Swap("forward-swap", "cp", "netting", (
+        SwapLeg(True, "GBP", 1e6, "fixed", START, END, "1Y", "UK", "MF", "MF",
+                "ACT/365F", fixed_rate=.04),
+        SwapLeg(False, "GBP", 1e6, "float", START, END, "3M", "UK", "MF", "MF",
+                "ACT/365F", index="GBP-LIBOR-3M", spread=.001,
+                fixing_days_explicit=False),
+    ))
+    curves = (
+        DatedCurve("discount", "GBP", ((ASOF, 1.), (date(2025, 6, 1), .96), (HORIZON, .86)), "ACT/360"),
+        DatedCurve("projection", "GBP", ((ASOF, 1.), (date(2025, 6, 1), .94), (HORIZON, .83)), "ACT/365F"),
+    )
+    dates = observations or (ASOF, date(2025, 3, 1), END)
+    return AnalyticsRequest(
+        ValuationContext(ASOF, "GBP"), Portfolio((swap,)),
+        MarketInputs(ASOF, curves, {}, "staged synthetic market"),
+        MarketConfiguration("selected", {"GBP": "discount"}, {"GBP-LIBOR-3M": "projection"}),
+        model=ModelConfiguration(
+            {"GBP": LGMParams.constant(sigma, .03, model_reference_date=ASOF,
+                                         model_day_counter="ACT/360")},
+            {"GBP": "discount"}, ("GBP",), (), ((1.,),), "GBP", "ACT/ACT"),
+        scenario=NativeScenarioConfiguration(dates, 32, 321),
+        analytics=AnalyticsSelection(pricing=False, cashflows=False, simulation=True, exposure=True),
+    )
+
+
+def test_staged_forward_swap_reuses_identical_run_draws_and_signed_coupon_cashflows():
+    req = request()
+    plan = prepare(request=req)
+    generated = simulate(plan=plan)
+    staged = value(plan=plan, scenarios=generated)
+    ordinary = run(req)
+    assert generated.market.paths.array_fingerprint == ordinary.simulation.array_fingerprint
+    assert staged.identity == ordinary.simulation.identity
+    np.testing.assert_array_equal(staged.marks["forward-swap"],
+                                  np.asarray(ordinary.exposure.raw_cube.marks[0]).T)
+    assert np.all(staged.paid_flows["forward-swap"][0] == 0.)
+    assert np.any(staged.paid_flows["forward-swap"] != 0.)
+    assert staged.paid_flows["forward-swap"].shape == staged.marks["forward-swap"].shape
+    from ingot.native_scenarios import _bindings
+    from ingot.scenario_pricing.lgm_swap_paths import (
+        ResolvedForwardSource, iter_resolved_swap_terms,
+    )
+    bindings = _bindings(plan.request, plan.cashflows, generated.market)
+    terms = tuple(iter_resolved_swap_terms(bindings.cashflows, staged.dates,
+        bindings.observed_fixings, bindings.index_periods, bindings.index_backfills,
+        bindings.asof_fixing_treatment))
+    paid_date = date(2025, 4, 2)
+    expected = np.zeros(len(staged.identity.path_ids))
+    for flow in bindings.cashflows:
+        if flow.pay_date != paid_date:
+            continue
+        row = 0 if flow.fixing_date is None or flow.fixing_date <= ASOF else staged.dates.index(flow.fixing_date)
+        term = next(term for term in terms if term.flow == flow and term.row == row)
+        rate = term.rate
+        if isinstance(rate, ResolvedForwardSource):
+            rate = generated.market.forward_rate(rate.index, rate.valuation_date,
+                rate.period.value_date, rate.period.maturity_date, rate.period.accrual)
+        expected += (flow.notional * flow.accrual * (flow.gearing * np.asarray(rate) + flow.spread)
+                     * (-1. if flow.payer else 1.))
+    np.testing.assert_allclose(staged.paid_flows["forward-swap"][staged.dates.index(paid_date)],
+                               expected, atol=1e-10, rtol=0)
+    assert set(exposure(valuations=staged).by_netting_set) == {"netting"}
+
+
+def test_coupon_free_ten_day_observation_and_state_coordinate_fd():
+    ten_day = date(2024, 3, 10)
+    req = request(sigma=.01, observations=(ASOF, ten_day, END))
+    plan = prepare(request=req)
+    scenarios = simulate(plan=plan, observation_dates=req.scenario.observation_dates)
+    valuations = value(plan=plan, scenarios=scenarios)
+    ten_day_row = valuations.dates.index(ten_day)
+    np.testing.assert_array_equal(valuations.paid_flows["forward-swap"][ten_day_row], 0.)
+    delta = state_coordinate_delta(plan=plan, scenarios=scenarios, date=ten_day,
+                                   path_id=scenarios.market.paths.path_ids[0])
+    assert "forward-swap" in delta and np.isfinite(delta["forward-swap"])
+    # Explicit coordinate is dPV/dx_t by finite difference; it is not a quote AAD delta.
+
+
+def test_value_rejects_mismatched_model_and_curve_scope():
+    plan = prepare(request=request())
+    scenarios = simulate(plan=plan)
+    different = prepare(request=request(sigma=.02))
+    with pytest.raises(ValueError, match="different request economics"):
+        value(plan=different, scenarios=scenarios)
+
+
+def test_supplied_state_pricing_does_not_call_generator(monkeypatch):
+    from ingot.native_lgm_generation import PreparedNativeLgmMarket
+    plan = prepare(request=request())
+    scenarios = simulate(plan=plan)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("value must not generate paths")
+
+    monkeypatch.setattr(PreparedNativeLgmMarket, "generate", forbidden)
+    supplied = value(plan=plan, scenarios=scenarios.market)
+    assert supplied.identity == scenarios.market.paths.identity
+
+
+def test_staged_scope_fails_closed_for_non_swap_products():
+    req = request()
+    fx = FXForward("fx", "cp", "netting", END, "GBP", 1e6, "USD", 1.1e6)
+    with pytest.raises(UnsupportedAnalyticsError, match="single-currency native LGM swap"):
+        prepare(request=replace(req, portfolio=Portfolio((fx,))))
+
+
+def test_same_marks_feed_paid_in_gap_closeout_and_path_identity_guard():
+    from ingot import PairedCollateralRequest
+    from ingot.collateral.types import (
+        CsaTerms, MarginEventSchedule, CloseoutSchedule,
+        GapCashflowAccumulationFactors,
+    )
+    from ingot.collateral import accumulate_gap_cashflows
+
+    plan = prepare(request=request())
+    scenarios = simulate(plan=plan)
+    valuations = value(plan=plan, scenarios=scenarios)
+    ledger = paid_cashflow_ledger(valuations=valuations, netting_set="netting")
+    default, close = date(2025, 3, 1), date(2025, 4, 2)
+    assert any(default < day <= close for day in ledger.payment_dates)
+    schedule = CloseoutSchedule((default,), (close,))
+    factors = GapCashflowAccumulationFactors(
+        ledger.ledger_id, "identity-gap-factor", ledger.payment_ids,
+        schedule.default_dates, schedule.closeout_dates,
+        (tuple(tuple(1. for _ in valuations.identity.path_ids) for _ in ledger.payment_ids),),
+        "GBP", valuations.identity.path_ids, valuations.identity)
+    gap = accumulate_gap_cashflows(ledger, schedule, factors)
+    margin = MarginEventSchedule(valuations.dates, valuations.dates[1:])
+    paired = PairedCollateralRequest("netting", CsaTerms(currency="GBP"), margin,
+                                     schedule, gap)
+    result = exposure(valuations=valuations, collateral=paired)
+    closeout = result.closeout
+    assert closeout.identity == valuations.identity
+    assert closeout.gap_source_ledger_id == ledger.ledger_id
+    assert closeout.gap_included_payment_ids[0]
+
+    wrong_ids = tuple(reversed(ledger.path_ids))
+    wrong = replace(ledger, path_ids=wrong_ids,
+                    identity=replace(ledger.identity, path_ids=wrong_ids))
+    bad_gap = accumulate_gap_cashflows(wrong, schedule, replace(factors,
+        identity=wrong.identity, path_ids=wrong_ids))
+    with pytest.raises(ValueError, match="exact valuation scenario"):
+        exposure(valuations=valuations, collateral=replace(paired, gap_cashflows=bad_gap))
