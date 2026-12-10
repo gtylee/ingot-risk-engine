@@ -15,9 +15,6 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot, 
 from ingot.adapters.market_inputs.exposure_usd import (
     ExposureUsdClosure, ExposureUsdSources, build_exposure_usd_closure,
 )
-from ingot.adapters.market_inputs.exposure_usd_in_eur import (
-    ExposureUsdInEurSources, _build_exposure_usd_and_cross_closure,
-)
 from ingot.adapters.market_inputs.exposure_usd6m import ExposureUsd6mClosure, _build_exposure_usd6m_from_source
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_requirements import ExposurePortfolioRequirements, selected_pair_key
@@ -110,26 +107,15 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     usd, usd6m = None, None
     existing, evidence = {}, {}
     special_projection = "Yield/USD/USD6M"
-    special_cross = "Yield/USD/USD-IN-EUR"
-    # The existing resettable cross-currency helper is selected only when its
-    # exact configured reference is required. Generic QL basis helpers cannot
-    # yet represent this resettable recipe or the tenor-payment override.
-    if special_projection in refs or special_cross in refs:
+    # These two configured source recipes still use specialized QuantExt
+    # coupon semantics. Their IDs are role-selected data for this bounded ORE
+    # adapter. Resettable FX basis curves are handled by the generic selected
+    # recipe in exposure_ccs_yield_cross_currency.
+    if special_projection in refs:
         source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
                                     paths["marketDataFile"], asof)
         try:
-            if special_cross in refs:
-                usd, cross = _build_exposure_usd_and_cross_closure(ExposureUsdInEurSources(
-                    source.curveconfig, source.conventions, source.market, asof))
-                if cross.source_sha256 != usd.source_sha256:
-                    raise ValueError("selected resettable source curves differ")
-                existing.update({"Yield/EUR/EUR1D": cross.eur1d,
-                                 "Yield/EUR/EUR3M": cross.eur3m,
-                                 "Yield/USD/USD3M": cross.usd3m,
-                                 special_cross: cross.usd_in_eur})
-                evidence["USD-IN-EUR"] = cross.quote_key_sha256
-            else:
-                usd = build_exposure_usd_closure(source)
+            usd = build_exposure_usd_closure(source)
             existing["Yield/USD/USD1D"] = usd.usd1d
             existing.setdefault("Yield/USD/USD3M", usd.usd3m)
             for curve_id in ("USD1D", "USD3M"):

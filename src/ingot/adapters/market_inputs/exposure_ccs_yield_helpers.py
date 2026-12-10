@@ -175,7 +175,10 @@ def _ois_helper(
         index_id = resolve_index(terms.index_name).name
     except ValueError as exc:
         raise UnsupportedInputError(f"unsupported selected overnight index {terms.index_name!r}") from exc
-    override = index_override(conventions,index_id)
+    # ORE permits explicit OvernightIndex convention rows for configured OIS
+    # indices. Resolve the row with the OIS-specific permission instead of
+    # silently rejecting an otherwise valid source-built overnight curve.
+    override = index_override(conventions, index_id, allow_overnight=True)
     helper, _ = build_ois_rate_helper(
         terms, tenor, value, asof=asof, curve_id=curve_id, currency=currency,
         projection_curve_id=_one(segment,"ProjectionCurve",optional=True),

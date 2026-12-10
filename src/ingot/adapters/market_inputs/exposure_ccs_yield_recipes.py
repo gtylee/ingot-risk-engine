@@ -209,6 +209,8 @@ def _build_ccs_source_yield_curve_impl(
             currency=currency, curve_id=curve_id, asof=asof, day_counter=day_counter,
             extrapolate=extrapolation in {"true", "yes", "1", "y"},
             available_curves=available_curves, selected_spots=selected_spots,
+            curve_config_file=curve_config_file,
+            conventions_file=conventions_file,
             cashflows=cashflows,
         )
         return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))

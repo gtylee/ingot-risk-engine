@@ -133,7 +133,9 @@ def test_selected_curves_are_built_or_reported_with_source_reason(assembly):
     assert all(value < 1e-8 for value in market.curve_max_abs_quote_residual.values())
     assert len(market.curve_objects) == 20
     assert len(market.curve_blockers) == 0
-    assert len(market.curve_max_abs_quote_residual) == 14
+    # Resettable FX-basis helper quotes are now captured by the shared source
+    # recipe alongside the ordinary market-builder closure.
+    assert len(market.curve_max_abs_quote_residual) == 17
     assert set(assembly.curve_quote_evidence) == set(market.curve_quote_key_sha256)
     assert all(assembly.curve_quote_evidence[reference] == (
         market.curve_quote_key_sha256[reference], value)
@@ -176,6 +178,36 @@ def test_source_yield_recipe_resolves_a_renamed_selected_curve(assembly, tmp_pat
         },
     )
     assert len(recipe.pillars) == 29
+    assert max(abs(pillar.residual) for pillar in recipe.pillars) < 1e-8
+
+
+def test_resettable_fx_basis_rebuilds_renamed_curve_and_off_pillar_rates(assembly, tmp_path):
+    market = assembly.ccs_calibration_market
+    original = "Yield/USD/USD-IN-EUR"
+    renamed = "Yield/USD/ALIAS-COLLATERAL-CURVE"
+    source = assembly.source_files["curveConfigFile"]
+    config = ET.parse(source)
+    node = next(item for item in config.getroot().findall("./YieldCurves/YieldCurve")
+                if item.findtext("./CurveId") == "USD-IN-EUR")
+    node.find("./CurveId").text = "ALIAS-COLLATERAL-CURVE"
+    config_file = tmp_path / "renamed-cross-currency.xml"
+    config.write(config_file, encoding="utf-8", xml_declaration=True)
+
+    available = {reference: curve for reference, curve in market.curve_objects.items()
+                 if reference != original}
+    recipe = build_ccs_source_yield_curve(
+        reference=renamed, asof=assembly.asof,
+        curve_config_file=config_file,
+        conventions_file=assembly.source_files["conventionsFile"],
+        market_file=assembly.source_files["marketDataFile"],
+        available_curves=available, selected_spots=market.fx_spots,
+    )
+    native_market_curve = market.curve_objects[original]
+    off_pillar_dates = (ql.Date(5, 2, 2017), ql.Date(18, 6, 2022),
+                        ql.Date(29, 9, 2031), ql.Date(11, 11, 2049),
+                        ql.Date(5, 2, 2066))
+    assert max(abs(recipe.curve.discount(day) - native_market_curve.discount(day))
+               for day in off_pillar_dates) < 1e-13
     assert max(abs(pillar.residual) for pillar in recipe.pillars) < 1e-8
 
 
