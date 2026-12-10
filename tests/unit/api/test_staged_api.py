@@ -124,7 +124,7 @@ def test_supplied_state_pricing_does_not_call_generator(monkeypatch):
 def test_staged_scope_fails_closed_for_non_swap_products():
     req = request()
     fx = FXForward("fx", "cp", "netting", END, "GBP", 1e6, "USD", 1.1e6)
-    with pytest.raises(UnsupportedAnalyticsError, match="single-currency native LGM swap"):
+    with pytest.raises(UnsupportedAnalyticsError, match="single-currency native LGM term swaps"):
         prepare(request=replace(req, portfolio=Portfolio((fx,))))
 
 

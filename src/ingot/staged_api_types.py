@@ -1,4 +1,4 @@
-"""Immutable contracts for the staged native swap workflow."""
+"""Immutable contracts for the staged native product workflow."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,7 +10,9 @@ import numpy as np
 
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
+from ingot.domain.equity_option import EquityOptionContract
 from ingot.exposure.kernels import NettingAssignments, TradeMarkCube
+from ingot.market.equity_option import EquityOptionMarket
 from ingot.native_lgm_generation import PreparedNativeLgmMarket
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
@@ -31,6 +33,15 @@ class PreparedPlan:
     cashflows: tuple[CashflowSpec, ...]
     market_plan: PreparedNativeLgmMarket
     assignments: NettingAssignments
+
+
+@dataclass(frozen=True, slots=True)
+class EquityOptionPlan:
+    """Prepared European equity option with explicitly resolved market roles."""
+
+    request: AnalyticsRequest
+    contract: EquityOptionContract
+    market: EquityOptionMarket
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +103,56 @@ class SwapValuations:
 
 
 @dataclass(frozen=True, slots=True)
+class EquityLogSpotStates:
+    """Caller supplied log-spot vector with dated, ordered scenario identity."""
+
+    date: date
+    log_spots: np.ndarray
+    identity: ScenarioIdentity
+
+    def __post_init__(self):
+        values = np.asarray(self.log_spots, dtype=np.float64).copy()
+        if (not isinstance(self.identity, ScenarioIdentity) or self.date != self.identity.clock_reference_date
+                or self.identity.measure != "EQUITY_LOG_SPOT"
+                or self.identity.base_currency != self.identity.measure_currency
+                or values.shape != (len(self.identity.path_ids),) or not np.isfinite(values).all()):
+            raise ValueError("equity log-spot states require a finite path vector and explicit scenario identity")
+        values.setflags(write=False)
+        object.__setattr__(self, "log_spots", values)
+
+
+@dataclass(frozen=True, slots=True)
+class EquityOptionValuations:
+    """Scenario conditional Black values and their supplied log-spot states."""
+
+    trade_id: str
+    netting_set: str
+    currency: str
+    date: date
+    identity: ScenarioIdentity
+    log_spots: np.ndarray
+    marks: np.ndarray
+    base_npv: float
+
+    def __post_init__(self):
+        logs = np.asarray(self.log_spots, dtype=np.float64).copy()
+        marks = np.asarray(self.marks, dtype=np.float64).copy()
+        if (not self.trade_id or not self.netting_set or not isinstance(self.identity, ScenarioIdentity)
+                or self.date != self.identity.clock_reference_date
+                or self.currency.upper() != self.identity.base_currency
+                or self.currency.upper() != self.identity.measure_currency
+                or logs.shape != (len(self.identity.path_ids),) or marks.shape != logs.shape
+                or not np.isfinite(logs).all() or not np.isfinite(marks).all()
+                or not np.isfinite(self.base_npv)):
+            raise ValueError("equity option value axes and identity must match")
+        logs.setflags(write=False)
+        marks.setflags(write=False)
+        object.__setattr__(self, "currency", self.currency.upper())
+        object.__setattr__(self, "log_spots", logs)
+        object.__setattr__(self, "marks", marks)
+
+
+@dataclass(frozen=True, slots=True)
 class PairedCollateralRequest:
     """Same-cube cash VM and frozen-VM closeout inputs for one netting set."""
 
@@ -129,5 +190,6 @@ class StagedExposureResult:
         object.__setattr__(self, "by_netting_set", MappingProxyType(dict(self.by_netting_set)))
 
 
-__all__ = ["PreparedPlan", "StagedScenarios", "SwapValuations", "PairedCollateralRequest",
+__all__ = ["PreparedPlan", "EquityOptionPlan", "StagedScenarios", "SwapValuations",
+           "EquityLogSpotStates", "EquityOptionValuations", "PairedCollateralRequest",
            "StagedExposureResult"]

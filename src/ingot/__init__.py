@@ -1,6 +1,7 @@
 """Public INGOT package surface."""
 
-from .api import (run, PreparedPlan, StagedScenarios, SwapValuations,
+from .api import (run, PreparedPlan, EquityOptionPlan, StagedScenarios, SwapValuations,
+                  EquityLogSpotStates, EquityOptionValuations,
                   PairedCollateralRequest, prepare, simulate, value, exposure,
                   StagedExposureResult, state_coordinate_delta, paid_cashflow_ledger)
 from .native_mixed_bond_xva import (
@@ -53,7 +54,8 @@ __all__ = [
     "DatedCurve", "FXForward", "MarketConfiguration", "MarketInputs",
     "ModelConfiguration", "Portfolio", "Swap", "SwapLeg", "ValuationContext",
     "ValuationSettings", "run", "prepare", "simulate", "value", "exposure",
-    "PreparedPlan", "StagedScenarios", "SwapValuations", "PairedCollateralRequest",
+    "PreparedPlan", "EquityOptionPlan", "StagedScenarios", "SwapValuations",
+    "EquityLogSpotStates", "EquityOptionValuations", "PairedCollateralRequest",
     "StagedExposureResult",
     "state_coordinate_delta", "paid_cashflow_ledger", "CompressedPortfolio", "CompressedAnalyticsRequest",
     "CompressedAnalyticsResult", "prepare_compressed_portfolio",

@@ -1,4 +1,4 @@
-"""Staged native LGM swap valuation API.
+"""Staged native LGM swap and European equity option valuation API.
 
 The first vertical slice deliberately supports the existing exact, single
 currency term-swap route only.  Preparation resolves the immutable cashflow
@@ -17,32 +17,49 @@ import numpy as np
 from ingot.cashflows.native_path_book import compile_native_swap_path_book
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
+from ingot.domain.equity_option import EquityOptionContract
 from ingot.domain.native_analytics import NativeScenarioConfiguration
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.exposure.native import raw_mark_cube
 from ingot.market.native_recipes import resolve_native_curves
 from ingot.native_scenarios import prepare_native_lgm_market, _bindings, _netting
+from ingot.products.european_option_capability import (
+    DatedEquityBlackOption, EQUITY_EUROPEAN_OPTION,
+)
+from ingot.products.swap_capability import SWAP
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 from ingot.scenario_pricing.lgm_swap_paths import (
-    ResolvedForwardSource, iter_resolved_swap_terms, price_lgm_swap_path_marks,
+    ResolvedForwardSource, iter_resolved_swap_terms,
 )
 from ingot.staged_api_types import (
-    PreparedPlan, StagedScenarios, SwapValuations, PairedCollateralRequest,
-    StagedExposureResult,
+    PreparedPlan, EquityOptionPlan, StagedScenarios, SwapValuations,
+    EquityLogSpotStates, EquityOptionValuations, PairedCollateralRequest, StagedExposureResult,
 )
 
 
-def prepare(*, request: AnalyticsRequest) -> PreparedPlan:
-    """Resolve a source-bound swap pricing plan without drawing random numbers."""
+def prepare(*, request: AnalyticsRequest) -> PreparedPlan | EquityOptionPlan:
+    """Resolve a supported native product plan without drawing random numbers."""
     if not isinstance(request, AnalyticsRequest):
         raise TypeError("prepare requires request=AnalyticsRequest")
+    trades = request.portfolio.trades
+    if len(trades) == 1 and isinstance(trades[0], EquityOptionContract):
+        contract = trades[0]
+        selection = request.product_market.equity_for(contract)
+        if (contract.currency != request.context.base_currency
+                or selection.spot.asof != request.context.asof):
+            raise UnsupportedAnalyticsError(
+                "staged equity options require the selected as-of date and reporting currency")
+        built, _ = resolve_native_curves(request.market)
+        market = selection.resolve(contract, built)
+        DatedEquityBlackOption(contract, market)  # enforce lifecycle support during preparation
+        return EquityOptionPlan(request, contract, market)
     if (request.scenario is None or request.model is None
             or request.model.currencies != (request.context.base_currency,)
             or request.model.fx_factors
-            or any(not isinstance(trade, Swap) for trade in request.portfolio.trades)):
+            or any(not isinstance(trade, Swap) for trade in trades)):
         raise UnsupportedAnalyticsError(
-            "staged API currently supports single-currency native LGM swap portfolios")
+            "staged API supports single-currency native LGM term swaps or one European equity option")
     book = compile_native_swap_path_book(request.portfolio.trades, request.settings,
         request.market.index_conventions, allow_overnight=False)
     flows = book.term_cashflows
@@ -56,7 +73,10 @@ def prepare(*, request: AnalyticsRequest) -> PreparedPlan:
 def simulate(*, plan: PreparedPlan, observation_dates: tuple[date, ...] | None = None) -> StagedScenarios:
     """Generate paths once for a prepared plan, optionally on a re-prepared date grid."""
     if not isinstance(plan, PreparedPlan):
-        raise TypeError("simulate requires plan=PreparedPlan")
+        if isinstance(plan, EquityOptionPlan):
+            raise UnsupportedAnalyticsError(
+                "equity log-spot states are caller supplied; use value with EquityLogSpotStates")
+        raise TypeError("simulate requires a native LGM PreparedPlan")
     active = plan
     dates = (tuple(observation_dates) if observation_dates is not None
              else plan.request.scenario.observation_dates)
@@ -104,11 +124,30 @@ def _price_swap_marks(request: AnalyticsRequest, cashflows: tuple[CashflowSpec, 
 
 
 def _price_bound_swap_marks(bindings):
-    return price_lgm_swap_path_marks(bindings).marks
+    return SWAP.invoke("value_on_states", bindings).marks
 
 
-def value(*, plan: PreparedPlan, scenarios: StagedScenarios | LgmScenarioMarket) -> SwapValuations:
+def _dated_equity_option(plan: EquityOptionPlan) -> DatedEquityBlackOption:
+    return DatedEquityBlackOption(plan.contract, plan.market)
+
+
+def value(*, plan: PreparedPlan | EquityOptionPlan,
+          scenarios: StagedScenarios | LgmScenarioMarket | EquityLogSpotStates
+          ) -> SwapValuations | EquityOptionValuations:
     """Price explicit scenario states. This function does not generate paths."""
+    if isinstance(plan, EquityOptionPlan):
+        if not isinstance(scenarios, EquityLogSpotStates):
+            raise TypeError("equity option value requires supplied EquityLogSpotStates")
+        option = _dated_equity_option(plan)
+        if (scenarios.date != option.market.asof
+                or scenarios.identity.base_currency != plan.contract.currency):
+            raise ValueError("equity states must match the selected option valuation date and currency")
+        marks = EQUITY_EUROPEAN_OPTION.invoke(
+            "value_on_states", option, scenarios.log_spots)
+        base_npv = EQUITY_EUROPEAN_OPTION.invoke("price", option).npv
+        return EquityOptionValuations(plan.contract.trade_id, plan.contract.netting_set,
+            plan.contract.currency, scenarios.date, scenarios.identity, scenarios.log_spots,
+            marks, base_npv)
     if not isinstance(plan, PreparedPlan):
         raise TypeError("value requires plan=PreparedPlan")
     active_plan = plan
@@ -138,16 +177,35 @@ def value(*, plan: PreparedPlan, scenarios: StagedScenarios | LgmScenarioMarket)
                           _paid_paths(active_plan, market, bindings), cube, active_plan.assignments)
 
 
-def state_coordinate_delta(*, plan: PreparedPlan, scenarios: StagedScenarios | LgmScenarioMarket,
+def state_coordinate_delta(*, plan: PreparedPlan | EquityOptionPlan,
+                           scenarios: StagedScenarios | LgmScenarioMarket | EquityLogSpotStates,
                            date: date, path_id: int, bump: float = 1e-5) -> Mapping[str, float]:
-    """Central FD derivative of the same-date swap mark in one LGM x state.
+    """Return the product's explicit state-coordinate delta.
 
-    This is a model-state coordinate derivative (``dPV/dx_t``), not a market
-    quote AAD sensitivity.  The caller's exact path is perturbed locally; no
-    random numbers are drawn and the original scenario arrays remain immutable.
+    Swaps use central FD ``dPV/dx_t`` on one LGM path state, not quote AAD.
+    Equity options route to the declared analytic ``dPV/d(log spot)`` handler.
+    Neither path draws random numbers or changes the supplied state arrays.
     """
+    if isinstance(plan, EquityOptionPlan):
+        if not isinstance(scenarios, EquityLogSpotStates):
+            raise TypeError("equity state delta requires supplied EquityLogSpotStates")
+        if date != scenarios.date or path_id not in scenarios.identity.path_ids:
+            raise ValueError("equity state coordinate date and path ID must match supplied axes")
+        if isinstance(bump, bool) or not np.isfinite(bump) or bump <= 0:
+            raise ValueError("finite-difference state bump must be positive and finite")
+        # The European option capability returns its analytic dPV/d(log spot).
+        # ``bump`` is deliberately irrelevant on this analytic operation.
+        col = scenarios.identity.path_ids.index(path_id)
+        with np.errstate(over="ignore", invalid="ignore"):
+            spot = float(np.exp(scenarios.log_spots[col]))
+        if not np.isfinite(spot) or spot <= 0:
+            raise ValueError("equity log-spot coordinate must map to a positive finite spot")
+        market = replace(plan.market, spot=replace(plan.market.spot, value=spot))
+        option = DatedEquityBlackOption(plan.contract, market)
+        delta = EQUITY_EUROPEAN_OPTION.invoke("state_delta", option)
+        return MappingProxyType({plan.contract.trade_id: float(delta)})
     if not isinstance(plan, PreparedPlan):
-        raise TypeError("state_coordinate_delta requires plan=PreparedPlan")
+        raise TypeError("state_coordinate_delta requires a staged swap or equity option plan")
     market = scenarios.market if isinstance(scenarios, StagedScenarios) else scenarios
     if not isinstance(market, LgmScenarioMarket):
         raise TypeError("state_coordinate_delta requires supplied LgmScenarioMarket states")
@@ -208,15 +266,46 @@ def paid_cashflow_ledger(*, valuations: SwapValuations, netting_set: str):
         identity=valuations.identity)
 
 
-def exposure(*, valuations: SwapValuations, collateral=None, measures=()):
+def _equity_option_exposure(valuations: EquityOptionValuations, measures):
+    from ingot.domain.exposure_request import EPE, ENE, PFE, DigitalCV
+    from ingot.native_exposure_sampling import ExposureMeasureResult, PFEResult
+    from ingot.exposure.weighted_estimation import estimate_pfe
+    selected = tuple(measures) or (EPE(), ENE(), PFE())
+    if any(not isinstance(item, (EPE, ENE, PFE)) for item in selected):
+        raise UnsupportedAnalyticsError("equity staged exposure supports EPE, ENE and empirical PFE")
+    if any(isinstance(item, PFE) and isinstance(item.method, DigitalCV) for item in selected):
+        raise UnsupportedAnalyticsError("DigitalCV requires retained Gaussian innovations")
+    marks = valuations.marks
+    weights = np.ones(len(marks))
+    epe = (float(np.maximum(marks, 0.).mean())
+           if any(isinstance(item, EPE) for item in selected) else None)
+    ene = (float(np.maximum(-marks, 0.).mean())
+           if any(isinstance(item, ENE) for item in selected) else None)
+    pfe = []
+    for measure in (item for item in selected if isinstance(item, PFE)):
+        estimate = estimate_pfe(marks, np.zeros((len(marks), 0)), weights,
+                                 measure.quantile, measure.method)
+        pfe.append(PFEResult(measure, (estimate[0],), (estimate[1],)))
+    result = ExposureMeasureResult(
+        (epe,) if epe is not None else None,
+        (ene,) if ene is not None else None, tuple(pfe), None, None)
+    return StagedExposureResult({valuations.netting_set: result})
+
+
+def exposure(*, valuations: SwapValuations | EquityOptionValuations,
+             collateral=None, measures=()) -> StagedExposureResult:
     """Aggregate exact signed swap marks for typed exposure measures.
 
     Optional collateral carries explicit margin and closeout schedules plus
     already accumulated, signed gap cashflows. Both ledgers consume these same
     exact marks and identities.
     """
+    if isinstance(valuations, EquityOptionValuations):
+        if collateral is not None:
+            raise UnsupportedAnalyticsError("equity option states do not supply a swap collateral ledger")
+        return _equity_option_exposure(valuations, measures)
     if not isinstance(valuations, SwapValuations):
-        raise TypeError("exposure requires valuations=SwapValuations")
+        raise TypeError("exposure requires staged swap or equity option valuations")
     if collateral is not None and not isinstance(collateral, PairedCollateralRequest):
         raise TypeError("collateral must be PairedCollateralRequest")
     from ingot.domain.exposure_request import EPE, ENE, PFE, DigitalCV
@@ -276,7 +365,7 @@ def exposure(*, valuations: SwapValuations, collateral=None, measures=()):
     return StagedExposureResult(output, vm, closeout)
 
 
-__all__ = ["PreparedPlan", "StagedScenarios", "SwapValuations", "PairedCollateralRequest",
-           "StagedExposureResult",
+__all__ = ["PreparedPlan", "EquityOptionPlan", "StagedScenarios", "SwapValuations",
+           "EquityLogSpotStates", "EquityOptionValuations", "PairedCollateralRequest", "StagedExposureResult",
            "prepare", "simulate", "value", "exposure", "state_coordinate_delta",
            "paid_cashflow_ledger"]
