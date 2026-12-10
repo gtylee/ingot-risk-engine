@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -204,8 +205,17 @@ def build_exposure_ccs_ir_calibration_inputs(
                 kappa = float(model.value("Reversion/InitialValue"))
                 transform_shift = float(model.value("ParameterTransformation/ShiftHorizon", default="0.0"))
                 transform_scale = float(model.value("ParameterTransformation/Scaling", default="1.0"))
-                if transform_shift != 0.0 or transform_scale != 1.0:
-                    raise ValueError("source LGM parameter transformation is unsupported")
+                if (not isfinite(transform_shift) or transform_shift < 0.0
+                        or not isfinite(transform_scale) or transform_scale <= 0.0):
+                    raise ValueError("source LGM parameter transformation is invalid")
+                # Pinned ORE's LgmBuilder applies H* = s H - H(T) and
+                # alpha* = alpha/s (where T is ShiftHorizon). Bond loadings
+                # therefore scale by s while their state variance scales by
+                # 1/s**2; the shift is a common state-coordinate origin.
+                # These transformations preserve the swaption prices used by
+                # this bootstrap, whose bond loadings are relative H values.
+                # Keep the raw settings in source provenance; no fitted
+                # parameter correction is required.
             except (KeyError, ValueError) as exc:
                 raise ExposureCcsMarketError(f"unsupported source LGM parameterization for {request.factor}: {exc}") from exc
             spec = LGMCalibrationSpec(

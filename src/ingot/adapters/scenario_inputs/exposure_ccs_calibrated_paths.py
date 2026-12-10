@@ -27,6 +27,7 @@ from ingot.calibration.lgm.types import CalibrationResult
 from ingot.calibration.minimal_setup.fx_fit import GaussianFxCalibrationFit
 from ingot.conventions.daycounts import year_fraction
 from ingot.errors import UnsupportedInputError
+from ingot.scenario_identity import canonical_day_counter
 from ingot.simulation import LGMParams
 from ingot.simulation.cross_asset_lgm import FxLgmFactor
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
@@ -255,7 +256,8 @@ def _resolve_exposure_ccs_model_market(
             model_discount_references=source.scenario_discount_references,
         )
         if (source.model.cross_asset.factor_order != market.requests.factor_order
-                or source.model.process.day_counter != source.grid.model_clock):
+                or canonical_day_counter(source.model.process.day_counter)
+                != canonical_day_counter(source.grid.model_clock)):
             raise UnsupportedInputError("resolved CCS model order or process clock changed before simulation")
         for name, resolved in source.market_roles.items():
             selected = assembly.roles.get(name)

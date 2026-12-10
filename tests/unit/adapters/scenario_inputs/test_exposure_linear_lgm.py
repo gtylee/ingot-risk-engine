@@ -2,6 +2,7 @@
 
 from tests.fixtures.test_source_roots import NATIVE_ROOT
 from pathlib import Path
+import os
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -12,12 +13,21 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
     build_original_exposure_linear_lgm_xva,
 )
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
+    build_exposure_linear_calibrated_run,
+)
+from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
+    price_exposure_heterogeneous_marks,
+)
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import render_original_exposure_linear_lgm_reports
 from ingot.errors import UnsupportedInputError
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor
 
 SOURCE = NATIVE_ROOT / 'Examples/Exposure/Input'
+CLASSIC_XVA_SOURCE = Path(os.environ.get(
+    "INGOT_PINNED_ENGINE_SOURCE", str(NATIVE_ROOT.parent / "ore-git"),
+)) / "Examples/XvaRisk/Input"
 
 
 def test_sobol_prefix_is_full_dimensional_not_reduced_stream():
@@ -63,6 +73,25 @@ def test_original_model_projection_retains_full_dimensions_and_rejects_unsupport
     ET.SubElement(node, "CreditName").text = "BANK"
     with pytest.raises(ValueError, match="active CreditNames"):
         resolve_rates_fx_marginal(ET.tostring(root))
+
+
+@pytest.mark.skipif(not (CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml").is_file(),
+                    reason="pinned classic XVA raw source unavailable")
+def test_classic_xva_swap_source_calibrates_and_prices_common_draw_marks():
+    run = build_exposure_linear_calibrated_run(
+        CLASSIC_XVA_SOURCE / "ore_sensi_classic.xml", path_count=100,
+    )
+    generated = run.calibrated_run.generated_paths
+    scenario = generated.scenarios
+    assert generated.stream_seed == 42
+    assert len(scenario.path_ids) == 100
+    assert len(scenario.grid.calendar_dates) == 89
+    assert run.assembly.product_types == ("Swap",)
+    marks = price_exposure_heterogeneous_marks(run)
+    assert tuple(marks) == ("Swap_EUR", "Swap_USD")
+    assert marks.dates == scenario.grid.calendar_dates
+    assert marks.identity == scenario.identity
+    assert all(np.isfinite(value).all() for value in marks.values_by_trade.values())
 
 
 @pytest.mark.parametrize("case,trade_count,net_count", [

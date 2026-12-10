@@ -24,6 +24,7 @@ from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_margi
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
+from ingot.scenario_identity import canonical_day_counter
 from ingot.ore_definitions._grid import (
     _calendar_name_from_ore_tokens, _day_counter, _resolve_grid,
 )
@@ -320,7 +321,7 @@ def load_ore_exposure_model(
     resolved_grid = _resolve_grid(process.grid_input, asof,
         process.resolved_calendar_name or ",".join(process.calendar),
         _day_counter(process.day_counter), None, "ActualDate", calendar=calendar)
-    if resolved_grid.day_counter_name != process.day_counter:
+    if canonical_day_counter(resolved_grid.day_counter_name) != canonical_day_counter(process.day_counter):
         raise UnsupportedInputError("resolved ORE model clock differs from the source process clock")
     grid = SimulationGrid(resolved_grid.dates, resolved_grid.model_times, process.day_counter)
     stream = SobolBridgeStream(process.seed, grid.model_times, cross.factor_order,
