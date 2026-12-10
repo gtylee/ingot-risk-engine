@@ -1,9 +1,4 @@
-"""Source-configured FX ATM surface and BFRR delta-smile quote adapters.
-
-The ATM surface builder supports configured ATM tenors. The smile builder
-resolves one ORE ATM/RR/BF expiry and delta into explicit strike nodes; it
-does not claim full ORE cubic surface interpolation parity.
-"""
+"""Source-configured FX ATM and BFRR volatility adapters."""
 from __future__ import annotations
 
 from dataclasses import dataclass
