@@ -75,11 +75,6 @@ def populate_exposure_fx_option_additional_results(
                 raise ExposureFxAdditionalResultsError(
                     f"FX option {terms.trade_id} requires a selected {pair} spot and volatility surface"
                 )
-            if volatility.dimension.casefold() == "smile":
-                raise ExposureFxAdditionalResultsError(
-                    "selected BFRR FX volatility is not enabled for option pricing until a native "
-                    "end-to-end raw-source/option regression is available"
-                )
             if (bought_curve.referenceDate().to_date() != market.asof
                     or sold_curve.referenceDate().to_date() != market.asof):
                 raise ExposureFxAdditionalResultsError("FX option curve reference dates must match valuation date")
