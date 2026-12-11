@@ -55,7 +55,8 @@ def prepare(*, request: AnalyticsRequest) -> PreparedPlan | EquityOptionPlan:
             or request.model.fx_factors
             or any(not isinstance(trade, Swap) for trade in trades)):
         raise UnsupportedAnalyticsError(
-            "staged API supports single-currency native LGM term/overnight swaps or one European equity option")
+            "staged API supports single-currency native LGM term swaps "
+            "(including supported overnight coupons) or one European equity option")
     book = compile_native_swap_path_book(request.portfolio.trades, request.settings,
         request.market.index_conventions, allow_overnight=True)
     flows = book.term_cashflows
