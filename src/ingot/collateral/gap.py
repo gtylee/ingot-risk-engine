@@ -1,8 +1,24 @@
 """Explicit-factor accumulation of paid cashflows into each closeout gap."""
 from __future__ import annotations
 
+from hashlib import sha256
+
 from .types import (CloseoutSchedule, GapCashflowAccumulationFactors,
                     GapCashflowPaths, MporCashFlowMode, PaidCashflowLedger)
+
+
+def paid_cashflow_ledger_fingerprint(ledger: PaidCashflowLedger) -> str:
+    """Content digest for the signed ledger that supplied an accumulated gap."""
+    identity = ledger.identity
+    payload = repr((
+        ledger.ledger_id, ledger.netting_set, ledger.payment_ids,
+        tuple(day.isoformat() for day in ledger.payment_dates),
+        tuple(tuple(float(value).hex() for value in row) for row in ledger.amounts),
+        ledger.currency, ledger.path_ids, identity.run_id, identity.base_currency,
+        identity.measure_currency, identity.measure, identity.clock_reference_date.isoformat(),
+        identity.day_counter, identity.path_ids,
+    )).encode("utf-8")
+    return sha256(payload).hexdigest()
 
 
 def accumulate_gap_cashflows(
@@ -81,4 +97,5 @@ def accumulate_gap_cashflows(
         included_payment_ids=tuple(included_by_event),
         cashflow_mode=mode,
         mpor_mode=mpor_mode,
+        source_ledger_fingerprint=paid_cashflow_ledger_fingerprint(ledger),
     )

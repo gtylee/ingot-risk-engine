@@ -88,9 +88,9 @@ def test_staged_forward_swap_reuses_identical_run_draws_and_signed_coupon_cashfl
 
 def test_coupon_free_ten_day_observation_and_state_coordinate_fd():
     ten_day = date(2024, 3, 10)
-    req = request(sigma=.01, observations=(ASOF, ten_day, END))
+    req = request(sigma=.01)
     plan = prepare(request=req)
-    scenarios = simulate(plan=plan, observation_dates=req.scenario.observation_dates)
+    scenarios = simulate(plan=plan, observation_dates=(ASOF, ten_day, END))
     valuations = value(plan=plan, scenarios=scenarios)
     ten_day_row = valuations.dates.index(ten_day)
     np.testing.assert_array_equal(valuations.paid_flows["forward-swap"][ten_day_row], 0.)
@@ -165,3 +165,12 @@ def test_same_marks_feed_paid_in_gap_closeout_and_path_identity_guard():
         identity=wrong.identity, path_ids=wrong_ids))
     with pytest.raises(ValueError, match="exact valuation scenario"):
         exposure(valuations=valuations, collateral=replace(paired, gap_cashflows=bad_gap))
+
+    doubled = replace(ledger, amounts=tuple(tuple(2. * amount for amount in row)
+                                              for row in ledger.amounts))
+    doubled_gap = accumulate_gap_cashflows(doubled, schedule, factors)
+    assert doubled_gap.amounts == tuple(tuple(2. * amount for amount in row)
+                                       for row in gap.amounts)
+    with pytest.raises(ValueError, match="exact valuation paid-flow ledger"):
+        exposure(valuations=valuations,
+                 collateral=replace(paired, gap_cashflows=doubled_gap))

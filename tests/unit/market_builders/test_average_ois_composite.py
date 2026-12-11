@@ -126,12 +126,23 @@ def test_composite_source_must_be_complete_and_exact(tmp_path):
     market=files["market_file"]
     original=market.read_text()
     key=RATE_IDS[-1]
+    baseline=build_ore_helper_curve(asof=ASOF,curve_id=CURVE,**files)
     market.write_text(original+f"{ASOF} {key} {QUOTES[key]}\n")
     result=build_ore_helper_curve(asof=ASOF,curve_id=CURVE,**files)
     assert len(result.pillars)==len(TENORS)
+    assert result.curve.data()==baseline.curve.data()
     market.write_text(original+f"{ASOF} {key} 0.9\n")
-    with pytest.raises(UnsupportedInputError,match="conflicting duplicate"):
-        build_ore_helper_curve(asof=ASOF,curve_id=CURVE,**files)
+    # Pinned ORE CSVLoader inserts MarketDatum objects into a set whose key is
+    # (date, quote ID); the first row wins and a conflicting later value is
+    # ignored. Keep this behavior explicit rather than rejecting the source.
+    from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
+    quotes, duplicates=read_ore_market_quotes(market,ASOF,{key})
+    assert quotes[key]==QUOTES[key]
+    assert len(duplicates)==1 and duplicates[0].kept_value==QUOTES[key]
+    assert duplicates[0].skipped_value==0.9
+    conflict=build_ore_helper_curve(asof=ASOF,curve_id=CURVE,**files)
+    assert conflict.curve.data()==baseline.curve.data()
+    assert conflict.pillars==baseline.pillars
     market.write_text("\n".join(line for line in original.splitlines() if key not in line)+"\n")
     with pytest.raises(UnsupportedInputError,match="missing selected"):
         build_ore_helper_curve(asof=ASOF,curve_id=CURVE,**files)

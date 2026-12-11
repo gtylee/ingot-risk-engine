@@ -11,9 +11,14 @@ def core_analytics_complete(
     # remain required, so a newly supported analytic cannot silently make an
     # incomplete request look complete.
     supplemental = {"additional_results", "market_calibration", "curves"}
-    required = set(requested_analytics) - supplemental
-    return bool(required) and all(
-        any(row.get("analytic") == analytic and row.get("requested", True)
-            and row.get("name") not in {"additional_results", "market_calibration"}
-            and row.get("status") == "COMPLETE" for row in artifacts)
-        for analytic in required)
+    aliases = {"xvaSensitivity": "xva"}
+    required = {aliases.get(analytic, analytic) for analytic in requested_analytics} - supplemental
+    if not required:
+        return False
+    for analytic in required:
+        rows = tuple(row for row in artifacts
+                     if row.get("analytic") == analytic and row.get("requested", True)
+                     and row.get("name") not in supplemental)
+        if not rows or any(row.get("status") != "COMPLETE" for row in rows):
+            return False
+    return True

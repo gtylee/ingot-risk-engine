@@ -1,4 +1,5 @@
 """The staged public API routes supplied equity states through its option capability."""
+from dataclasses import replace
 from datetime import date, timedelta
 from math import log
 
@@ -66,6 +67,41 @@ def test_public_staged_option_values_supplied_log_spots_and_analytic_delta():
         assert analytic == pytest.approx((f_plus - f_minus) / (2*bump), rel=3e-7)
     profiles = exposure(valuations=result)
     assert set(profiles.by_netting_set) == {"equity-net"}
+
+
+def test_long_put_log_spot_delta_matches_downward_finite_difference():
+    req = request()
+    contract = EquityOptionContract("euro-put", "cp", "equity-net", "StagedEquity",
+        "GBP", EXPIRY, "Put", 100.0, 2.0)
+    plan = prepare(request=replace(req, portfolio=Portfolio((contract,))))
+    log_spot = log(95.0)
+    identity = ScenarioIdentity("put-delta", "GBP", "GBP", "EQUITY_LOG_SPOT",
+                                ASOF, "ACT/365F", (7,))
+    states = EquityLogSpotStates(ASOF, np.array([log_spot]), identity)
+    analytic = state_coordinate_delta(plan=plan, scenarios=states,
+        date=ASOF, path_id=7)["euro-put"]
+    bump = 1e-5
+    plus = value(plan=plan, scenarios=EquityLogSpotStates(
+        ASOF, np.array([log_spot + bump]), identity)).marks[0]
+    minus = value(plan=plan, scenarios=EquityLogSpotStates(
+        ASOF, np.array([log_spot - bump]), identity)).marks[0]
+    finite_difference = (plus - minus) / (2 * bump)
+    assert analytic < 0.0
+    assert analytic == pytest.approx(finite_difference, rel=3e-7)
+
+
+@pytest.mark.parametrize("state_date,currency", [
+    (ASOF + timedelta(days=1), "GBP"),
+    (ASOF, "USD"),
+])
+def test_equity_state_delta_rejects_wrong_valuation_date_or_currency(state_date, currency):
+    plan = prepare(request=request())
+    identity = ScenarioIdentity("wrong-equity-delta", currency, currency,
+        "EQUITY_LOG_SPOT", state_date, "ACT/365F", (7,))
+    states = EquityLogSpotStates(state_date, np.array([log(100.0)]), identity)
+    with pytest.raises(ValueError, match="selected option valuation date and currency"):
+        state_coordinate_delta(plan=plan, scenarios=states,
+            date=state_date, path_id=7)
 
 
 def test_equity_states_require_identity_and_are_not_simulated_by_the_lgm_route():

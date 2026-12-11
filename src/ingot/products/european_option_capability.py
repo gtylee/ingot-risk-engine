@@ -87,6 +87,8 @@ def equity_option_log_spot_delta(option: DatedEquityBlackOption) -> float:
               + 0.5 * resolved.stddev * resolved.stddev) / resolved.stddev
         signed_d1 = d1 if option.contract.option_type == "Call" else -d1
         probability = 0.5 * (1.0 + erf(signed_d1 / sqrt(2.0)))
+        if option.contract.option_type == "Put":
+            probability = -probability
     d_forward = resolved.discount_factor * probability
     return option.contract.position * option.contract.quantity * d_forward * resolved.forward
 

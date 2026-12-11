@@ -182,6 +182,10 @@ def state_coordinate_delta(*, plan: PreparedPlan | EquityOptionPlan,
     if isinstance(plan, EquityOptionPlan):
         if not isinstance(scenarios, EquityLogSpotStates):
             raise TypeError("equity state delta requires supplied EquityLogSpotStates")
+        if (scenarios.date != plan.market.asof
+                or scenarios.identity.base_currency != plan.contract.currency
+                or scenarios.identity.measure_currency != plan.contract.currency):
+            raise ValueError("equity states must match the selected option valuation date and currency")
         if date != scenarios.date or path_id not in scenarios.identity.path_ids:
             raise ValueError("equity state coordinate date and path ID must match supplied axes")
         if isinstance(bump, bool) or not np.isfinite(bump) or bump <= 0:
@@ -199,6 +203,11 @@ def state_coordinate_delta(*, plan: PreparedPlan | EquityOptionPlan,
         return MappingProxyType({plan.contract.trade_id: float(delta)})
     if not isinstance(plan, PreparedPlan):
         raise TypeError("state_coordinate_delta requires a staged swap or equity option plan")
+    active_plan = plan
+    if isinstance(scenarios, StagedScenarios):
+        active_plan = scenarios.plan
+        if replace(active_plan.request, scenario=plan.request.scenario) != plan.request:
+            raise ValueError("scenario set was prepared for different request economics")
     market = scenarios.market if isinstance(scenarios, StagedScenarios) else scenarios
     if not isinstance(market, LgmScenarioMarket):
         raise TypeError("state_coordinate_delta requires supplied LgmScenarioMarket states")
@@ -226,7 +235,7 @@ def state_coordinate_delta(*, plan: PreparedPlan | EquityOptionPlan,
         shifted_market = LgmScenarioMarket(shifted_paths, market.spec, market.discount_curves,
             market.projection_curves, additional_yield_curves=market.additional_yield_curves,
             fixing_update_dates=market.fixing_update_dates)
-        valuations = value(plan=plan, scenarios=shifted_market)
+        valuations = value(plan=active_plan, scenarios=shifted_market)
         return {key: float(array[row, col]) for key, array in valuations.marks.items()}
 
     plus, minus = repriced(1.), repriced(-1.)

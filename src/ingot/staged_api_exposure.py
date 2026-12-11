@@ -113,6 +113,14 @@ def exposure(*, valuations: SwapValuations | EquityOptionValuations,
             or not set(collateral.closeout_schedule.default_dates) <= set(valuations.dates)
             or not set(collateral.closeout_schedule.closeout_dates) <= set(valuations.dates)):
         raise ValueError("collateral and closeout events must lie on the exact valued date grid")
+    from ingot.collateral.gap import paid_cashflow_ledger_fingerprint
+    source_ledger = paid_cashflow_ledger(
+        valuations=valuations, netting_set=collateral.netting_set)
+    if (collateral.gap_cashflows.source_ledger_id != source_ledger.ledger_id
+            or collateral.gap_cashflows.source_payment_ids != source_ledger.payment_ids
+            or collateral.gap_cashflows.source_ledger_fingerprint
+            != paid_cashflow_ledger_fingerprint(source_ledger)):
+        raise ValueError("gap cashflows must derive from the exact valuation paid-flow ledger")
     from ingot.collateral.adapter import (
         collateral_paths_from_raw_marks, collateralized_closeout_from_raw_marks,
     )

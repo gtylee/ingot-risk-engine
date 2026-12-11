@@ -42,6 +42,23 @@ def test_missing_required_analytic_artifact_fails_closed():
         {"name": "npv", "analytic": "npv", "status": "COMPLETE"},))
 
 
+def test_incomplete_requested_cva_sensitivity_cannot_be_masked_by_complete_xva():
+    artifacts = (
+        {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "UNSUPPORTED"},
+    )
+    assert not core_analytics_complete(("npv", "xvaSensitivity"), artifacts)
+
+
+def test_every_requested_xva_output_must_be_complete():
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "COMPLETE"},
+    )
+    assert core_analytics_complete(("xva",), artifacts)
+
+
 def _prepared_route_case(tmp_path: Path):
     source = tmp_path / "Input" / "request.xml"
     source.parent.mkdir()

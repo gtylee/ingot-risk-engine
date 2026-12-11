@@ -46,6 +46,30 @@ at `/tmp/ingot-ci-staged-v2-1208`:
 - The BFRR lane's existing receipt reports 30 quarterly overnight tenor-basis
   pillars repriced with maximum error `1.29e-13` and maximum native discount
   factor difference `5.93e-7`; its focused lane run was 14 passed, 7 skipped.
+- Final portable CI-style run used four two-worker shards: all 3,947 collected
+  test nodes ran exactly once, with 3,789 passed and 158 skipped; no failures.
+  The aggregate validation reports a 194.768s critical path and keeps native
+  oracle execution disabled.
+
+## Sol review fixes
+
+The follow-up review hardening corrects long-put log-spot delta sign and makes
+equity delta enforce the same valuation-date and currency identity as value.
+Swap state delta now uses the re-prepared plan retained by caller-selected
+observation grids. CLI completeness requires every requested artifact within
+an analytic to complete, including the `xvaSensitivity` alias of `xva`.
+Staged collateral checks a SHA-256 fingerprint of the exact signed valuation
+payment ledger before accepting accumulated gaps, so a same-identity doubled
+ledger cannot alter closeout amounts.
+
+The composite quote duplicate regression now follows pinned native ORE's
+first-row-wins behavior. This is grounded in Engine commit
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`: `OREData/ored/marketdata/csvloader.cpp`
+inserts each market datum into a set keyed by `MarketDatum::operator<`, and
+`marketdatum.cpp` compares as-of date then quote name. The later duplicate is
+therefore not inserted, even when its numeric value conflicts. The test checks
+the retained first value and unchanged curve pillars/nodes, while missing
+selected quotes still fail closed.
 
 ## Limits
 

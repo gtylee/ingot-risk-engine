@@ -134,6 +134,7 @@ class GapCashflowPaths:
     included_payment_ids: tuple[tuple[str, ...], ...]
     cashflow_mode: str = MporCashFlowMode.NONE_PAY.value
     mpor_mode: str = "ActualDate"
+    source_ledger_fingerprint: str | None = None
 
     def __post_init__(self):
         defaults = _ordered_dates(self.default_dates, "default_dates")
@@ -170,6 +171,11 @@ class GapCashflowPaths:
                 or any(not isinstance(x, str) or not x for x in source_ids)
                 or len(set(source_ids)) != len(source_ids)):
             raise ValueError("netting set, source ledger and explicit accumulation policy are required")
+        if (self.source_ledger_fingerprint is not None
+                and (not isinstance(self.source_ledger_fingerprint, str)
+                     or len(self.source_ledger_fingerprint) != 64
+                     or any(char not in "0123456789abcdef" for char in self.source_ledger_fingerprint))):
+            raise ValueError("source ledger fingerprint must be a lowercase SHA-256 digest")
         if len(included) != len(defaults) or any(
             any(not isinstance(x, str) or not x for x in row) or len(row) != len(set(row))
             for row in included
