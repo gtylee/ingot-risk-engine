@@ -57,6 +57,20 @@ def test_staged_forward_swap_reuses_identical_run_draws_and_signed_coupon_cashfl
     assert staged.identity == ordinary.simulation.identity
     np.testing.assert_array_equal(staged.marks["forward-swap"],
                                   np.asarray(ordinary.exposure.raw_cube.marks[0]).T)
+    # Both APIs retain the same pre-deflation cube and legal netting result.
+    np.testing.assert_array_equal(staged.raw_cube.marks.array,
+                                  ordinary.exposure.raw_cube.marks.array)
+    staged_exposure = exposure(valuations=staged)
+    assert staged_exposure.by_netting_set["netting"].epe == \
+        ordinary.exposure.profiles["netting"].epe
+    assert staged_exposure.by_netting_set["netting"].ene == \
+        ordinary.exposure.profiles["netting"].ene
+    # Ordinary exposure applies domestic numeraire deflation once, after raw
+    # marks are retained for collateral and staged API consumption.
+    raw = ordinary.exposure.raw_cube.marks.array
+    deflated = ordinary.exposure.deflated_cube.values.array
+    numeraire = ordinary.simulation.numeraires["GBP"].T[None, :, :]
+    np.testing.assert_allclose(deflated, raw / numeraire, rtol=0., atol=0.)
     assert np.all(staged.paid_flows["forward-swap"][0] == 0.)
     assert np.any(staged.paid_flows["forward-swap"] != 0.)
     assert staged.paid_flows["forward-swap"].shape == staged.marks["forward-swap"].shape
@@ -83,7 +97,7 @@ def test_staged_forward_swap_reuses_identical_run_draws_and_signed_coupon_cashfl
                      * (-1. if flow.payer else 1.))
     np.testing.assert_allclose(staged.paid_flows["forward-swap"][staged.dates.index(paid_date)],
                                expected, atol=1e-10, rtol=0)
-    assert set(exposure(valuations=staged).by_netting_set) == {"netting"}
+    assert set(staged_exposure.by_netting_set) == {"netting"}
 
 
 def test_coupon_free_ten_day_observation_and_state_coordinate_fd():

@@ -31,8 +31,51 @@ from ingot.ore_definitions.npv import NpvXmlError, parse_npv_report_config
 from ingot.reports.additional_result_serialization import (
     ADDITIONAL_RESULTS_FILENAME, render_configured_additional_results,
 )
+from ingot.reports.additional_result_schema import (
+    NativeAdditionalResult, NativeAdditionalResultSet, _PRODUCTS,
+)
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
 from ingot.reports.ore_request import OreReportRequestError
+
+
+def _native_additional_results(items, pricing_engines_file: Path):
+    """Attach source pricing configuration metadata to FX report rows.
+
+    Native ORE includes its selected pricing configuration on each live FX
+    trade. ``valueDate`` is also emitted as a string for FX forwards even
+    though other product schemas use a date result type.
+    """
+    engine_root = ET.parse(pricing_engines_file).getroot()
+    typed = []
+    for item in items:
+        candidates = [node for node in engine_root.findall("./Product")
+                      if node.get("type") == item.product]
+        if len(candidates) != 1 or candidates[0].findtext("Engine") != item.engine:
+            raise ValueError("native FX pricing-engine metadata differs from priced terms")
+        model = (candidates[0].findtext("Model") or "").strip()
+        if not model:
+            raise ValueError("selected FX pricing model is missing")
+        _engine, trade_types, instrument_types, *_ = _PRODUCTS[item.product]
+        trade_data = {
+            key: NativeAdditionalResult(
+                "string" if key == "valueDate" else trade_types[key],
+                value.isoformat() if key == "valueDate" else value,
+            )
+            for key, value in item.trade_data.items()
+        }
+        trade_data.update({
+            "PricingConfigEngine": NativeAdditionalResult("string", item.engine),
+            "PricingConfigModel": NativeAdditionalResult("string", model),
+            "PricingConfigProductType": NativeAdditionalResult("string", item.product),
+        })
+        instrument = {
+            key: NativeAdditionalResult(instrument_types[key], value)
+            for key, value in item.instrument_results.items()
+        }
+        typed.append(NativeAdditionalResultSet(
+            item.trade_id, trade_data, instrument, item.multiplier,
+        ))
+    return tuple(typed)
 
 
 def build_original_exposure_fx_deterministic_manifest(
@@ -77,7 +120,9 @@ def build_original_exposure_fx_deterministic_manifest(
     ]
     if config.additional_results:
         additional = render_configured_additional_results(
-            config, rows.additional_result_rows,
+            config, _native_additional_results(
+                rows.additional_result_rows, assembly.source_files["pricingEnginesFile"],
+            ),
         )
         _add_report(reports, ADDITIONAL_RESULTS_FILENAME, additional)
         statuses.append(_artifact(

@@ -71,23 +71,21 @@ The original Exposure cap/floor adapter narrows this marker to the source
 null-real sentinel is emitted as an empty scalar or vector value; a null
 `CashFlowResults` amount follows the native `? currency @ date` format.
 
-**Remaining blockers for native completeness:** The typed native serializer
-does not implement nested additional instruments or a product/engine field
-allowlist. The strict FX-forward adapter covers one supported physical product
-from existing compiled inputs; INGOT does not yet connect NPV configuration,
-pricing, and report output through the CLI. Thus these four configurations
-have a parsed parameter contract and a bounded serializer contract, but the
-complete portfolio reports remain gated. No native ORE executable or output
-was used here.
+**Remaining blockers for general native completeness:** The typed native
+serializer does not implement nested additional instruments or a product/
+engine field allowlist. The raw-source deterministic report route now connects
+the parsed NPV configuration, supported pricing results, and serialized
+additional-result fields through the CLI, including selected FX pricing
+metadata. That scoped route does not establish completeness for all products
+or reports; simulation and portfolio-detail artifacts remain gated in the
+comparison below.
 
-The separate raw BFRR ordinary-CLI check has a narrower result: its NPV rows
-match the independent native report within the recorded tolerance, while its
-`additional_results.csv` is only a computed supplemental report. In the
-recorded two-trade comparison it contains 43 rows versus 49 native rows,
-including the three native `PricingConfig*` fields per trade that are not yet
-emitted by this route. Its `valueDate` is typed as `date` by INGOT and as
-`string` by the pinned native writer. Therefore the supplemental report is
-not claimed as row- or type-equivalent; this does not change the independently
-verified 37-pillar curve checks or the scoped NPV result. The same CLI run
-reports simulation and portfolio details as `UNSUPPORTED`, so it is not a
-complete XVA or portfolio acceptance.
+The scoped raw BFRR ordinary-CLI comparison now matches all 49 native
+`additional_results.csv` fields by key and type. It also retains two
+independently checked 37-pillar curves, a zero forward residual, and a
+€0.000022 option residual. The 1% absolute BFRR bump is 2038.606553 versus
+2038.603033. FX-forward `valueDate` is serialized as a string, and the three
+native `PricingConfig*` fields are populated from the selected source pricing
+configuration. These are scoped report and curve checks; the same CLI route
+still reports simulation and portfolio details as `UNSUPPORTED`, so this is
+not a complete XVA or portfolio acceptance.

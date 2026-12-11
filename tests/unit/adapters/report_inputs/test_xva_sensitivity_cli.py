@@ -1,8 +1,11 @@
 import numpy as np
+from pathlib import Path
+from types import SimpleNamespace
 
 from ingot.adapters.report_inputs.xva_sensitivity_cli import (
-    _jacobian_rows, _scenario_factor_name,
+    _base_valuation, _jacobian_rows, _scenario_factor_name,
 )
+from ingot.market_risk.xva_sensitivity import XvaEntity
 
 
 def test_classic_xva_jacobian_csv_axes_match_ore_raw_and_par_labels():
@@ -44,3 +47,28 @@ def test_classic_xva_scenario_csv_uses_source_factor_label():
 
     assert _scenario_factor_name(key, {key: shift}) == "DiscountCurve/EUR/0/1Y"
     assert _scenario_factor_name(None, {key: shift}) == ""
+
+
+def test_classic_xva_base_preserves_cva_dva_and_trade_entity_keys():
+    source = SimpleNamespace(assembly=SimpleNamespace(entrypoint=Path("ore.xml")))
+    assignments = SimpleNamespace(trade_ids=("TradeA",), netting_sets=("NetA",))
+    run = SimpleNamespace(
+        source=source,
+        raw_cube=SimpleNamespace(identity="cube-identity", path_ids=(3, 7), currency="EUR"),
+        assignments=assignments,
+        adjustments_by_netting_set={
+            "NetA": SimpleNamespace(cva=12.5, dva=2.25),
+        },
+        adjustments_by_trade={
+            "TradeA": SimpleNamespace(cva=12.5, dva=2.25),
+        },
+    )
+
+    valuation = _base_valuation(run, "common-draws")
+
+    assert valuation.draws_id == "common-draws"
+    assert valuation.path_ids == (3, 7)
+    assert dict(valuation.values) == {
+        XvaEntity("NetA"): {"CVA": 12.5, "DVA": 2.25},
+        XvaEntity("NetA", "TradeA"): {"CVA": 12.5, "DVA": 2.25},
+    }
