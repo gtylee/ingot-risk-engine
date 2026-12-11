@@ -14,16 +14,14 @@ from typing import Sequence
 
 import QuantLib as ql
 
-from ingot.market_builders.basis_cashflows import (
-    ResettableBasisCoupon,
-    fair_resettable_basis_spread,
-)
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.root_finding import solve_bisection
 from ingot.market_builders.resettable_schedule import (
     PreparedResettableCoupon,
+    PreparedResettableSchedules,
     _date,
     prepare_resettable_schedule,
+    prepare_resettable_schedules,
 )
 
 
@@ -148,6 +146,22 @@ def _period(value: str) -> ql.Period:
     return result
 
 
+def _leg_coupons(notionals, schedule: ql.Schedule, index, spread: float = 0.0) -> tuple:
+    if isinstance(notionals, (int, float)):
+        notionals = [float(notionals)]
+    if isinstance(index, ql.OvernightIndex):
+        return tuple(ql.as_overnight_indexed_coupon(flow) for flow in ql.OvernightLeg(
+            notionals, schedule, index, spreads=[spread] if spread else []))
+    return tuple(ql.as_floating_rate_coupon(flow) for flow in ql.IborLeg(
+        notionals, schedule, index, spreads=[spread] if spread else []))
+
+
+def _default_coupon_tenor(index, explicit: ql.Period | None) -> ql.Period:
+    if explicit is not None:
+        return explicit
+    return ql.Period(3, ql.Months) if isinstance(index, ql.OvernightIndex) else index.tenor()
+
+
 def value_resettable_cross_currency_basis(
     *,
     source_currency: str,
@@ -162,9 +176,11 @@ def value_resettable_cross_currency_basis(
     calendar: ql.Calendar,
     fx_calendar: ql.Calendar,
     roll: ql.BusinessDayConvention,
-    coupon_tenor: ql.Period,
-    reference_index: ql.IborIndex,
-    reset_index: ql.IborIndex,
+    coupon_tenor: ql.Period | None = None,
+    reference_coupon_tenor: ql.Period | None = None,
+    reset_coupon_tenor: ql.Period | None = None,
+    reference_index: ql.IborIndex | ql.OvernightIndex,
+    reset_index: ql.IborIndex | ql.OvernightIndex,
     source_discount: ql.YieldTermStructure,
     target_discount: ql.YieldTermStructure,
     _prepared_schedule: tuple[PreparedResettableCoupon, ...] | None = None,
@@ -188,20 +204,49 @@ def value_resettable_cross_currency_basis(
         raise ValueError("resettable basis discount curves have different reference dates")
 
     ql.IborCoupon.createAtParCoupons()
-    prepared = _prepared_schedule or prepare_resettable_schedule(
-        start_date, maturity_date, coupon_tenor, calendar, fx_calendar, roll,
-        settlement_days, reference_index, reset_index,
-    )
+    reference_tenor = _default_coupon_tenor(
+        reference_index, reference_coupon_tenor or coupon_tenor)
+    reset_tenor = _default_coupon_tenor(reset_index, reset_coupon_tenor or coupon_tenor)
+    prepared = _prepared_schedule
+    if prepared is None:
+        if reference_tenor == reset_tenor:
+            prepared = prepare_resettable_schedule(
+                start_date, maturity_date, reference_tenor, calendar, fx_calendar, roll,
+                settlement_days, reference_index, reset_index,
+            )
+            reference_coupons = tuple(row.reference_coupon for row in prepared)
+        else:
+            prepared = prepare_resettable_schedules(
+                start_date, maturity_date, reference_tenor, reset_tenor, calendar,
+                fx_calendar, roll, settlement_days, reference_index, reset_index,
+            )
+            reference_coupons = prepared.reference_coupons
+    elif isinstance(prepared, PreparedResettableSchedules):
+        reference_coupons = prepared.reference_coupons
+    else:
+        reference_coupons = tuple(row.reference_coupon for row in prepared)
+    reset_periods = prepared.reset_coupons if isinstance(
+        prepared, PreparedResettableSchedules) else prepared
     source_df = source_discount.discount
     target_df = target_discount.discount
     source_anchor = source_df(reset_reference_date)
     target_anchor = target_df(reset_reference_date)
-    resolved: list[ResettableBasisCoupon] = []
+    reference_value = 0.0
+    spread_annuity = 0.0
+    for coupon in reference_coupons:
+        reference_value += float(coupon.amount()) * float(source_df(coupon.date()))
+        spread_annuity += float(coupon.accrualPeriod()) * float(source_df(coupon.date()))
+    if not reference_coupons or spread_annuity <= 0:
+        raise ValueError("resettable reference leg has no positive spread annuity")
+    reference_start = reference_coupons[0].accrualStartDate()
+    reference_end = reference_coupons[-1].accrualEndDate()
+    reference_value += -float(source_df(reference_start)) + float(source_df(reference_end))
+    reset_value = 0.0
     principal: list[ResetPrincipalCashflow] = []
-    for period in prepared:
-        reference_coupon, reset_coupon = period.reference_coupon, period.reset_coupon
-        start = reference_coupon.accrualStartDate()
-        end = reference_coupon.accrualEndDate()
+    for period in reset_periods:
+        reset_coupon = period.reset_coupon
+        start = reset_coupon.accrualStartDate()
+        end = reset_coupon.accrualEndDate()
         target_notional = (
             spot_conversion * source_df(start) / target_df(start)
             * target_anchor / source_anchor
@@ -214,19 +259,10 @@ def value_resettable_cross_currency_basis(
             ResetPrincipalCashflow(period.fixing_date, period.value_date, period.end_date,
                                    currencies[1], target_notional),
         ))
-        resolved.append(ResettableBasisCoupon(
-            float(reference_coupon.amount()), float(source_df(reference_coupon.date())),
-            float(reference_coupon.accrualPeriod()), float(reset_coupon.amount()),
-            float(target_df(reset_coupon.date())), float(target_df(start)),
-            float(target_df(end)), float(source_df(start)), float(source_anchor),
-            float(target_anchor),
-        ))
-    fair = fair_resettable_basis_spread(
-        spot_conversion,
-        float(source_df(prepared[0].reference_coupon.accrualStartDate())),
-        float(source_df(prepared[-1].reference_coupon.accrualEndDate())),
-        resolved,
-    )
+        reset_value += target_notional * (
+            float(reset_coupon.amount()) * float(target_df(reset_coupon.date()))
+            - float(target_df(start)) + float(target_df(end)))
+    fair = (reset_value / spot_conversion - reference_value) / spread_annuity
     return ResettableBasisValuation(fair, tuple(principal))
 
 
@@ -242,9 +278,11 @@ def resettable_cross_currency_basis_cashflows(
     calendar: ql.Calendar,
     fx_calendar: ql.Calendar,
     roll: ql.BusinessDayConvention,
-    coupon_tenor: ql.Period,
-    reference_index: ql.IborIndex,
-    reset_index: ql.IborIndex,
+    coupon_tenor: ql.Period | None = None,
+    reference_coupon_tenor: ql.Period | None = None,
+    reset_coupon_tenor: ql.Period | None = None,
+    reference_index: ql.IborIndex | ql.OvernightIndex,
+    reset_index: ql.IborIndex | ql.OvernightIndex,
     source_discount: ql.YieldTermStructure,
     target_discount: ql.YieldTermStructure,
     helper_pillar_date: ql.Date | None = None,
@@ -258,20 +296,23 @@ def resettable_cross_currency_basis_cashflows(
         raise ValueError("resettable helper cashflow source context is invalid")
     start = calendar.advance(asof, settlement_days, ql.Days)
     unadjusted_maturity = start + _period(quote.tenor)
-    schedule = ql.Schedule(start, unadjusted_maturity, coupon_tenor, calendar,
+    reference_tenor = _default_coupon_tenor(
+        reference_index, reference_coupon_tenor or coupon_tenor)
+    reset_tenor = _default_coupon_tenor(reset_index, reset_coupon_tenor or coupon_tenor)
+    reference_schedule = ql.Schedule(start, unadjusted_maturity, reference_tenor, calendar,
                            roll, roll, ql.DateGeneration.Backward, False)
+    reset_schedule = ql.Schedule(start, unadjusted_maturity, reset_tenor, calendar,
+                                 roll, roll, ql.DateGeneration.Backward, False)
     ql.IborCoupon.createAtParCoupons()
-    reference_leg = ql.IborLeg(
-        [notional], schedule, reference_index, spreads=[quote.quote]
-    )
-    reference_coupons = tuple(ql.as_floating_rate_coupon(flow) for flow in reference_leg)
+    reference_coupons = _leg_coupons(notional, reference_schedule, reference_index, quote.quote)
     valuation = value_resettable_cross_currency_basis(
         source_currency=source_currency, target_currency=target_currency,
         fx_source_currency=source_currency, fx_target_currency=target_currency,
         spot_conversion=spot_conversion, reset_reference_date=reset_reference_date,
         start_date=start, maturity_date=unadjusted_maturity,
         settlement_days=settlement_days, calendar=calendar, fx_calendar=fx_calendar,
-        roll=roll, coupon_tenor=coupon_tenor, reference_index=reference_index,
+        roll=roll, reference_coupon_tenor=reference_tenor,
+        reset_coupon_tenor=reset_tenor, reference_index=reference_index,
         reset_index=reset_index, source_discount=source_discount,
         target_discount=target_discount,
     )
@@ -283,15 +324,11 @@ def resettable_cross_currency_basis_cashflows(
             or not reference_coupons):
         raise ValueError("resettable helper coupons and FX reset schedule differ")
 
+    reset_coupon_skeleton = _leg_coupons(1.0, reset_schedule, reset_index)
     target_notionals = tuple(
         -principal_by_period[_date(coupon.accrualStartDate())][0].amount_per_source_unit
-        * notional
-        for coupon in reference_coupons
-    )
-    target_leg = ql.IborLeg(target_notionals, schedule, reset_index)
-    target_coupons = tuple(ql.as_floating_rate_coupon(flow) for flow in target_leg)
-    if len(target_coupons) != len(reference_coupons):
-        raise ValueError("resettable helper projected legs have different schedules")
+        * notional for coupon in reset_coupon_skeleton)
+    target_coupons = _leg_coupons(target_notionals, reset_schedule, reset_index)
 
     rows: list[ResettableBasisCashflow] = []
 
@@ -312,7 +349,7 @@ def resettable_cross_currency_basis_cashflows(
             float(coupon.nominal()) * report_multiplier,
         ))
 
-    source_schedule_dates = tuple(schedule.dates())
+    source_schedule_dates = tuple(reference_schedule.dates())
     rows.append(ResettableBasisCashflow(
         0, 1, _date(source_schedule_dates[0]), source_currency,
         -notional * report_multiplier,
@@ -359,9 +396,11 @@ def bootstrap_resettable_cross_currency_basis_curve(
     calendar: ql.Calendar,
     fx_calendar: ql.Calendar,
     roll: ql.BusinessDayConvention,
-    coupon_tenor: ql.Period,
-    reference_index: ql.IborIndex,
-    reset_index: ql.IborIndex,
+    coupon_tenor: ql.Period | None = None,
+    reference_coupon_tenor: ql.Period | None = None,
+    reset_coupon_tenor: ql.Period | None = None,
+    reference_index: ql.IborIndex | ql.OvernightIndex,
+    reset_index: ql.IborIndex | ql.OvernightIndex,
     fixed_source_discount: ql.YieldTermStructure,
     fixed_target_discount: ql.YieldTermStructure,
     calibrate_currency: str,
@@ -386,6 +425,9 @@ def bootstrap_resettable_cross_currency_basis_curve(
         raise ValueError("fixed resettable basis curves must use the as-of reference date")
     ql.IborCoupon.createAtParCoupons()
     start = calendar.advance(asof, settlement_days, ql.Days)
+    reference_tenor = _default_coupon_tenor(
+        reference_index, reference_coupon_tenor or coupon_tenor)
+    reset_tenor = _default_coupon_tenor(reset_index, reset_coupon_tenor or coupon_tenor)
     pillar_dates = list(dates)
     pillar_discounts = list(discounts)
     evidence: list[ResettableBasisPillar] = []
@@ -394,10 +436,16 @@ def bootstrap_resettable_cross_currency_basis_curve(
         maturity = calendar.adjust(unadjusted_maturity, roll)
         if maturity <= pillar_dates[-1]:
             raise ValueError("resettable basis maturities must increase beyond base curve nodes")
-        prepared_schedule = prepare_resettable_schedule(
-            start, unadjusted_maturity, coupon_tenor, calendar, fx_calendar, roll,
-            settlement_days, reference_index, reset_index,
-        )
+        if reference_tenor == reset_tenor:
+            prepared_schedule = prepare_resettable_schedule(
+                start, unadjusted_maturity, reference_tenor, calendar, fx_calendar, roll,
+                settlement_days, reference_index, reset_index,
+            )
+        else:
+            prepared_schedule = prepare_resettable_schedules(
+                start, unadjusted_maturity, reference_tenor, reset_tenor, calendar,
+                fx_calendar, roll, settlement_days, reference_index, reset_index,
+            )
 
         def residual(last_discount: float) -> float:
             trial = DiscountCurveNodes.from_quantlib(
@@ -411,7 +459,9 @@ def bootstrap_resettable_cross_currency_basis_curve(
                 reset_reference_date=reset_reference_date,
                 start_date=start, maturity_date=unadjusted_maturity,
                 settlement_days=settlement_days, calendar=calendar,
-                fx_calendar=fx_calendar, roll=roll, coupon_tenor=coupon_tenor,
+                fx_calendar=fx_calendar, roll=roll,
+                reference_coupon_tenor=reference_tenor,
+                reset_coupon_tenor=reset_tenor,
                 reference_index=reference_index, reset_index=reset_index,
                 source_discount=(trial if calibrate_currency.upper() == source_currency.upper()
                                  else fixed_source_discount),

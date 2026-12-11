@@ -23,8 +23,19 @@ def _date(value: ql.Date) -> date:
 
 
 def _coupons(index: ql.IborIndex, schedule: ql.Schedule) -> tuple:
+    if isinstance(index, ql.OvernightIndex):
+        return tuple(ql.as_overnight_indexed_coupon(cashflow)
+                     for cashflow in ql.OvernightLeg([1.0], schedule, index))
     return tuple(ql.as_floating_rate_coupon(cashflow)
                  for cashflow in ql.IborLeg([1.0], schedule, index))
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedResettableSchedules:
+    """Resolved spread and FX-reset coupons, which may have different tenors."""
+
+    reference_coupons: tuple
+    reset_coupons: tuple[PreparedResettableCoupon, ...]
 
 
 def prepare_resettable_schedule(
@@ -54,4 +65,31 @@ def prepare_resettable_schedule(
     return tuple(periods)
 
 
-__all__ = ["PreparedResettableCoupon", "prepare_resettable_schedule"]
+def prepare_resettable_schedules(
+    start_date, maturity_date, reference_tenor, reset_tenor, calendar,
+    fx_calendar, roll, settlement_days, reference_index, reset_index,
+) -> PreparedResettableSchedules:
+    """Prepare independent coupon grids; FX resets follow the reset leg."""
+    def schedule(tenor):
+        return ql.Schedule(start_date, maturity_date, tenor, calendar, roll, roll,
+                           ql.DateGeneration.Backward, False)
+
+    reference_coupons = _coupons(reference_index, schedule(reference_tenor))
+    reset_coupons = _coupons(reset_index, schedule(reset_tenor))
+    if not reference_coupons or not reset_coupons:
+        raise ValueError("resettable basis legs have empty schedules")
+    periods = []
+    for coupon in reset_coupons:
+        start = coupon.accrualStartDate()
+        end = coupon.accrualEndDate()
+        fixing = fx_calendar.advance(start, -settlement_days, ql.Days)
+        if fx_calendar.advance(fixing, settlement_days, ql.Days) != start:
+            raise ValueError("FX fixing does not resolve to its reset value date")
+        periods.append(PreparedResettableCoupon(
+            None, coupon, _date(fixing), _date(start), _date(end),
+        ))
+    return PreparedResettableSchedules(reference_coupons, tuple(periods))
+
+
+__all__ = ["PreparedResettableCoupon", "PreparedResettableSchedules",
+           "prepare_resettable_schedule", "prepare_resettable_schedules"]

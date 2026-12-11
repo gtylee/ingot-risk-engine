@@ -1,4 +1,5 @@
 from datetime import date
+from math import isfinite
 
 import QuantLib as ql
 import pytest
@@ -102,6 +103,67 @@ def test_resettable_fx_orientation_must_match_leg_currencies():
             reference_index=reference_index, reset_index=reset_index,
             source_discount=source, target_discount=target,
         )
+
+
+def test_resettable_overnight_and_independent_coupon_tenors_resolve_fx_resets():
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    fx_calendar = ql.JointCalendar(
+        ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement), ql.JoinHolidays,
+    )
+    start = fx_calendar.advance(asof, 2, ql.Days)
+    reference = ql.OvernightIndex(
+        "EUR-ESTR-test", 0, ql.EURCurrency(), ql.TARGET(), ql.Actual360(),
+        ql.YieldTermStructureHandle(source),
+    )
+    reset = ql.OvernightIndex(
+        "USD-SOFR-test", 0, ql.USDCurrency(),
+        ql.UnitedStates(ql.UnitedStates.Settlement), ql.Actual360(),
+        ql.YieldTermStructureHandle(target),
+    )
+
+    result = value_resettable_cross_currency_basis(
+        source_currency="EUR", target_currency="USD",
+        fx_source_currency="EUR", fx_target_currency="USD",
+        spot_conversion=1.1, reset_reference_date=start,
+        start_date=start, maturity_date=start + ql.Period(1, ql.Years),
+        settlement_days=2, calendar=fx_calendar, fx_calendar=fx_calendar,
+        roll=ql.ModifiedFollowing,
+        reference_coupon_tenor=ql.Period(6, ql.Months),
+        reset_coupon_tenor=ql.Period(3, ql.Months),
+        reference_index=reference, reset_index=reset,
+        source_discount=source, target_discount=target,
+    )
+
+    assert len(result.principal_cashflows) == 8
+    assert result.principal_cashflows[0].amount_per_source_unit == pytest.approx(-1.1)
+    assert result.principal_cashflows[1].amount_per_source_unit == pytest.approx(1.1)
+    assert isfinite(result.fair_spread)
+
+
+def test_resettable_overnight_default_coupon_tenor_is_three_months():
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    calendar = ql.TARGET()
+    start = calendar.advance(asof, 2, ql.Days)
+    reference = ql.OvernightIndex(
+        "EUR-ESTR-default", 0, ql.EURCurrency(), calendar, ql.Actual360(),
+        ql.YieldTermStructureHandle(source),
+    )
+    reset = ql.OvernightIndex(
+        "USD-SOFR-default", 0, ql.USDCurrency(), calendar, ql.Actual360(),
+        ql.YieldTermStructureHandle(target),
+    )
+    result = value_resettable_cross_currency_basis(
+        source_currency="EUR", target_currency="USD",
+        fx_source_currency="EUR", fx_target_currency="USD",
+        spot_conversion=1.2, reset_reference_date=start,
+        start_date=start, maturity_date=start + ql.Period(1, ql.Years),
+        settlement_days=2, calendar=calendar, fx_calendar=calendar,
+        roll=ql.ModifiedFollowing, reference_index=reference,
+        reset_index=reset, source_discount=source, target_discount=target,
+    )
+    assert len(result.principal_cashflows) == 8
 
 
 def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch):

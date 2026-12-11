@@ -126,6 +126,7 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
                  basis_fields: Mapping[str, str], fx_fields: Mapping[str, str],
                  quote_values: Mapping[str, float], curve_currencies: Mapping[str, str],
                  dependencies: Mapping[str, ql.YieldTermStructure], specs,
+                 fx_discount_curve_id: str,
                  fx_curve: ql.YieldTermStructure, day_counter: ql.DayCounter):
     source, target = _currency_pair(segment.spot_rate_id)
     if segment.spot_rate_id not in quote_values:
@@ -167,12 +168,20 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
                 or curve_currencies.get(discount_id) != convention.currency):
             raise UnsupportedSensitivityError(
                 f"basis index {convention.name!r} has no explicit same-currency discount dependency")
-        previous = fixed_by_currency.setdefault(
+        fixed_by_currency.setdefault(
             convention.currency, (discount_id, dependencies[discount_id]))
-        if previous[0] != discount_id:
-            raise UnsupportedSensitivityError("basis index roles select conflicting discount dependencies")
-    if set(fixed_by_currency) != {source, target}:
-        raise UnsupportedSensitivityError("resettable basis needs explicit discounts for both FX currencies")
+    other_currency = target if curve_currency == source else source
+    fx_discount_currency = curve_currencies.get(fx_discount_curve_id)
+    if (fx_discount_curve_id not in dependencies
+            or fx_discount_currency != other_currency):
+        raise UnsupportedSensitivityError(
+            "resettable basis requires the selected FX discount curve for the other currency")
+    # Projection-index discount roles are not the resettable swap discount
+    # roles. The opposite-currency discount is explicitly selected by the FX
+    # forward segment; the curve being solved supplies the calibrated side.
+    external_discount = dependencies[fx_discount_curve_id]
+    fixed_by_currency = {source: (fx_discount_curve_id, external_discount),
+                         target: (fx_discount_curve_id, external_discount)}
 
     flat_index = make_index(
         flat_id, forwarding_curve=ql.YieldTermStructureHandle(dependencies[flat_curve_id]),
@@ -187,6 +196,10 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
     roll = _bday(basis_fields.get("RollConvention", ""))
     reset_reference = basis_calendar.advance(asof, settlement_days, ql.Days)
     spot = float(quote_values[segment.spot_rate_id])
+    flat_coupon_tenor = _period(basis_fields.get(
+        "FlatTenor", flat_convention.tenor or "3M").strip())
+    spread_coupon_tenor = _period(basis_fields.get(
+        "SpreadTenor", spread_convention.tenor or "3M").strip())
     rows_list = []
     maturities = []
     for key in segment.quote_ids:
@@ -203,7 +216,9 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
             raise UnsupportedSensitivityError(
                 f"selected cross-currency basis quote {key!r} has unsupported tenor declaration"
             ) from exc
-        if (flat_tenor != flat_index.tenor() or spread_tenor != spread_index.tenor()):
+        expected_flat = _period(flat_convention.tenor or "1D")
+        expected_spread = _period(spread_convention.tenor or "1D")
+        if flat_tenor != expected_flat or spread_tenor != expected_spread:
             raise UnsupportedSensitivityError(
                 f"selected cross-currency basis quote {key!r} tenor differs from its index convention"
             )
@@ -222,7 +237,8 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
         fx_source_currency=source, fx_target_currency=target, spot_conversion=spot,
         reset_reference_date=reset_reference, settlement_days=settlement_days,
         calendar=basis_calendar, fx_calendar=fx_calendar, roll=roll,
-        coupon_tenor=spread_index.tenor(), reference_index=spread_index,
+        reference_coupon_tenor=spread_coupon_tenor,
+        reset_coupon_tenor=flat_coupon_tenor, reference_index=spread_index,
         reset_index=flat_index, fixed_source_discount=fixed_by_currency[source][1],
         fixed_target_discount=fixed_by_currency[target][1], calibrate_currency=curve_currency,
         day_counter=day_counter,
@@ -243,6 +259,7 @@ def build_cross_currency_curve(
                   "AdvanceCalendar", "SpotRelative", "Convention"}
     allowed_basis = {"Id", "SettlementDays", "SettlementCalendar", "RollConvention",
                      "FlatIndex", "SpreadIndex", "IsResettable", "FlatIndexIsResettable"}
+    allowed_basis.update({"FlatTenor", "SpreadTenor"})
     unsupported_fx = set(fx_fields) - allowed_fx
     unsupported_basis = set(basis_fields) - allowed_basis
     if unsupported_fx or unsupported_basis:
@@ -261,7 +278,7 @@ def build_cross_currency_curve(
         basis_curve, basis_pillars = _basis_curve(
             _date(asof), curve_currency, basis_segment, basis_fields,
             {**fx_fields, "SpotRate": fx_segment.spot_rate_id}, quote_values,
-            curve_currencies, dependencies, specs, fx_curve,
+            curve_currencies, dependencies, specs, fx_segment.discount_curve_id, fx_curve,
             _day_counter(day_counter_name))
         if extrapolate:
             basis_curve.enableExtrapolation()
