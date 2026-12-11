@@ -581,7 +581,7 @@ def test_source_snapshot_change_is_detected(assembly, tmp_path):
     with pytest.raises(ExposureCcsMarketError, match="fixingDataFile"):
         market.assert_sources_unchanged({"fixingDataFile": altered_fixings})
 
-def test_inccy_fallback_role_currency_is_checked_by_both_market_assemblies(assembly, tmp_path):
+def test_inccy_fallback_and_explicit_discount_by_both_market_assemblies(assembly, tmp_path):
     """Calibrate the actual selected 3M FX curve; a wrong-currency fit is not valid."""
     from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
     from ingot.adapters.ore_exposure_requirements import portfolio_market_requirements
@@ -658,3 +658,76 @@ def test_inccy_fallback_role_currency_is_checked_by_both_market_assemblies(assem
     day = ql.Date.from_date(assembly.asof) + ql.Period("3M")
     assert selected.curves[reference].discount(day) == pytest.approx(
         calibration.curve_objects[reference].discount(day), rel=1e-12)
+
+    # An explicitly configured dependency must not request an unrelated
+    # inCcy/default market role. Use the exact same USD discount curve and
+    # raw FX quotes, and remove the redundant configuration completely.
+    segments.find("./CrossCurrency/DiscountCurve").text = "USD1D"
+    config.write(config_file)
+    root.remove(config_node)
+    root.remove(group)
+    for node in root.findall("./Configuration"):
+        if node.get("id") == "default":
+            root.remove(node)
+    market.write(source["marketConfigFile"])
+    expected = selected.curves[reference].discount(day)
+    explicit_selected = selected_market()
+    explicit_calibration = calibration_market()
+    assert reference not in explicit_selected.blockers
+    assert reference not in explicit_calibration.curve_blockers
+    assert explicit_selected.curves[reference].discount(day) == pytest.approx(expected, rel=1e-12)
+    assert explicit_calibration.curve_objects[reference].discount(day) == pytest.approx(expected, rel=1e-12)
+
+    # An explicit ID pointing to the wrong currency still must not produce
+    # a built curve, even though it no longer needs to resolve inCcy.
+    segments.find("./CrossCurrency/DiscountCurve").text = "EUR1D"
+    config.write(config_file)
+    wrong_explicit_selected = selected_market()
+    wrong_explicit_calibration = calibration_market()
+    assert reference in wrong_explicit_selected.blockers
+    assert reference in wrong_explicit_calibration.curve_blockers
+    segments.find("./CrossCurrency/DiscountCurve").text = "USD1D"
+    config.write(config_file)
+
+    # Exercise the top-level raw XML market assembly too, not merely the two
+    # internal closures. Keep the actual source portfolio and other role
+    # selections intact; give pricing its own explicitly configured group.
+    from shutil import copy2
+    original_pricing = next(node for node in root.findall("./Configuration")
+                            if node.get("id") == pricing.selected_configuration)
+    pricing_config = ET.SubElement(root, "Configuration", id="explicit-pricing-test")
+    for child in original_pricing:
+        ET.SubElement(pricing_config, child.tag).text = (
+            "explicit-pricing-curves" if child.tag == "DiscountingCurvesId" else child.text)
+    pricing_group = ET.SubElement(root, "DiscountingCurves", id="explicit-pricing-curves")
+    for key, value in roles["pricing"].objects["DiscountingCurves"].values.items():
+        ET.SubElement(pricing_group, "DiscountingCurve", currency=key).text = value
+    market.write(source["marketConfigFile"])
+
+    case_dir = tmp_path / "case"
+    input_dir = case_dir / "Input"
+    input_dir.mkdir(parents=True)
+    entrypoint = case_dir / "ore.xml"
+    raw = ET.parse(assembly.entrypoint)
+    setup = raw.find("Setup")
+    for node in setup.findall("./Parameter"):
+        name = node.get("name")
+        if name in source:
+            node.text = str(source[name])
+    raw.find("./Markets/Parameter[@name='pricing']").text = "explicit-pricing-test"
+    # The independent curves report selected default; it is not required
+    # for this market-assembly regression.
+    raw.find("./Analytics/Analytic[@type='curves']/Parameter[@name='configuration']").text = (
+        pricing.selected_configuration)
+    simulation = raw.find("./Analytics/Analytic[@type='simulation']")
+    sim_copy = input_dir / "simulation.xml"
+    copy2(source["simulationFile"], sim_copy)
+    simulation.find("./Parameter[@name='simulationConfigFile']").text = sim_copy.name
+    simulation.find("./Parameter[@name='pricingEnginesFile']").text = str(source["pricingEnginesFile"])
+    raw.write(entrypoint)
+
+    full = assemble_exposure_market(entrypoint)
+    assert full.roles["pricing"].selector.objects["DiscountingCurves"].values["EUR"] == reference
+    assert full.roles["pricing"].discount_curves["EUR"].discount(day) == pytest.approx(expected, rel=1e-12)
+    assert full.ccs_calibration_market is not None
+    assert full.ccs_calibration_market.curve_objects[reference].discount(day) == pytest.approx(expected, rel=1e-12)

@@ -134,7 +134,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             raise ExposureMarketAssemblyError(f"invalid selected report curve reference {reference!r}")
     refs.update(report_refs)
     # ORE's inCcy configuration may select source curves absent from the
-    # pricing role. Resolve only the known currencies of selected FX forwards.
+    # pricing role. Resolve only the known currencies requiring their fallback.
     if "FxOption" in requirements.kinds and "pricing" in roles:
         refs.update(selected_fx_smile_curve_references(
             config, roles["pricing"], requirements.option_pairs))

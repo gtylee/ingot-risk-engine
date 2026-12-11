@@ -17,7 +17,9 @@ from ingot.errors import UnsupportedInputError
 def selected_native_discount_references(roles, market_config_file=None,
                                         currencies: set[str] | None = None, *,
                                         config_root: ET.Element) -> dict[str, str]:
-    """Return ORE's ``inccy`` discount curve per known currency."""
+    """Return ORE's ``inccy`` discount curve per fallback-dependent currency."""
+    if currencies is not None and not currencies:
+        return {}
     if market_config_file is not None:
         role = resolve_pricing_configuration(market_config_file, "inccy")
     else:
@@ -57,7 +59,7 @@ def is_selected_fx_forward_curve(config_root: ET.Element, reference: str) -> boo
 
 def selected_fx_forward_known_currencies(config_root: ET.Element,
                                          references) -> frozenset[str]:
-    """Find each known currency used by a selected ORE FX-forward segment."""
+    """Find known currencies of selected FX forwards with an omitted/blank discount ID."""
     result: set[str] = set()
     for reference in references:
         if not is_selected_fx_forward_curve(config_root, reference):
@@ -69,6 +71,8 @@ def selected_fx_forward_known_currencies(config_root: ET.Element,
         for segment in curve.findall("./Segments/CrossCurrency"):
             if (segment.findtext("./Type") or "").strip() != "FX Forward":
                 continue
+            if (segment.findtext("./DiscountCurve") or "").strip():
+                continue  # the explicit dependency is resolved by the source recipe
             quote = (segment.findtext("./Quotes/Quote") or "").strip().split("/")
             if len(quote) != 5 or quote[:2] != ["FXFWD", "RATE"]:
                 raise ValueError(f"selected FX-forward segment on {curve_id!r} has invalid quote ID")

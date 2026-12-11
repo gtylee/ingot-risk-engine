@@ -95,14 +95,20 @@ def test_selected_fx_forward_build_uses_inccy_curve_and_reprices_on_quotes(tmp_p
         assert result.curve.discount(day) == explicit.curve.discount(day)
 
 
-def test_fx_forward_known_currency_is_derived_from_selected_curve_quote_pair():
-    config = ET.fromstring("""<CurveConfiguration><YieldCurves><YieldCurve>
+@pytest.mark.parametrize("discount_curve,expected", [
+    ("", {"USD"}),
+    ("<DiscountCurve/>", {"USD"}),
+    ("<DiscountCurve>  </DiscountCurve>", {"USD"}),
+    ("<DiscountCurve>USD-SOFR</DiscountCurve>", set()),
+])
+def test_fx_forward_known_currency_is_derived_only_for_fallback(discount_curve, expected):
+    config = ET.fromstring(f"""<CurveConfiguration><YieldCurves><YieldCurve>
       <CurveId>EUR-IN-USD</CurveId><Currency>EUR</Currency><Segments>
         <CrossCurrency><Type>FX Forward</Type><Quotes>
           <Quote>FXFWD/RATE/EUR/USD/ON</Quote>
-        </Quotes></CrossCurrency></Segments></YieldCurve></YieldCurves></CurveConfiguration>""")
+        </Quotes>{discount_curve}</CrossCurrency></Segments></YieldCurve></YieldCurves></CurveConfiguration>""")
 
-    assert selected_fx_forward_known_currencies(config, {"Yield/EUR/EUR-IN-USD"}) == {"USD"}
+    assert selected_fx_forward_known_currencies(config, {"Yield/EUR/EUR-IN-USD"}) == expected
 
 def test_native_discount_selection_reports_missing_role_or_currency():
     with pytest.raises(ExposureMarketAssemblyError, match="no pricing market role"):
@@ -142,3 +148,8 @@ def test_native_discount_selection_accepts_alternate_configured_currency_curve()
     assert selected_native_discount_references(
         {"inccy": role}, currencies={"USD"}, config_root=config,
     ) == {"USD": "Yield/USD/USD-ALTERNATE"}
+
+def test_no_fallback_currencies_do_not_resolve_an_inccy_role(tmp_path):
+    assert selected_native_discount_references(
+        {}, tmp_path / "absent-market.xml", set(), config_root=ET.Element("CurveConfiguration"),
+    ) == {}
