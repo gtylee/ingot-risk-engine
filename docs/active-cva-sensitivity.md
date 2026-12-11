@@ -45,3 +45,10 @@ recorded sub-cent bounds; FX-volatility sensitivity retains an explicitly
 disclosed residual of about €0.16. That residual remains visible and no
 acceptance threshold was widened. The public raw-source CLI run remains a
 separate verification item from these native state/output comparisons.
+
+The static-credit sensitivity path now reuses the already built exposure for
+credit-only states. On the recorded same-input performance comparison, all
+15 output hashes were unchanged while runtime fell from 42.55 s to 27.85 s.
+This measurement covers those recorded outputs and that source case; it does
+not broaden the supported sensitivity controls or establish full XVA/portfolio
+parity.

@@ -157,3 +157,17 @@ or every tenor-basis or resettable convention.
 
 Run the test with `INGOT_NATIVE_ORACLE=1 pytest
  tests/integration/novel_multicurrency/test_three_currency_risk.py -q`.
+
+### Selected resettable discount-role correction
+
+The USD resettable CCS source route now binds the configured foreign discount
+curve explicitly through the selected FX-forward and basis segments. On the
+named BFRR case, both `Yield/USD/USD-IN-EUR` and
+`Yield/EUR/EUR-IN-USD` reproduce all 37 native calibration pillars, with
+maximum discount-factor difference below 5e-9. The ordinary public CLI also
+matches the native forward exactly and the FX option within USD 0.000022.
+This corrects the selected-curve role on that source and confirms the bounded
+curve/ordinary-price route; the source's requested simulation and portfolio
+details remain unsupported, so this is not full XVA or portfolio parity.
+The opt-in check is `tests/integration/test_bfrr_source_role_parity.py` and
+requires the raw `Input` and independent native `Output` directories.

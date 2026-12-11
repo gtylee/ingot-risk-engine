@@ -8,9 +8,9 @@ from ingot.market_builders import resettable_cross_currency as resettable_module
 from ingot.market_builders.resettable_cross_currency import (
     ResettableBasisQuote,
     bootstrap_resettable_cross_currency_basis_curve,
-    resettable_cross_currency_basis_cashflows,
     value_resettable_cross_currency_basis,
 )
+from ingot.market_builders.resettable_cross_currency_cashflows import resettable_cross_currency_basis_cashflows
 
 
 @pytest.fixture(autouse=True)

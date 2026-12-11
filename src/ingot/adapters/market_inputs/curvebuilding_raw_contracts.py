@@ -12,7 +12,7 @@ from typing import Callable, Mapping
 import QuantLib as ql
 
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
-from ingot.market_builders.resettable_cross_currency import ResettableBasisHelperCashflows
+from ingot.market_builders.resettable_cross_currency_cashflows import ResettableBasisHelperCashflows
 from ingot.market_builders.rate_helper_cashflows import (
     RateHelperCashflowGroup,
     rate_helper_cashflows,

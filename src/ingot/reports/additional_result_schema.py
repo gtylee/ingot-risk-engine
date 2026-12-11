@@ -188,7 +188,7 @@ class AdditionalTradeResults:
                 if (len(cashflows) != 2
                         or {flow.currency for flow in cashflows} != expected_currencies
                         or any(flow.pay_date != trade["payDate"] for flow in cashflows)):
-                    raise ValueError("FX cashFlowResults currencies must match the pay-date settlement")
+                    raise ValueError("FX cashFlowResults pay-date currencies must match the settlement")
         if self.product == "FxOption":
             if instrument:
                 cashflows = instrument["cashFlowResults"]

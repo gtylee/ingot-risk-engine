@@ -270,7 +270,7 @@ def _worker() -> None:
 def _helper_cashflow_group(row: dict) -> CurveBuildingRawCashflowGroup:
     from datetime import date
 
-    from ingot.market_builders.resettable_cross_currency import (
+    from ingot.market_builders.resettable_cross_currency_cashflows import (
         ResettableBasisCashflow,
         ResettableBasisHelperCashflows,
     )

@@ -13,7 +13,7 @@ from ingot.adapters.report_inputs.exposure_linear_xva_sensitivity_base import (
     build_classic_xva_sensitivity_base,
 )
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
-from ingot.adapters.report_inputs.exposure_linear_lgm_xva import _source_binding
+from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import _source_binding
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
     apply_xva_offset_scenario_to_assembly, build_xva_offset_scenario_state,

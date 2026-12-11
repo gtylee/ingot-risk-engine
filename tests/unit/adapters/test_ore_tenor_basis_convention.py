@@ -1,7 +1,7 @@
 """Native source convention defaults and overrides remain distinct."""
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.ore_curve_inputs import _tenor_basis_convention
+from ingot.adapters.ore_term_curve_inputs import _tenor_basis_convention
 
 
 def test_native_term_basis_omitted_fields():

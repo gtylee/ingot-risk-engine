@@ -87,3 +87,21 @@ scenario data row on reload; the resulting first-date/sample collateral
 outlier accounts for the material CollateralFloor residual. INGOT does not
 replicate that defect. These are numerical comparisons for this named source
 contract, not claims of full native byte parity or full MPOR gate completion.
+
+### One-quote sensitivity confirmation
+
+As a correction to the single-point collateral comparison above, the same
+selected-source workflow was also checked after a +1 bp move to the 5Y EUR
+swap quote `IR_SWAP/RATE/EUR/2D/1D/5Y` (from -0.001745 to -0.001645). Native
+and INGOT each changed CVA by -1.08 and DVA by -1.78 at report precision;
+the bump changes matched exactly. The other reported XVA levels also matched
+at report precision. Across 4,350 selected depth-zero marks, 3,952 changed
+above 1e-4, there were no sign mismatches, and the largest native/INGOT
+difference in the mark-change vector was 0.25. Mean inferred collateral
+balances were checked against `ExpectedCollateral` at all 290 profile dates;
+the largest absolute mean residual was below 0.007 currency units for both
+engines. These balances are inferred from the cube and net marks; this check
+does not establish event-by-event margin-call or settlement-ledger parity.
+The machine-readable comparison used for this scoped check is
+`/tmp/ingot-collateral-quote-bump-1211-summary.json` (SHA-256
+`c3d9b02369f4fb24690f19e231f97961d1e03e2ba0cc725c863e1c8c312f6c0a`).
