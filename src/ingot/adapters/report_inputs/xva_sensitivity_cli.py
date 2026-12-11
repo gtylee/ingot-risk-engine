@@ -60,6 +60,19 @@ def _factor_name(shift) -> str:
     return f"{label.ore_type}/{label.name}/{label.index}/{coordinate}"
 
 
+def _report_shift_size(shift, actual_shift: float) -> float:
+    """Match ORE's classic XVA detail-report shift-size field.
+
+    Pinned ORE's XvaSensitivityAnalyticImpl::createDetailReport reads this
+    field from the scenario-generator shift-size map. That map omits the two
+    volatility factor families, so their native report field is zero even
+    though the scenario has a nonzero realized move.
+    """
+    if shift.key.kind in {"SWAPTION_VOLATILITY", "FX_VOLATILITY"}:
+        return 0.0
+    return actual_shift
+
+
 def _scenario_factor_name(key, shifts) -> str:
     if key is None:
         return ""
@@ -251,7 +264,8 @@ def build_classic_xva_sensitivity_cli_reports(
         shift = shifts[key]
         rows_by_component[row.component].append((
             row.entity.netting_set_id, row.entity.trade_id or "", "false",
-            _factor_name(shift), f"{row.actual_shift:.6f}", "", "0.000000",
+            _factor_name(shift), f"{_report_shift_size(shift, row.actual_shift):.6f}",
+            "", "0.000000",
             result.reporting_currency, f"{row.base_value:.2f}", f"{row.delta_pnl:.2f}",
             "#N/A" if row.gamma_pnl is None else f"{row.gamma_pnl:.2f}"))
     scenario_rows = []
@@ -334,7 +348,9 @@ def build_classic_xva_sensitivity_cli_reports(
                         continue
                     par_rows_by_component[component].append((
                         entity.netting_set_id, entity.trade_id or "", "true",
-                        _factor_name(shift), f"{shift.size:.6f}", "", "0.000000",
+                        _factor_name(shift),
+                        f"{_report_shift_size(shift, row.actual_shift):.6f}",
+                        "", "0.000000",
                         result.reporting_currency, f"{row.base_value:.4f}",
                         f"{row.delta_pnl:.4f}", "#N/A"))
         reports.update({f"xva_par_sensitivity_{name.casefold()}.csv":

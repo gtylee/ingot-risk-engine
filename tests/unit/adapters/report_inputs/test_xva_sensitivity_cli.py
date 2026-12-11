@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ingot.adapters.report_inputs.xva_sensitivity_cli import (
-    _base_valuation, _jacobian_rows, _scenario_factor_name,
+    _base_valuation, _jacobian_rows, _report_shift_size, _scenario_factor_name,
 )
 from ingot.market_risk.xva_sensitivity import XvaEntity
 
@@ -47,6 +47,21 @@ def test_classic_xva_scenario_csv_uses_source_factor_label():
 
     assert _scenario_factor_name(key, {key: shift}) == "DiscountCurve/EUR/0/1Y"
     assert _scenario_factor_name(None, {key: shift}) == ""
+
+
+def test_classic_xva_report_uses_ore_shift_size_for_volatility_factors():
+    assert _report_shift_size(
+        SimpleNamespace(key=SimpleNamespace(kind="SWAPTION_VOLATILITY")), 0.004669,
+    ) == 0.0
+    assert _report_shift_size(
+        SimpleNamespace(key=SimpleNamespace(kind="FX_VOLATILITY")), 0.001308,
+    ) == 0.0
+    assert _report_shift_size(
+        SimpleNamespace(key=SimpleNamespace(kind="DISCOUNT_CURVE")), 0.0001,
+    ) == 0.0001
+    assert _report_shift_size(
+        SimpleNamespace(key=SimpleNamespace(kind="FX_SPOT")), 0.008831,
+    ) == 0.008831
 
 
 def test_classic_xva_base_preserves_cva_dva_and_trade_entity_keys():

@@ -32,7 +32,7 @@ def _stage(tmp_path: Path, relative: str) -> Path:
 
 
 def _assert_partial_cli(ore_xml: Path, expected_files: tuple[str, ...], capsys) -> None:
-    assert main([str(ore_xml)]) == 255
+    exit_code = main([str(ore_xml)])
     case_root = ore_xml.parent.parent
     root = ET.parse(ore_xml).getroot()
     configured_output = Path(root.findtext("./Setup/Parameter[@name='outputPath']", "Output"))
@@ -42,15 +42,21 @@ def _assert_partial_cli(ore_xml: Path, expected_files: tuple[str, ...], capsys) 
     assert actual_reports == expected_files
     assert {path.name for path in output_dir.iterdir()} == {*expected_files, "log.txt"}
     assert (output_dir / "log.txt").is_file()
-    assert "status: incomplete" in (output_dir / "log.txt").read_text(encoding="utf-8")
     manifest = json.loads(
         (output_dir / "ingot_original_report_manifest.json").read_text(encoding="utf-8"))
     assert manifest["complete"] is False
+    assert exit_code == (0 if manifest["core_analytics_complete"] else 255)
+    log = (output_dir / "log.txt").read_text(encoding="utf-8")
+    expected_status = "partial" if manifest["core_analytics_complete"] else "incomplete"
+    assert f"status: {expected_status}" in log
     assert tuple(manifest["computed_report_files"]) == expected_files[:-1]
     assert any(row.get("blockers") or row.get("status") in {"PARTIAL", "DEFERRED", "UNSUPPORTED"}
                for row in manifest["artifacts"])
     result = capsys.readouterr()
-    assert "Original request remains incomplete" in result.out
+    if manifest["core_analytics_complete"]:
+        assert "supplemental reports incomplete" in result.out
+    else:
+        assert "Original request remains incomplete" in result.out
     assert result.err == ""
 
 
