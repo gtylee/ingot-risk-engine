@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -11,6 +12,8 @@ import numpy as np
 from ingot.adapters.report_inputs.exposure_linear_xva_sensitivity_base import (
     build_classic_xva_sensitivity_base,
 )
+from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
+from ingot.adapters.report_inputs.exposure_linear_lgm_xva import _source_binding
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
     apply_xva_offset_scenario_to_assembly, build_xva_offset_scenario_state,
@@ -26,6 +29,7 @@ from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     build_exposure_linear_calibrated_run,
 )
 from ingot.errors import UnsupportedInputError
+from ingot.exposure import compute_cva_dva
 from ingot.market_risk.xva_sensitivity import (
     XvaEntity, XvaScenarioValuation, reprice_xva_sensitivities,
 )
@@ -100,6 +104,42 @@ def _base_valuation(run, draws_id: str) -> XvaScenarioValuation:
     return XvaScenarioValuation(valuation_id, draws_id, paths, run.raw_cube.currency, values)
 
 
+def _counterparty_survival_valuation(run, survival_overrides, draws_id: str):
+    """Reintegrate static CVA over immutable base profiles for CP-only shocks."""
+    if run.active_exposure_by_netting_set:
+        return None
+    assembly = run.source.assembly
+    params, _bindings, _expired, counterparties, _path, _digest, active_terms = _source_binding(
+        run.source, allow_sensitivity_base=True)
+    if active_terms or params.get("dynamicCredit", "N") != "N":
+        return None
+    own = params.get("dvaName", "")
+    obligors = tuple(sorted({*counterparties.values(), *([own] if own else [])}))
+    _base, _recovery, references, _credit_digest = build_selected_ccs_credit(
+        assembly, obligors, run.raw_cube.dates)
+    values = {}
+    for net, profile in run.profiles_by_netting_set.items():
+        old_credit = run.credit_by_netting_set[net]
+        reference = references[counterparties[net]]
+        survival = survival_overrides.get(reference, old_credit.counterparty_survival)
+        credit = replace(old_credit, counterparty_survival=survival)
+        result = compute_cva_dva(profile, credit)
+        values[XvaEntity(net)] = {"CVA": result.cva}
+    for trade, profile in run.profiles_by_trade.items():
+        net = run.assignments.netting_sets[run.assignments.trade_ids.index(trade)]
+        values[XvaEntity(net, trade)] = {
+            "CVA": compute_cva_dva(profile, replace(
+                run.credit_by_netting_set[net],
+                counterparty_survival=survival_overrides.get(
+                    references[counterparties[net]],
+                    run.credit_by_netting_set[net].counterparty_survival))).cva
+        }
+    valuation_id = sha256(repr((run.raw_cube.identity, tuple(sorted(survival_overrides.items())),
+                                tuple((str(key), row["CVA"]) for key, row in values.items()))).encode()).hexdigest()
+    return XvaScenarioValuation(valuation_id, draws_id, run.raw_cube.path_ids,
+                                run.raw_cube.currency, values)
+
+
 def build_classic_xva_sensitivity_cli_reports(
     ore_xml: str | Path, *, calibrated_source=None, base_xva=None,
 ) -> tuple[dict[str, str], tuple[dict[str, object], ...]]:
@@ -134,13 +174,28 @@ def build_classic_xva_sensitivity_cli_reports(
         calibrated.assembly.simulation_source.source_sha256,
     )).encode()).hexdigest()
     cached = {}
+    _params, _bindings, _expired, counterparty_by_net, _path, _digest, _active_terms = _source_binding(
+        base_xva.source, allow_sensitivity_base=True)
+    counterparty_names = frozenset(counterparty_by_net.values())
 
     def evaluate(values):
         if set(values) != set(market.base_values):
             raise UnsupportedInputError("XVA sensitivity state differs from the configured source axes")
         if all(values[key] == market.base_values[key] for key in values):
             xva = base_xva
+            result = _base_valuation(xva, draws_id)
         else:
+            changed = tuple(key for key in values if values[key] != market.base_values[key])
+            pure_counterparty_survival = bool(changed) and all(
+                key.kind == "SURVIVAL_PROBABILITY" and key.qualifier in counterparty_names
+                for key in changed)
+            if pure_counterparty_survival and not _active_terms:
+                survival = build_xva_credit_scenario_survival(
+                    assembly, sensitivity, market, values, closeout_dates)
+                result = _counterparty_survival_valuation(base_xva, survival, draws_id)
+                if result is not None:
+                    cached[result.valuation_id] = result
+                    return result
             state = build_xva_offset_scenario_state(
                 assembly, sensitivity, market, values, fine_dates=fine_dates)
             shocked = apply_xva_offset_scenario_to_assembly(assembly, state)
@@ -151,8 +206,9 @@ def build_classic_xva_sensitivity_cli_reports(
                 entrypoint, assembly_override=shocked)
             xva = build_classic_xva_sensitivity_base(
                 entrypoint, calibrated_source=calibrated_state,
-                credit_survival_overrides=survival)
-        result = _base_valuation(xva, draws_id)
+                credit_survival_overrides=survival,
+                include_closeout_marks=bool(_active_terms))
+            result = _base_valuation(xva, draws_id)
         cached[result.valuation_id] = result
         return result
 

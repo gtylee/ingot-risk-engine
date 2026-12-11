@@ -196,8 +196,14 @@ def build_original_exposure_linear_lgm_xva(
     calibrated_source: ExposureLinearCalibratedRun | None = None,
     credit_curve_overrides: Mapping[str, object] | None = None,
     credit_survival_overrides: Mapping[str, tuple[float, ...]] | None = None,
+    include_closeout_marks: bool = True,
 ) -> ExposureLinearLgmXvaRun:
-    """Calibrate and price source FX/FRA/CapFloor, then net and integrate static credit."""
+    """Calibrate and price source marks, then net and integrate static credit.
+
+    ``include_closeout_marks`` controls publication of paired NoLag marks.
+    It may be disabled for non-CSA sensitivity states whose consumer only
+    needs ordinary CVA; active CSA inputs require those paired marks.
+    """
     read_linear_xva_source_controls(ore_xml, allow_sensitivity_base=allow_sensitivity_base)
     if calibrated_source is None:
         source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
@@ -210,6 +216,10 @@ def build_original_exposure_linear_lgm_xva(
     paths = source.calibrated_run.generated_paths.scenarios
     params, bindings, expired, counterparties, csa_path, csa_digest, active_terms = _source_binding(
         source, allow_sensitivity_base=allow_sensitivity_base)
+    if not isinstance(include_closeout_marks, bool):
+        raise TypeError("closeout mark selection must be an explicit boolean")
+    if active_terms and not include_closeout_marks:
+        raise UnsupportedInputError("active CSA valuation requires paired closeout marks")
     products = set(assembly.product_types)
     if products == {"FxForward", "FxOption"}:
         marks = price_exposure_lgm_fx(source)
@@ -242,7 +252,7 @@ def build_original_exposure_linear_lgm_xva(
     deflated = deflate_marks(raw_cube, numeraire_cube)
     stored = replace(deflated, values=np.asarray(deflated.values, dtype=np.float32))
     paired_closeout_raw_cube=None
-    if params.get("calculationType") == "NoLag":
+    if params.get("calculationType") == "NoLag" and include_closeout_marks:
         from ingot.adapters.report_inputs.exposure_linear_closeout_cube import (
             build_paired_closeout_cubes,
         )
