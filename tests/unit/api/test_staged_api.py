@@ -97,6 +97,11 @@ def test_coupon_free_ten_day_observation_and_state_coordinate_fd():
     delta = state_coordinate_delta(plan=plan, scenarios=scenarios, date=ten_day,
                                    path_id=scenarios.market.paths.path_ids[0])
     assert "forward-swap" in delta and np.isfinite(delta["forward-swap"])
+    from ingot.products.swap_capability import SWAP
+    declared = SWAP.invoke("state_delta", plan=plan, scenarios=scenarios,
+                           date=ten_day,
+                           path_id=scenarios.market.paths.path_ids[0])
+    assert declared == delta
     # Explicit coordinate is dPV/dx_t by finite difference; it is not a quote AAD delta.
 
 
@@ -154,6 +159,9 @@ def test_same_marks_feed_paid_in_gap_closeout_and_path_identity_guard():
                                      schedule, gap)
     result = exposure(valuations=valuations, collateral=paired)
     closeout = result.closeout
+    assert result.unsecured_by_netting_set is result.by_netting_set
+    assert result.collateralized_closeout is closeout
+    assert set(result.collateralized_by_netting_set) == {"netting"}
     assert closeout.identity == valuations.identity
     assert closeout.gap_source_ledger_id == ledger.ledger_id
     assert closeout.gap_included_payment_ids[0]
@@ -174,3 +182,80 @@ def test_same_marks_feed_paid_in_gap_closeout_and_path_identity_guard():
     with pytest.raises(ValueError, match="exact valuation paid-flow ledger"):
         exposure(valuations=valuations,
                  collateral=replace(paired, gap_cashflows=doubled_gap))
+
+
+def test_paired_collateral_history_and_closeout_share_one_vm_recurrence(monkeypatch):
+    import ingot.collateral.closeout as closeout_kernel
+    from ingot import PairedCollateralRequest
+    from ingot.collateral.types import (
+        CsaTerms, MarginEventSchedule, CloseoutSchedule,
+        GapCashflowAccumulationFactors,
+    )
+    from ingot.collateral import accumulate_gap_cashflows
+
+    plan = prepare(request=request())
+    scenarios = simulate(plan=plan)
+    valuations = value(plan=plan, scenarios=scenarios)
+    ledger = paid_cashflow_ledger(valuations=valuations, netting_set="netting")
+    schedule = CloseoutSchedule((date(2025, 3, 1),), (date(2025, 4, 2),))
+    factors = GapCashflowAccumulationFactors(
+        ledger.ledger_id, "paired-pass", ledger.payment_ids,
+        schedule.default_dates, schedule.closeout_dates,
+        (tuple(tuple(1. for _ in valuations.identity.path_ids)
+               for _ in ledger.payment_ids),),
+        "GBP", valuations.identity.path_ids, valuations.identity)
+    gap = accumulate_gap_cashflows(ledger, schedule, factors)
+    paired = PairedCollateralRequest("netting", CsaTerms(currency="GBP"),
+        MarginEventSchedule(valuations.dates, valuations.dates[1:]), schedule, gap)
+    original = closeout_kernel._collateral_paths_with_snapshots
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs.get("snapshot_dates", ()))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(closeout_kernel, "_collateral_paths_with_snapshots", counted)
+    result = exposure(valuations=valuations, collateral=paired)
+    assert len(calls) == 1
+    assert result.collateral.dates == valuations.dates
+    assert result.collateralized_by_netting_set["netting"].epe is not None
+
+
+def test_offsetting_swap_coupons_cancel_in_gap_and_closeout():
+    from ingot import PairedCollateralRequest
+    from ingot.collateral.types import (
+        CsaTerms, MarginEventSchedule, CloseoutSchedule,
+        GapCashflowAccumulationFactors,
+    )
+    from ingot.collateral import accumulate_gap_cashflows
+
+    req = request()
+    swap = req.portfolio.trades[0]
+    offset = replace(swap, trade_id="offset-swap",
+                     legs=tuple(replace(leg, payer=not leg.payer) for leg in swap.legs))
+    req = replace(req, portfolio=Portfolio((swap, offset)))
+    plan = prepare(request=req)
+    scenarios = simulate(plan=plan)
+    valuations = value(plan=plan, scenarios=scenarios)
+    for day in valuations.dates:
+        np.testing.assert_array_equal(
+            valuations.marks[swap.trade_id][valuations.dates.index(day)]
+            + valuations.marks[offset.trade_id][valuations.dates.index(day)], 0.0)
+    ledger = paid_cashflow_ledger(valuations=valuations, netting_set="netting")
+    assert {payment_id.split(":", 1)[0] for payment_id in ledger.payment_ids} == {
+        swap.trade_id, offset.trade_id}
+    default, close = date(2025, 3, 1), date(2025, 4, 2)
+    schedule = CloseoutSchedule((default,), (close,))
+    factors = GapCashflowAccumulationFactors(
+        ledger.ledger_id, "offsetting-trades", ledger.payment_ids,
+        schedule.default_dates, schedule.closeout_dates,
+        (tuple(tuple(1. for _ in valuations.identity.path_ids)
+               for _ in ledger.payment_ids),),
+        "GBP", valuations.identity.path_ids, valuations.identity)
+    gap = accumulate_gap_cashflows(ledger, schedule, factors)
+    np.testing.assert_array_equal(gap.amounts, np.zeros((1, len(valuations.identity.path_ids))))
+    paired = PairedCollateralRequest("netting", CsaTerms(currency="GBP"),
+        MarginEventSchedule(valuations.dates, valuations.dates[1:]), schedule, gap)
+    result = exposure(valuations=valuations, collateral=paired)
+    np.testing.assert_array_equal(result.collateralized_closeout.raw_exposure,
+                                  np.zeros((1, len(valuations.identity.path_ids))))

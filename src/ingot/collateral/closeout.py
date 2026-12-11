@@ -53,23 +53,64 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
     if (gap_cashflows.default_dates != closeout_schedule.default_dates
             or gap_cashflows.closeout_dates != closeout_schedule.closeout_dates):
         raise ValueError("gap cashflow axes must exactly match the closeout schedule")
-    # Each default is an alternative scenario. At an earlier default date,
-    # calls on that date are suppressed for its own scenario; later scenarios
-    # survive that date, so its call must still affect their common prefix.
-    # Snapshot settled balances before each call in one ledger pass. The last
-    # default is frozen in that pass because no scenario needs a later call,
-    # preserving the rule that calls after default cannot demand future dates.
-    # Pending amounts are absent from each snapshot and therefore cancelled at
-    # that event; they remain in the shared state only for later surviving
-    # alternatives.
+    # Standalone closeout stops the ledger at the last default, so later calls
+    # cannot impose settlement-grid requirements irrelevant to any closeout.
     last_default = closeout_schedule.default_dates[-1]
     _, settled_at_default = _collateral_paths_with_snapshots(
-        dates, vals, margin_schedule, terms,
-        snapshot_dates=closeout_schedule.default_dates,
+        dates, vals, margin_schedule,
+        terms, snapshot_dates=closeout_schedule.default_dates,
         frozen_dates=(last_default,), cancel_pending_dates=(last_default,),
         stop_after=last_default, initial_vm=initial_vm,
-        remuneration_fixings=remuneration_fixings,
-    )
+        remuneration_fixings=remuneration_fixings)
+    return _closeout_from_snapshots(
+        dates, vals, closeout_schedule, terms, gap_cashflows, identity,
+        netting_set, remuneration_fixings, settled_at_default)
+
+
+def collateral_history_and_closeout_paths(
+    dates, values, margin_schedule: MarginEventSchedule,
+    closeout_schedule: CloseoutSchedule, terms: CsaTerms, *,
+    gap_cashflows: GapCashflowPaths, identity: ScenarioIdentity,
+    netting_set: str, initial_vm: float = 0.0,
+    remuneration_fixings: PathwiseFixingLedger | None = None,
+):
+    """Return full VM history and paired default closeout from one recurrence."""
+    dates = tuple(dates)
+    vals = _matrix(tuple(tuple(row) for row in values), len(dates),
+                   len(values[0]) if values else 0, "values")
+    if dates != margin_schedule.dates:
+        raise ValueError("value and margin dates must match exactly")
+    index = {day: i for i, day in enumerate(dates)}
+    if any(d not in index or c not in index for d, c in zip(
+            closeout_schedule.default_dates, closeout_schedule.closeout_dates)):
+        raise ValueError("default and closeout dates must lie on the exact value grid")
+    _validate_identity_currency(identity, terms.currency)
+    if dates[0] != identity.clock_reference_date or len(vals[0]) != len(identity.path_ids):
+        raise ValueError("value date/path axes must match scenario identity")
+    if (not isinstance(gap_cashflows, GapCashflowPaths)
+            or gap_cashflows.identity != identity
+            or gap_cashflows.netting_set != netting_set
+            or gap_cashflows.currency.upper() != terms.currency.upper()
+            or gap_cashflows.path_ids != identity.path_ids
+            or gap_cashflows.default_dates != closeout_schedule.default_dates
+            or gap_cashflows.closeout_dates != closeout_schedule.closeout_dates):
+        raise ValueError("gap cashflows must match the exact closeout identity, set and event axes")
+    history, settled_at_default = _collateral_paths_with_snapshots(
+        dates, vals, margin_schedule, terms,
+        snapshot_dates=closeout_schedule.default_dates,
+        initial_vm=initial_vm, remuneration_fixings=remuneration_fixings)
+    from dataclasses import replace
+    history = replace(history, identity=identity)
+    closeout = _closeout_from_snapshots(
+        dates, vals, closeout_schedule, terms, gap_cashflows, identity,
+        netting_set, remuneration_fixings, settled_at_default)
+    return history, closeout
+
+
+def _closeout_from_snapshots(dates, vals, closeout_schedule, terms,
+                             gap_cashflows, identity, netting_set,
+                             remuneration_fixings, settled_at_default):
+    index = {day: i for i, day in enumerate(dates)}
     exposures, frozen_rows = [], []
     for event, (default, closeout) in enumerate(zip(
             closeout_schedule.default_dates, closeout_schedule.closeout_dates)):

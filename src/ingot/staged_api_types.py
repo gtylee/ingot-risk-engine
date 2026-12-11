@@ -178,16 +178,33 @@ class PairedCollateralRequest:
 
 @dataclass(frozen=True, slots=True)
 class StagedExposureResult:
-    """Raw exposure profiles and optional paired VM/closeout paths."""
+    """Unsecured profiles and explicitly collateralized closeout outputs."""
 
     by_netting_set: Mapping[str, ExposureMeasureResult]
     collateral: CollateralStatePaths | None = None
     closeout: CollateralizedCloseoutPaths | None = None
+    collateralized_by_netting_set: Mapping[str, ExposureMeasureResult] | None = None
 
     def __post_init__(self):
         if (self.collateral is None) != (self.closeout is None):
             raise ValueError("staged collateral state and frozen-VM closeout are a paired result")
+        collateralized = dict(self.collateralized_by_netting_set or {})
+        if self.closeout is None and collateralized:
+            raise ValueError("collateralized exposure measures require a paired closeout result")
+        if self.closeout is not None and tuple(collateralized) != (self.closeout.netting_set,):
+            raise ValueError("collateralized measures must identify the exact closeout netting set")
         object.__setattr__(self, "by_netting_set", MappingProxyType(dict(self.by_netting_set)))
+        object.__setattr__(self, "collateralized_by_netting_set", MappingProxyType(collateralized))
+
+    @property
+    def unsecured_by_netting_set(self):
+        """Uncollateralized exposure measures; ``by_netting_set`` remains the facade alias."""
+        return self.by_netting_set
+
+    @property
+    def collateralized_closeout(self):
+        """Raw collateralized closeout exposure, indexed by default event and path."""
+        return self.closeout
 
 
 __all__ = ["PreparedPlan", "EquityOptionPlan", "StagedScenarios", "SwapValuations",

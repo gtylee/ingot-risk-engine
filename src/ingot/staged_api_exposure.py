@@ -121,14 +121,30 @@ def exposure(*, valuations: SwapValuations | EquityOptionValuations,
             or collateral.gap_cashflows.source_ledger_fingerprint
             != paid_cashflow_ledger_fingerprint(source_ledger)):
         raise ValueError("gap cashflows must derive from the exact valuation paid-flow ledger")
-    from ingot.collateral.adapter import (
-        collateral_paths_from_raw_marks, collateralized_closeout_from_raw_marks,
-    )
-    vm = collateral_paths_from_raw_marks(valuations.raw_cube, valuations.assignments,
-        collateral.netting_set, collateral.margin_schedule, collateral.terms,
+    from ingot.collateral.adapter import collateral_history_and_closeout_from_raw_marks
+    vm, closeout = collateral_history_and_closeout_from_raw_marks(
+        valuations.raw_cube, valuations.assignments, collateral.netting_set,
+        collateral.margin_schedule, collateral.closeout_schedule,
+        collateral.gap_cashflows, collateral.terms,
         expected_identity=valuations.identity, initial_vm=collateral.initial_vm)
-    closeout = collateralized_closeout_from_raw_marks(valuations.raw_cube,
-        valuations.assignments, collateral.netting_set, collateral.margin_schedule,
-        collateral.closeout_schedule, collateral.gap_cashflows, collateral.terms,
-        expected_identity=valuations.identity, initial_vm=collateral.initial_vm)
-    return StagedExposureResult(output, vm, closeout)
+    closeout_values = np.asarray(closeout.raw_exposure, dtype=float)
+    collateralized_epe = (tuple(float(np.maximum(row, 0.0).mean())
+                                for row in closeout_values)
+                          if any(isinstance(item, EPE) for item in selected) else None)
+    collateralized_ene = (tuple(float(np.maximum(-row, 0.0).mean())
+                                for row in closeout_values)
+                          if any(isinstance(item, ENE) for item in selected) else None)
+    collateralized_pfe = []
+    for item in (measure for measure in selected if isinstance(measure, PFE)):
+        if isinstance(item.method, DigitalCV):
+            raise UnsupportedAnalyticsError(
+                "DigitalCV requires retained Gaussian innovations; use empirical PFE in this staged slice")
+        estimates = tuple(estimate_pfe(row, np.zeros((npath, i)), weights,
+                                       item.quantile, item.method)
+                          for i, row in enumerate(closeout_values))
+        collateralized_pfe.append(PFEResult(item, tuple(row[0] for row in estimates),
+                                            tuple(row[1] for row in estimates)))
+    collateralized = ExposureMeasureResult(
+        collateralized_epe, collateralized_ene, tuple(collateralized_pfe), None, None)
+    return StagedExposureResult(
+        output, vm, closeout, {collateral.netting_set: collateralized})

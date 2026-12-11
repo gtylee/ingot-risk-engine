@@ -32,11 +32,19 @@ def paid_swap_cashflows(rows):
     return tuple(row for row in cashflows if row.settled)
 
 
+def state_coordinate_delta(*, plan, scenarios, date, path_id, bump=1e-5):
+    """Expose the staged API's central finite-difference state coordinate."""
+    from ingot.staged_api import state_coordinate_delta as implementation
+    return implementation(plan=plan, scenarios=scenarios, date=date,
+                          path_id=path_id, bump=bump)
+
+
 SWAP = ProductCapability(
     product="Swap",
     handlers={"price": price_swap, "value_on_states": value_swap_on_states,
-              "paid_cashflows": paid_swap_cashflows},
-    unsupported={"state_delta": "the current native swap route does not expose derivative state paths"},
+              "paid_cashflows": paid_swap_cashflows,
+              "state_delta": state_coordinate_delta},
+    unsupported={},
     market_roles=("discount_curve_by_currency", "projection_curve_by_index", "fixing_history"),
     lifecycle_events=("fixing", "coupon_payment", "settlement_date_inclusion_policy"),
 )
