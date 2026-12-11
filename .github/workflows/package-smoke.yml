@@ -1,5 +1,12 @@
 name: Package smoke
 on:
+  pull_request:
+    paths:
+      - "pyproject.toml"
+      - "uv.lock"
+      - "src/ingot/cli.py"
+      - "docs/packaging.md"
+      - ".github/workflows/package-smoke.yml"
   workflow_dispatch:
   schedule:
     - cron: "23 8 * * 1"
@@ -22,6 +29,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v6
+      - name: Verify dependency lock
+        run: uv lock --check
       - name: Build distribution artifacts
         run: uv build --no-sources --out-dir "$RUNNER_TEMP/dist"
       - name: Install built artifact in an isolated environment
@@ -37,6 +46,10 @@ jobs:
           fi
           uv pip install --python "$RUNNER_TEMP/package-env/bin/python" "${artifact[0]}"
           cd "$RUNNER_TEMP"
+          expected="$($RUNNER_TEMP/package-env/bin/python -c 'from importlib.metadata import version; print(version("ingot"))')"
+          actual="$($RUNNER_TEMP/package-env/bin/ingot --version)"
+          test "$actual" = "INGOT version $expected"
           "$RUNNER_TEMP/package-env/bin/python" -c 'import importlib.metadata as m, importlib.util, re, sys; d=m.distribution("ingot"); assert re.fullmatch(r"\d+\.\d+\.\d+", d.version); assert sys.version_info >= (3, 11); assert importlib.util.find_spec("torch") is None; import ingot; assert "torch" not in sys.modules'
-          "$RUNNER_TEMP/package-env/bin/ingot" --version
+          cp "$GITHUB_WORKSPACE/examples/native_python_pricing.py" "$RUNNER_TEMP/pricing-smoke.py"
+          "$RUNNER_TEMP/package-env/bin/python" pricing-smoke.py
           "$RUNNER_TEMP/package-env/bin/python" -c 'import QuantLib as q; assert q.__version__ == "1.44", q.__version__; print("QuantLib minimum", q.__version__)'
