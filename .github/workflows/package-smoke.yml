@@ -51,5 +51,7 @@ jobs:
           test "$actual" = "INGOT version $expected"
           "$RUNNER_TEMP/package-env/bin/python" -c 'import importlib.metadata as m, importlib.util, re, sys; d=m.distribution("ingot"); assert re.fullmatch(r"\d+\.\d+\.\d+", d.version); assert sys.version_info >= (3, 11); assert importlib.util.find_spec("torch") is None; import ingot; assert "torch" not in sys.modules'
           cp "$GITHUB_WORKSPACE/examples/native_python_pricing.py" "$RUNNER_TEMP/pricing-smoke.py"
+          cp "$GITHUB_WORKSPACE/examples/native_python_xva.py" "$RUNNER_TEMP/xva-smoke.py"
           "$RUNNER_TEMP/package-env/bin/python" pricing-smoke.py
+          "$RUNNER_TEMP/package-env/bin/python" xva-smoke.py
           "$RUNNER_TEMP/package-env/bin/python" -c 'import QuantLib as q; assert q.__version__ == "1.44", q.__version__; print("QuantLib minimum", q.__version__)'
