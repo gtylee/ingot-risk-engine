@@ -46,7 +46,12 @@ def test_raw_bfrr_selected_discount_roles_and_public_cli(tmp_path):
             # Native calibration CSV stores discount factors to eight places.
             assert curve.discount(pillar) == pytest.approx(float(row["ResultValue"]), abs=5.1e-9, rel=0)
 
-    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / "src"))
+    env = dict(os.environ)
+    # Keep native evidence available only to this comparison process; the
+    # candidate CLI receives the copied raw input tree and no oracle path.
+    env.pop("INGOT_BFRR_NATIVE_OUTPUT", None)
+    env.pop("INGOT_BFRR_RAW_INPUT", None)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
     run = subprocess.run([sys.executable, "-m", "ingot", str(entry)], cwd=case,
                          env=env, capture_output=True, text=True, check=False)
     output = case / "Output"
