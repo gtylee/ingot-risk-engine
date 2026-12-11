@@ -98,6 +98,19 @@ an arbitrary new QuantExt calendar implementation. The separately verified
 retains its standard-index term-coupon scope; it explicitly rejects a
 custom registry or embedded bond/repo coupon override.
 
+### Staged single-currency path API
+
+The separately exported `prepare`, `simulate` and `value` functions split
+native LGM swap preparation, path generation and valuation. `prepare` accepts
+single-currency fixed/term swaps and the supported compounded overnight
+coupons; `simulate` generates paths for that prepared swap plan, while
+`value` consumes the supplied scenarios. The overnight slice requires its
+declared fixing lag, adjusted endpoints, additive spread and explicit fixing
+history. It does not enable multicurrency FX or stochastic FX-smile paths.
+One European equity option is also accepted by `prepare`, but it uses
+caller-supplied log-spot states with `value` and does not run the swap
+simulation stage.
+
 ### Mixed deterministic portfolios
 
 The native `Portfolio` can also contain `BondContract` and

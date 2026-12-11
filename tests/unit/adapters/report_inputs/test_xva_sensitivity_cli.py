@@ -3,7 +3,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ingot.adapters.report_inputs.xva_sensitivity_cli import (
-    _base_valuation, _jacobian_rows, _report_shift_size, _scenario_factor_name,
+    _base_valuation, _jacobian_rows, _scenario_factor_name,
+)
+from ingot.adapters.report_inputs.xva_sensitivity_report import (
+    report_shift_size as _report_shift_size,
 )
 from ingot.market_risk.xva_sensitivity import XvaEntity
 
