@@ -94,18 +94,19 @@ def _jacobian_rows(labels, jacobian, inverse, threshold):
 def _base_valuation(run, draws_id: str) -> XvaScenarioValuation:
     values = {}
     for net, result in run.adjustments_by_netting_set.items():
-        values[XvaEntity(net)] = {"CVA": result.cva}
+        values[XvaEntity(net)] = {"CVA": result.cva, "DVA": result.dva}
     for trade, result in run.adjustments_by_trade.items():
         net = run.assignments.netting_sets[run.assignments.trade_ids.index(trade)]
-        values[XvaEntity(net, trade)] = {"CVA": result.cva}
+        values[XvaEntity(net, trade)] = {"CVA": result.cva, "DVA": result.dva}
     paths = run.raw_cube.path_ids
     valuation_id = sha256(repr((run.source.assembly.entrypoint, run.raw_cube.identity,
-                                tuple((str(k), v["CVA"]) for k, v in values.items()))).encode()).hexdigest()
+                                tuple((str(k), tuple(sorted(v.items())))
+                                      for k, v in values.items()))).encode()).hexdigest()
     return XvaScenarioValuation(valuation_id, draws_id, paths, run.raw_cube.currency, values)
 
 
 def _counterparty_survival_valuation(run, survival_overrides, draws_id: str):
-    """Reintegrate static CVA over immutable base profiles for CP-only shocks."""
+    """Reintegrate static CVA/DVA over immutable profiles for CP-only shocks."""
     if run.active_exposure_by_netting_set:
         return None
     assembly = run.source.assembly
@@ -124,18 +125,18 @@ def _counterparty_survival_valuation(run, survival_overrides, draws_id: str):
         survival = survival_overrides.get(reference, old_credit.counterparty_survival)
         credit = replace(old_credit, counterparty_survival=survival)
         result = compute_cva_dva(profile, credit)
-        values[XvaEntity(net)] = {"CVA": result.cva}
+        values[XvaEntity(net)] = {"CVA": result.cva, "DVA": result.dva}
     for trade, profile in run.profiles_by_trade.items():
         net = run.assignments.netting_sets[run.assignments.trade_ids.index(trade)]
-        values[XvaEntity(net, trade)] = {
-            "CVA": compute_cva_dva(profile, replace(
+        result = compute_cva_dva(profile, replace(
                 run.credit_by_netting_set[net],
                 counterparty_survival=survival_overrides.get(
                     references[counterparties[net]],
-                    run.credit_by_netting_set[net].counterparty_survival))).cva
-        }
+                    run.credit_by_netting_set[net].counterparty_survival)))
+        values[XvaEntity(net, trade)] = {"CVA": result.cva, "DVA": result.dva}
     valuation_id = sha256(repr((run.raw_cube.identity, tuple(sorted(survival_overrides.items())),
-                                tuple((str(key), row["CVA"]) for key, row in values.items()))).encode()).hexdigest()
+                                tuple((str(key), tuple(sorted(row.items())))
+                                      for key, row in values.items()))).encode()).hexdigest()
     return XvaScenarioValuation(valuation_id, draws_id, run.raw_cube.path_ids,
                                 run.raw_cube.currency, values)
 
@@ -217,43 +218,69 @@ def build_classic_xva_sensitivity_cli_reports(
         compute_gamma=definitions.compute_gamma, evaluate=evaluate)
     shifts = {item.key: item for item in sensitivity.shifts}
     threshold = float(request.parameter("outputSensitivityThreshold", "0"))
-    # Sensitivity rows are ordered by configured factor, then entity.
-    rows = []
-    entity_count = len(result.rows) // len(sensitivity.shifts)
+    # Repricing rows are ordered by configured factor, entity, then component.
+    rows_by_component = {"CVA": [], "DVA": []}
+    expected_entities = tuple(
+        [XvaEntity(net) for net in base_xva.adjustments_by_netting_set]
+        + [XvaEntity(base_xva.assignments.netting_sets[
+            base_xva.assignments.trade_ids.index(trade)], trade)
+           for trade in base_xva.adjustments_by_trade]
+    )
+    entity_count = len(expected_entities)
+    component_count = 2
+    if len(result.rows) != len(sensitivity.shifts) * entity_count * component_count:
+        raise UnsupportedInputError(
+            "XVA sensitivity result does not preserve every configured factor, entity and CVA/DVA component")
+    expected_layout = tuple((entity, component) for entity in expected_entities
+                            for component in rows_by_component)
+    for factor_index in range(len(sensitivity.shifts)):
+        start = factor_index * len(expected_layout)
+        layout = tuple((row.entity, row.component)
+                       for row in result.rows[start:start + len(expected_layout)])
+        if layout != expected_layout:
+            raise UnsupportedInputError(
+                "XVA sensitivity result changed configured factor, entity or component ordering")
     for index, row in enumerate(result.rows):
-        if row.component != "CVA" or row.delta_pnl is None or abs(row.delta_pnl) < threshold:
+        if row.component not in rows_by_component:
+            raise UnsupportedInputError("XVA sensitivity returned an unsupported component")
+        if row.delta_pnl is None:
+            raise UnsupportedInputError("computed XVA sensitivity component has no delta")
+        if abs(row.delta_pnl) < threshold:
             continue
-        key = sensitivity.shifts[index // entity_count].key
+        key = sensitivity.shifts[index // (entity_count * component_count)].key
         shift = shifts[key]
-        rows.append((row.entity.netting_set_id, row.entity.trade_id or "", "false",
-                     _factor_name(shift), f"{row.actual_shift:.6f}", "", "0.000000",
-                     result.reporting_currency, f"{row.base_value:.2f}",
-                     f"{row.delta_pnl:.2f}", "#N/A" if row.gamma_pnl is None
-                     else f"{row.gamma_pnl:.2f}"))
+        rows_by_component[row.component].append((
+            row.entity.netting_set_id, row.entity.trade_id or "", "false",
+            _factor_name(shift), f"{row.actual_shift:.6f}", "", "0.000000",
+            result.reporting_currency, f"{row.base_value:.2f}", f"{row.delta_pnl:.2f}",
+            "#N/A" if row.gamma_pnl is None else f"{row.gamma_pnl:.2f}"))
     scenario_rows = []
     for scenario in result.scenarios:
         valuation = cached[scenario.valuation_id]
         for entity, components in valuation.values.items():
-            scenario_rows.append((scenario.direction,
-                                  _scenario_factor_name(scenario.factor, shifts),
-                                  entity.netting_set_id, entity.trade_id or "",
-                                  result.reporting_currency, f"{components['CVA']:.10f}"))
-    reports = {
-        "xva_zero_sensitivity_cva.csv": _csv(_SENSITIVITY_COLUMNS, rows),
-        "xva_zero_sensitivity_scenarios.csv": _csv(
-            ("State", "Factor", "NettingSetId", "TradeId", "Currency", "CVA"),
-            scenario_rows),
-    }
-    artifacts = [{"name": "xva_zero_sensitivity_cva", "analytic": "xvaSensitivity",
+            for component, value in components.items():
+                scenario_rows.append((scenario.direction,
+                                      _scenario_factor_name(scenario.factor, shifts),
+                                      entity.netting_set_id, entity.trade_id or "",
+                                      result.reporting_currency, component, f"{value:.10f}"))
+    reports = {f"xva_zero_sensitivity_{name.casefold()}.csv":
+               _csv(_SENSITIVITY_COLUMNS, component_rows)
+               for name, component_rows in rows_by_component.items()}
+    reports["xva_zero_sensitivity_scenarios.csv"] = _csv(
+        ("State", "Factor", "NettingSetId", "TradeId", "Currency", "Component", "Value"),
+        scenario_rows)
+    artifacts = [{"name": f"xva_zero_sensitivity_{name.casefold()}", "analytic": "xvaSensitivity",
                   "requested": True, "status": "COMPLETE",
-                  "output_files": ("xva_zero_sensitivity_cva.csv",),
-                  "row_count": len(rows), "blockers": (),
-                  "scope": "common-draw source-bound CVA zero-space sensitivity"},
+                  "output_files": (f"xva_zero_sensitivity_{name.casefold()}.csv",),
+                  "row_count": len(component_rows), "blockers": (),
+                  "scope": f"common-draw source-bound {name} zero-space sensitivity"}
+                 for name, component_rows in rows_by_component.items()]
+    artifacts.append(
                  {"name": "xva_sensitivity_scenarios", "analytic": "xvaSensitivity",
                   "requested": False, "status": "COMPLETE",
                   "output_files": ("xva_zero_sensitivity_scenarios.csv",),
                   "row_count": len(scenario_rows), "blockers": (),
-                  "scope": "one base and configured one-factor states"}]
+                  "scope": "one base and configured one-factor states"})
     par_requested = request.parameter("parSensitivity", "N").strip().casefold() in {
         "y", "yes", "true", "1"}
     if par_requested or request.parameter("outputJacobi", "N").strip().casefold() in {
@@ -266,45 +293,60 @@ def build_classic_xva_sensitivity_cli_reports(
         rates_keys = diagnostic.keys
         raw_by_entity = {}
         for index, row in enumerate(result.rows):
-            factor_index = index // entity_count
-            raw_by_entity[(row.entity, sensitivity.shifts[factor_index].key)] = row
-        par_rows = []
+            factor_index = index // (entity_count * component_count)
+            raw_by_entity[(row.entity, sensitivity.shifts[factor_index].key,
+                           row.component)] = row
+        par_rows_by_component = {"CVA": [], "DVA": []}
         entity_keys = tuple(dict.fromkeys(row.entity for row in result.rows))
         for key_index, key in enumerate(rates_keys):
             for entity in entity_keys:
-                row = raw_by_entity.get((entity, key))
-                if row is None or row.delta_pnl is None:
-                    continue
-                delta = sum(
-                    raw_by_entity[(entity, raw_key)].delta_pnl * inverse[key_index, raw_index]
-                    for raw_index, raw_key in enumerate(rates_keys)
-                    if (entity, raw_key) in raw_by_entity
-                    and raw_by_entity[(entity, raw_key)].delta_pnl is not None
-                )
-                factor_shift = shifts[key]
-                if abs(delta) < threshold:
-                    continue
-                par_rows.append((entity.netting_set_id, entity.trade_id or "", "true",
-                                 _factor_name(factor_shift), f"{factor_shift.size:.6f}",
-                                 "", "0.000000", result.reporting_currency,
-                                 f"{row.base_value:.4f}", f"{delta:.4f}", "#N/A"))
+                for component in rows_by_component:
+                    row = raw_by_entity.get((entity, key, component))
+                    if row is None or row.delta_pnl is None:
+                        raise UnsupportedInputError(
+                            "XVA par conversion is missing a requested raw component sensitivity")
+                    raw_deltas = []
+                    for raw_index, raw_key in enumerate(rates_keys):
+                        raw_row = raw_by_entity.get((entity, raw_key, component))
+                        if raw_row is None or raw_row.delta_pnl is None:
+                            raise UnsupportedInputError(
+                                "XVA par conversion is missing a configured raw factor sensitivity")
+                        raw_deltas.append(raw_row.delta_pnl * inverse[key_index, raw_index])
+                    delta = sum(raw_deltas)
+                    factor_shift = shifts[key]
+                    if abs(delta) < threshold:
+                        continue
+                    par_rows_by_component[component].append((
+                        entity.netting_set_id, entity.trade_id or "", "true",
+                        _factor_name(factor_shift), f"{factor_shift.size:.6f}",
+                        "", "0.000000", result.reporting_currency,
+                        f"{row.base_value:.4f}", f"{delta:.4f}", "#N/A"))
         for shift in sensitivity.shifts:
             if shift.key in rates_keys:
                 continue
             for entity in entity_keys:
-                row = raw_by_entity.get((entity, shift.key))
-                if row is None or row.delta_pnl is None or abs(row.delta_pnl) < threshold:
-                    continue
-                par_rows.append((entity.netting_set_id, entity.trade_id or "", "true",
-                                 _factor_name(shift), f"{shift.size:.6f}", "", "0.000000",
-                                 result.reporting_currency, f"{row.base_value:.4f}",
-                                 f"{row.delta_pnl:.4f}", "#N/A"))
-        reports["xva_par_sensitivity_cva.csv"] = _csv(_SENSITIVITY_COLUMNS, par_rows)
-        artifacts.append({"name": "xva_par_sensitivity", "analytic": "xvaSensitivity",
-                          "requested": par_requested, "status": "COMPLETE",
-                          "output_files": ("xva_par_sensitivity_cva.csv",),
-                          "row_count": len(par_rows), "blockers": (),
-                          "scope": "source-helper par Jacobian conversion plus unconverted spot and volatility factors"})
+                for component in rows_by_component:
+                    row = raw_by_entity.get((entity, shift.key, component))
+                    if row is None or row.delta_pnl is None:
+                        raise UnsupportedInputError(
+                            "XVA par output is missing a requested raw component sensitivity")
+                    if abs(row.delta_pnl) < threshold:
+                        continue
+                    par_rows_by_component[component].append((
+                        entity.netting_set_id, entity.trade_id or "", "true",
+                        _factor_name(shift), f"{shift.size:.6f}", "", "0.000000",
+                        result.reporting_currency, f"{row.base_value:.4f}",
+                        f"{row.delta_pnl:.4f}", "#N/A"))
+        reports.update({f"xva_par_sensitivity_{name.casefold()}.csv":
+                        _csv(_SENSITIVITY_COLUMNS, component_rows)
+                        for name, component_rows in par_rows_by_component.items()})
+        artifacts.extend({"name": f"xva_par_sensitivity_{name.casefold()}",
+                          "analytic": "xvaSensitivity", "requested": par_requested,
+                          "status": "COMPLETE",
+                          "output_files": (f"xva_par_sensitivity_{name.casefold()}.csv",),
+                          "row_count": len(component_rows), "blockers": (),
+                          "scope": f"source-helper par Jacobian conversion for {name} plus unconverted spot and volatility factors"}
+                         for name, component_rows in par_rows_by_component.items())
         if request.parameter("outputJacobi", "N").strip().casefold() in {
                 "y", "yes", "true", "1"}:
             names = {shift.key: _factor_name(shift).rsplit("/", 1)[0]

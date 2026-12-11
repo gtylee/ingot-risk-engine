@@ -42,6 +42,11 @@ def test_missing_required_analytic_artifact_fails_closed():
         {"name": "npv", "analytic": "npv", "status": "COMPLETE"},))
 
 
+def test_unknown_requested_analytic_remains_required():
+    assert not core_analytics_complete(("npv", "futureAnalytic"), (
+        {"name": "npv", "analytic": "npv", "status": "COMPLETE"},))
+
+
 def test_incomplete_requested_cva_sensitivity_cannot_be_masked_by_complete_xva():
     artifacts = (
         {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
@@ -137,6 +142,32 @@ def test_cli_dispatches_and_publishes_prepared_report_generation_once(
     manifest = json.loads((tmp_path / "Output/ingot_original_report_manifest.json").read_text())
     assert manifest["core_analytics_complete"] is False
     assert "Original request remains incomplete" in capsys.readouterr().out
+
+
+def test_cli_reports_incomplete_supplemental_request_without_failing_core(
+    tmp_path, monkeypatch, capsys,
+):
+    source, _ = _prepared_route_case(tmp_path)
+    bundle = OriginalCliReportBundle(
+        "test-route", source.resolve(), sha256(source.read_bytes()).hexdigest(),
+        ("npv", "curves"), {"npv.csv": "npv\n", "curves_coverage.csv": "partial\n"},
+        False, "curve coverage gap", (
+            {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+            {"name": "curves", "analytic": "curves", "status": "PARTIAL",
+             "blockers": ("curve coverage gap",)},
+        ),
+    )
+    monkeypatch.setattr(cli_module, "dispatch_ore_capability", lambda *a, **k:
+                        EngineCapabilityDispatch(
+                            "original_cli_reports", EngineCapabilityStatus.RESOLVED,
+                            prepared_result=bundle))
+
+    assert main([str(source)]) == 0
+    out = capsys.readouterr().out
+    manifest = json.loads((tmp_path / "Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is False
+    assert manifest["core_analytics_complete"] is True
+    assert "supplemental reports incomplete" in out
 
 
 def test_engine_publishes_prepared_route_once_without_redispatch(tmp_path, monkeypatch):
@@ -316,17 +347,27 @@ def test_single_term_swap_uses_typed_linear_dispatch_after_source_mutations(
 def test_active_xva_sensitivity_selects_generic_linear_route_when_standalone_xva_is_inactive(
     tmp_path,
 ):
-    source = _stage(tmp_path, "Exposure/Input/ore_swap.xml")
-    root = ET.parse(source).getroot()
-    xva = root.find("./Analytics/Analytic[@type='xva']/Parameter[@name='active']")
-    assert xva is not None
-    xva.text = "N"
-    analytic = ET.SubElement(root.find("./Analytics"), "Analytic", type="xvaSensitivity")
-    ET.SubElement(analytic, "Parameter", name="active").text = "Y"
-    ET.SubElement(analytic, "Parameter", name="sensitivityConfigFile").text = "sensitivity.xml"
-    changed = source.with_name("renamed_sensitivity_source.xml")
-    ET.ElementTree(root).write(changed, encoding="utf-8", xml_declaration=True)
-    assert select_original_cli_capability(changed) == "exposure_linear_lgm_original"
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    source = input_dir / "ore.xml"
+    source.write_text("""<ORE><Setup>
+      <Parameter name="inputPath">Input</Parameter>
+      <Parameter name="portfolioFile">portfolio.xml</Parameter>
+    </Setup><Analytics>
+      <Analytic type="npv"><Parameter name="active">Y</Parameter></Analytic>
+      <Analytic type="simulation"><Parameter name="active">Y</Parameter></Analytic>
+      <Analytic type="xva"><Parameter name="active">N</Parameter></Analytic>
+      <Analytic type="xvaSensitivity"><Parameter name="active">Y</Parameter>
+        <Parameter name="sensitivityConfigFile">sensitivity.xml</Parameter>
+      </Analytic>
+    </Analytics></ORE>""")
+    (input_dir / "portfolio.xml").write_text("""<Portfolio><Trade id="SwapA">
+      <TradeType>Swap</TradeType><SwapData><LegData><Currency>EUR</Currency>
+      <LegType>Floating</LegType><FloatingLegData><Index>EUR-EURIBOR-6M</Index>
+      </FloatingLegData></LegData></SwapData>
+    </Trade></Portfolio>""")
+
+    assert select_original_cli_capability(source) == "exposure_linear_lgm_original"
 
 def test_cli_marks_a_complete_prepared_bundle_complete(tmp_path, monkeypatch, capsys):
     ore_xml = tmp_path / "ore.xml"
