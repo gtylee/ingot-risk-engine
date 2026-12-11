@@ -254,7 +254,7 @@ def test_exercise_ledger_and_unilateral_credit_integration():
     close = closeout_with_selected_csa(
         result.closeout_inputs["Long"], MarginEventSchedule(dates, ()),
         CloseoutSchedule((default,), (closeout,)), result.numeraire_paths,
-        CsaTerms(currency=CCY),
+        CsaTerms(currency=CCY), cashflow_mode="NonePay",
     )
     expected = buy.raw_marks[closeout_row].copy()
     for i in range(default_row + 1, closeout_row + 1):

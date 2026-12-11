@@ -200,7 +200,8 @@ def test_original_ccs_path_values_feed_resolved_active_csa_closeout(zero_vol_pat
     schedule = MarginEventSchedule(values.dates, (values.dates[1],))
     result = closeout_with_selected_csa(
         inputs, schedule, CloseoutSchedule((default,), (closeout,)), numeraire,
-        CsaTerms(currency="EUR", remuneration_rate=0.01), initial_vm=0.0)
+        CsaTerms(currency="EUR", remuneration_rate=0.01), initial_vm=0.0,
+        cashflow_mode="NonePay")
 
     selected = tuple(i for i, assigned in enumerate(inputs.assignments.netting_sets)
                      if assigned == netting_set)
