@@ -83,7 +83,7 @@ def test_original_fx_manifest_emits_only_complete_deterministic_reports(built):
     assert statuses["npv"].status == COMPLETE
     assert statuses["npv"].row_count == 5
     assert statuses["additional_results"].status == COMPLETE
-    assert statuses["additional_results"].row_count == 83
+    assert statuses["additional_results"].row_count == 98
     assert statuses["cashflow"].status == UNSUPPORTED
     assert statuses["cashflow"].output_files == ("flows.csv",)
     assert "cashFlowResults" in statuses["cashflow"].blockers[0]
@@ -153,7 +153,7 @@ def test_fx_npv_and_additional_rows_keep_event_date_trades(built):
 
     extra = DictReader(StringIO(manifest.reports[ADDITIONAL_RESULTS_FILENAME]))
     extra_rows = list(extra)
-    assert len(extra_rows) == 83
+    assert len(extra_rows) == 98
     assert all(row["#TradeId"] in manifest.source_trade_ids for row in extra_rows)
     assert any(row["#TradeId"] == "FXFWD_MATURING" and row["ResultId"] == "valueDate"
                for row in extra_rows)
@@ -163,6 +163,15 @@ def test_fx_npv_and_additional_rows_keep_event_date_trades(built):
         (row["#TradeId"], row["ResultId"]): row["ResultValue"]
         for row in extra_rows
     }
+    result_types = {
+        (row["#TradeId"], row["ResultId"]): row["ResultType"]
+        for row in extra_rows
+    }
+    for trade_id in manifest.source_trade_ids:
+        for result_id in ("PricingConfigEngine", "PricingConfigModel",
+                          "PricingConfigProductType"):
+            assert result_types[(trade_id, result_id)] == "string"
+    assert result_types[("FXFWD_EURUSD_10Y", "valueDate")] == "string"
     assert result_values[("FXFWD_EURUSD_10Y", "cashFlowResults[0]")] == (
         "1000000.000000000000 EUR @ 2026-03-02"
     )
