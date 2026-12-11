@@ -11,8 +11,10 @@ def core_analytics_complete(
     # remain required, so a newly supported analytic cannot silently make an
     # incomplete request look complete.
     supplemental = {"additional_results", "market_calibration", "curves"}
-    aliases = {"xvaSensitivity": "xva"}
-    required = {aliases.get(analytic, analytic) for analytic in requested_analytics} - supplemental
+    # Standalone xvaSensitivity is its own requested analytic. Nested CVA
+    # sensitivity outputs remain artifacts of the xva analytic and are
+    # checked with the rest of that request.
+    required = set(requested_analytics) - supplemental
     if not required:
         return False
     for analytic in required:

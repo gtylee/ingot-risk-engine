@@ -51,12 +51,47 @@ def test_incomplete_requested_cva_sensitivity_cannot_be_masked_by_complete_xva()
     assert not core_analytics_complete(("npv", "xvaSensitivity"), artifacts)
 
 
+def test_incomplete_nested_cva_sensitivity_fails_requested_xva():
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "UNSUPPORTED"},
+    )
+    assert not core_analytics_complete(("xva",), artifacts)
+
+
 def test_every_requested_xva_output_must_be_complete():
     artifacts = (
         {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
         {"name": "cva_sensitivity", "analytic": "xva", "status": "COMPLETE"},
     )
     assert core_analytics_complete(("xva",), artifacts)
+
+
+def test_standalone_xva_sensitivity_is_not_satisfied_by_completed_xva():
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "xva_zero_sensitivity_cva", "analytic": "xvaSensitivity",
+         "status": "UNSUPPORTED"},
+    )
+    assert not core_analytics_complete(("xva", "xvaSensitivity"), artifacts)
+
+
+def test_classic_manifest_xva_and_standalone_sensitivity_outputs_complete():
+    # Replays the prior classic manifest's economic artifact contract without
+    # rerunning the native pricing CLI.
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "xva_zero_sensitivity_cva", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+        {"name": "xva_sensitivity_scenarios", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+        {"name": "xva_par_sensitivity", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+        {"name": "xva_sensitivity_jacobian", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+    )
+    assert core_analytics_complete(("xva", "xvaSensitivity"), artifacts)
 
 
 def _prepared_route_case(tmp_path: Path):
