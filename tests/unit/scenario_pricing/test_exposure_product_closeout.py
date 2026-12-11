@@ -87,14 +87,22 @@ def test_actual_date_closeout_uses_ore_bothpay_default_for_in_gap_payment():
     result = closeout_with_selected_csa(
         inputs, MarginEventSchedule(DATES, ()),
         CloseoutSchedule((default,), (close,)), numeraires,
-        CsaTerms(currency="EUR"),
+        CsaTerms(currency="EUR"), initial_vm=10.0,
     )
 
     # ORE's ActualDate default is BothPay, so an in-gap coupon is recorded in
     # the source ledger but omitted as a separate closeout adjustment.
     assert result.cashflow_mode == "BothPay"
     assert result.gap_included_payment_ids == ((),)
-    assert result.raw_exposure == ((40.0, 50.0),)
+    assert result.gap_source_payment_ids == ('["swap-a","coupon-1"]',)
+    assert inputs.payments.amounts == ((-9.0, -22.0),)
+    assert result.frozen_collateral == ((10.0, 10.0),)
+    assert result.raw_exposure == ((30.0, 40.0),)
+    np.testing.assert_allclose(
+        np.asarray(result.raw_exposure),
+        inputs.marks.marks.array[0, :, DATES.index(close)][None, :]
+        - np.asarray(result.frozen_collateral),
+    )
 
 
 def test_sticky_date_closeout_keeps_mpor_flows_in_mark_and_does_not_add_them_again():
