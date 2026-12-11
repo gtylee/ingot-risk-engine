@@ -291,23 +291,31 @@ def _build_resettable_curve(
                 f"selected FX-forward curve requires the {known_currency} inCcy discount curve")
         validate_inccy_discount_reference(known_currency, native_reference, root)
         fx_discount_id = native_reference.rsplit("/", 1)[-1]
+    validate_inccy_discount_reference(
+        known_currency, _curve_reference(known_currency, fx_discount_id), root)
+    basis_discount_id = _one(basis_segment, "DiscountCurve", optional=True)
+    if not basis_discount_id:
+        native_reference = native_discount_references.get(known_currency)
+        if not native_reference:
+            raise UnsupportedInputError(
+                f"selected basis curve requires the {known_currency} inCcy discount curve")
+        validate_inccy_discount_reference(known_currency, native_reference, root)
+        basis_discount_id = native_reference.rsplit("/", 1)[-1]
+    validate_inccy_discount_reference(
+        known_currency, _curve_reference(known_currency, basis_discount_id), root)
+    if (curve_node.findtext("./DiscountCurve") or "").strip() not in {"", curve_id}:
+        raise UnsupportedInputError("resettable basis requires a self-discounting calibrated curve")
+    # The selected FX discount is already a source-built curve. Its recipe
+    # may be an IborFallback or another non-helper type; parsing it again as
+    # a projection helper spec loses that source role. Only the explicitly
+    # selected projection curves need index convention overrides here.
     selected_ids = {
-        fx_discount_id,
-        _one(basis_segment, "DiscountCurve", optional=True) or "",
         _one(basis_segment, "ProjectionCurveDomestic"),
         _one(basis_segment, "ProjectionCurveForeign"),
     }
-    selected_ids.discard("")
     source_request = SimpleNamespace(curve_config_file=curve_config_file,
                                      conventions_file=conventions_file)
     selected_specs = resolve_curve_specs(source_request, selected_ids)
-    # The resettable kernel also needs each selected projection index's own
-    # discount curve. Resolve precisely those dependencies; parsing unrelated
-    # selected market curves can fail because they use another valid recipe.
-    discount_ids = {item.discount_curve_id for item in selected_specs.values()
-                    if item.discount_curve_id and item.discount_curve_id not in selected_ids}
-    if discount_ids:
-        selected_specs.update(resolve_curve_specs(source_request, discount_ids))
     curve_currencies = {}
     # The full configured mapping is needed to validate both sides of the FX
     # pair; roles and dependencies still supply the actual curve objects.
@@ -325,12 +333,16 @@ def _build_resettable_curve(
     basis = ConfiguredCrossCurrencySegment(
         "Cross Currency Basis Swap", basis_convention_id,
         tuple((item.text or "").strip() for item in basis_segment.findall("./Quotes/Quote")),
-        _one(basis_segment, "DiscountCurve", optional=True) or "", _one(basis_segment, "SpotRate"),
+        basis_discount_id, _one(basis_segment, "SpotRate"),
         _one(basis_segment, "ProjectionCurveDomestic"),
         _one(basis_segment, "ProjectionCurveForeign"),
     )
-    dependencies = {reference.rsplit("/", 1)[-1]: curve
-                    for reference, curve in available_curves.items()}
+    dependencies = {
+        identifier: available_curves[reference]
+        for identifier in selected_ids | {fx_discount_id, basis_discount_id}
+        if (reference := _curve_reference(curve_currencies[identifier], identifier))
+        in available_curves
+    }
     raw_quotes = dict(quote_values)
     selected_spot = _spot_for(selected_spots, _one(fx_segment, "SpotRate"))
     raw_quotes[selected_spot.quote_id] = selected_spot.value

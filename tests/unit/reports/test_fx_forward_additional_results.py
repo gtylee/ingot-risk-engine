@@ -300,3 +300,64 @@ def test_fx_additional_results_bind_traded_spot_independently_of_third_currency_
     assert result.instrument_results["fxSpot"] == 1.13
     with pytest.raises(ValueError, match="evaluated traded cross"):
         populate_fx_forward_additional_results(trade,replace(evaluated,bought_fx_to_sold=1.14),market)
+
+
+def test_future_cash_forward_uses_fixing_delivery_and_explicit_payment_dates(tmp_path):
+    """Exercise the legacy ordinary report route against the shared cash FX kernel."""
+    import QuantLib as ql
+    from ingot.adapters.product_inputs.ore_fx_forward import parse_fx_forward_data
+    from ingot.adapters.report_inputs.exposure_fx_market import _evaluations
+    from ingot.market_types import BuiltMarket
+    from ingot.domain import RunRequest, ValuationContext
+    from ingot.pricing import price
+
+    asof = date(2025, 2, 10)
+    conventions = tmp_path / "conventions.xml"
+    conventions.write_text("""<Conventions><FX><Id>EUR-USD-FX</Id>
+      <SourceCurrency>EUR</SourceCurrency><TargetCurrency>USD</TargetCurrency>
+      <SpotDays>2</SpotDays><AdvanceCalendar>TARGET,US</AdvanceCalendar>
+      <PointsFactor>10000</PointsFactor><SpotRelative>true</SpotRelative></FX></Conventions>""")
+    raw = ET.fromstring("""<FxForwardData>
+      <ValueDate>2025-03-16</ValueDate><BoughtCurrency>EUR</BoughtCurrency>
+      <BoughtAmount>1000000</BoughtAmount><SoldCurrency>USD</SoldCurrency>
+      <SoldAmount>1100000</SoldAmount><Settlement>Cash</Settlement>
+      <SettlementData><Currency>USD</Currency><FXIndex>FX-TR20H-EUR-USD</FXIndex>
+      <Date>2025-03-20</Date><Rules><PaymentLag>2D</PaymentLag>
+        <PaymentCalendar>USD</PaymentCalendar><PaymentConvention>Following</PaymentConvention>
+      </Rules></SettlementData></FxForwardData>""")
+    trade = parse_fx_forward_data(raw, trade_id="cash-forward", counterparty="cpty",
+                                  netting_set="ns", conventions_file=conventions)
+    assert trade.fixing_date == date(2025, 3, 14)
+    assert trade.payment_date == date(2025, 3, 20)
+    qdate = ql.Date.from_date(asof)
+    curves = {"EUR": ql.FlatForward(qdate, 0.02, ql.Actual365Fixed()),
+              "USD": ql.FlatForward(qdate, 0.04, ql.Actual365Fixed())}
+    raw_spot = 1.12
+    asof_spot = ql.Date(12, 2, 2025)
+    rolled = raw_spot * curves["USD"].discount(asof_spot) / curves["EUR"].discount(asof_spot)
+    market = BuiltMarket(
+        asof, "USD", curves, {}, {("EUR", "USD"): rolled}, {},
+        {"discount:EUR": {"curve_id": "native-eur"}, "discount:USD": {"curve_id": "collateral-usd"}},
+        fx_spots_raw={("EUR", "USD"): raw_spot},
+    )
+    request = RunRequest(
+        ValuationContext(asof, "USD"), (trade,), tmp_path, tmp_path, tmp_path / "market.txt",
+        None, tmp_path / "curveconfig.xml", conventions, tmp_path / "todaysmarket.xml",
+        "default", {"npv": "npv.csv"},
+    )
+    evaluated, = _evaluations(request, market)
+    settlement = ql.Date(18, 3, 2025)
+    pay = ql.Date(20, 3, 2025)
+    expected_forward = rolled * curves["EUR"].discount(settlement) / curves["USD"].discount(settlement)
+    expected_pv = (1_000_000 * expected_forward - 1_100_000) * curves["USD"].discount(pay)
+    assert evaluated.cash_fixing_forward == pytest.approx(expected_forward, rel=1e-13)
+    assert evaluated.maturity == trade.payment_date
+    assert price(request.context, (trade,), (evaluated,), market).npvs[trade.trade_id] == pytest.approx(expected_pv)
+    report = populate_fx_forward_additional_results(trade, evaluated, market)
+    assert report.trade_data["isdaBaseProduct"] == "NDF"
+    assert report.trade_data["fixingDate"] == trade.fixing_date
+    assert report.instrument_results["fairForwardRate"] == pytest.approx(1 / expected_forward)
+    assert report.instrument_results["currentNotional"] == 1_100_000
+    flows = report.instrument_results["cashFlowResults"]
+    assert [flow.currency for flow in flows] == ["USD", "USD"]
+    assert [flow.amount for flow in flows] == pytest.approx([1_000_000 * expected_forward, -1_100_000])

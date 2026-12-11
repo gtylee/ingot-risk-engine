@@ -14,6 +14,8 @@ from ingot.adapters.report_inputs.exposure_fx_source import (
     _market_fx_to_base, _require_supported_base_currency, _source_fx_options,
 )
 from ingot.market.fx import fx_spot_conversion_factor
+from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
+from ingot.market.ql_conventions import fx_value_date
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, ExposureFxOptionEvaluation, ExposureFxOptionPopulation
 
 def populate_exposure_fx_option_additional_results(
@@ -63,7 +65,7 @@ def populate_exposure_fx_option_additional_results(
         for terms in option_terms:
             pair = terms.bought_currency + terms.sold_currency
             volatility = fx_volatility.get(pair)
-            spot_value = market.fx_spots_asof.get((terms.bought_currency, terms.sold_currency))
+            spot_value = market.fx_spots_raw.get((terms.bought_currency, terms.sold_currency))
             try:
                 bought_curve = market.discount_curves[terms.bought_currency]
                 sold_curve = market.discount_curves[terms.sold_currency]
@@ -83,8 +85,20 @@ def populate_exposure_fx_option_additional_results(
             is_expired = terms.expiry <= request.context.asof
             if not is_expired:
                 payment = ql.Date.from_date(terms.settlement_date or terms.expiry)
-                payment_forward = (float(spot_value) * float(bought_curve.discount(payment))
-                                   / float(sold_curve.discount(payment)))
+                # ORE's analytic European engine forecasts the FX rate at
+                # expiry's spot-delivery date, but discounts the payoff on
+                # its actual payment date. The raw market spot is adjusted
+                # by the reference spot-date discount ratio.
+                convention = resolve_fx_spot_convention(
+                    request.conventions_file, (terms.bought_currency, terms.sold_currency))
+                expiry_spot = (ql.Date.from_date(fx_value_date(terms.expiry, convention))
+                               if convention.spot_days else expiry)
+                asof_spot = (ql.Date.from_date(fx_value_date(market.asof, convention))
+                             if convention.spot_days else ql_asof)
+                forward = (float(spot_value) * float(sold_curve.discount(asof_spot))
+                           / float(bought_curve.discount(asof_spot))
+                           * float(bought_curve.discount(expiry_spot))
+                           / float(sold_curve.discount(expiry_spot)))
                 variance = float(volatility.black_variance(terms.expiry, terms.strike))
                 if variance < 0 or not isfinite(variance):
                     raise ExposureFxAdditionalResultsError(
@@ -92,7 +106,7 @@ def populate_exposure_fx_option_additional_results(
                     )
                 payoff = ql.PlainVanillaPayoff(payoff_type, terms.strike)
                 unit_npv = float(ql.BlackCalculator(
-                    payoff, payment_forward, sqrt(variance), float(sold_curve.discount(payment)),
+                    payoff, forward, sqrt(variance), float(sold_curve.discount(payment)),
                 ).value())
             else:
                 unit_npv = 0.0
@@ -106,15 +120,14 @@ def populate_exposure_fx_option_additional_results(
                 ql_vol = float(volatility.black_vol(terms.expiry, terms.strike))
                 tte = float(volatility.time_from_reference(terms.expiry))
                 variance = float(volatility.black_variance(terms.expiry, terms.strike))
-                dividend_discount = float(bought_curve.discount(expiry))
-                risk_free_discount = float(sold_curve.discount(expiry))
+                dividend_discount = float(bought_curve.discount(expiry_spot))
+                risk_free_discount = float(sold_curve.discount(expiry_spot))
                 payment = ql.Date.from_date(terms.settlement_date or terms.expiry)
                 discount_factor = float(sold_curve.discount(payment))
                 if (not isfinite(tte) or tte <= 0 or not isfinite(variance) or variance < 0
                         or not isfinite(ql_vol) or ql_vol <= 0
                         or not isfinite(unit_npv) or unit_npv < 0):
                     raise ExposureFxAdditionalResultsError(f"QL produced invalid option results for {terms.trade_id}")
-                forward = float(spot_value) * dividend_discount / risk_free_discount
                 instrument_results = {
                     "spot": float(spot_value),
                     "dividendDiscount": dividend_discount,

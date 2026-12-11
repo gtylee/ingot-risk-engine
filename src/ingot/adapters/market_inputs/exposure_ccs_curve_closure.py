@@ -19,6 +19,10 @@ from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
 )
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.errors import UnsupportedInputError
+from ingot.conventions.ibor_fallback import (
+    IborFallbackRecipe, ORE_DEFAULT_IBOR_FALLBACKS, ibor_fallback_discount,
+)
+from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_types import ResolvedMarketRole
 
@@ -110,6 +114,47 @@ def _build_curve_closure_impl(
         for reference in tuple(sorted(pending)):
             curve_id = _yield_curve_id(reference)
             try:
+                config_root = ET.parse(sources["curveConfigFile"]).getroot()
+                curve_nodes = [node for node in config_root.findall("./YieldCurves/YieldCurve")
+                               if (node.findtext("./CurveId") or "").strip() == curve_id]
+                fallback_nodes = (curve_nodes[0].findall("./Segments/IborFallback")
+                                  if len(curve_nodes) == 1 else [])
+                if fallback_nodes:
+                    if len(fallback_nodes) != 1 or len(curve_nodes[0].findall("./Segments/*")) != 1:
+                        raise UnsupportedInputError("selected curve has a mixed IborFallback recipe")
+                    fallback = fallback_nodes[0]
+                    original = (fallback.findtext("./IborIndex") or "").strip().upper()
+                    replacement = (fallback.findtext("./RfrIndex") or "").strip().upper()
+                    replacement_ref = (fallback.findtext("./RfrCurve") or "").strip()
+                    defaults = ORE_DEFAULT_IBOR_FALLBACKS.get(original)
+                    if (defaults is None or replacement != defaults.replacement_index
+                            or not replacement_ref.startswith("Yield/")
+                            or reference.rsplit("/", 1)[-1] == replacement_ref.rsplit("/", 1)[-1]):
+                        raise UnsupportedInputError("selected IborFallback roles are unsupported")
+                    switch = defaults.switch_date
+                    if switch > asof:
+                        raise UnsupportedInputError(
+                            "selected IborFallback before its switch date requires the original curve")
+                    replacement_curve = curves.get(replacement_ref)
+                    if replacement_curve is None:
+                        blockers[reference] = (
+                            f"selected fallback curve {replacement_ref!r} is not uniquely built")
+                        continue
+                    recipe = IborFallbackRecipe(original, replacement, defaults.spread, switch)
+                    dates = tuple(replacement_curve.dates())
+                    discounts = tuple(ibor_fallback_discount(
+                        recipe, asof, date(day.year(), day.month(), day.dayOfMonth()),
+                        replacement_curve, replacement_curve) for day in dates)
+                    curve = DiscountCurveNodes.from_quantlib(dates, discounts).to_quantlib(
+                        replacement_curve.dayCounter(), extrapolate=True)
+                    curves[reference] = curve
+                    quote_hashes[reference] = quote_hashes.get(replacement_ref, sha256(
+                        f"fallback:{replacement_ref}".encode()).hexdigest())
+                    residuals[reference] = residuals.get(replacement_ref, 0.0)
+                    pending.remove(reference)
+                    blockers.pop(reference, None)
+                    progressed = True
+                    continue
                 spec = resolve_curve_specs(request, {curve_id})[curve_id]
                 dependency = spec.discount_curve_id
                 dependencies = {}

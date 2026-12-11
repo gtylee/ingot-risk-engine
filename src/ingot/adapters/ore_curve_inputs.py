@@ -8,7 +8,7 @@ from ingot.adapters.ore_index_inputs import (index_override, resolve_configured_
                                              validate_term_index)
 from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
 from ingot.adapters.ore_curve_conventions import _source_bool, _source_convention, _source_required
-from ingot.adapters.ore_term_curve_inputs import _swap_convention, _tenor_basis_convention
+from ingot.adapters.ore_term_curve_inputs import _swap_convention
 from ingot.adapters.ore_helper_policy import helper_policy_fields
 from ingot.adapters.ore_future_inputs import decode_future_quote_key, resolve_future_convention
 from ingot.adapters.ore_market_fixings import read_selected_fixings
@@ -21,7 +21,6 @@ from ingot.market_types import (CurveHelperSegmentSpec, CurveQuoteSpec,
                                 IndexOverrideSpec, ResolvedDepositConventionSpec,
                                 ResolvedFraConventionSpec,
                                 ResolvedSwapConventionSpec,
-                                ResolvedTenorBasisConventionSpec,
                                 SelectedCurveSpec, ZeroRateConventionSpec)
 
 
@@ -242,42 +241,10 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     projection_curve=(segment.findtext("./ProjectionCurve") or "").strip() or None,
                     **helper_policy_fields(segment)))
             elif segment_type == "Tenor Basis Swap" and segment.tag == "TenorBasis":
-                terms = _tenor_basis_convention(conventions, convention_id)
-                try:
-                    pay_resolved, pay_override = resolve_configured_index(conventions, terms.pay_index)
-                    receive_resolved, receive_override = resolve_configured_index(conventions, terms.receive_index)
-                except ValueError as exc:
-                    raise UnsupportedInputError(
-                        f"unsupported tenor basis index in convention {convention_id!r}: {exc}") from exc
-                if (pay_resolved.currency != currency or receive_resolved.currency != currency
-                        or (pay_resolved.overnight != receive_resolved.overnight)):
-                    raise UnsupportedInputError(
-                        f"tenor basis indices in {convention_id!r} must share the selected currency "
-                        "and both be term or both overnight")
-                if pay_override is not None:
-                    index_overrides[pay_resolved.name] = pay_override
-                if receive_override is not None:
-                    index_overrides[receive_resolved.name] = receive_override
-                pay_index, receive_index = pay_resolved.name, receive_resolved.name
-                terms = ResolvedTenorBasisConventionSpec(
-                    terms.identifier, pay_index, receive_index, terms.pay_frequency,
-                    terms.receive_frequency,
-                    terms.spread_on_receive, terms.include_spread,
-                    terms.subperiod_coupon_type)
-                pay_tenor = pay_resolved.tenor or "1D"
-                receive_tenor = receive_resolved.tenor or "1D"
-                for quote_spec in segment_quote_specs:
-                    if quote_spec.basis_leg_tenors not in {(receive_tenor, pay_tenor), (pay_tenor, receive_tenor)}:
-                        raise UnsupportedInputError(
-                            f"basis quote {quote_spec.quote_id!r} leg tenors disagree "
-                            "with its selected pay/receive convention")
-                helper_segments.append(CurveHelperSegmentSpec(
-                    segment_type, convention_id,
-                    tuple(item.quote_id for item in segment_quote_specs),
-                    segment_tag=segment.tag, tenor_basis=terms,
-                    projection_curve_pay=(segment.findtext("./ProjectionCurvePay") or "").strip() or None,
-                    projection_curve_receive=(segment.findtext("./ProjectionCurveReceive") or "").strip() or None,
-                    **helper_policy_fields(segment)))
+                from ingot.adapters.ore_tenor_basis_segment_inputs import resolve_tenor_basis_segment
+                helper_segments.append(resolve_tenor_basis_segment(
+                    segment, convention_id, currency, conventions,
+                    segment_quote_specs, index_overrides))
             elif segment.tag == "Direct" and segment_type.lower() == "zero":
                 if len(segments) != 1 or zero_convention is not None:
                     raise UnsupportedInputError("ORE direct zero curves require exactly one zero segment")
@@ -298,16 +265,33 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                 and all(segment.projection_curve in {None, curve_id}
                         for segment in swap_segments)):
             discount_id = curve_id
-        future_indices = {s.future.index_name for s in helper_segments if s.future is not None
-                          and resolve_index(s.future.index_name).overnight}
+        calibration_indices = {s.future.index_name for s in helper_segments if s.future is not None
+                               and resolve_index(s.future.index_name).overnight}
+        for segment in helper_segments:
+            terms = segment.tenor_basis
+            if terms is not None:
+                calibration_indices.update(name for name in (terms.pay_index, terms.receive_index)
+                                           if resolve_index(name).overnight)
         calibration_fixings = {}
         fixing_sha = None
-        if future_indices:
+        if calibration_indices:
             if fixing_source is None:
                 fixing_source = read_selected_fixings(
                     SimpleNamespace(fixing_data_file=getattr(request, "fixing_data_file", None)))
-            calibration_fixings = {key: value for key, value in fixing_source.fixings.items()
-                                   if key[0] in future_indices}
+            # The index registry canonicalises its names (including the
+            # mixed-case ORE spelling of some overnight indices). Resolve
+            # source spellings to those same identities; do not silently
+            # discard a published fixing because of case.
+            selected_fixing_names = {name.upper(): name for name in calibration_indices}
+            for (name, fixing_date), value in fixing_source.fixings.items():
+                index_name = selected_fixing_names.get(name.upper())
+                if index_name is None:
+                    continue
+                key = (index_name, fixing_date)
+                if key in calibration_fixings:
+                    raise UnsupportedInputError(
+                        f"duplicate selected calibration fixing for {index_name} on {fixing_date}")
+                calibration_fixings[key] = value
             fixing_sha = fixing_source.source_sha256
         selected[curve_id] = SelectedCurveSpec(
             curve_id, currency,

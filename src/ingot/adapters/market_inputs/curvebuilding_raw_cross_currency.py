@@ -12,8 +12,8 @@ from ingot.market_builders.curve_nodes import freeze_aligned_loglinear_discount_
 from ingot.market_builders.resettable_cross_currency import (
     ResettableBasisQuote,
     bootstrap_resettable_cross_currency_basis_curve,
-    resettable_cross_currency_basis_cashflows,
 )
+from ingot.market_builders.resettable_cross_currency_cashflows import resettable_cross_currency_basis_cashflows
 
 from ingot.adapters.market_inputs.exposure_eur import ExposureEurSources, build_exposure_eur_closure
 from ingot.adapters.market_inputs.exposure_usd import ExposureUsdSources, build_exposure_usd_closure

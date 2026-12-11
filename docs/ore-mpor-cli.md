@@ -17,13 +17,25 @@ request incomplete when requested curve/calibration companions are unavailable.
 The receipt distinguishes those supplemental artifacts from completed
 predecessor, simulation and Symmetric XVA reports.
 
-The producer identifies its uniquely matching sibling consumer by the raw
-source contract, not by an entry-point name. It publishes a depth-three
-float32 NPV/positive-flow/negative-flow cube and the configured aggregation
-scenario data. The stored flows cover payments in the interval (current
-simulation date, next date], using the coupon, currency conversion and
-numeraire at the current date; each leg is netted before the positive/negative
-split. T0 and terminal future-flow depths are zero.
+The producer owns its cube and scenario data independently of consumer count.
+Several consumer XML files may reference the same producer output. The
+producer validates the selected producer and consumer XML/conventions before
+building; consumer XML and CSA hashes are excluded from producer cube
+lineage. Each consumer separately validates its own supported coupon policy
+and CSA against the producer's committed artifacts and regenerated source
+identity. Consumer source binding therefore does not make producer artifact
+identity depend on future consumers. The explicit
+`exerciseNextBreak=Y` consumer remains unsupported. The producer publishes a
+depth-three float32 NPV/positive-flow/negative-flow cube and the configured
+aggregation scenario data. The stored flows cover payments in the interval
+(current simulation date, next date], using the coupon, currency conversion
+and numeraire at the current date; each leg is netted before the
+positive/negative split. T0 and terminal future-flow depths are zero.
+
+The original `ore_threshold.xml` consumer also runs against the same producer
+generation and applies its own threshold CSA and requested funding and
+collateral adjustments. `ore_threshold_break.xml` is rejected because its
+`exerciseNextBreak=Y` policy is outside this predecessor slice.
 
 The consumer requires a committed INGOT generation receipt from the producer.
 It checks the receipt identity, source and consumer XML hashes, artifact
@@ -77,3 +89,21 @@ scenario data row on reload; the resulting first-date/sample collateral
 outlier accounts for the material CollateralFloor residual. INGOT does not
 replicate that defect. These are numerical comparisons for this named source
 contract, not claims of full native byte parity or full MPOR gate completion.
+
+### One-quote sensitivity confirmation
+
+As a correction to the single-point collateral comparison above, the same
+selected-source workflow was also checked after a +1 bp move to the 5Y EUR
+swap quote `IR_SWAP/RATE/EUR/2D/1D/5Y` (from -0.001745 to -0.001645). Native
+and INGOT each changed CVA by -1.08 and DVA by -1.78 at report precision;
+the bump changes matched exactly. The other reported XVA levels also matched
+at report precision. Across 4,350 selected depth-zero marks, 3,952 changed
+above 1e-4, there were no sign mismatches, and the largest native/INGOT
+difference in the mark-change vector was 0.25. Mean inferred collateral
+balances were checked against `ExpectedCollateral` at all 290 profile dates;
+the largest absolute mean residual was below 0.007 currency units for both
+engines. These balances are inferred from the cube and net marks; this check
+does not establish event-by-event margin-call or settlement-ledger parity.
+The machine-readable comparison used for this scoped check is
+`/tmp/ingot-collateral-quote-bump-1211-summary.json` (SHA-256
+`c3d9b02369f4fb24690f19e231f97961d1e03e2ba0cc725c863e1c8c312f6c0a`).

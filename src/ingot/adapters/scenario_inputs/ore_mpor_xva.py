@@ -110,8 +110,10 @@ def build_ore_mpor_predecessor_xva(
     request = run.request
     if not request.cva_requested:
         raise UnsupportedInputError("selected source XVA configuration does not request CVA")
-    if request.dva_requested or request.fva_requested:
-        raise UnsupportedInputError("this MPOR diagnostic supports source CVA only; DVA/FVA must be disabled")
+    # This function supplies the source collateralized exposure path. The
+    # enclosing report adapter computes DVA/FVA from its separately resolved
+    # named credit and funding curves, so their request flags do not change
+    # the collateral path or its lineage.
     if (request.calculation_type != "Symmetric" or request.resolved_mpor_mode != "ActualDate"
             or request.resolved_cashflow_mode != "BothPay"):
         raise UnsupportedInputError("native MPOR diagnostic requires source Symmetric, ActualDate and BothPay")

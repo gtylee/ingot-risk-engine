@@ -1,5 +1,6 @@
 """Bounded source-backed additional results for the Exposure EUR/USD portfolio."""
 from __future__ import annotations
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -127,13 +128,28 @@ def _validate_source_engine(request: RunRequest) -> tuple[str, str]:
 
 def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXForward, ...]:
     result = []
+    from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
+    from ingot.market.evaluation import evaluate_cashflows
     for trade in request.portfolio:
         assert isinstance(trade, FXForward)
         if (trade.bought_currency, trade.sold_currency) != ("EUR", "USD"):
             raise ExposureFxAdditionalResultsError(
                 "only source-oriented EUR-bought/USD-sold physical forwards are supported"
             )
-        pay_date = _source_pay_date(trade.maturity, request.conventions_file)
+        if trade.settlement == "Cash":
+            if (trade.settlement_currency != trade.sold_currency
+                    or trade.fixing_date <= request.context.asof):
+                raise ExposureFxAdditionalResultsError(
+                    "only future cash FX forwards settling in the sold currency are supported")
+            convention = resolve_fx_spot_convention(
+                request.conventions_file, (trade.bought_currency, trade.sold_currency),
+                index_name=trade.fixing_index)
+            resolved = replace(
+                request, portfolio=(trade,), fx_settlement_dates={trade.trade_id: trade.payment_date},
+                fx_spot_conventions={trade.trade_id: convention})
+            result.extend(evaluate_cashflows(resolved, (), market))
+            continue
+        pay_date = trade.payment_date or _source_pay_date(trade.maturity, request.conventions_file)
         if pay_date < trade.maturity:
             raise ExposureFxAdditionalResultsError("source FX pay date precedes contract value date")
         if pay_date < request.context.asof:
@@ -243,7 +259,19 @@ def _resolve_selected_market(
             "source_quote_id": volatility.spot_quote_id if volatility else f"FX/RATE/{pair[:3]}/{pair[3:]}",
             "source_value": spot, "source_sha256": source_hashes,
         }
-    market = BuiltMarket(assembly.asof, request.context.base_currency, curves, {}, spots, {}, provenance)
+    # ORE exposes a raw settlement spot for option/fixing forecasts and a
+    # rolled as-of FX rate for conversion and deliverable forward valuation.
+    from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
+    from ingot.market.ql_conventions import fx_value_date
+    rolled = {}
+    for pair, raw in spots.items():
+        convention = resolve_fx_spot_convention(request.conventions_file, pair)
+        spot_date = ql.Date.from_date(fx_value_date(assembly.asof, convention))
+        if not all(ccy in curves for ccy in pair):
+            raise ExposureFxAdditionalResultsError(f"selected FX pair {pair} lacks both discount curves")
+        rolled[pair] = raw * curves[pair[1]].discount(spot_date) / curves[pair[0]].discount(spot_date)
+    market = BuiltMarket(assembly.asof, request.context.base_currency, curves, {}, rolled, {}, provenance,
+                         fx_spots_raw=spots)
     try:
         currencies = {ccy for pair in market.fx_spots_asof for ccy in pair}
         currencies.add(market.base_currency)

@@ -113,7 +113,6 @@ def build_mpor_cli_artifacts(source: Path, *, manifest_name: str):
     if pair.is_producer:
         publish('predecessor_source_identity','simulation',sim_outputs,
                 lineage_sha256=cubes.lineage.artifact_sha256,source_sha256=dict(cubes.source_sha256),
-                consumer_sha256=sha256(pair.consumer.read_bytes()).hexdigest(),
                 factor_order=run.source_factor_order, samples=len(stored.path_ids),
                 grid_dates=tuple(day.isoformat() for day in stored.dates))
     else:

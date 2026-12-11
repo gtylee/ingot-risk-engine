@@ -128,6 +128,13 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                 if dependency not in refs:
                     refs.add(dependency)
                     pending.append(dependency)
+        for segment in nodes[0].findall("./Segments/IborFallback"):
+            dependency = (segment.findtext("./RfrCurve") or "").strip()
+            parts = dependency.split("/")
+            if (len(parts) == 3 and parts[0] == "Yield" and parts[2] != curve_id
+                    and dependency not in refs):
+                refs.add(dependency)
+                pending.append(dependency)
     for reference in report_refs:
         parts = reference.split("/")
         if len(parts) != 3 or parts[0] != "Yield" or definitions.get(parts[2]) != parts[1]:
@@ -154,6 +161,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     request = type("CurveRequest", (), {
         "curve_config_file": paths["curveConfigFile"],
         "conventions_file": paths["conventionsFile"],
+        "fixing_data_file": paths.get("fixingDataFile"),
     })()
     spots = _selected_spots(roles, paths, asof, refs, set(requirements.pairs))
     basis_refs = []
@@ -193,9 +201,11 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             for target_ref, target_spec in tuple(pending.items()):
                 target_segment = next(s for s in target_spec.helper_segments
                                       if s.segment_type == "Tenor Basis Swap")
-                dependency_ids = {target_spec.discount_curve_id,
-                                  target_segment.projection_curve_receive}
-                if None in dependency_ids or target_spec.curve_id in dependency_ids:
+                dependency_ids = {target_segment.projection_curve_receive}
+                if target_spec.discount_curve_id:
+                    dependency_ids.add(target_spec.discount_curve_id)
+                if (None in dependency_ids or target_spec.curve_id in dependency_ids
+                        or target_segment.projection_curve_receive == target_spec.curve_id):
                     blockers[target_ref] = "selected compounded basis dependencies are incomplete"
                     pending.pop(target_ref)
                     progressed = True
@@ -226,6 +236,27 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     else:
         curves, blockers, hashes, residuals = _build_curve_closure(
             tuple(sorted(refs)), paths, asof, existing, spots, native_discount_refs)
+    # FX/BFRR discount targets can depend on a selected inCcy curve whose own
+    # source recipe contains a compounded tenor-basis segment. Build that
+    # selected basis dependency first, then retry only cross-currency targets.
+    cross_currency_refs = set()
+    for node in config.findall("./YieldCurves/YieldCurve"):
+        curve_id = (node.findtext("./CurveId") or "").strip()
+        reference = f"Yield/{(node.findtext('./Currency') or '').strip().upper()}/{curve_id}"
+        if (curve_id and reference in refs
+                and node.findall("./Segments/CrossCurrency")):
+            cross_currency_refs.add(reference)
+    retry_targets = cross_currency_refs.difference(curves)
+    if retry_targets:
+        retry_refs = tuple(sorted(retry_targets | curves.keys()))
+        retry_curves, retry_blockers, retry_hashes, retry_residuals = _build_curve_closure(
+            retry_refs, paths, asof, curves, spots, native_discount_refs)
+        curves.update(retry_curves)
+        blockers.update(retry_blockers)
+        for reference in retry_curves:
+            blockers.pop(reference, None)
+        hashes.update(retry_hashes)
+        residuals.update(retry_residuals)
     # Include configured dependency references selected by the active role.
     refs.update(existing)
     for reference, digest in hashes.items():

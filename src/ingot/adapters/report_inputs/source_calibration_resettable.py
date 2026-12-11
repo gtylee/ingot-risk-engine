@@ -16,9 +16,9 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import _read_quotes
 from ingot.adapters.report_inputs.source_calibration_yield import match_built_curve
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflow, RateHelperCashflowGroup
+from ingot.market_builders.resettable_cross_currency_cashflows import resettable_cross_currency_basis_cashflows
 from ingot.market_builders.resettable_cross_currency import (
-    ResettableBasisQuote, resettable_cross_currency_basis_cashflows,
-    value_resettable_cross_currency_basis,
+    ResettableBasisQuote, value_resettable_cross_currency_basis,
 )
 
 

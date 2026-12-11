@@ -101,6 +101,20 @@ def validate_resettable_cross_currency_declarations(
             raise UnsupportedSensitivityError(
                 f"selected cross-currency basis quote {quote_id!r} tenor differs from its index convention"
             )
+        for field, convention, default in (
+            ("FlatTenor", flat_index, flat_index.tenor or "3M"),
+            ("SpreadTenor", spread_index, spread_index.tenor or "3M"),
+        ):
+            try:
+                configured = _period(basis_fields.get(field, default))
+            except Exception as exc:
+                raise UnsupportedSensitivityError(
+                    f"selected cross-currency basis {field} is invalid"
+                ) from exc
+            if convention.overnight and configured.length() <= 0:
+                raise UnsupportedSensitivityError(
+                    f"selected cross-currency basis {field} must be positive"
+                )
         maturity = asof + maturity_tenor
         if maturity <= asof or (maturities and maturity <= maturities[-1]):
             raise UnsupportedSensitivityError("selected cross-currency basis tenors must be unique and ascending")

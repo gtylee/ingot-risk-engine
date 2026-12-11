@@ -81,7 +81,8 @@ def _exact_history(index, fixing_values):
     rows = tuple(zip(original.dates(), original.values()))
     try:
         # The helper clone shares the actual QL index name. Never inherit
-        # a caller's unrelated historical series or today fixing.
+        # a caller's unrelated history; only explicitly sourced fixes may
+        # affect the calibration, including a published same-day fixing.
         index.clearFixings()
         if fixing_values:
             index.addFixings(list(fixing_values), list(fixing_values.values()))
@@ -117,6 +118,17 @@ def source_future_history(asof, spec, quotes):
                     raise UnsupportedInputError(f"overnight future missing source fixing {terms.index_name} {day}")
                 if values.setdefault(day, float(value)) != value:
                     raise UnsupportedInputError("selected overnight future histories conflict")
+            # Native OvernightIndexFuture consumes an available source
+            # fixing for today, but forecasts it when absent. For a
+            # compounded future the same-day observation is consulted only
+            # once the accrual period has begun.
+            if (index.fixingCalendar().isBusinessDay(q_asof)
+                    and start <= q_asof < end
+                    and (terms.netting_type != "Compounding" or start < q_asof)):
+                value = spec.calibration_fixings.get((terms.index_name, asof))
+                if value is not None:
+                    if not isfinite(value) or values.setdefault(q_asof, float(value)) != value:
+                        raise UnsupportedInputError("selected overnight future same-day fixing is invalid")
     with ExitStack() as stack:
         for index, values in histories.values():
             stack.enter_context(_exact_history(index, values))
@@ -183,7 +195,9 @@ def future_contract_price(spec, segment, quote, curve, asof):
         total = 0.
         while current < end:
             nxt = calendar.advance(current, 1, ql.Days)
-            rate = (realized(fixing) if fixing < today else
+            observed_today = (fixing == today and
+                              (terms.index_name, today.to_date()) in spec.calibration_fixings)
+            rate = (realized(fixing) if fixing < today or observed_today else
                     simple_forward_from_discounts(curve.discount(fixing), curve.discount(nxt),
                                                   float(dc.yearFraction(fixing, nxt))))
             total += rate * float(dc.yearFraction(current, min(nxt, end)))
@@ -198,6 +212,11 @@ def future_contract_price(spec, segment, quote, curve, asof):
                 nxt = calendar.advance(current, 1, ql.Days)
                 product *= 1. + realized(fixing) * float(dc.yearFraction(current, nxt))
                 current = fixing = nxt
+            if (forward_start == today and today < end
+                    and (terms.index_name, today.to_date()) in spec.calibration_fixings):
+                tomorrow = calendar.advance(today, 1, ql.Days)
+                product *= 1. + realized(today) * float(dc.yearFraction(today, tomorrow))
+                forward_start = tomorrow
         product /= curve.discount(end) / curve.discount(forward_start)
         rate = (product - 1.) / accrual
     else:

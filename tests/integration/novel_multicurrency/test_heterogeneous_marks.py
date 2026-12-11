@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
-from ingot.adapters.report_inputs.exposure_linear_lgm_xva import _source_binding
+from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import _source_binding
 from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import price_exposure_heterogeneous_marks
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import build_exposure_linear_calibrated_run
 from ingot.exposure import (

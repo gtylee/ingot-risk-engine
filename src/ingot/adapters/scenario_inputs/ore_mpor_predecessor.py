@@ -118,12 +118,17 @@ class OreMporPredecessorRun:
         object.__setattr__(self, "source_factor_order", tuple(self.source_factor_order))
 
     def assert_sources_unchanged(self) -> None:
+        request_hashes = dict(self.request.source_lineage.source_sha256)
         for name, path in self.source_files.items():
             try:
                 actual = sha256(path.read_bytes()).hexdigest()
             except OSError as exc:
                 raise UnsupportedInputError(f"MPOR raw source is unavailable: {name}") from exc
             expected = dict(self.source_sha256).get(name)
+            if name == "consumerOreXml":
+                expected = request_hashes.get("consumer_ore_xml")
+            elif name == "consumerNettingFile":
+                expected = request_hashes.get("consumer_netting_xml")
             if actual != expected:
                 raise UnsupportedInputError(f"MPOR raw source changed after calibration: {name}")
 
@@ -143,9 +148,8 @@ def _extrapolation_policy(simulation_file: Path) -> bool:
 def _raw_source_files(producer: Path, consumer: Path, files: Mapping[str, Path], request):
     result = {name: Path(path).resolve() for name, path in files.items()}
     result["producerOreXml"] = producer.resolve()
-    result["consumerOreXml"] = consumer.resolve()
     lineage = request.source_lineage
-    # The request's selected CSA file is resolved relative to the consumer ORE file.
+    result["consumerOreXml"] = consumer.resolve()
     consumer_root = ET.fromstring(consumer.read_bytes())
     csa_refs = consumer_root.findall(
         "./Analytics/Analytic[@type='xva']/Parameter[@name='csaFile']")
@@ -161,8 +165,11 @@ def _raw_source_files(producer: Path, consumer: Path, files: Mapping[str, Path],
 
 
 def _source_hashes(files: Mapping[str, Path]) -> tuple[tuple[str, str], ...]:
+    # Consumer policy and CSA are checked by that consumer. They do not
+    # define or invalidate the producer's cube and scenario artifacts.
     return tuple(sorted((name, sha256(path.read_bytes()).hexdigest())
-                        for name, path in files.items()))
+                        for name, path in files.items()
+                        if name not in {"consumerOreXml", "consumerNettingFile"}))
 
 
 def _complete_curve_closure(
@@ -291,10 +298,21 @@ def build_ore_mpor_predecessor_run(
     raw_sources = _raw_source_files(producer, consumer, source_files, request)
     full_hashes = _source_hashes(raw_sources)
     hashes = dict(full_hashes)
-    for name in ("producerOreXml", "consumerOreXml"):
-        validate_standard_index_source_files(raw_sources[name], raw_sources["conventionsFile"],
-            entrypoint_sha256=hashes[name], conventions_sha256=hashes["conventionsFile"],
-            lane="MPOR predecessor lane")
+    validate_standard_index_source_files(
+        raw_sources["producerOreXml"], raw_sources["conventionsFile"],
+        entrypoint_sha256=hashes["producerOreXml"],
+        conventions_sha256=hashes["conventionsFile"],
+        lane="MPOR predecessor lane",
+    )
+    # Consumer policy is validated against the request's bound consumer XML,
+    # but is intentionally excluded from producer cube identity.
+    consumer_hash = dict(request.source_lineage.source_sha256)["consumer_ore_xml"]
+    validate_standard_index_source_files(
+        raw_sources["consumerOreXml"], raw_sources["conventionsFile"],
+        entrypoint_sha256=consumer_hash,
+        conventions_sha256=hashes["conventionsFile"],
+        lane="MPOR consumer lane",
+    )
     initial = build_exposure_ccs_calibration_market(
         simulation_file=source_files["simulationFile"],
         curve_config_file=source_files["curveConfigFile"],
@@ -377,7 +395,6 @@ def build_ore_mpor_predecessor_run(
     source_hashes = tuple(sorted({**dict(full_hashes), **{
         f"calibration:{name}": digest for name, digest in market_hashes.items()
     }}.items()))
-    raw_sources["consumerOreXml"] = consumer
     raw_sources["producerOreXml"] = producer
     return OreMporPredecessorRun(
         request, source, generated, pricing_market, raw_sources, source_hashes,

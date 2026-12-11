@@ -59,7 +59,7 @@ def is_selected_fx_forward_curve(config_root: ET.Element, reference: str) -> boo
 
 def selected_fx_forward_known_currencies(config_root: ET.Element,
                                          references) -> frozenset[str]:
-    """Find known currencies of selected FX forwards with an omitted/blank discount ID."""
+    """Find known currencies of selected FX/basis segments with a blank discount ID."""
     result: set[str] = set()
     for reference in references:
         if not is_selected_fx_forward_curve(config_root, reference):
@@ -69,14 +69,21 @@ def selected_fx_forward_known_currencies(config_root: ET.Element,
                      if (node.findtext("./CurveId") or "").strip() == curve_id)
         currency = (curve.findtext("./Currency") or "").strip().upper()
         for segment in curve.findall("./Segments/CrossCurrency"):
-            if (segment.findtext("./Type") or "").strip() != "FX Forward":
+            segment_type = (segment.findtext("./Type") or "").strip()
+            if segment_type not in {"FX Forward", "Cross Currency Basis Swap"}:
                 continue
             if (segment.findtext("./DiscountCurve") or "").strip():
                 continue  # the explicit dependency is resolved by the source recipe
-            quote = (segment.findtext("./Quotes/Quote") or "").strip().split("/")
-            if len(quote) != 5 or quote[:2] != ["FXFWD", "RATE"]:
-                raise ValueError(f"selected FX-forward segment on {curve_id!r} has invalid quote ID")
-            source, target = quote[2].upper(), quote[3].upper()
+            if segment_type == "FX Forward":
+                quote = (segment.findtext("./Quotes/Quote") or "").strip().split("/")
+                if len(quote) != 5 or quote[:2] != ["FXFWD", "RATE"]:
+                    raise ValueError(f"selected FX-forward segment on {curve_id!r} has invalid quote ID")
+                source, target = quote[2].upper(), quote[3].upper()
+            else:
+                spot = (segment.findtext("./SpotRate") or "").strip().split("/")
+                if len(spot) != 4 or spot[:2] != ["FX", "RATE"]:
+                    raise ValueError(f"selected basis segment on {curve_id!r} has invalid spot ID")
+                source, target = spot[2].upper(), spot[3].upper()
             if currency == source:
                 result.add(target)
             elif currency == target:
