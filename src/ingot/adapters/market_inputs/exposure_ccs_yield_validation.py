@@ -49,12 +49,12 @@ def validate_resettable_ccs_source_declarations(
     fx_segment = ConfiguredCrossCurrencySegment(
         "FX Forward", _field(fx_node, "Conventions"),
         tuple((quote.text or "").strip() for quote in fx_node.findall("./Quotes/Quote")),
-        _field(fx_node, "DiscountCurve"), _field(fx_node, "SpotRate"),
+        (fx_node.findtext("./DiscountCurve") or "").strip(), _field(fx_node, "SpotRate"),
     )
     basis_segment = ConfiguredCrossCurrencySegment(
         "Cross Currency Basis Swap", _field(basis_node, "Conventions"),
         tuple((quote.text or "").strip() for quote in basis_node.findall("./Quotes/Quote")),
-        _field(basis_node, "DiscountCurve"), _field(basis_node, "SpotRate"),
+        (basis_node.findtext("./DiscountCurve") or "").strip(), _field(basis_node, "SpotRate"),
         _field(basis_node, "ProjectionCurveDomestic"),
         _field(basis_node, "ProjectionCurveForeign"),
     )

@@ -12,6 +12,12 @@ from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
     _build_curve_closure, _validate_selected_curve_roles,
 )
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot, _market_quotes
+from ingot.adapters.market_inputs.exposure_fx_dependencies import (
+    selected_fx_smile_curve_references,
+)
+from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
+    selected_fx_forward_known_currencies, selected_native_discount_references,
+)
 from ingot.adapters.market_inputs.exposure_usd import (
     ExposureUsdClosure, ExposureUsdSources, build_exposure_usd_closure,
 )
@@ -131,6 +137,27 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         if len(parts) != 3 or parts[0] != "Yield" or definitions.get(parts[2]) != parts[1]:
             raise ExposureMarketAssemblyError(f"invalid selected report curve reference {reference!r}")
     refs.update(report_refs)
+    # ORE's inCcy configuration may select source curves absent from the
+    # pricing role. Resolve only the known currencies of selected FX forwards.
+    if "FxOption" in requirements.kinds and "pricing" in roles:
+        refs.update(selected_fx_smile_curve_references(
+            config, roles["pricing"], requirements.option_pairs))
+    known_currencies = selected_fx_forward_known_currencies(config, refs)
+    native_discount_refs = (selected_native_discount_references(
+        roles, paths["marketConfigFile"], set(known_currencies))
+        if known_currencies and "pricing" in roles else {})
+    refs.update(native_discount_refs.values())
+    yield_definitions = {
+        (node.findtext("./CurveId") or "").strip():
+        (node.findtext("./Currency") or "").strip().upper()
+        for node in config.findall("./YieldCurves/YieldCurve")
+    }
+    for reference in native_discount_refs.values():
+        parts = reference.split("/")
+        if (len(parts) != 3 or parts[0] != "Yield"
+                or yield_definitions.get(parts[-1]) != parts[1].upper()):
+            raise ExposureMarketAssemblyError(
+                f"invalid selected inCcy discount reference {reference!r}")
     # The legacy multi-payment-period tenor basis helper remains a strictly
     # bounded source recipe. Keep its dependency identities together if selected.
     # The generic role closure handles other currencies and configurations.
@@ -174,7 +201,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         targets = {reference: spec for reference, spec in basis_specs}
         ordinary_refs = tuple(sorted(ref for ref in refs if ref not in targets))
         curves, blockers, hashes, residuals = _build_curve_closure(
-            ordinary_refs, paths, asof, existing, spots)
+            ordinary_refs, paths, asof, existing, spots, native_discount_refs)
         pending = dict(targets)
         while pending:
             progressed = False
@@ -213,7 +240,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                 break
     else:
         curves, blockers, hashes, residuals = _build_curve_closure(
-            tuple(sorted(refs)), paths, asof, existing, spots)
+            tuple(sorted(refs)), paths, asof, existing, spots, native_discount_refs)
     # Include configured dependency references selected by the active role.
     refs.update(existing)
     for reference, digest in hashes.items():

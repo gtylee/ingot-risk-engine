@@ -31,6 +31,9 @@ from ingot.adapters.market_inputs.exposure_ccs_swaption_config import CcsSwaptio
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import (
     CcsFxSpot, CcsFxVolSurface, build_ccs_volatility_market,
 )
+from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
+    selected_fx_forward_known_currencies, selected_native_discount_references,
+)
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
@@ -216,6 +219,7 @@ def _build_curve_closure_impl(
     references: tuple[str, ...], sources: Mapping[str, Path], asof: date,
     existing: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    native_discount_references: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     curves = {reference: curve for reference, curve in existing.items()
@@ -263,16 +267,29 @@ def _build_curve_closure_impl(
                     ArithmeticError, RuntimeError) as exc:
                 reason = str(exc) or type(exc).__name__
                 try:
-                    recipe = build_ccs_source_yield_curve(
-                        reference=reference,
-                        asof=asof,
-                        curve_config_file=sources["curveConfigFile"],
-                        conventions_file=sources["conventionsFile"],
-                        market_file=sources["marketDataFile"],
-                        fixings_file=sources.get("fixingDataFile"),
-                        available_curves=curves,
-                        selected_spots=selected_spots,
+                    config_root = ET.parse(sources["curveConfigFile"]).getroot()
+                    from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
+                        build_selected_fx_forward_curve, is_selected_fx_forward_curve,
                     )
+                    if is_selected_fx_forward_curve(config_root, reference):
+                        recipe = build_selected_fx_forward_curve(
+                            reference=reference, asof=asof,
+                            curve_config_file=sources["curveConfigFile"],
+                            conventions_file=sources["conventionsFile"],
+                            market_file=sources["marketDataFile"],
+                            fixings_file=sources.get("fixingDataFile"),
+                            available_curves=curves, selected_spots=selected_spots,
+                            native_discount_references=native_discount_references or {},
+                        )
+                    else:
+                        recipe = build_ccs_source_yield_curve(
+                            reference=reference, asof=asof,
+                            curve_config_file=sources["curveConfigFile"],
+                            conventions_file=sources["conventionsFile"],
+                            market_file=sources["marketDataFile"],
+                            fixings_file=sources.get("fixingDataFile"),
+                            available_curves=curves, selected_spots=selected_spots,
+                        )
                 except (ValueError, UnsupportedInputError, KeyError,
                         TypeError, ArithmeticError, RuntimeError) as recipe_exc:
                     blockers[reference] = f"{reason}; source recipe: {recipe_exc}"
@@ -297,11 +314,13 @@ def _build_curve_closure(
     references: tuple[str, ...], sources: Mapping[str, Path], asof: date,
     existing: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    native_discount_references: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     with source_curve_ql_state(asof, at_par_coupons=True):
         return _build_curve_closure_impl(
-            references, sources, asof, existing, selected_spots)
+            references, sources, asof, existing, selected_spots,
+            native_discount_references)
 
 
 def build_exposure_ccs_calibration_market(
@@ -335,12 +354,18 @@ def build_exposure_ccs_calibration_market(
         raise ExposureCcsMarketError(f"invalid CCS simulation or curve configuration: {exc}") from exc
     references = _selected_curves(market_roles)
     _validate_selected_curve_roles(config_root, market_roles, references)
+    known_currencies = selected_fx_forward_known_currencies(config_root, references)
+    native_discount_refs = selected_native_discount_references(
+        market_roles, source_paths["marketConfigFile"], set(known_currencies))
+    if known_currencies:
+        references = tuple(sorted(set(references) | set(native_discount_refs.values())))
     swaps, fxvols, spots = build_ccs_volatility_market(
         config_root, source_paths["marketDataFile"], asof, source_hashes,
         market_roles, requests,
     )
     curves, blockers, curve_quote_hashes, curve_residuals = _build_curve_closure(
-        references, source_paths, asof, existing_curves or {}, spots)
+        references, source_paths, asof, existing_curves or {}, spots,
+        native_discount_references=native_discount_refs)
     for ref, (digest, residual) in (existing_curve_evidence or {}).items():
         if ref not in (existing_curves or {}):
             raise ExposureCcsMarketError("curve evidence has no existing source object")

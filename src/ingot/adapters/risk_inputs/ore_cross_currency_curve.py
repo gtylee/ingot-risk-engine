@@ -39,7 +39,8 @@ def validate_resettable_cross_currency_declarations(
     allowed_fx = {"Id", "SpotDays", "SourceCurrency", "TargetCurrency", "PointsFactor",
                   "AdvanceCalendar", "SpotRelative", "Convention"}
     allowed_basis = {"Id", "SettlementDays", "SettlementCalendar", "RollConvention",
-                     "FlatIndex", "SpreadIndex", "IsResettable", "FlatIndexIsResettable"}
+                     "FlatIndex", "SpreadIndex", "IsResettable", "FlatIndexIsResettable",
+                     "FlatTenor", "SpreadTenor"}
     unsupported = (set(fx_fields) - allowed_fx) | (set(basis_fields) - allowed_basis)
     if unsupported:
         raise UnsupportedSensitivityError(
@@ -60,7 +61,12 @@ def validate_resettable_cross_currency_declarations(
                     f"selected {label} quote {quote_id!r} has unsupported pair orientation"
                 )
             try:
-                maturity = asof + _period(parts[tenor_at])
+                tenor = parts[tenor_at].upper()
+                if label == "FX-forward" and tenor in {"ON", "TN", "SN"}:
+                    maturity = asof + ql.Period(
+                        {"ON": 1, "TN": 2, "SN": 3}[tenor], ql.Days)
+                else:
+                    maturity = asof + _period(tenor)
             except Exception as exc:
                 raise UnsupportedSensitivityError(
                     f"selected {label} quote {quote_id!r} has invalid tenor"
@@ -97,7 +103,9 @@ def validate_resettable_cross_currency_declarations(
             raise UnsupportedSensitivityError(
                 f"selected cross-currency basis quote {quote_id!r} has invalid tenor"
             ) from exc
-        if flat_tenor != _period(flat_index.tenor) or spread_tenor != _period(spread_index.tenor):
+        flat_index_tenor = flat_index.tenor or "1D"
+        spread_index_tenor = spread_index.tenor or "1D"
+        if flat_tenor != _period(flat_index_tenor) or spread_tenor != _period(spread_index_tenor):
             raise UnsupportedSensitivityError(
                 f"selected cross-currency basis quote {quote_id!r} tenor differs from its index convention"
             )
@@ -157,6 +165,13 @@ def _fx_curve(asof: ql.Date, curve_id: str, curve_currency: str,
     external = ql.YieldTermStructureHandle(dependencies[segment.discount_curve_id])
     helper_rows = []
     maturities = []
+    quote_points = {}
+    for quote_id in segment.quote_ids:
+        parts = quote_id.split("/")
+        if len(parts) == 5 and parts[-1].upper() in {"ON", "TN", "SN"}:
+            value = quote_values.get(quote_id)
+            if value is not None and isfinite(value):
+                quote_points[parts[-1].upper()] = float(value) / factor
     for quote_id in segment.quote_ids:
         parts = quote_id.split("/")
         if (len(parts) != 5 or parts[:2] != ["FXFWD", "RATE"]
@@ -164,8 +179,11 @@ def _fx_curve(asof: ql.Date, curve_id: str, curve_currency: str,
             raise UnsupportedSensitivityError(
                 f"selected FX-forward quote {quote_id!r} has unsupported pair orientation"
             )
+        tenor = parts[4].upper()
+        short_tenor = tenor in {"ON", "TN", "SN"}
         try:
-            maturity = asof + _period(parts[4])
+            maturity = asof + (ql.Period({"ON": 1, "TN": 2, "SN": 3}[tenor], ql.Days)
+                               if short_tenor else _period(tenor))
         except Exception as exc:
             raise UnsupportedSensitivityError(
                 f"selected FX-forward quote {quote_id!r} has invalid tenor"
@@ -176,11 +194,37 @@ def _fx_curve(asof: ql.Date, curve_id: str, curve_currency: str,
         quote_value = quote_values.get(quote_id)
         if quote_value is None or not isfinite(quote_value):
             raise UnsupportedSensitivityError(f"selected FX-forward quote {quote_id!r} is missing or invalid")
-        helper = ql.FxSwapRateHelper(
-            ql.QuoteHandle(ql.SimpleQuote(float(quote_value) / factor)), spot_handle,
-            _period(quote_id.rsplit("/", 1)[-1]), start_days, calendar, convention,
-            False, known_currency == source, external,
-        )
+        if short_tenor:
+            if start_days > 2:
+                continue
+            if tenor == "ON":
+                helper_start_days = 0
+                if start_days == 0:
+                    adjusted_spot = float(spot_value)
+                elif start_days == 1:
+                    adjusted_spot = float(spot_value) - quote_points["ON"]
+                else:
+                    if "TN" not in quote_points:
+                        continue
+                    adjusted_spot = float(spot_value) - quote_points["ON"] - quote_points["TN"]
+            elif tenor == "TN":
+                helper_start_days = 1
+                adjusted_spot = float(spot_value) - quote_points["TN"]
+            else:
+                helper_start_days = start_days
+                adjusted_spot = float(spot_value)
+            helper = ql.FxSwapRateHelper(
+                ql.QuoteHandle(ql.SimpleQuote(float(quote_value) / factor)),
+                ql.QuoteHandle(ql.SimpleQuote(adjusted_spot)),
+                ql.Period(1, ql.Days), helper_start_days, calendar, convention,
+                False, known_currency == source, external,
+            )
+        else:
+            helper = ql.FxSwapRateHelper(
+                ql.QuoteHandle(ql.SimpleQuote(float(quote_value) / factor)), spot_handle,
+                _period(tenor), start_days, calendar, convention,
+                False, known_currency == source, external,
+            )
         helper_rows.append((quote_id, float(quote_value), helper, factor))
     return bootstrap_helper_curve(
         curve_id, helper_rows, asof=asof, day_counter=day_counter,
