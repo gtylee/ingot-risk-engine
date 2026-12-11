@@ -43,6 +43,10 @@ at `/tmp/ingot-ci-staged-v2-1208`:
   volatility residual is €0.1611; see
   [the receipt](benchmark-results/classic-cva-runtime-1210.json). This
   integration did not repeat that native comparison.
+- Sol's subsequent independent GO reports candidate CLI 45.53s versus native
+  ORE 38.34s, matching output keys, and a maximum FX volatility residual of
+  €0.1608. Those native results were provided by the review handoff and were
+  not rerun in this integration.
 - The BFRR lane's existing receipt reports 30 quarterly overnight tenor-basis
   pillars repriced with maximum error `1.29e-13` and maximum native discount
   factor difference `5.93e-7`; its focused lane run was 14 passed, 7 skipped.
