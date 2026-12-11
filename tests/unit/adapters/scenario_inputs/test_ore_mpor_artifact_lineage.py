@@ -60,7 +60,7 @@ def test_consumer_rejects_cube_from_different_raw_configuration(predecessor_run_
     run, cubes = predecessor_run_and_cubes
     changed_hashes = tuple(
         (name, sha256(b"different source configuration").hexdigest()
-         if name == "consumerOreXml" else digest)
+         if name == "producerOreXml" else digest)
         for name, digest in run.source_sha256
     )
     changed_run = replace(run, source_sha256=changed_hashes)
@@ -73,6 +73,35 @@ def test_consumer_rejects_cube_from_different_raw_configuration(predecessor_run_
         build_ore_mpor_predecessor_xva(
             run, netting_set_id="CPTY_A", cubes=changed_cubes,
         )
+
+
+def test_producer_cube_identity_excludes_consumer_policy_and_csa(predecessor_run_and_cubes):
+    run, cubes = predecessor_run_and_cubes
+    names = set(dict(run.source_sha256))
+    assert "consumerOreXml" not in names
+    assert "consumerNettingFile" not in names
+    cubes.lineage.assert_compatible(run, cubes)
+
+
+@pytest.mark.parametrize("source_name", ("consumerOreXml", "simulationFile"))
+def test_predecessor_rejects_stale_consumer_policy_or_producer_grid(
+    predecessor_run_and_cubes, tmp_path, source_name,
+):
+    run, _cubes = predecessor_run_and_cubes
+    source = run.source_files[source_name]
+    changed = tmp_path / source.name
+    raw = source.read_bytes()
+    if source_name == "consumerOreXml":
+        raw = raw.replace(b"<Parameter name=\"quantile\">0.95", b"<Parameter name=\"quantile\">0.90")
+    else:
+        raw = raw.replace(b"<Grid>290,2W</Grid>", b"<Grid>289,2W</Grid>")
+    assert raw != source.read_bytes()
+    changed.write_bytes(raw)
+    files = dict(run.source_files)
+    files[source_name] = changed
+    stale = replace(run, source_files=files)
+    with pytest.raises(UnsupportedInputError, match="source changed after calibration"):
+        stale.assert_sources_unchanged()
 
 
 def test_consumer_rejects_cube_with_different_factor_order(predecessor_run_and_cubes):

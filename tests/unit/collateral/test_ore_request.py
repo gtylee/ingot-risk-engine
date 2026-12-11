@@ -136,6 +136,28 @@ def test_source_cube_lineage_is_bound_but_runtime_artifact_availability_is_not_c
         synthetic_source_run_evidence(synthetic).validate_against(lineage)
 
 
+def test_producer_sample_count_is_read_from_source_not_pinned_to_1000(tmp_path):
+    folder = tmp_path / "Input"
+    shutil.copytree(FIXTURE_ROOT, folder)
+    simulation = folder / "simulation.xml"
+    root = ET.parse(simulation).getroot()
+    root.find("./Parameters/Samples").text = "16"
+    ET.ElementTree(root).write(simulation, encoding="utf-8", xml_declaration=True)
+    request = resolve(folder)
+    assert request.source_lineage.simulation_samples == 16
+
+
+def test_producer_grid_remains_bound_to_source_profile(tmp_path):
+    folder = tmp_path / "Input"
+    shutil.copytree(FIXTURE_ROOT, folder)
+    simulation = folder / "simulation.xml"
+    root = ET.parse(simulation).getroot()
+    root.find("./Parameters/Grid").text = "289,2W"
+    ET.ElementTree(root).write(simulation, encoding="utf-8", xml_declaration=True)
+    with pytest.raises(UnsupportedOreCollateralRequest, match="producer simulation settings"):
+        resolve(folder)
+
+
 def synthetic_resolved_market_request(request):
     """Attach synthetic-only source hashes to test the complete evidence contract."""
     fields = SOURCE_MARKET_REFERENCE_KEYS

@@ -138,7 +138,7 @@ def resolve_ore_symmetric_mpor_request(
     grid, discretization, scenario, calendars, sequence, seed, samples = _parse_simulation(simulation_root)
     if (grid != (290, "2W") or calendars != ("EUR", "USD", "GBP", "CHF")
             or discretization != "Exact" or scenario != "Simple"
-            or seed != 42 or samples != 1000 or sequence != "SobolBrownianBridge"):
+            or seed != 42 or samples <= 0 or sequence != "SobolBrownianBridge"):
         raise UnsupportedOreCollateralRequest("producer simulation settings differ from the pinned MPOR source profile")
 
     pfe = _finite_parameter(consumer_xva, "quantile")

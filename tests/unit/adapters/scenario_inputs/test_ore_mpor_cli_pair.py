@@ -3,6 +3,7 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 import shutil
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
@@ -60,9 +61,40 @@ def test_pair_uses_raw_contract_not_entrypoint_names(tmp_path):
     with pytest.raises(UnsupportedInputError, match="differs from committed bytes"):
         verify_mpor_predecessor_receipt(pair, manifest_name=MANIFEST_FILENAME)
     (out / lineage.producer_cube_file).write_bytes(files[lineage.producer_cube_file])
+    # Consumer edits don't invalidate producer-owned bytes; this resolver
+    # still re-parses and validates the current consumer contract.
     consumer.write_bytes(consumer.read_bytes() + b"\n")
-    with pytest.raises(UnsupportedInputError, match="matching complete source lineage"):
-        verify_mpor_predecessor_receipt(pair, manifest_name=MANIFEST_FILENAME)
+    assert verify_mpor_predecessor_receipt(
+        resolve_mpor_cli_pair(consumer), manifest_name=MANIFEST_FILENAME,
+    )["required_hashes"] == {name: sha256(content).hexdigest() for name, content in files.items()}
+
+
+def test_producer_can_own_artifacts_for_multiple_consumer_policies(tmp_path):
+    root = tmp_path / "Examples"
+    shutil.copytree(CASE, root)
+    folder = root / "ExposureWithCollateral/Input"
+    second = folder / "ore_threshold.xml"
+    shutil.copyfile(folder / "ore_mpor.xml", second)
+    threshold_csa = folder / "netting_threshold.xml"
+    shutil.copyfile(folder / "netting_mpor.xml", threshold_csa)
+    csa_root = ET.parse(threshold_csa).getroot()
+    csa_root.find("./NettingSet/CSADetails/ThresholdReceive").text = "1000000"
+    ET.ElementTree(csa_root).write(threshold_csa, encoding="utf-8", xml_declaration=True)
+    consumer_root = ET.parse(second).getroot()
+    xva = consumer_root.find("./Analytics/Analytic[@type='xva']")
+    xva.find("./Parameter[@name='csaFile']").text = threshold_csa.name
+    xva.find("./Parameter[@name='fva']").text = "Y"
+    xva.find("./Parameter[@name='colva']").text = "Y"
+    xva.find("./Parameter[@name='collateralFloor']").text = "Y"
+    ET.ElementTree(consumer_root).write(second, encoding="utf-8", xml_declaration=True)
+    producer_pair = resolve_mpor_cli_pair(folder / "ore.xml")
+    assert producer_pair.is_producer
+    assert producer_pair.producer.name == "ore.xml"
+    consumer_pair = resolve_mpor_cli_pair(second)
+    assert not consumer_pair.is_producer
+    assert consumer_pair.producer == (folder / "ore.xml").resolve()
+    assert consumer_pair.request.fva_requested
+    assert consumer_pair.request.netting_sets[0].threshold_receive == 1_000_000
 
 
 def test_signed_marginal_allocation_has_native_net_and_collateral_switch():

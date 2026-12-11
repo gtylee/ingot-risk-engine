@@ -68,8 +68,17 @@ def resolve_mpor_cli_pair(source: Path) -> MporCliPair:
             continue
         pair=_candidate_pair(source,candidate,producer)
         if pair is not None:matches.append(pair)
+    if producer:
+        # A producer owns the simulation cube and scenario data. Several
+        # consumers may point at those same artifacts; select one supported
+        # policy only as a validation context, not as producer lineage.
+        supported = [pair for pair in matches
+                     if _params(_root(pair.consumer), 'xva').get('exerciseNextBreak', 'N') == 'N']
+        if not supported:
+            raise UnsupportedInputError('MPOR producer requires a compatible consumer policy for source validation')
+        return supported[0]
     if len(matches)!=1:
-        raise UnsupportedInputError(f'MPOR requires one matching raw producer/consumer pair; found {len(matches)}')
+        raise UnsupportedInputError(f'MPOR consumer requires one matching raw producer; found {len(matches)}')
     return matches[0]
 
 
@@ -126,7 +135,6 @@ def verify_mpor_predecessor_receipt(pair: MporCliPair, *, manifest_name: str) ->
     provenance=[a for a in artifacts if a.get('name')=='predecessor_source_identity']
     if (len(provenance)!=1 or provenance[0].get('status')!='COMPLETE'
             or set(provenance[0].get('output_files',[]))!=set(required)
-            or provenance[0].get('consumer_sha256')!=sha256(pair.consumer.read_bytes()).hexdigest()
             or _file_digest(path)!=before):
         raise UnsupportedInputError('MPOR predecessor receipt lacks matching complete source lineage')
     return {'receipt_sha256':before,'generation_id':receipt['generation_id'],

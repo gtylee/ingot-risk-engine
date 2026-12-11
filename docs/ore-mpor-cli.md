@@ -17,13 +17,23 @@ request incomplete when requested curve/calibration companions are unavailable.
 The receipt distinguishes those supplemental artifacts from completed
 predecessor, simulation and Symmetric XVA reports.
 
-The producer identifies its uniquely matching sibling consumer by the raw
-source contract, not by an entry-point name. It publishes a depth-three
-float32 NPV/positive-flow/negative-flow cube and the configured aggregation
-scenario data. The stored flows cover payments in the interval (current
-simulation date, next date], using the coupon, currency conversion and
-numeraire at the current date; each leg is netted before the positive/negative
-split. T0 and terminal future-flow depths are zero.
+The producer owns its cube and scenario data independently of consumer count.
+Several consumer XML files may reference the same producer output. The
+producer uses one supported consumer only to validate source compatibility;
+consumer XML and CSA hashes are excluded from producer cube lineage. Each
+consumer validates its own policy and CSA against the producer's committed
+artifacts and regenerated source identity. The explicit
+`exerciseNextBreak=Y` consumer remains unsupported. The producer publishes a
+depth-three float32 NPV/positive-flow/negative-flow cube and the configured
+aggregation scenario data. The stored flows cover payments in the interval
+(current simulation date, next date], using the coupon, currency conversion
+and numeraire at the current date; each leg is netted before the
+positive/negative split. T0 and terminal future-flow depths are zero.
+
+The original `ore_threshold.xml` consumer also runs against the same producer
+generation and applies its own threshold CSA and requested funding and
+collateral adjustments. `ore_threshold_break.xml` is rejected because its
+`exerciseNextBreak=Y` policy is outside this predecessor slice.
 
 The consumer requires a committed INGOT generation receipt from the producer.
 It checks the receipt identity, source and consumer XML hashes, artifact
