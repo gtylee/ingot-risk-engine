@@ -279,17 +279,18 @@ def closeout_with_selected_csa(
     numeraire_paths: NumerairePaths,
     csa_terms: CsaTerms,
     *, initial_vm: float = 0.0,
-    cashflow_mode: MporCashFlowMode | str = MporCashFlowMode.NONE_PAY,
+    cashflow_mode: MporCashFlowMode | str | None = None,
     mpor_mode: str = "ActualDate",
 ) -> CollateralizedCloseoutPaths:
     """Feed raw source values through the generic active-CSA closeout kernels.
 
     The caller must resolve an active CSA and its currency/remuneration terms
-    before calling. ActualDate gap payments are selected by ORE's signed
-    ``NonePay``/``WePay``/``TheyPay``/``BothPay`` policy and accumulated by
-    the supplied measure numeraire from payment date to closeout date. For
-    ``StickyDate``, only ``NonePay`` is valid and the closeout mark already
-    carries the intervening flows, so its separate gap is zero.
+    before calling. When the mode is omitted, this ORE-bound adapter resolves
+    the source default: ``BothPay`` for ``ActualDate`` and ``NonePay`` for
+    ``StickyDate``. Explicit ActualDate modes use ORE's signed
+    ``NonePay``/``WePay``/``TheyPay``/``BothPay`` policy and supplied measure
+    numeraires. For ``StickyDate``, only ``NonePay`` is valid and the closeout
+    mark already carries the intervening flows, so its separate gap is zero.
     """
     if not isinstance(inputs, ExposureProductCloseoutInputs):
         raise TypeError("source exposure closeout inputs are required")
@@ -297,6 +298,17 @@ def closeout_with_selected_csa(
         raise TypeError("typed NumerairePaths are required")
     if not isinstance(csa_terms, CsaTerms):
         raise TypeError("resolved active CsaTerms are required")
+    if mpor_mode not in {"ActualDate", "StickyDate"}:
+        raise ValueError("MPOR mode must be ActualDate or StickyDate")
+    if cashflow_mode is None:
+        # Keep the source's mode default at this ORE-bound adapter boundary.
+        # ActualDate defaults to BothPay; StickyDate can only use NonePay.
+        cashflow_mode = (MporCashFlowMode.BOTH_PAY if mpor_mode == "ActualDate"
+                         else MporCashFlowMode.NONE_PAY)
+    try:
+        resolved_cashflow_mode = MporCashFlowMode(cashflow_mode)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("unsupported MPOR cashflow mode") from exc
     marks = inputs.marks
     identity = marks.identity
     if (numeraire_paths.identity != identity or numeraire_paths.dates != marks.dates
@@ -309,7 +321,8 @@ def closeout_with_selected_csa(
         raise ValueError("closeout gap mode must match the valuation mode bound to source marks")
     date_index = {day: index for index, day in enumerate(numeraire_paths.dates)}
     required_dates = closeout_schedule.default_dates + closeout_schedule.closeout_dates
-    if mpor_mode == "ActualDate":
+    if (mpor_mode == "ActualDate"
+            and resolved_cashflow_mode != MporCashFlowMode.BOTH_PAY):
         required_dates += inputs.payments.payment_dates
     if any(day not in date_index for day in required_dates):
         raise ValueError("numeraire grid omits a default, payment, or closeout date")
@@ -319,7 +332,8 @@ def closeout_with_selected_csa(
         event = []
         close_index = date_index[closeout]
         for payment in inputs.payments.payment_dates:
-            if mpor_mode == "StickyDate":
+            if (mpor_mode == "StickyDate"
+                    or resolved_cashflow_mode == MporCashFlowMode.BOTH_PAY):
                 event.append((1.0,) * len(numeraire_paths.path_ids))
                 continue
             payment_index = date_index[payment]
@@ -339,7 +353,7 @@ def closeout_with_selected_csa(
         path_ids=inputs.payments.path_ids, identity=identity)
     gaps: GapCashflowPaths = accumulate_gap_cashflows(
         inputs.payments, closeout_schedule, accumulation,
-        cashflow_mode=cashflow_mode, mpor_mode=mpor_mode)
+        cashflow_mode=resolved_cashflow_mode, mpor_mode=mpor_mode)
     return collateralized_closeout_from_raw_marks(
         inputs.marks, inputs.assignments, inputs.netting_set, margin_schedule,
         closeout_schedule, gaps, csa_terms, expected_identity=identity,
