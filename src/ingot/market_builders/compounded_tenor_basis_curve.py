@@ -1,6 +1,7 @@
 """Bootstrap a projection curve with a compounded receive-leg tenor basis."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import date
 from math import exp, log
@@ -16,11 +17,12 @@ from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 from ingot.market.curves import build_helper_curve_with_evidence
 from ingot.market_builders.root_finding import solve_bisection
+from ingot.market_builders.future_helper import _exact_history
 from ingot.market_builders.tenor_basis import (
     fair_overnight_tenor_basis_quote, prepare_tenor_basis_quote,
     tenor_basis_helper_cashflows,
 )
-from ingot.conventions.indices import resolve_index
+from ingot.conventions.indices import make_index, resolve_index
 from ingot.market_types import SelectedCurveSpec
 
 
@@ -88,7 +90,18 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
     def curve(days, dfs, extrapolate=True):
         return DiscountCurveNodes.from_quantlib(days, dfs).to_quantlib(counter, extrapolate=extrapolate)
 
-    with source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons):
+    with (source_curve_ql_state(asof, at_par_coupons=spec.at_par_coupons),
+          ExitStack() as histories):
+        # Overnight basis coupons can start today (zero fixing lag). Native
+        # ORE uses an available same-day fixing rather than forecasting it.
+        # Install only the selected file's observation for each index and
+        # restore the caller state after this curve's complete bootstrap.
+        if pay_is_overnight:
+            for name in dict.fromkeys((terms.pay_index, terms.receive_index)):
+                index = make_index(name, override=spec.index_overrides.get(name))
+                value = spec.calibration_fixings.get((name, asof))
+                values = {asof_q: value} if value is not None and index.isValidFixingDate(asof_q) else {}
+                histories.enter_context(_exact_history(index, values))
         by_quote = {item.quote_id: item for item in spec.quote_specs}
         products = sorted(((_period(by_quote[key].tenor), key) for key in segment.quote_ids if key in quotes),
                           key=lambda row: row[0])

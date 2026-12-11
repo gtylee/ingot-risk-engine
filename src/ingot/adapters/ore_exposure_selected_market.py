@@ -161,6 +161,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     request = type("CurveRequest", (), {
         "curve_config_file": paths["curveConfigFile"],
         "conventions_file": paths["conventionsFile"],
+        "fixing_data_file": paths.get("fixingDataFile"),
     })()
     spots = _selected_spots(roles, paths, asof, refs, set(requirements.pairs))
     basis_refs = []

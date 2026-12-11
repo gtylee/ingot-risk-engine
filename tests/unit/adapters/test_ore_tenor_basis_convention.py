@@ -76,3 +76,65 @@ def test_compounded_overnight_basis_uses_quarterly_overnight_legs():
         assert abs(spread)<1e-10
     finally:
         ql.Settings.instance().evaluationDate=old
+
+
+def test_source_overnight_basis_uses_published_asof_fixings_and_restores_history(tmp_path):
+    from datetime import date
+    import QuantLib as ql
+    from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
+    from ingot.conventions.indices import make_index
+
+    asof = date(2025, 2, 10)
+    qdate = ql.Date.from_date(asof)
+    config = tmp_path / "curve.xml"
+    conventions = tmp_path / "terms.xml"
+    market = tmp_path / "market.txt"
+    fixings = tmp_path / "fixings.txt"
+    config.write_text("""<CurveConfiguration><YieldCurves><YieldCurve>
+      <CurveId>pay-on</CurveId><Currency>USD</Currency><DiscountCurve/>
+      <Segments><Simple><Type>Deposit</Type><Conventions>deposit</Conventions>
+        <Quotes><Quote>MM/RATE/USD/0D/1D</Quote></Quotes></Simple>
+      <TenorBasis><Type>Tenor Basis Swap</Type><Conventions>basis</Conventions>
+        <ProjectionCurvePay>pay-on</ProjectionCurvePay>
+        <ProjectionCurveReceive>receive-on</ProjectionCurveReceive>
+        <Quotes><Quote>BASIS_SWAP/BASIS_SPREAD/1D/1D/USD/SOFR_FedFunds/6M</Quote></Quotes>
+      </TenorBasis></Segments><InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod><YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      </YieldCurve><YieldCurve><CurveId>receive-on</CurveId><Currency>USD</Currency>
+        <Segments><Simple><Type>Deposit</Type><Conventions>sofr-deposit</Conventions>
+          <Quotes><Quote>MM/RATE/USD/SOFR/0D/1D</Quote></Quotes></Simple></Segments>
+        <InterpolationVariable>Discount</InterpolationVariable><InterpolationMethod>LogLinear</InterpolationMethod>
+      </YieldCurve></YieldCurves></CurveConfiguration>""")
+    conventions.write_text("""<Conventions>
+      <Deposit><Id>deposit</Id><IndexBased>true</IndexBased><Index>USD-FedFunds</Index></Deposit>
+      <Deposit><Id>sofr-deposit</Id><IndexBased>true</IndexBased><Index>USD-SOFR</Index></Deposit>
+      <TenorBasisSwap><Id>basis</Id><PayIndex>USD-FedFunds</PayIndex><ReceiveIndex>USD-SOFR</ReceiveIndex>
+      <PayFrequency>3M</PayFrequency><ReceiveFrequency>3M</ReceiveFrequency><SpreadOnRec>true</SpreadOnRec>
+      <IncludeSpread>false</IncludeSpread><SubPeriodsCouponType>Compounding</SubPeriodsCouponType>
+      </TenorBasisSwap></Conventions>""")
+    market.write_text("""20250210 MM/RATE/USD/0D/1D 0.04
+20250210 BASIS_SWAP/BASIS_SPREAD/1D/1D/USD/SOFR_FedFunds/6M 0.001
+""")
+    fixings.write_text("")
+    dependency = ql.FlatForward(qdate, 0.043, ql.Actual365Fixed())
+    kwargs = dict(asof=asof, curve_id="pay-on", curve_config_file=config,
+        conventions_file=conventions, market_file=market, fixings_file=fixings,
+        dependency_curves={"receive-on": dependency})
+    index = make_index("USD-FedFunds")
+    original = tuple(zip(index.timeSeries().dates(), index.timeSeries().values()))
+    try:
+        index.clearFixings()
+        index.addFixing(qdate, 0.08)
+        absent = build_ore_helper_curve(**kwargs)
+        fixings.write_text("20250210 USD-FedFunds 0.05\n20250210 USD-SOFR 0.03\n")
+        observed = build_ore_helper_curve(**kwargs)
+        assert index.timeSeries()[qdate] == 0.08
+        assert observed.spec.calibration_fixings[("USD-FEDFUNDS", asof)] == 0.05
+        assert observed.spec.calibration_fixings[("USD-SOFR", asof)] == 0.03
+        end = ql.Date(11, 8, 2025)
+        assert abs(observed.curve.discount(end) - absent.curve.discount(end)) > 1e-5
+        assert all(abs(p.residual) < 1e-8 for p in observed.pillars)
+    finally:
+        index.clearFixings()
+        if original:
+            index.addFixings([r[0] for r in original], [r[1] for r in original])

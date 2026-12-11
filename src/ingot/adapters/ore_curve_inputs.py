@@ -298,16 +298,33 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                 and all(segment.projection_curve in {None, curve_id}
                         for segment in swap_segments)):
             discount_id = curve_id
-        future_indices = {s.future.index_name for s in helper_segments if s.future is not None
-                          and resolve_index(s.future.index_name).overnight}
+        calibration_indices = {s.future.index_name for s in helper_segments if s.future is not None
+                               and resolve_index(s.future.index_name).overnight}
+        for segment in helper_segments:
+            terms = segment.tenor_basis
+            if terms is not None:
+                calibration_indices.update(name for name in (terms.pay_index, terms.receive_index)
+                                           if resolve_index(name).overnight)
         calibration_fixings = {}
         fixing_sha = None
-        if future_indices:
+        if calibration_indices:
             if fixing_source is None:
                 fixing_source = read_selected_fixings(
                     SimpleNamespace(fixing_data_file=getattr(request, "fixing_data_file", None)))
-            calibration_fixings = {key: value for key, value in fixing_source.fixings.items()
-                                   if key[0] in future_indices}
+            # The index registry canonicalises its names (including the
+            # mixed-case ORE spelling of some overnight indices). Resolve
+            # source spellings to those same identities; do not silently
+            # discard a published fixing because of case.
+            selected_fixing_names = {name.upper(): name for name in calibration_indices}
+            for (name, fixing_date), value in fixing_source.fixings.items():
+                index_name = selected_fixing_names.get(name.upper())
+                if index_name is None:
+                    continue
+                key = (index_name, fixing_date)
+                if key in calibration_fixings:
+                    raise UnsupportedInputError(
+                        f"duplicate selected calibration fixing for {index_name} on {fixing_date}")
+                calibration_fixings[key] = value
             fixing_sha = fixing_source.source_sha256
         selected[curve_id] = SelectedCurveSpec(
             curve_id, currency,
