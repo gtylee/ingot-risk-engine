@@ -21,7 +21,7 @@ uv build --no-sources --out-dir dist
 ```
 
 Install either built artifact into a clean environment outside the checkout
-before a release. Run `ingot --help` and `python -c 'import ingot'` from
+before a release. Run `ingot --version` and `python -c 'import ingot'` from
 outside the source tree so Python cannot import the checkout accidentally.
 The ordinary install remains Torch-free. Install the optional `aad` extra
 only when using the PyTorch AAD APIs. On CPU-only systems, use the CPU wheel
