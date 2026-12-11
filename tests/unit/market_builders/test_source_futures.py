@@ -115,3 +115,15 @@ def test_source_future_fixing_changes_curve_and_receipt(tmp_path):
     assert dict(before.source_sha256)["fixing_data_file"] != dict(after.source_sha256)["fixing_data_file"]
     end = ql.Date(1, 3, 2016)
     assert abs(before.curve.discount(end) - after.curve.discount(end)) > 1e-5
+
+
+@pytest.mark.parametrize("method", ["Averaging", "Compounding"])
+def test_overnight_future_consumes_published_asof_fixing_when_available(tmp_path, method):
+    source = _stage(tmp_path, method=method)
+    absent = build_ore_helper_curve(curve_id="FUT", **source)
+    fixing = source["fixings_file"]
+    fixing.write_text(fixing.read_text() + "20160205 EUR-EONIA 0.045\n")
+    observed = build_ore_helper_curve(curve_id="FUT", **source)
+    assert abs(observed.curve.discount(ql.Date(1, 3, 2016))
+               - absent.curve.discount(ql.Date(1, 3, 2016))) > 1e-5
+    assert all(abs(p.residual) <= 1e-8 for p in observed.pillars)
