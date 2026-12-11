@@ -1,0 +1,42 @@
+name: Package smoke
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 8 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  built-artifacts:
+    name: Built wheel and sdist (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+        artifact: [wheel, sdist]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@v6
+      - name: Build distribution artifacts
+        run: uv build --no-sources --out-dir "$RUNNER_TEMP/dist"
+      - name: Install built artifact in an isolated environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/package-env"
+          uv pip install --python "$RUNNER_TEMP/package-env/bin/python" "QuantLib==1.44" "numpy>=1.24"
+          if [[ "${{ matrix.artifact }}" == wheel ]]; then
+            artifact=("$RUNNER_TEMP"/dist/ingot-*.whl)
+          else
+            artifact=("$RUNNER_TEMP"/dist/ingot-*.tar.gz)
+          fi
+          uv pip install --python "$RUNNER_TEMP/package-env/bin/python" "${artifact[0]}"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/package-env/bin/python" -c 'import importlib.metadata as m, importlib.util, sys; from packaging.version import Version; d=m.distribution("ingot"); assert Version(d.version).release; assert sys.version_info >= (3, 11); assert importlib.util.find_spec("torch") is None; import ingot; assert "torch" not in sys.modules'
+          "$RUNNER_TEMP/package-env/bin/ingot" --help
+          "$RUNNER_TEMP/package-env/bin/python" -c 'import QuantLib as q; assert q.__version__ == "1.44", q.__version__; print("QuantLib minimum", q.__version__)'

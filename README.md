@@ -52,6 +52,9 @@ source .venv/bin/activate
 python -m pip install -e .
 ```
 
+For wheel/sdist builds, compatibility details, and release smoke checks, see
+the [packaging guide](docs/packaging.md).
+
 A native ORE executable is not required to calculate with INGOT.
 
 ### Native Python: no XML required
