@@ -4,7 +4,9 @@ from __future__ import annotations
 import numpy as np
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
+from ingot.adapters.market_inputs.exposure_capfloor_surface import (
+    SelectedExposureOptionlets, resolve_exposure_optionlets,
+)
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.adapters.product_inputs.exposure_capfloor_terms import (
     ExposureCapFloorPartition, ExposureOvernightCapFloorContract,
@@ -45,7 +47,7 @@ def _overnight_source_fixings(assembly, contracts, observed):
     return {day: value for (name, day), value in selected.items() if name == index_name}
 
 
-def _validate_overnight_scenario_source(assembly, market, contract, surface):
+def _validate_overnight_scenario_source(assembly, market, contract, selected_surface):
     """Bind ON observation marks to the raw-selected curve and model date."""
     if (market.paths.identity.clock_reference_date != assembly.asof
             or market.paths.grid.calendar_dates[0] != assembly.asof):
@@ -59,8 +61,27 @@ def _validate_overnight_scenario_source(assembly, market, contract, surface):
             or binding.currency != contract.currency):
         raise UnsupportedInputError(
             f"overnight cap/floor scenario state is not bound to the raw {contract.index_name} projection curve")
-    if (surface is None or surface.index != contract.index_name
-            or surface.asof != assembly.asof):
+    pricing_objects = assembly.roles["pricing"].selector.objects
+    simulation_objects = assembly.roles["simulation"].selector.objects
+    pricing_volatilities = pricing_objects.get("CapFloorVolatilities")
+    simulation_volatilities = simulation_objects.get("CapFloorVolatilities")
+    selected_surface_reference = (pricing_volatilities.values.get(contract.currency)
+                                  if pricing_volatilities is not None else None)
+    simulation_surface_reference = (simulation_volatilities.values.get(contract.currency)
+                                    if simulation_volatilities is not None else None)
+    simulation_projection = simulation_objects["IndexForwardingCurves"].values.get(contract.index_name)
+    surface = (selected_surface.optionlet_surface
+               if isinstance(selected_surface, SelectedExposureOptionlets) else None)
+    if (not isinstance(selected_surface, SelectedExposureOptionlets)
+            or selected_surface.index != contract.index_name
+            or selected_surface.currency != contract.currency
+            or selected_surface.asof != assembly.asof
+            or selected_surface.reference != selected_surface_reference
+            or selected_surface.reference != simulation_surface_reference
+            or selected_surface.projection_reference != selected_reference
+            or selected_surface.projection_reference != simulation_projection
+            or not selected_surface.source_quote_keys
+            or surface is None or surface.index != contract.index_name):
         raise UnsupportedInputError(
             f"overnight cap/floor surface is not bound to the raw {contract.index_name} market state")
 
@@ -84,8 +105,9 @@ def price_exposure_capfloor_partition(run, book: ExposureCapFloorPartition):
                         if convention is not None and convention.overnight else
                         make_index(index,tenor=contract.tenor,override=contract.index_override))
             if isinstance(contract, ExposureOvernightCapFloorContract):
-                surface = surfaces[index].optionlet_surface
-                _validate_overnight_scenario_source(assembly, market, contract, surface)
+                selected_surface = surfaces[index]
+                _validate_overnight_scenario_source(assembly, market, contract, selected_surface)
+                surface = selected_surface.optionlet_surface
                 same_index = tuple(item for item in book.path_contracts
                     if isinstance(item, ExposureOvernightCapFloorContract)
                     and item.index_name == index)
