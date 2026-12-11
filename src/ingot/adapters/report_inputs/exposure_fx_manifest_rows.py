@@ -8,8 +8,9 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_market_types import (
-    ExposureMarketAssembly, ExposureMarketAssemblyError,
+    ExposureMarketAssembly,
 )
 from ingot.adapters.report_inputs.exposure_fx_source import (
     _market_fx_to_base, _source_fx_options, _validate_source_portfolio,

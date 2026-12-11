@@ -1,11 +1,15 @@
 from datetime import date
+from types import SimpleNamespace
 
 import QuantLib as ql
+import pytest
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
     build_selected_fx_forward_curve, selected_fx_forward_known_currencies,
+    selected_native_discount_references,
 )
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from xml.etree import ElementTree as ET
 
 
@@ -65,3 +69,12 @@ def test_fx_forward_known_currency_is_derived_from_selected_curve_quote_pair():
         </Quotes></CrossCurrency></Segments></YieldCurve></YieldCurves></CurveConfiguration>""")
 
     assert selected_fx_forward_known_currencies(config, {"Yield/EUR/EUR-IN-USD"}) == {"USD"}
+
+def test_native_discount_selection_reports_missing_role_or_currency():
+    with pytest.raises(ExposureMarketAssemblyError, match="no pricing market role"):
+        selected_native_discount_references({}, currencies={"CHF"})
+    role = SimpleNamespace(objects={
+        "DiscountingCurves": SimpleNamespace(values={"GBP": "Yield/GBP/GBP-SONIA"}),
+    })
+    with pytest.raises(ExposureMarketAssemblyError, match="lacks discount curve for CHF"):
+        selected_native_discount_references({"inccy": role}, currencies={"CHF"})

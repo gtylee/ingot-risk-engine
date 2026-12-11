@@ -8,6 +8,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import build_ccs_source_yield_curve
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 
 
@@ -19,7 +20,6 @@ def selected_native_discount_references(roles, market_config_file=None,
     else:
         role = roles.get("inccy") or roles.get("pricing")
         if role is None:
-            from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
             raise ExposureMarketAssemblyError("selected FX curve has no pricing market role")
     selected = {currency.strip().upper(): reference
                 for currency, reference in role.objects["DiscountingCurves"].values.items()}

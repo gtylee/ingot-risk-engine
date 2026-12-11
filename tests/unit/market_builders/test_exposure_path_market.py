@@ -8,7 +8,7 @@ import pytest
 
 from ingot.adapters.scenario_inputs.exposure_path_market import build_exposure_path_market
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 
 

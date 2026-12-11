@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_ccs_calibration_market import _build_curve_closure
+from ingot.adapters.market_inputs.exposure_ccs_curve_closure import _build_curve_closure
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import _read_quotes
 from ingot.adapters.market_inputs.ore_inflation_curve import (

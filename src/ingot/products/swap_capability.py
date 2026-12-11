@@ -6,6 +6,7 @@ from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.products.capabilities import ProductCapability
 from ingot.scenario_pricing.lgm_swap_paths import LgmSwapPathBindings, price_lgm_swap_path_marks
+from ingot.staged_swap_valuation import swap_state_coordinate_delta
 
 
 def price_swap(trade: Swap, **market_context):
@@ -33,10 +34,9 @@ def paid_swap_cashflows(rows):
 
 
 def state_coordinate_delta(*, plan, scenarios, date, path_id, bump=1e-5):
-    """Expose the staged API's central finite-difference state coordinate."""
-    from ingot.staged_api import state_coordinate_delta as implementation
-    return implementation(plan=plan, scenarios=scenarios, date=date,
-                          path_id=path_id, bump=bump)
+    """Expose the shared swap central finite-difference state coordinate."""
+    return swap_state_coordinate_delta(plan=plan, scenarios=scenarios, date=date,
+                                       path_id=path_id, bump=bump, price=value_swap_on_states)
 
 
 SWAP = ProductCapability(

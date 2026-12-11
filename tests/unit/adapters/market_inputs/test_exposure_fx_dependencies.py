@@ -6,7 +6,7 @@ import pytest
 from ingot.adapters.market_inputs.exposure_fx_dependencies import (
     selected_fx_smile_curve_references,
 )
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 
 
 def _role(mapping):

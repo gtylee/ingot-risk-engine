@@ -116,9 +116,10 @@ from .domain.exposure_request import (
     ExposureRequest, EPE, ENE, PFE, CVA, DVA, DigitalCV, EmpiricalCDF,
     NominalMonteCarlo, DefensiveImportanceSampling,
 )
-from .native_exposure_sampling import (
-    ExposureResult, ExposureSamplingReceipt, ExposureMeasureResult, PFEResult, run_exposure,
+from .exposure.sampling_results import (
+    ExposureResult, ExposureSamplingReceipt, ExposureMeasureResult, PFEResult,
 )
+from .native_exposure_sampling import run_exposure
 __all__ += [
     "ExposureRequest", "EPE", "ENE", "PFE", "CVA", "DVA", "DigitalCV", "EmpiricalCDF",
     "NominalMonteCarlo", "DefensiveImportanceSampling", "ExposureResult",

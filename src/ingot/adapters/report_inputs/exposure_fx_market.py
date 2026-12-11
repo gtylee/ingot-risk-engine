@@ -5,7 +5,8 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly, ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
 from ingot.domain import EvaluatedFXForward, FXForward, RunRequest
 from ingot.market_types import BuiltMarket

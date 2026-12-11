@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.market_inputs.exposure_ccs_calibration_market import _build_curve_closure
+from ingot.adapters.market_inputs.exposure_ccs_curve_closure import _build_curve_closure
 from ingot.adapters.risk_inputs.ore_credit_risk_source import (
     read_credit_risk_source, build_source_hazard, _bool,
 )

@@ -34,8 +34,9 @@ from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
     build_exposure_ccs_calibration_market,
 )
 from ingot.adapters.ore_exposure_market_ccs import ccs_calibration_market_summary
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_market_types import (
-    ExposureMarketAssembly, ExposureMarketAssemblyError, ExposureRoleMarket,
+    ExposureMarketAssembly, ExposureRoleMarket,
 )
 
 

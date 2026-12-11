@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.risk_inputs.ore_cross_currency_curve import (
+from ingot.adapters.risk_inputs.ore_cross_currency_declarations import (
     ConfiguredCrossCurrencySegment, validate_resettable_cross_currency_declarations,
 )
 from ingot.errors import UnsupportedInputError

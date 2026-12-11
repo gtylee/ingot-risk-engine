@@ -12,8 +12,9 @@ import QuantLib as ql
 
 from ingot.curve_views import curve_fingerprint
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_market_types import (
-    ExposureMarketAssembly, ExposureMarketAssemblyError,
+    ExposureMarketAssembly,
 )
 from ingot.simulation.domestic_paths import DOMESTIC_BANK_ACCOUNT, DomesticGaussianPaths
 from ingot.simulation.domestic_transition import DomesticGaussianSpec

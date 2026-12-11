@@ -4,7 +4,7 @@ from __future__ import annotations
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_exposure_requirements import selected_pair_key
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 
 
 def selected_fx_smile_curve_references(

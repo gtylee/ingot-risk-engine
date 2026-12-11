@@ -15,9 +15,8 @@ from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency import build_ccs_cross_currency_curve
 from ingot.adapters.ore_market_snapshot import _selected_mappings
-from ingot.adapters.risk_inputs.ore_cross_currency_curve import (
-    ConfiguredCrossCurrencySegment as _Segment, build_cross_currency_curve,
-)
+from ingot.adapters.risk_inputs.ore_cross_currency_declarations import ConfiguredCrossCurrencySegment as _Segment
+from ingot.adapters.risk_inputs.ore_cross_currency_curve import build_cross_currency_curve
 from ingot.adapters.risk_inputs.ore_cross_currency_dependencies import build_dependencies, load_quote_values
 from ingot.adapters.risk_inputs.ore_fx_risk_market import load_fx_risk_market_snapshot
 from ingot.domain import FXForward, RunRequest, Swap

@@ -7,7 +7,8 @@ from typing import overload
 from ingot.cashflows.native_swap_pricing import price_native_swap
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.exposure_request import ExposureRequest
-from ingot.native_exposure_sampling import ExposureResult, run_exposure
+from ingot.exposure.sampling_results import ExposureResult
+from ingot.native_exposure_sampling import run_exposure
 from ingot.domain.analytics_results import (
     AnalyticsResult, MarketResult, NativeCashflowValuation,
     NativePricingResult, NativeTradeValuation,

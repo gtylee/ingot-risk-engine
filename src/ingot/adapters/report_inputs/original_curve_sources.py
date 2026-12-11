@@ -9,7 +9,7 @@ import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.adapters.market_inputs.exposure_ccs_calibration_market import _build_curve_closure
+from ingot.adapters.market_inputs.exposure_ccs_curve_closure import _build_curve_closure
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.market_inputs.curvebuilding_raw_secondary import (
     CurveBuildingSecondarySources, build_curvebuilding_secondary_curves,

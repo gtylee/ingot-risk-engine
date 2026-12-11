@@ -24,9 +24,8 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fx import (
 from ingot.errors import UnsupportedInputError
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
-from ingot.adapters.risk_inputs.ore_cross_currency_curve import (
-    ConfiguredCrossCurrencySegment, build_cross_currency_curve,
-)
+from ingot.adapters.risk_inputs.ore_cross_currency_declarations import ConfiguredCrossCurrencySegment
+from ingot.adapters.risk_inputs.ore_cross_currency_curve import build_cross_currency_curve
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import _convention
 from ingot.market_builders.fixed_float_cross_currency import (
     FixedFloatCCSQuote, bootstrap_fixed_float_ccs_curve,

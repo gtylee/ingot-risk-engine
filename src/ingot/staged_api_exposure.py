@@ -6,6 +6,7 @@ import numpy as np
 from ingot.domain.exposure_request import EPE, ENE, PFE, DigitalCV
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.exposure.weighted_estimation import estimate_pfe
+from ingot.exposure.sampling_results import ExposureMeasureResult, PFEResult
 from ingot.staged_api_types import (
     EquityOptionValuations, PairedCollateralRequest, StagedExposureResult,
     SwapValuations,
@@ -54,9 +55,7 @@ def _equity_option_exposure(valuations: EquityOptionValuations, measures):
     for measure in (item for item in selected if isinstance(item, PFE)):
         estimate = estimate_pfe(marks, np.zeros((len(marks), 0)), weights,
                                  measure.quantile, measure.method)
-        from ingot.native_exposure_sampling import PFEResult
         pfe.append(PFEResult(measure, (estimate[0],), (estimate[1],)))
-    from ingot.native_exposure_sampling import ExposureMeasureResult
     result = ExposureMeasureResult(
         (epe,) if epe is not None else None,
         (ene,) if ene is not None else None, tuple(pfe), None, None)
@@ -77,7 +76,6 @@ def exposure(*, valuations: SwapValuations | EquityOptionValuations,
     selected = tuple(measures) or (EPE(), ENE(), PFE())
     if any(not isinstance(item, (EPE, ENE, PFE)) for item in selected):
         raise UnsupportedAnalyticsError("staged exposure currently supports EPE, ENE and PFE")
-    from ingot.native_exposure_sampling import ExposureMeasureResult, PFEResult
     output = {}
     npath = len(valuations.identity.path_ids)
     weights = np.ones(npath)

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
         CsaTerms, MarginEventSchedule, CloseoutSchedule, GapCashflowPaths,
         CollateralStatePaths, CollateralizedCloseoutPaths,
     )
-    from ingot.native_exposure_sampling import ExposureMeasureResult
+    from ingot.exposure.sampling_results import ExposureMeasureResult
 
 
 @dataclass(frozen=True, slots=True)
