@@ -7,6 +7,13 @@ The 1.44 floor is needed by the cap/floor helper API used in the supported
 source construction; older versions cannot express the same effective date
 and first-caplet exclusion. See the installation note in the README.
 
+The public PyPI distribution named `ingot` is unrelated to this project. Use
+the local checkout, an explicit local wheel path such as
+`python -m pip install ./dist/ingot-0.1.0-py3-none-any.whl`, or an explicitly
+configured private package source. Do not use bare `uv add ingot` or
+`pip install ingot`. This guide builds local artifacts; it does not publish
+them.
+
 Build both distributable formats with uv from the repository root:
 
 ```sh
