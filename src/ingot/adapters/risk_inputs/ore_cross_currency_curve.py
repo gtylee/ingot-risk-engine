@@ -185,6 +185,9 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
         raise UnsupportedSensitivityError("resettable basis needs configured settlement calendars")
     roll = _bday(basis_fields.get("RollConvention", ""))
     reset_reference = basis_calendar.advance(asof, settlement_days, ql.Days)
+    fx_spot_date = fx_calendar.advance(
+        fx_calendar.adjust(asof), int(fx_fields["SpotDays"]), ql.Days,
+        _bday(fx_fields.get("Convention", "F") or "F"))
     spot = float(quote_values[segment.spot_rate_id])
     flat_coupon_tenor = _period(basis_fields.get(
         "FlatTenor", flat_convention.tenor or "3M").strip())
@@ -225,8 +228,9 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
         base_discounts=tuple(float(fx_curve.discount(day)) for day in fx_curve.dates()),
         quotes=rows, source_currency=source, target_currency=target,
         fx_source_currency=source, fx_target_currency=target, spot_conversion=spot,
-        reset_reference_date=reset_reference, settlement_days=settlement_days,
-        calendar=basis_calendar, fx_calendar=fx_calendar, roll=roll,
+        reset_reference_date=reset_reference, fx_spot_settlement_date=fx_spot_date,
+        settlement_days=settlement_days,
+        calendar=basis_calendar, fx_calendar=basis_calendar, roll=roll,
         reference_coupon_tenor=spread_coupon_tenor,
         reset_coupon_tenor=flat_coupon_tenor, reference_index=spread_index,
         reset_index=flat_index, fixed_source_discount=external_discount,

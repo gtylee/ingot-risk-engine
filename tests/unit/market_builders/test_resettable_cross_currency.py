@@ -269,3 +269,52 @@ def test_resettable_helper_cashflow_kernel_accepts_configured_gbp_usd_roles():
     assert bumped_first_coupon.amount - next(
         flow for flow in result.cashflows if flow.leg_no == 0 and flow.cashflow_no == 2
     ).amount == pytest.approx(0.001 * bumped_first_coupon.accrual * 1_000_000.0)
+
+
+def test_fair_spread_converts_leg_pv_at_market_spot_date_not_reset_anchor():
+    """Native CrossCcySwapEngine rolls spot independently of the FX reset dates."""
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    calendar = ql.JointCalendar(ql.TARGET(), ql.UnitedStates(ql.UnitedStates.Settlement))
+    start = calendar.advance(asof, 2, ql.Days)
+    market_spot_date = calendar.advance(asof, 1, ql.Days)
+    # Separate discount and projection curves ensure a nonzero unspread PV.
+    reference_projection = ql.FlatForward(asof, 0.03, ql.Actual365Fixed())
+    reset_projection = ql.FlatForward(asof, 0.05, ql.Actual365Fixed())
+    reference_index = ql.Eonia(ql.YieldTermStructureHandle(reference_projection))
+    reset_index = ql.Sofr(ql.YieldTermStructureHandle(reset_projection))
+    maturity = start + ql.Period("2Y")
+    tenor = ql.Period("3M")
+    schedule = ql.Schedule(start, maturity, tenor, calendar,
+                           ql.ModifiedFollowing, ql.ModifiedFollowing,
+                           ql.DateGeneration.Backward, False)
+    reference_coupons = [ql.as_overnight_indexed_coupon(c) for c in
+                         ql.OvernightLeg([1.0], schedule, reference_index)]
+    reset_coupons = [ql.as_overnight_indexed_coupon(c) for c in
+                     ql.OvernightLeg([1.0], schedule, reset_index)]
+    spot = 1.2
+    reference_pv = sum(c.amount() * source.discount(c.date()) for c in reference_coupons)
+    reference_pv += source.discount(schedule[-1]) - source.discount(schedule[0])
+    annuity = sum(c.accrualPeriod() * source.discount(c.date()) for c in reference_coupons)
+    reset_pv = 0
+    for c in reset_coupons:
+        begin, end = c.accrualStartDate(), c.accrualEndDate()
+        notional = (spot * source.discount(begin) / target.discount(begin)
+                    * target.discount(start) / source.discount(start))
+        reset_pv += notional * (c.amount() * target.discount(c.date())
+                                - target.discount(begin) + target.discount(end))
+    rolled_spot = spot * target.discount(market_spot_date) / source.discount(market_spot_date)
+    expected = (reset_pv / rolled_spot - reference_pv) / annuity
+    kwargs = dict(
+        source_currency="EUR", target_currency="USD", fx_source_currency="EUR",
+        fx_target_currency="USD", spot_conversion=spot, reset_reference_date=start,
+        start_date=start, maturity_date=maturity, settlement_days=2, calendar=calendar,
+        fx_calendar=calendar, roll=ql.ModifiedFollowing, coupon_tenor=tenor,
+        reference_index=reference_index, reset_index=reset_index,
+        source_discount=source, target_discount=target)
+    actual = value_resettable_cross_currency_basis(
+        **kwargs, fx_spot_settlement_date=market_spot_date)
+    unrolled = value_resettable_cross_currency_basis(**kwargs)
+    assert actual.fair_spread == pytest.approx(expected, abs=1e-13)
+    assert actual.fair_spread != pytest.approx(unrolled.fair_spread, abs=1e-8)
+    assert actual.principal_cashflows == unrolled.principal_cashflows

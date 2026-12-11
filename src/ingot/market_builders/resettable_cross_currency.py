@@ -170,6 +170,7 @@ def value_resettable_cross_currency_basis(
     fx_target_currency: str,
     spot_conversion: float,
     reset_reference_date: ql.Date,
+    fx_spot_settlement_date: ql.Date | None = None,
     start_date: ql.Date,
     maturity_date: ql.Date,
     settlement_days: int,
@@ -262,7 +263,15 @@ def value_resettable_cross_currency_basis(
         reset_value += target_notional * (
             float(reset_coupon.amount()) * float(target_df(reset_coupon.date()))
             - float(target_df(start)) + float(target_df(end)))
-    fair = (reset_value / spot_conversion - reference_value) / spread_annuity
+    # CrossCcySwapEngine converts the discounted legs at the as-of rate,
+    # not at the quoted settlement spot. The FX reset index independently
+    # anchors its own projection at reset_reference_date. These anchors
+    # coincide only when the FX and CCS settlement conventions coincide.
+    market_spot_date = fx_spot_settlement_date or source_discount.referenceDate()
+    if market_spot_date < source_discount.referenceDate():
+        raise ValueError("FX spot settlement date precedes discount curve reference date")
+    spot_asof = spot_conversion * target_df(market_spot_date) / source_df(market_spot_date)
+    fair = (reset_value / spot_asof - reference_value) / spread_annuity
     return ResettableBasisValuation(fair, tuple(principal))
 
 
@@ -274,6 +283,7 @@ def resettable_cross_currency_basis_cashflows(
     target_currency: str,
     spot_conversion: float,
     reset_reference_date: ql.Date,
+    fx_spot_settlement_date: ql.Date | None = None,
     settlement_days: int,
     calendar: ql.Calendar,
     fx_calendar: ql.Calendar,
@@ -309,6 +319,7 @@ def resettable_cross_currency_basis_cashflows(
         source_currency=source_currency, target_currency=target_currency,
         fx_source_currency=source_currency, fx_target_currency=target_currency,
         spot_conversion=spot_conversion, reset_reference_date=reset_reference_date,
+        fx_spot_settlement_date=fx_spot_settlement_date,
         start_date=start, maturity_date=unadjusted_maturity,
         settlement_days=settlement_days, calendar=calendar, fx_calendar=fx_calendar,
         roll=roll, reference_coupon_tenor=reference_tenor,
@@ -392,6 +403,7 @@ def bootstrap_resettable_cross_currency_basis_curve(
     fx_target_currency: str,
     spot_conversion: float,
     reset_reference_date: ql.Date,
+    fx_spot_settlement_date: ql.Date | None = None,
     settlement_days: int,
     calendar: ql.Calendar,
     fx_calendar: ql.Calendar,
@@ -457,6 +469,7 @@ def bootstrap_resettable_cross_currency_basis_curve(
                 fx_target_currency=fx_target_currency,
                 spot_conversion=spot_conversion,
                 reset_reference_date=reset_reference_date,
+                fx_spot_settlement_date=fx_spot_settlement_date,
                 start_date=start, maturity_date=unadjusted_maturity,
                 settlement_days=settlement_days, calendar=calendar,
                 fx_calendar=fx_calendar, roll=roll,
