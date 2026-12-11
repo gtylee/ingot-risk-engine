@@ -56,15 +56,25 @@ def _paid_paths(plan: PreparedPlan, market: LgmScenarioMarket, bindings) -> dict
                     make_index(coupon.index, override=plan.request.market.index_conventions.override(coupon.index)),
                     history)
         final_rates = {}
+        observed = bindings.overnight_observed_fixings
         for coupon, row, _prefix, _remaining, rate in iter_overnight_rate_path_states(
                 bindings.overnight_coupons, dates, market, indices):
-            if dates[row] == coupon.fixing_dates[-1]:
+            last_fixing = coupon.fixing_dates[-1]
+            if dates[row] == last_fixing:
                 final_rates[(coupon.trade_id, coupon.leg_no, coupon.cashflow_no)] = rate
         for coupon in bindings.overnight_coupons:
             if coupon.pay_date <= dates[0]:
                 continue
             key = (coupon.trade_id, coupon.leg_no, coupon.cashflow_no)
             rate = final_rates.get(key)
+            # A fully fixed but unpaid coupon has no scenario event row at its
+            # final fixing. Reconstruct its contractual compounded rate from
+            # the same daily observations used by the ordinary pricing path.
+            if rate is None and coupon.fixing_dates[-1] <= dates[0]:
+                product = 1.0
+                for fixing, weight in zip(coupon.fixing_dates, coupon.weights, strict=True):
+                    product *= 1.0 + observed[coupon.index, fixing] * weight
+                rate = (product - 1.0) / coupon.rate_accrual
             if rate is None:
                 raise ValueError(f"overnight payment has no resolved paid coupon rate: {key}")
             amount = coupon.notional * coupon.accrual * (coupon.gearing * rate + coupon.spread)

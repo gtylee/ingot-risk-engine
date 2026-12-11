@@ -12,7 +12,9 @@ import numpy as np
 from ingot.adapters.report_inputs.exposure_linear_xva_sensitivity_base import (
     build_classic_xva_sensitivity_base,
 )
-from ingot.adapters.report_inputs.xva_sensitivity_report import report_shift_size
+from ingot.adapters.report_inputs.xva_sensitivity_report import (
+    aligned_volatility_keys, report_shift_size,
+)
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import _source_binding
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
@@ -145,11 +147,7 @@ def _counterparty_survival_valuation(run, survival_overrides, draws_id: str):
 def build_classic_xva_sensitivity_cli_reports(
     ore_xml: str | Path, *, calibrated_source=None, base_xva=None,
 ) -> tuple[dict[str, str], tuple[dict[str, object], ...]]:
-    """Revalue the requested zero-space XVA states on common native draws.
-
-    Par conversion is deliberately reported as partial until the configured
-    source-helper matrix is proven against every requested par bucket.
-    """
+    """Revalue the requested zero-space XVA states on common native draws."""
     entrypoint = Path(ore_xml).resolve()
     calibrated = calibrated_source or build_exposure_linear_calibrated_run(entrypoint)
     assembly = calibrated.assembly
@@ -164,6 +162,7 @@ def build_classic_xva_sensitivity_cli_reports(
     sensitivity = resolve_xva_sensitivity(
         definitions, assembly, base_currency=assembly.report_request.base_currency or "")
     market = build_xva_sensitivity_market(assembly, sensitivity)
+    aligned_vol_keys = aligned_volatility_keys(assembly, sensitivity)
     base_xva = base_xva or build_classic_xva_sensitivity_base(
         entrypoint, calibrated_source=calibrated)
     fine_dates = calibrated.calibrated_run.generated_paths.scenarios.grid.calendar_dates
@@ -252,7 +251,7 @@ def build_classic_xva_sensitivity_cli_reports(
         shift = shifts[key]
         rows_by_component[row.component].append((
             row.entity.netting_set_id, row.entity.trade_id or "", "false",
-            _factor_name(shift), f"{report_shift_size(shift, row.actual_shift):.6f}",
+            _factor_name(shift), f"{report_shift_size(shift, row.actual_shift, aligned_vol_keys):.6f}",
             "", "0.000000",
             result.reporting_currency, f"{row.base_value:.2f}", f"{row.delta_pnl:.2f}",
             "#N/A" if row.gamma_pnl is None else f"{row.gamma_pnl:.2f}"))
@@ -337,7 +336,7 @@ def build_classic_xva_sensitivity_cli_reports(
                     par_rows_by_component[component].append((
                         entity.netting_set_id, entity.trade_id or "", "true",
                         _factor_name(shift),
-                        f"{report_shift_size(shift, row.actual_shift):.6f}",
+                        f"{report_shift_size(shift, row.actual_shift, aligned_vol_keys):.6f}",
                         "", "0.000000",
                         result.reporting_currency, f"{row.base_value:.4f}",
                         f"{row.delta_pnl:.4f}", "#N/A"))

@@ -28,7 +28,7 @@ an error occurred: Failed to open file missing.xml
 ```
 
 INGOT follows that channel and status. Its usage names INGOT, version output is
-`INGOT version 0.1.0`, and `--help` remains an input path to match the native
+`INGOT version 0.2.0`, and `--help` remains an input path to match the native
 surface. For `--hash`, this Python build says that no source hash is embedded;
 it does not print an ORE version or claim an unavailable revision.
 
