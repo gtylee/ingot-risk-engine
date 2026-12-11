@@ -19,10 +19,12 @@ predecessor, simulation and Symmetric XVA reports.
 
 The producer owns its cube and scenario data independently of consumer count.
 Several consumer XML files may reference the same producer output. The
-producer uses one supported consumer only to validate source compatibility;
-consumer XML and CSA hashes are excluded from producer cube lineage. Each
-consumer validates its own policy and CSA against the producer's committed
-artifacts and regenerated source identity. The explicit
+producer validates the selected producer and consumer XML/conventions before
+building; consumer XML and CSA hashes are excluded from producer cube
+lineage. Each consumer separately validates its own supported coupon policy
+and CSA against the producer's committed artifacts and regenerated source
+identity. Consumer source binding therefore does not make producer artifact
+identity depend on future consumers. The explicit
 `exerciseNextBreak=Y` consumer remains unsupported. The producer publishes a
 depth-three float32 NPV/positive-flow/negative-flow cube and the configured
 aggregation scenario data. The stored flows cover payments in the interval

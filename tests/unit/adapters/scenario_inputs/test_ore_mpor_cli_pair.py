@@ -97,6 +97,45 @@ def test_producer_can_own_artifacts_for_multiple_consumer_policies(tmp_path):
     assert consumer_pair.request.netting_sets[0].threshold_receive == 1_000_000
 
 
+def test_public_cli_rejects_consumer_at_par_trade_policy(tmp_path):
+    """The consumer guard runs after receipt verification and fails the CLI closed."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    root = tmp_path / "Examples"
+    shutil.copytree(CASE, root)
+    folder = root / "ExposureWithCollateral/Input"
+    producer, consumer = folder / "ore.xml", folder / "ore_mpor.xml"
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[4] / "src"))
+    producer_run = subprocess.run(
+        [sys.executable, "-m", "ingot", str(producer)], cwd=root,
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert producer_run.returncode == 0, producer_run.stdout + producer_run.stderr
+
+    consumer_root = ET.parse(consumer).getroot()
+    setup = consumer_root.find("./Setup")
+    assert setup is not None
+    node = setup.find("./Parameter[@name='useAtParCouponsTrades']")
+    if node is None:
+        node = ET.SubElement(setup, "Parameter", name="useAtParCouponsTrades")
+    node.text = "N"
+    ET.ElementTree(consumer_root).write(consumer, encoding="utf-8", xml_declaration=True)
+    consumer_run = subprocess.run(
+        [sys.executable, "-m", "ingot", str(consumer)], cwd=root,
+        env=env, capture_output=True, text=True, check=False,
+    )
+    manifest = json.loads((folder.parent / "Output/nocollateral/ingot_original_report_manifest.json").read_text())
+    assert consumer_run.returncode != 0
+    assert not manifest["complete"]
+    assert "MPOR consumer lane does not represent useAtParCouponsTrades=N" in (
+        consumer_run.stdout + consumer_run.stderr
+        + json.dumps(manifest.get("artifacts", []))
+    )
+
+
 def test_signed_marginal_allocation_has_native_net_and_collateral_switch():
     values = np.array([[[20., 10., 10., 10.]], [[-10., -9., -9., -5.]]])
     collateral = np.array([[10., 0., .5, 10.]])

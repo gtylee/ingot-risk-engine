@@ -120,11 +120,12 @@ def resettable_cross_currency_basis_cashflows(
     for left, right in zip(valuation.principal_cashflows[::2],
                            valuation.principal_cashflows[1::2]):
         principal_by_period[left.value_date] = (left, right)
-    if (len(reference_coupons) != len(principal_by_period)
-            or not reference_coupons):
-        raise ValueError("resettable helper coupons and FX reset schedule differ")
-
     reset_coupon_skeleton = _leg_coupons(1.0, reset_schedule, reset_index)
+    reset_periods = tuple(_date(coupon.accrualStartDate()) for coupon in reset_coupon_skeleton)
+    if (not reset_coupon_skeleton or len(reset_periods) != len(principal_by_period)
+            or len(set(reset_periods)) != len(reset_periods)
+            or set(reset_periods) != set(principal_by_period)):
+        raise ValueError("resettable helper FX principal schedule differs from reset-leg coupons")
     target_notionals = tuple(
         -principal_by_period[_date(coupon.accrualStartDate())][0].amount_per_source_unit
         * notional for coupon in reset_coupon_skeleton)

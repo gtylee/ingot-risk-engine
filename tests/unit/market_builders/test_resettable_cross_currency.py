@@ -271,6 +271,48 @@ def test_resettable_helper_cashflow_kernel_accepts_configured_gbp_usd_roles():
     ).amount == pytest.approx(0.001 * bumped_first_coupon.accrual * 1_000_000.0)
 
 
+def test_resettable_cashflow_ledger_supports_six_month_reference_and_quarterly_fx_resets():
+    asof, source, target = _curves()
+    ql.Settings.instance().evaluationDate = asof
+    calendar = ql.JointCalendar(
+        ql.UnitedKingdom(), ql.UnitedStates(ql.UnitedStates.Settlement),
+        ql.JoinHolidays,
+    )
+    start = calendar.advance(asof, 2, ql.Days)
+    reference = ql.GBPLibor(ql.Period(6, ql.Months), ql.YieldTermStructureHandle(source))
+    reset = ql.USDLibor(ql.Period(3, ql.Months), ql.YieldTermStructureHandle(target))
+    args = dict(
+        source_currency="GBP", target_currency="USD", fx_source_currency="GBP",
+        fx_target_currency="USD", spot_conversion=1.3,
+        reset_reference_date=start, start_date=start,
+        maturity_date=start + ql.Period(1, ql.Years), settlement_days=2,
+        calendar=calendar, fx_calendar=calendar, roll=ql.ModifiedFollowing,
+        reference_coupon_tenor=ql.Period(6, ql.Months),
+        reset_coupon_tenor=ql.Period(3, ql.Months),
+        reference_index=reference, reset_index=reset,
+        source_discount=source, target_discount=target,
+    )
+    quote = value_resettable_cross_currency_basis(**args)
+    ledger = resettable_cross_currency_basis_cashflows(
+        asof=asof,
+        quote=ResettableBasisQuote("mixed tenor", "1Y", quote.fair_spread),
+        source_currency="GBP", target_currency="USD", spot_conversion=1.3,
+        reset_reference_date=start, settlement_days=2, calendar=calendar,
+        fx_calendar=calendar, roll=ql.ModifiedFollowing,
+        reference_coupon_tenor=ql.Period(6, ql.Months),
+        reset_coupon_tenor=ql.Period(3, ql.Months),
+        reference_index=reference, reset_index=reset,
+        source_discount=source, target_discount=target,
+    )
+    assert [sum(flow.leg_no == leg for flow in ledger.cashflows)
+            for leg in (0, 1, 2)] == [4, 4, 8]
+    source_pv = sum(flow.amount * flow.discount_factor
+                    for flow in ledger.cashflows if flow.leg_no == 0)
+    target_pv = sum(flow.amount * flow.discount_factor
+                    for flow in ledger.cashflows if flow.leg_no in (1, 2))
+    assert source_pv + target_pv / 1.3 == pytest.approx(0.0, abs=1e-7)
+
+
 def test_fair_spread_converts_leg_pv_at_market_spot_date_not_reset_anchor():
     """Native CrossCcySwapEngine rolls spot independently of the FX reset dates."""
     asof, source, target = _curves()

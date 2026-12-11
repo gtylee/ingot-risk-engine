@@ -79,3 +79,15 @@ pricing, and report output through the CLI. Thus these four configurations
 have a parsed parameter contract and a bounded serializer contract, but the
 complete portfolio reports remain gated. No native ORE executable or output
 was used here.
+
+The separate raw BFRR ordinary-CLI check has a narrower result: its NPV rows
+match the independent native report within the recorded tolerance, while its
+`additional_results.csv` is only a computed supplemental report. In the
+recorded two-trade comparison it contains 43 rows versus 49 native rows,
+including the three native `PricingConfig*` fields per trade that are not yet
+emitted by this route. Its `valueDate` is typed as `date` by INGOT and as
+`string` by the pinned native writer. Therefore the supplemental report is
+not claimed as row- or type-equivalent; this does not change the independently
+verified 37-pillar curve checks or the scoped NPV result. The same CLI run
+reports simulation and portfolio details as `UNSUPPORTED`, so it is not a
+complete XVA or portfolio acceptance.

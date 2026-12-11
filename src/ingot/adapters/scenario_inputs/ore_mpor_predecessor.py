@@ -298,10 +298,21 @@ def build_ore_mpor_predecessor_run(
     raw_sources = _raw_source_files(producer, consumer, source_files, request)
     full_hashes = _source_hashes(raw_sources)
     hashes = dict(full_hashes)
-    for name in ("producerOreXml",):
-        validate_standard_index_source_files(raw_sources[name], raw_sources["conventionsFile"],
-            entrypoint_sha256=hashes[name], conventions_sha256=hashes["conventionsFile"],
-            lane="MPOR predecessor lane")
+    validate_standard_index_source_files(
+        raw_sources["producerOreXml"], raw_sources["conventionsFile"],
+        entrypoint_sha256=hashes["producerOreXml"],
+        conventions_sha256=hashes["conventionsFile"],
+        lane="MPOR predecessor lane",
+    )
+    # Consumer policy is validated against the request's bound consumer XML,
+    # but is intentionally excluded from producer cube identity.
+    consumer_hash = dict(request.source_lineage.source_sha256)["consumer_ore_xml"]
+    validate_standard_index_source_files(
+        raw_sources["consumerOreXml"], raw_sources["conventionsFile"],
+        entrypoint_sha256=consumer_hash,
+        conventions_sha256=hashes["conventionsFile"],
+        lane="MPOR consumer lane",
+    )
     initial = build_exposure_ccs_calibration_market(
         simulation_file=source_files["simulationFile"],
         curve_config_file=source_files["curveConfigFile"],
