@@ -140,20 +140,9 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             config, roles["pricing"], requirements.option_pairs))
     known_currencies = selected_fx_forward_known_currencies(config, refs)
     native_discount_refs = (selected_native_discount_references(
-        roles, paths["marketConfigFile"], set(known_currencies))
+        roles, paths["marketConfigFile"], set(known_currencies), config_root=config)
         if known_currencies and "pricing" in roles else {})
     refs.update(native_discount_refs.values())
-    yield_definitions = {
-        (node.findtext("./CurveId") or "").strip():
-        (node.findtext("./Currency") or "").strip().upper()
-        for node in config.findall("./YieldCurves/YieldCurve")
-    }
-    for reference in native_discount_refs.values():
-        parts = reference.split("/")
-        if (len(parts) != 3 or parts[0] != "Yield"
-                or yield_definitions.get(parts[-1]) != parts[1].upper()):
-            raise ExposureMarketAssemblyError(
-                f"invalid selected inCcy discount reference {reference!r}")
     # The legacy multi-payment-period tenor basis helper remains a strictly
     # bounded source recipe. Keep its dependency identities together if selected.
     # The generic role closure handles other currencies and configurations.

@@ -580,3 +580,81 @@ def test_source_snapshot_change_is_detected(assembly, tmp_path):
     altered_fixings.write_bytes(original_fixings.read_bytes() + b"\n# changed after construction\n")
     with pytest.raises(ExposureCcsMarketError, match="fixingDataFile"):
         market.assert_sources_unchanged({"fixingDataFile": altered_fixings})
+
+def test_inccy_fallback_role_currency_is_checked_by_both_market_assemblies(assembly, tmp_path):
+    """Calibrate the actual selected 3M FX curve; a wrong-currency fit is not valid."""
+    from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
+    from ingot.adapters.ore_exposure_requirements import portfolio_market_requirements
+    from ingot.adapters.ore_exposure_selected_market import build_selected_exposure_market
+
+    # Use the source's EUR collateralised-in-USD curve, restricted to its
+    # FX-forward segment with its DiscountCurve ID omitted (ORE inCcy fallback).
+    config = ET.parse(assembly.source_files["curveConfigFile"])
+    target = next(node for node in config.getroot().findall("./YieldCurves/YieldCurve")
+                  if node.findtext("CurveId") == "EUR-IN-USD")
+    segments = target.find("Segments")
+    for segment in tuple(segments):
+        if segment.findtext("Type") != "FX Forward":
+            segments.remove(segment)
+        else:
+            segment.find("DiscountCurve").text = None
+    config_file = tmp_path / "curveconfig.xml"
+    config.write(config_file)
+    reference = "Yield/EUR/EUR-IN-USD"
+
+    roles = {name: role.selector for name, role in assembly.roles.items()}
+    pricing = roles["pricing"]
+    objects = dict(pricing.objects)
+    discounts = objects["DiscountingCurves"]
+    objects["DiscountingCurves"] = replace(discounts, values=dict(discounts.values) | {"EUR": reference})
+    roles["pricing"] = replace(pricing, objects=objects)
+
+    source = dict(assembly.source_files)
+    source["curveConfigFile"] = config_file
+    source["marketConfigFile"] = tmp_path / "todaysmarket.xml"
+    market = ET.parse(assembly.source_files["marketConfigFile"])
+    root = market.getroot()
+    # Select an independent inCcy role without altering the ordinary
+    # pricing/simulation/calibration configurations or their references.
+    config_node = ET.SubElement(root, "Configuration", id="inccy")
+    ET.SubElement(config_node, "DiscountingCurvesId").text = "native-discount-test"
+    group = ET.SubElement(root, "DiscountingCurves", id="native-discount-test")
+    native_discount = next(node for node in root.findall("./DiscountingCurves")
+                           if node.get("id") == "ois")
+    for child in native_discount:
+        ET.SubElement(group, child.tag, child.attrib).text = child.text
+    usd = next(child for child in group if child.get("currency") == "USD")
+    requirements = portfolio_market_requirements(source["portfolioFile"], "EUR")
+
+    def selected_market():
+        return build_selected_exposure_market(source, assembly.asof, roles, requirements, ())
+
+    def calibration_market():
+        return build_exposure_ccs_calibration_market(
+            simulation_file=source["simulationFile"], curve_config_file=source["curveConfigFile"],
+            conventions_file=source["conventionsFile"], market_config_file=source["marketConfigFile"],
+            market_data_file=source["marketDataFile"], fixing_data_file=source["fixingDataFile"],
+            asof=assembly.asof, market_roles=roles, existing_curves=assembly.available_curves,
+        )
+
+    # Both routes must independently validate the configured role, including
+    # the deceptive case where the reference itself is correctly labelled.
+    for wrong, diagnostic in (
+        ("Yield/EUR/EUR1D", "currency differs from its role"),
+        ("Yield/USD/EUR1D", "currency differs from its configured curve"),
+    ):
+        usd.text = wrong
+        market.write(source["marketConfigFile"])
+        for build in (selected_market, calibration_market):
+            with pytest.raises(ExposureMarketAssemblyError, match=diagnostic):
+                build()
+
+    usd.text = "Yield/USD/USD1D"
+    market.write(source["marketConfigFile"])
+    selected = selected_market()
+    calibration = calibration_market()
+    assert reference not in selected.blockers
+    assert reference not in calibration.curve_blockers
+    day = ql.Date.from_date(assembly.asof) + ql.Period("3M")
+    assert selected.curves[reference].discount(day) == pytest.approx(
+        calibration.curve_objects[reference].discount(day), rel=1e-12)

@@ -10,7 +10,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _convention, _curve_calendar, _curve_reference, _one,
+    _convention, _curve_calendar, _curve_reference, _one, validate_inccy_discount_reference,
 )
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _period
@@ -66,6 +66,7 @@ def _source_curve(
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
     native_discount_references: Mapping[str, str] | None = None,
+    curve_config_root: ET.Element | None = None,
     cashflows: list[RateHelperCashflowGroup] | None = None,
     curve_id: str | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...], CcsFxSpot, ET.Element]:
@@ -91,6 +92,9 @@ def _source_curve(
         if not known_curve_reference:
             raise UnsupportedInputError(
                 f"selected FX-forward curve requires the {known_currency} inCcy discount curve")
+        if curve_config_root is None:
+            raise UnsupportedInputError("selected FX-forward fallback requires the source curve configuration")
+        validate_inccy_discount_reference(known_currency, known_curve_reference, curve_config_root)
     known_curve = _required_curve(available_curves, known_curve_reference)
     calendar = _curve_calendar(_one(convention, "AdvanceCalendar"))
     if calendar is None:

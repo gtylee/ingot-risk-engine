@@ -8,12 +8,15 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import build_ccs_source_yield_curve
+from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import validate_inccy_discount_reference
 from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.errors import UnsupportedInputError
 
 
 def selected_native_discount_references(roles, market_config_file=None,
-                                        currencies: set[str] | None = None) -> dict[str, str]:
+                                        currencies: set[str] | None = None, *,
+                                        config_root: ET.Element) -> dict[str, str]:
     """Return ORE's ``inccy`` discount curve per known currency."""
     if market_config_file is not None:
         role = resolve_pricing_configuration(market_config_file, "inccy")
@@ -21,15 +24,23 @@ def selected_native_discount_references(roles, market_config_file=None,
         role = roles.get("inccy") or roles.get("pricing")
         if role is None:
             raise ExposureMarketAssemblyError("selected FX curve has no pricing market role")
-    selected = {currency.strip().upper(): reference
-                for currency, reference in role.objects["DiscountingCurves"].values.items()}
-    if currencies is None:
-        return selected
-    missing = currencies - selected.keys()
+    selected = {}
+    for raw_currency, reference in role.objects["DiscountingCurves"].values.items():
+        currency = raw_currency.strip().upper()
+        if currencies is not None and currency not in currencies:
+            continue
+        if currency in selected:
+            raise ExposureMarketAssemblyError(
+                f"selected inCcy discount role has duplicate currency {currency}")
+        try:
+            selected[currency] = validate_inccy_discount_reference(currency, reference, config_root)
+        except UnsupportedInputError as exc:
+            raise ExposureMarketAssemblyError(str(exc)) from exc
+    missing = (currencies or set()) - selected.keys()
     if missing:
         raise ExposureMarketAssemblyError(
             f"selected inCcy configuration lacks discount curve for {sorted(missing)[0]}")
-    return {currency: selected[currency] for currency in sorted(currencies)}
+    return {currency: selected[currency] for currency in sorted(selected)}
 
 
 def is_selected_fx_forward_curve(config_root: ET.Element, reference: str) -> bool:

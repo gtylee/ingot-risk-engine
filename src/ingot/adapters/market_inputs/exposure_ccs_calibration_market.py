@@ -177,7 +177,8 @@ def build_exposure_ccs_calibration_market(
     _validate_selected_curve_roles(config_root, market_roles, references)
     known_currencies = selected_fx_forward_known_currencies(config_root, references)
     native_discount_refs = selected_native_discount_references(
-        market_roles, source_paths["marketConfigFile"], set(known_currencies))
+        market_roles, source_paths["marketConfigFile"], set(known_currencies),
+        config_root=config_root)
     if known_currencies:
         references = tuple(sorted(set(references) | set(native_discount_refs.values())))
     swaps, fxvols, spots = build_ccs_volatility_market(

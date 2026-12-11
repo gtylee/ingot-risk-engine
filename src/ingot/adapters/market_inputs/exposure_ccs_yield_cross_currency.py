@@ -13,7 +13,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
     _curve_calendar, _curve_reference, _day_counter, _frequency, _one,
-    _term_index,
+    _term_index, validate_inccy_discount_reference,
 )
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_basis import (
     _basis_quote_curve,
@@ -41,6 +41,7 @@ def build_ccs_cross_currency_curve(
     native_discount_references: Mapping[str, str] | None = None,
     fixings_file: Path | None = None,
     curve_config_file=None,
+    curve_config_root: ET.Element | None = None,
     conventions_file=None,
     cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
@@ -103,6 +104,7 @@ def build_ccs_cross_currency_curve(
                 day_counter=day_counter, extrapolate=extrapolate, quote_values=quote_values,
                 available_curves=available_curves, selected_spots=selected_spots,
                 native_discount_references=native_discount_references,
+                curve_config_root=curve_config_root,
                 cashflows=cashflows, curve_id=curve_id,
             )
             all_pillars.extend(pillars)
@@ -281,15 +283,14 @@ def _build_resettable_curve(
         raise UnsupportedInputError("selected FX-forward currencies do not include its Yield currency")
     known_currency = target if currency.upper() == source else source
     fx_discount_id = _one(fx_segment, "DiscountCurve", optional=True)
+    root = ET.parse(curve_config_file).getroot()
     if not fx_discount_id:
         native_reference = native_discount_references.get(known_currency)
         if not native_reference:
             raise UnsupportedInputError(
                 f"selected FX-forward curve requires the {known_currency} inCcy discount curve")
-        native_parts = native_reference.split("/")
-        if len(native_parts) != 3 or native_parts[0] != "Yield" or native_parts[1] != known_currency:
-            raise UnsupportedInputError("selected inCcy FX discount reference is malformed")
-        fx_discount_id = native_parts[-1]
+        validate_inccy_discount_reference(known_currency, native_reference, root)
+        fx_discount_id = native_reference.rsplit("/", 1)[-1]
     selected_ids = {
         fx_discount_id,
         _one(basis_segment, "DiscountCurve", optional=True) or "",
@@ -310,8 +311,6 @@ def _build_resettable_curve(
     curve_currencies = {}
     # The full configured mapping is needed to validate both sides of the FX
     # pair; roles and dependencies still supply the actual curve objects.
-    from xml.etree import ElementTree as ET
-    root = ET.parse(curve_config_file).getroot()
     for node in root.findall("./YieldCurves/YieldCurve"):
         configured_id = (node.findtext("./CurveId") or "").strip()
         configured_currency = (node.findtext("./Currency") or "").strip().upper()

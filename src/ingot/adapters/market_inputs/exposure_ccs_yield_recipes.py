@@ -197,7 +197,7 @@ def _build_ccs_source_yield_curve_impl(
             extrapolate=extrapolation in {"true", "yes", "1", "y"},
             available_curves=available_curves, selected_spots=selected_spots,
             native_discount_references=native_discount_references,
-            curve_config_file=curve_config_file,
+            curve_config_file=curve_config_file, curve_config_root=root,
             conventions_file=conventions_file,
             fixings_file=fixings_file,
             cashflows=cashflows,
