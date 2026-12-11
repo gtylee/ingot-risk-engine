@@ -18,9 +18,6 @@ from ingot.adapters.market_inputs.exposure_fx_dependencies import (
 from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
     selected_fx_forward_known_currencies, selected_native_discount_references,
 )
-from ingot.adapters.market_inputs.exposure_usd import (
-    ExposureUsdClosure, ExposureUsdSources, build_exposure_usd_closure,
-)
 from ingot.market_builders.compounded_tenor_basis_curve import build_compounded_tenor_basis_curve
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
@@ -35,7 +32,6 @@ class SelectedExposureMarket:
     curve_quote_hashes: Mapping[str, str]
     blockers: Mapping[str, str]
     curve_quote_evidence: Mapping[str, tuple[str, float]]
-    source_usd: ExposureUsdClosure | None = None
 
 
 def _selected_spots(roles, paths, asof, refs, required_pairs):
@@ -249,9 +245,4 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             raise ExposureMarketAssemblyError(f"ambiguous selected curve id {curve_id}")
         evidence[curve_id] = digest
     by_reference = {reference: (digest, residuals[reference]) for reference, digest in hashes.items()}
-    usd = None
-    if "CapFloor" in requirements.kinds:
-        source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
-                                    paths["marketDataFile"], asof)
-        usd = build_exposure_usd_closure(source)
-    return SelectedExposureMarket(curves, spots, evidence, blockers, by_reference, usd)
+    return SelectedExposureMarket(curves, spots, evidence, blockers, by_reference)

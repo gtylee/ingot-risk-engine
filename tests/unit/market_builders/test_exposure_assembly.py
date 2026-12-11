@@ -5,6 +5,7 @@ from pathlib import Path
 from shutil import copy2
 from dataclasses import replace
 from xml.etree import ElementTree as ET
+from types import SimpleNamespace
 
 import pytest
 import QuantLib as ql
@@ -14,6 +15,24 @@ from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 
 
 INPUT = NATIVE_ROOT / 'Examples/Exposure/Input'
+
+
+def test_mixed_overnight_capfloor_does_not_select_legacy_usd_term_diagnostic(tmp_path):
+    from ingot.adapters.ore_exposure_market import _supports_legacy_usd_cubic_diagnostic
+
+    config = tmp_path / "curveconfig.xml"
+    config.write_text("""<CurveConfiguration><CapFloorVolatilities>
+      <CapFloorVolatility><CurveId>GBP_ON</CurveId><VolatilityType>Normal</VolatilityType>
+      <InputType>OptionletVolatilities</InputType><Index>GBP-SONIA</Index></CapFloorVolatility>
+      <CapFloorVolatility><CurveId>USD_CF_N</CurveId><VolatilityType>Normal</VolatilityType>
+      <IborIndex>USD-LIBOR-3M</IborIndex></CapFloorVolatility>
+      </CapFloorVolatilities></CurveConfiguration>""")
+    roles = {"pricing": SimpleNamespace(objects={"CapFloorVolatilities": SimpleNamespace(
+        values={"GBP": "CapFloorVolatility/GBP/GBP_ON"})})}
+    requirements = SimpleNamespace(kinds=frozenset({"CapFloor", "Swap"}),
+                                    currencies=frozenset({"GBP", "EUR"}),
+                                    indexes=frozenset({"GBP-SONIA"}))
+    assert not _supports_legacy_usd_cubic_diagnostic(requirements, roles, config)
 
 
 @pytest.mark.skipif(not (INPUT / "ore_fx.xml").is_file(), reason="pinned ORE source unavailable")
