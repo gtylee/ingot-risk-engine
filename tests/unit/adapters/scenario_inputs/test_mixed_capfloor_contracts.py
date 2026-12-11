@@ -231,12 +231,14 @@ def test_lgm_capfloor_black_scenario_mark_uses_index_rate_distribution(vol_type,
     np.testing.assert_allclose(actual[0],expected,rtol=0,atol=1e-8)
 
 
-def _overnight_optionlet_path_fixture(volatility=.15):
+def _overnight_optionlet_path_fixture(volatility=.15, index_name="USD-SOFR",
+                                     option_type="cap", position=1.):
     from ingot.cashflows.native_path_book import OvernightOptionletPathCoupon, OvernightPathCoupon
+    from ingot.cashflows.native_path_book import _ql_compounded_rate_basis
     from ingot.scenario_pricing.lgm_overnight_path_marks import price_overnight_optionlet_path_coupons
     from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings
 
-    index=ql.Sofr()
+    index=ql.Sofr() if index_name == "USD-SOFR" else ql.Sonia()
     calendar=index.fixingCalendar()
     asof=date(2024,1,2)
     qasof=ql.Date.from_date(asof)
@@ -251,34 +253,41 @@ def _overnight_optionlet_path_fixture(volatility=.15):
     last=fixings[-1]
     partial=calendar.advance(ql.Date.from_date(fixings[0]),2,ql.Days).to_date()
     dates=(asof,partial,last,pay)
+    coupon_day_counter=index.dayCounter()
+    coupon_accrual=float(coupon_day_counter.yearFraction(values[0],values[-1]))
+    rate_basis=_ql_compounded_rate_basis(index)
+    currency=index_name[:3]
     geometry=OvernightPathCoupon("ON-cap",1,1,pay,value_dates[0],value_dates[-1],
-        sum(weights),sum(weights),"index",1_000_000.,True,"USD","USD-SOFR",0.,
+        coupon_accrual,sum(weights) if rate_basis=="index" else coupon_accrual,
+        rate_basis,1_000_000.,True,currency,index_name,0.,
         fixings,value_dates,weights)
-    optionlet=OvernightOptionletPathCoupon(geometry,"cap",1.,.01)
+    optionlet=OvernightOptionletPathCoupon(geometry,option_type,position,.01)
     path_ids=(0,1,2,3)
     scenario_rates=np.asarray([.015,.02,.025,.03])
     market=SimpleNamespace(paths=SimpleNamespace(path_ids=path_ids,
         grid=SimpleNamespace(calendar_dates=dates)),
-        projection_curves={"USD-SOFR":SimpleNamespace(currency="USD",curve=object())},
+        projection_curves={index_name:SimpleNamespace(currency=currency,curve=object())},
         conditional_projection_curves={},
         forward_rate=lambda index,today,value,maturity,accrual:scenario_rates.copy(),
         conditional_bond=lambda currency,today,maturity,curve=None:
-            np.exp(-scenario_rates*np.asarray([(maturity-today).days/360.]*len(path_ids))),
+            np.exp(-scenario_rates*np.asarray([
+                coupon_day_counter.yearFraction(ql.Date.from_date(today), ql.Date.from_date(maturity))
+                ]*len(path_ids))),
         cashflow_mark=lambda currency,amount,today,payment:np.asarray(amount,dtype=float))
     settings=ql.Settings.instance()
     previous_evaluation_date=settings.evaluationDate
     settings.evaluationDate=qasof
-    index_with_curve=ql.Sofr()
+    index_with_curve=ql.Sofr() if index_name == "USD-SOFR" else ql.Sonia()
     # LgmIndexFixings' scenario backfill is exercised against the same named
     # index contract, with the fake market serving only its path rates/bonds.
-    resolver=LgmIndexFixings(market,"USD-SOFR",index_with_curve,{},
+    resolver=LgmIndexFixings(market,index_name,index_with_curve,{},
                              asof_update_policy="scenario_backfill")
     queried=[]
-    surface=SimpleNamespace(index="USD-SOFR",day_counter="Actual/360",
+    surface=SimpleNamespace(index=index_name,day_counter=coupon_day_counter.name(),
         volatility_type="Normal",displacement=0.,
         volatility=lambda day,strike:(queried.append(day) or volatility))
     marks=price_overnight_optionlet_path_coupons((optionlet,),dates,market,
-        {"USD-SOFR":resolver},{"USD-SOFR":surface})["ON-cap"]
+        {index_name:resolver},{index_name:surface})["ON-cap"]
     settings.evaluationDate=previous_evaluation_date
     return marks,dates,fixings,weights,scenario_rates,queried,geometry,optionlet,market,resolver,index
 
@@ -339,6 +348,138 @@ def test_four_path_overnight_cap_matches_native_quantlib_pricer_at_partial_fixin
         settings.evaluationDate=previous
         settings.enforcesTodaysHistoricFixings=previous_enforce
     np.testing.assert_allclose(marks[1],actual,rtol=2.e-4,atol=1.e-2)
+
+
+@pytest.mark.parametrize(("index_name", "option_type", "position"), [
+    ("USD-SOFR", "cap", 1.),
+    ("GBP-SONIA", "floor", -1.),
+])
+def test_overnight_optionlet_native_raw_and_deflated_marks_cover_fixing_boundaries(
+        index_name, option_type, position):
+    """Check pre-fixing, partial, fully fixed, and paid states on two supported indices."""
+    from ingot.scenario_pricing.lgm_overnight_path_marks import price_overnight_optionlet_path_coupons
+
+    marks, dates, fixing_dates, weights, rates, _, geometry, optionlet, market, resolver, _ = (
+        _overnight_optionlet_path_fixture(.15, index_name, option_type, position))
+    currency = index_name[:3]
+    ql_index_type = ql.Sofr if index_name == "USD-SOFR" else ql.Sonia
+    native_raw = np.zeros_like(marks)
+    native_deflated = np.zeros_like(marks)
+    discount_rate = .025
+    settings = ql.Settings.instance()
+    previous, enforce = settings.evaluationDate, settings.enforcesTodaysHistoricFixings
+    try:
+        settings.enforcesTodaysHistoricFixings = False
+        for row, today in enumerate(dates):
+            if geometry.pay_date <= today:
+                continue
+            settings.evaluationDate = ql.Date.from_date(today)
+            for path, rate in enumerate(rates):
+                index_day_counter = ql_index_type().dayCounter()
+                curve = ql.FlatForward(ql.Date.from_date(today), float(rate), index_day_counter)
+                index = ql_index_type(ql.YieldTermStructureHandle(curve))
+                history = []
+                for i, fixing in enumerate(fixing_dates):
+                    if fixing <= today:
+                        value = resolver.rate(today, fixing, geometry.value_dates[i],
+                                              geometry.value_dates[i + 1], weights[i])[path]
+                        history.append((ql.Date.from_date(fixing), float(value)))
+                if history:
+                    index.addFixings([day for day, _ in history], [value for _, value in history])
+                coupon = ql.OvernightIndexedCoupon(
+                    ql.Date.from_date(geometry.pay_date), geometry.notional,
+                    ql.Date.from_date(geometry.accrual_start),
+                    ql.Date.from_date(geometry.accrual_end), index, 1., 0.,
+                    dayCounter=index.dayCounter())
+                vol = ql.OptionletVolatilityStructureHandle(ql.ConstantOptionletVolatility(
+                    ql.Date.from_date(today), index.fixingCalendar(), ql.Following,
+                    .15, index.dayCounter(), ql.Normal))
+                pricer = ql.BlackCompoundingOvernightIndexedCouponPricer(vol, False)
+                cap = option_type == "cap"
+                capped = ql.CappedFlooredOvernightIndexedCoupon(
+                    coupon, .01 if cap else ql.nullDouble(),
+                    ql.nullDouble() if cap else .01, True, False)
+                capped.setPricer(pricer)
+                raw = position * float(capped.rate()) * geometry.notional * geometry.accrual
+                native_raw[row, path] = raw
+                native_deflated[row, path] = raw * ql.FlatForward(
+                    ql.Date.from_date(today), discount_rate, ql.Actual365Fixed()).discount(
+                        ql.Date.from_date(geometry.pay_date))
+                index.clearFixings()
+    finally:
+        settings.evaluationDate = previous
+        settings.enforcesTodaysHistoricFixings = enforce
+
+    # Re-evaluate through the same public path mark function with a distinct
+    # discount receipt; the first result above is the raw cashflow mark.
+    assert dates[0] < dates[1] < fixing_dates[-1] <= dates[2] < geometry.pay_date == dates[3]
+    np.testing.assert_allclose(marks, native_raw, rtol=2.e-4, atol=1.e-2)
+    def discounted(currency_, amount, today, payment):
+        assert currency_ == currency and payment == geometry.pay_date
+        df = np.exp(-discount_rate * (payment - today).days / 365.)
+        return np.asarray(amount) * df
+    market.cashflow_mark = discounted
+    deflated = price_overnight_optionlet_path_coupons(
+        (optionlet,), dates, market, {index_name: resolver},
+        {index_name: SimpleNamespace(index=index_name, day_counter=ql_index_type().dayCounter().name(),
+            volatility_type="Normal", displacement=0., volatility=lambda *_: .15)})["ON-cap"]
+    np.testing.assert_allclose(deflated, native_deflated, rtol=2.e-4, atol=1.e-2)
+
+
+@pytest.mark.parametrize(("gearing", "spread"), [(1.2, 0.), (1., .001)])
+def test_forward_overnight_optionlet_rejects_unsupported_gearing_and_spread(gearing, spread):
+    from ingot.capfloor.overnight import forward_overnight_optionlet
+    from ingot.errors import UnsupportedInputError
+
+    contract = SimpleNamespace(index="USD-SOFR", coupon_day_count="Actual/360")
+    row = SimpleNamespace(fixing_value=None, gearing=gearing, spread=spread)
+    with pytest.raises(UnsupportedInputError, match="unit-geared zero-spread"):
+        forward_overnight_optionlet(SimpleNamespace(asof=date(2024, 1, 2)), contract,
+                                   row, None, None)
+
+
+def test_overnight_capfloor_public_partition_entrypoint_prices_selected_sonia_surface(monkeypatch):
+    from dataclasses import replace
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import (
+        ExposureCapFloorPartition, ExposureOvernightCapFloorContract,
+    )
+    from ingot.adapters.scenario_inputs import exposure_capfloor_partition_marks as adapter
+
+    marks, dates, _, _, _, _, geometry, optionlet, market, _, _ = (
+        _overnight_optionlet_path_fixture(.15, "GBP-SONIA", "cap", 1.))
+    asof = dates[0]
+    index_ref = "Yield/GBP/GBP1D"
+    vol_ref = "CapFloorVolatility/GBP/GBP_ON"
+    selected = _selected_gbp_overnight_surface(asof)
+    selected = replace(selected, optionlet_surface=SimpleNamespace(
+        index="GBP-SONIA", day_counter="Actual/365 (Fixed)",
+        volatility_type="Normal", displacement=0., volatility=lambda *_: .15))
+    monkeypatch.setattr(adapter, "resolve_exposure_optionlets",
+                        lambda *_: {"GBP-SONIA": selected})
+
+    identity = SimpleNamespace(clock_reference_date=asof, path_ids=market.paths.path_ids,
+                                base_currency="GBP")
+    market.paths.identity = identity
+    market.paths.model_spec_fingerprint = "native-on-path-fixture"
+    market.projection_curves["GBP-SONIA"] = SimpleNamespace(
+        reference=index_ref, currency="GBP", curve=market.projection_curves["GBP-SONIA"].curve)
+    selector = SimpleNamespace(objects={
+        "IndexForwardingCurves": SimpleNamespace(values={"GBP-SONIA": index_ref}),
+        "CapFloorVolatilities": SimpleNamespace(values={"GBP": vol_ref}),
+    })
+    assembly = SimpleNamespace(asof=asof, source_sha256={"portfolioFile": "portfolio-hash"},
+        roles={"pricing": SimpleNamespace(selector=selector),
+               "simulation": SimpleNamespace(selector=selector)},
+        assert_sources_unchanged=lambda: None)
+    contract = ExposureOvernightCapFloorContract("ON-cap", "GBP", "GBP-SONIA", "1D",
+                                                  (optionlet,))
+    book = ExposureCapFloorPartition(((SimpleNamespace(trade_id="ON-cap", option_type="cap"),),),
+                                     (contract,), {}, "portfolio-hash")
+    run = SimpleNamespace(assembly=assembly,
+        calibrated_run=SimpleNamespace(pricing_market=market))
+
+    result = adapter.price_exposure_capfloor_partition(run, book)
+    np.testing.assert_allclose(result["ON-cap"], marks, rtol=0., atol=0.)
 
 
 def test_source_partition_compiles_overnight_cap_to_typed_daily_optionlet_geometry(tmp_path):
