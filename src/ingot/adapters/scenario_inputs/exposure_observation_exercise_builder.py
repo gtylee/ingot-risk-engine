@@ -58,6 +58,17 @@ from ingot.adapters.scenario_inputs.exposure_observation_exercise import (
 def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int | None = None) -> ObservationExerciseExposure:
     """Reprice represented physical and immediate-cash exercise at native observations."""
     run = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
+    return build_observation_exercise_exposure_from_run(run)
+
+
+def build_observation_exercise_exposure_from_run(
+    run: ExposureLinearCalibratedRun, trade_ids: tuple[str, ...] | None = None,
+) -> ObservationExerciseExposure:
+    """Build exercise marks from a caller-prepared run for selected source trades.
+
+    Standalone reports pass the complete source portfolio. Mixed reports pass
+    only the exercise partition, reusing its calibrated market and paths.
+    """
     assembly, market = run.assembly, run.calibrated_run.pricing_market
     assembly.assert_sources_unchanged()
     csa = bind_exercise_csa_source(assembly)
@@ -70,6 +81,15 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
     root = ET.fromstring(raw)
     if root.tag != "Portfolio":
         raise ValueError("observation exercise source requires Portfolio")
+    source_ids = tuple(node.get("id", "").strip() for node in root.findall("./Trade"))
+    if trade_ids is None:
+        selected_ids = set(source_ids)
+    else:
+        if not trade_ids or len(set(trade_ids)) != len(trade_ids):
+            raise ValueError("exercise partition requires unique selected source trade IDs")
+        if not set(trade_ids) <= set(source_ids):
+            raise ValueError("exercise partition contains IDs outside the source portfolio")
+        selected_ids = set(trade_ids)
     xva_params = assembly.report_request.active_by_name["xva"].parameters
     if (xva_params.get("baseCurrency") != currency
             or xva_params.get("allocationMethod", "None") != "None"
@@ -116,6 +136,8 @@ def build_observation_exercise_exposure(ore_xml: str | Path, *, path_count: int 
 
     for trade in root.findall("./Trade"):
         tid = trade.get("id", "").strip()
+        if tid not in selected_ids:
+            continue
         ns, cp = trade.findtext("./Envelope/NettingSetId"), trade.findtext("./Envelope/CounterParty")
         kind = trade.findtext("./TradeType")
         if not tid or not ns or not cp or tid in all_assignments or (ns in counterparties and counterparties[ns] != cp):
