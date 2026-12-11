@@ -39,18 +39,15 @@ raw source, then evaluates the supported configured credit and market-factor
 states. It does not depend on standalone XVA being active and does not imply
 that this classic analytic can run through active NoLag closeout.
 
-The source-specific native receipt covers 16 states and 48 output groups.
-Rates, survival, spot and swaption-volatility results agree within the
-recorded sub-cent bounds; FX-volatility sensitivity retains an explicitly
-disclosed residual of about €0.16. That residual remains visible and no
-acceptance threshold was widened. The public raw-source CLI run remains a
-separate verification item from these native state/output comparisons.
+The scoped raw-source comparison covers 33 CVA sensitivity keys. Keyed
+non-FX results match native; the FX-volatility component retains an
+explicitly disclosed residual of about €0.16. That residual remains visible
+and no acceptance threshold was widened. The fixture has no DVA rows, so it
+does not validate DVA sensitivity parity or support a broad DVA claim.
 
-The static-credit sensitivity path now reuses the already built exposure for
-credit-only states. On the recorded same-input comparison for that scoped CVA
-lane, all 15 output hashes were unchanged while runtime fell from 42.55 s to
-27.85 s. This is not an integrated classic-sensitivity parity claim. In the
-separate integrated classic sensitivity comparison, 14 of 15 outputs match
-exactly; the remaining 202 FX-volatility values differ by at most
-4.44e-16. Neither result broadens the supported controls or establishes full
-XVA/portfolio parity.
+The static-credit sensitivity path reuses the already built exposure for
+credit-only states. Its earlier scoped CVA timing comparison preserved all 15
+output hashes while runtime fell from 42.55 s to 27.85 s. The classic report
+now carries CVA and DVA component values, but native validation remains
+limited to the CVA fixture described above. Neither comparison establishes
+full XVA or portfolio parity.

@@ -37,6 +37,6 @@ jobs:
           fi
           uv pip install --python "$RUNNER_TEMP/package-env/bin/python" "${artifact[0]}"
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/package-env/bin/python" -c 'import importlib.metadata as m, importlib.util, sys; from packaging.version import Version; d=m.distribution("ingot"); assert Version(d.version).release; assert sys.version_info >= (3, 11); assert importlib.util.find_spec("torch") is None; import ingot; assert "torch" not in sys.modules'
-          "$RUNNER_TEMP/package-env/bin/ingot" --help
+          "$RUNNER_TEMP/package-env/bin/python" -c 'import importlib.metadata as m, importlib.util, re, sys; d=m.distribution("ingot"); assert re.fullmatch(r"\d+\.\d+\.\d+", d.version); assert sys.version_info >= (3, 11); assert importlib.util.find_spec("torch") is None; import ingot; assert "torch" not in sys.modules'
+          "$RUNNER_TEMP/package-env/bin/ingot" --version
           "$RUNNER_TEMP/package-env/bin/python" -c 'import QuantLib as q; assert q.__version__ == "1.44", q.__version__; print("QuantLib minimum", q.__version__)'

@@ -20,7 +20,7 @@ The ordinary install remains Torch-free. Install the optional `aad` extra
 only when using the PyTorch AAD APIs. On CPU-only systems, use the CPU wheel
 index for Torch before installing `.[aad]`; the standard runtime has no Torch
 dependency. The opt-in/scheduled **Package smoke** workflow builds and tests
-both the wheel and sdist on Python 3.11 and 3.12, checks the public CLI,
+both the wheel and sdist on Python 3.11 and 3.12, checks the public CLI version,
 checks the declared QuantLib floor, and confirms Torch is not imported by the
 default package.
 

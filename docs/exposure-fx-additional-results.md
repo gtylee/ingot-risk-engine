@@ -11,6 +11,13 @@ FX source-report dispatcher also uses these product-specific inputs. This
 does not imply that the general typed portfolio reader accepts every FX option
 or that all original side reports are complete.
 
+For deterministic XML report generation, selected FX pricing configuration
+metadata (`PricingConfigEngine`, `PricingConfigModel`, and
+`PricingConfigProductType`) is taken from the source `pricingEnginesFile` and
+checked against each priced product and engine. FX-forward `valueDate` uses
+the native string result type in this report. These fields do not add new FX
+product or settlement support.
+
 ## Forwards
 
 The forward adapter binds every caller-supplied trade by full typed value to its entry in the original `portfolio_fx.xml`; a changed amount, date, currency, counterparty, or netting set is rejected. It checks the pinned `ore_fx.xml` path and `pricingengine.xml` hash, including the `DiscountedCashflows` / `DiscountingFxForwardEngine` selection. The request must select `xois_eur` without fallback, using `Yield/EUR/EUR1D`, `Yield/USD/USD-IN-EUR`, and the raw `FX/EUR/USD` spot.

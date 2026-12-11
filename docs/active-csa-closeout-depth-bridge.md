@@ -118,10 +118,16 @@ base when standalone `xva` is inactive; this does not imply that this
 sensitivity request supports NoLag.
 
 Known bounded gaps remain: full raw FX smile BFRR source support is absent;
-overnight cap/floor raw-state support is not established; exercise trades are
-excluded from the 28-trade NoLag parity evidence. The strict inactive-net PFE
-profile point differs by €0.0325 at approximately €58.7k. Keep it visible in
-diagnostics rather than changing acceptance tolerances.
+exercise trades are excluded from the 28-trade NoLag parity evidence. A
+separate fresh raw-input regression now validates compounded overnight
+cap/floor raw-state marks, but it does not add those products to this NoLag
+closeout route. A separate payment-bearing `ActualDate/BothPay` comparison
+reconciles 291 aggregate rows with exact-cent CVA/DVA; maximum residuals are
+€0.02, €0.12, €0.50, and €0.11 for the compared aggregate measures. Native
+pathwise VM and closeout marks are not exposed, so this is not pathwise
+collateral or closeout parity. The strict inactive-net PFE profile point
+differs by €0.0325 at approximately €58.7k. Keep it visible in diagnostics
+rather than changing acceptance tolerances.
 
 ## Acceptance evidence
 
