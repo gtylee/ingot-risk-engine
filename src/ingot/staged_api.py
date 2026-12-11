@@ -55,15 +55,16 @@ def prepare(*, request: AnalyticsRequest) -> PreparedPlan | EquityOptionPlan:
             or request.model.fx_factors
             or any(not isinstance(trade, Swap) for trade in trades)):
         raise UnsupportedAnalyticsError(
-            "staged API supports single-currency native LGM term swaps or one European equity option")
+            "staged API supports single-currency native LGM term/overnight swaps or one European equity option")
     book = compile_native_swap_path_book(request.portfolio.trades, request.settings,
-        request.market.index_conventions, allow_overnight=False)
+        request.market.index_conventions, allow_overnight=True)
     flows = book.term_cashflows
     built, _ = resolve_native_curves(request.market)
     curves = {key: curve.resolve(request.context.asof) for key, curve in built.items()}
-    market_plan = prepare_native_lgm_market(request, flows, curves, initial_fx_spots={})
+    market_plan = prepare_native_lgm_market(request, flows, curves, initial_fx_spots={},
+                                            overnight_coupons=book.overnight_coupons)
     assignments = _netting(request)
-    return PreparedPlan(request, flows, market_plan, assignments)
+    return PreparedPlan(request, flows, book.overnight_coupons, market_plan, assignments)
 
 
 def simulate(*, plan: PreparedPlan, observation_dates: tuple[date, ...] | None = None) -> StagedScenarios:

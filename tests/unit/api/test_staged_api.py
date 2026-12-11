@@ -119,6 +119,31 @@ def test_coupon_free_ten_day_observation_and_state_coordinate_fd():
     # Explicit coordinate is dPV/dx_t by finite difference; it is not a quote AAD delta.
 
 
+def test_staged_overnight_swap_reuses_ordinary_marks_and_records_signed_paid_flow():
+    req = request()
+    trade = req.portfolio.trades[0]
+    floating = replace(trade.legs[1], index="GBP-SONIA")
+    req = replace(req,
+        portfolio=Portfolio((replace(trade, legs=(trade.legs[0], floating)),)),
+        market_configuration=MarketConfiguration(
+            "selected", {"GBP": "discount"}, {"GBP-SONIA": "projection"}))
+    plan = prepare(request=req)
+    assert plan.overnight_coupons
+    scenarios = simulate(plan=plan)
+    staged = value(plan=plan, scenarios=scenarios)
+    ordinary = run(req)
+    np.testing.assert_array_equal(scenarios.market.paths.array_fingerprint,
+                                  ordinary.simulation.array_fingerprint)
+    np.testing.assert_array_equal(staged.raw_cube.marks.array,
+                                  ordinary.exposure.raw_cube.marks.array)
+    pay_dates = {coupon.pay_date for coupon in plan.overnight_coupons}
+    assert pay_dates
+    for payment in pay_dates:
+        row = staged.dates.index(payment)
+        assert np.any(staged.paid_flows[trade.trade_id][row] != 0.)
+    assert staged.identity == ordinary.simulation.identity
+
+
 def test_value_rejects_mismatched_model_and_curve_scope():
     plan = prepare(request=request())
     scenarios = simulate(plan=plan)
