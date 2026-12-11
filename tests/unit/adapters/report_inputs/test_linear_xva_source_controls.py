@@ -50,6 +50,19 @@ def test_active_cva_sensitivity_xml_is_resolved_for_source_adapter(tmp_path):
     assert controls.params["cvaSensiGrid"] == "1Y,3Y,5Y,10Y"
 
 
+def test_inactive_nolag_xva_sensitivity_base_uses_stickydate_default(tmp_path):
+    source = _source(tmp_path, params={
+        "active": "N", "calculationType": "NoLag",
+    })
+    root = ET.parse(source).getroot()
+    analytic = ET.SubElement(root.find("Analytics"), "Analytic", type="xvaSensitivity")
+    ET.SubElement(analytic, "Parameter", name="active").text = "Y"
+    ET.ElementTree(root).write(source)
+    controls = read_linear_xva_source_controls(source, allow_sensitivity_base=True)
+    assert controls.params["calculationType"] == "NoLag"
+    assert controls.params.get("mporCashFlowMode", "") == ""
+
+
 @pytest.mark.parametrize("params,match",[
     ({"dva":"Y"},"selected own-credit"),
     ({"fva":"Y"},"lending and borrowing"),

@@ -20,6 +20,7 @@ class FXSpotConventionSpec:
     spot_days: int
     advance_calendar: str
     points_factor: float
+    business_day_convention: str = "MF"
 
     def __post_init__(self) -> None:
         if not isinstance(self.identifier, str) or not self.identifier.strip():
@@ -32,11 +33,14 @@ class FXSpotConventionSpec:
             raise ValueError("FX spot days must be a nonnegative integer")
         if not isinstance(self.advance_calendar, str):
             raise ValueError("FX advance calendar must be text")
+        if not isinstance(self.business_day_convention, str) or not self.business_day_convention.strip():
+            raise ValueError("FX business-day convention must be non-empty text")
         if isinstance(self.points_factor, bool) or not isinstance(self.points_factor, (int, float)):
             raise ValueError("FX points factor must be numeric")
         object.__setattr__(self, "identifier", self.identifier.strip())
         object.__setattr__(self, "pair", tuple(ccy.upper() for ccy in self.pair))
         object.__setattr__(self, "advance_calendar", self.advance_calendar.strip())
+        object.__setattr__(self, "business_day_convention", self.business_day_convention.strip())
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,12 +84,13 @@ class BuiltMarket:
     provenance: Mapping[str, Mapping[str, Any]]
     index_overrides: Mapping[str, IndexOverrideSpec] = field(default_factory=dict)
     capfloor_stripping_curves: Mapping[str, Any] = field(default_factory=dict)
+    fx_spots_raw: Mapping[tuple[str, str], float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
             raise ValueError("built market asof must be a date")
         for field in ("discount_curves", "forwarding_curves", "fx_spots_asof", "fixings",
-                      "index_overrides", "capfloor_stripping_curves"):
+                      "index_overrides", "capfloor_stripping_curves", "fx_spots_raw"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
         provenance = {key: MappingProxyType(dict(value))
                       for key, value in self.provenance.items()}
@@ -208,6 +213,7 @@ class ResolvedTenorBasisConventionSpec:
     identifier: str
     pay_index: str
     receive_index: str
+    pay_frequency: str
     receive_frequency: str
     spread_on_receive: bool
     include_spread: bool

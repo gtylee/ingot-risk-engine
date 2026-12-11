@@ -139,6 +139,19 @@ def resolve_exposure_source_files(
     if not simulation_file.is_relative_to(input_dir):
         raise ExposureSourceError("simulationConfigFile resolves outside the ORE input directory")
     paths["simulationFile"] = simulation_file
+    sensitivity_request = report_request.active_by_name.get("xvaSensitivity")
+    if sensitivity_request is not None:
+        for parameter, key in (
+            ("marketConfigFile", "xvaSensitivityMarketConfigFile"),
+            ("sensitivityConfigFile", "xvaSensitivityConfigFile"),
+        ):
+            value = sensitivity_request.parameter(parameter)
+            if not value:
+                raise ExposureSourceError(f"active xvaSensitivity requires {parameter}")
+            selected = _configured_file(input_dir, value, f"xvaSensitivity {parameter}")
+            if not selected.is_relative_to(input_dir):
+                raise ExposureSourceError(f"xvaSensitivity {parameter} resolves outside the input directory")
+            paths[key] = selected
     simulation = inspect_exposure_simulation_source(simulation_file)
     return asof, MappingProxyType(paths), simulation
 

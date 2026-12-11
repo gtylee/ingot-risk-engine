@@ -11,6 +11,7 @@ from typing import Mapping
 
 from ingot.errors import UnsupportedInputError
 from ingot.domain import RunRequest
+from ingot.adapters.market_inputs.ore_market_csv import _tokens as _ore_tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +52,10 @@ def read_selected_fixings(request: RunRequest) -> SelectedFixingSource:
 
     result: dict[tuple[str, date], float] = {}
     for line_no, line in enumerate(contents.splitlines(), 1):
-        line = line.partition("#")[0].strip()
-        if not line:
+        line = line.strip()
+        if not line or line.startswith("#"):
             continue
-        fields = line.split()
+        fields = _ore_tokens(line)
         if len(fields) != 3:
             raise UnsupportedInputError(f"invalid fixing record on line {line_no}")
         try:

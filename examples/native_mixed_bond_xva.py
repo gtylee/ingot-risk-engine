@@ -86,18 +86,18 @@ def build_request() -> MixedAssetLgmRequest:
 
     model = ModelConfiguration(
         rate_parameters={
-            "GBP": LGMParams.constant(.012, .03, model_reference_date=asof,
-                                      model_day_counter="A360"),
-            "USD": LGMParams.constant(.014, .025, model_reference_date=asof,
-                                      model_day_counter="A365F"),
+            "GBP": LGMParams.constant(alpha=.012, kappa=.03, model_reference_date=asof,
+                model_day_counter="A360"),
+            "USD": LGMParams.constant(alpha=.014, kappa=.025, model_reference_date=asof,
+                model_day_counter="A365F"),
         },
         model_discount_curves=discount_roles, currencies=("GBP", "USD"),
         fx_factors=(FxLgmFactor(base_currency="USD", quote_currency="GBP",
-                               sigma_times=(), sigma_values=(.12,)),),
+            sigma_times=(), sigma_values=(.12,)),),
         correlation=((1., .25, -.15), (.25, 1., .35), (-.15, .35, 1.)),
         measure_currency="GBP", process_clock="ACT/ACT")
     spot = FxSpotQuote(base_currency="USD", quote_currency="GBP", rate=.69,
-                       provenance="synthetic pounds per dollar", asof=asof)
+        provenance="synthetic pounds per dollar", asof=asof)
     scenario = NativeScenarioConfiguration(
         observation_dates=(asof, date(2016, 10, 5), date(2017, 10, 5),
                            date(2018, 10, 5), date(2019, 1, 7)),

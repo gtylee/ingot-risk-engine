@@ -118,7 +118,13 @@ class Swap:
 
 @dataclass(frozen=True, slots=True)
 class FXForward:
-    """Deliverable exchange: buy one amount/currency and sell another at date."""
+    """FX exchange with explicit value, settlement and fixing dates.
+
+    ``maturity`` is the contractual value date. For a cash settlement the
+    settlement currency and fixing date identify the single-currency payout;
+    ``payment_date`` may follow the value date. Physical trades leave those
+    optional terms empty.
+    """
     trade_id: str
     counterparty: str
     netting_set: str
@@ -127,6 +133,11 @@ class FXForward:
     bought_amount: float
     sold_currency: str
     sold_amount: float
+    settlement: str = "Physical"
+    settlement_currency: str | None = None
+    fixing_index: str | None = None
+    fixing_date: date | None = None
+    payment_date: date | None = None
 
     def __post_init__(self) -> None:
         for name in ("trade_id", "counterparty", "netting_set"):
@@ -138,6 +149,80 @@ class FXForward:
             raise ValueError("FX forward currencies must differ")
         for name in ("bought_amount", "sold_amount"):
             _positive(getattr(self, name), name)
+        settlement = _text(self.settlement, "settlement").title()
+        if settlement not in {"Physical", "Cash"}:
+            raise ValueError("settlement must be Physical or Cash")
+        object.__setattr__(self, "settlement", settlement)
+        for name in ("fixing_date", "payment_date"):
+            value = getattr(self, name)
+            if value is not None:
+                _date(value, name)
+        if settlement == "Physical":
+            if any(value is not None for value in
+                   (self.settlement_currency, self.fixing_index, self.fixing_date)):
+                raise ValueError("physical FX forwards cannot carry cash settlement terms")
+        else:
+            if (self.settlement_currency is None or self.fixing_index is None or self.fixing_date is None
+                    or self.payment_date is None):
+                raise ValueError("cash FX forwards require settlement currency, fixing index/date and payment date")
+            object.__setattr__(self, "settlement_currency",
+                               _currency(self.settlement_currency, "settlement_currency"))
+            object.__setattr__(self, "fixing_index", _text(self.fixing_index, "fixing_index").upper())
+            if self.settlement_currency not in {self.bought_currency, self.sold_currency}:
+                raise ValueError("cash FX settlement currency must be one of the contract currencies")
+            if not self.fixing_date <= self.maturity <= self.payment_date:
+                raise ValueError("cash FX dates must satisfy fixing <= value <= payment")
+
+
+@dataclass(frozen=True, slots=True)
+class FXSwap:
+    """Native ORE FX swap terms; components retain near/far attribution."""
+    trade_id: str
+    counterparty: str
+    netting_set: str
+    near_date: date
+    near_bought_currency: str
+    near_bought_amount: float
+    near_sold_currency: str
+    near_sold_amount: float
+    far_date: date
+    far_bought_amount: float
+    far_sold_amount: float
+    settlement: str = "Physical"
+
+    def __post_init__(self) -> None:
+        for name in ("trade_id", "counterparty", "netting_set"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _date(self.near_date, "near_date")
+        _date(self.far_date, "far_date")
+        if self.far_date <= self.near_date:
+            raise ValueError("far_date must follow near_date")
+        for name in ("near_bought_currency", "near_sold_currency"):
+            object.__setattr__(self, name, _currency(getattr(self, name), name))
+        if self.near_bought_currency == self.near_sold_currency:
+            raise ValueError("FX swap currencies must differ")
+        for name in ("near_bought_amount", "near_sold_amount", "far_bought_amount", "far_sold_amount"):
+            _positive(getattr(self, name), name)
+        settlement = _text(self.settlement, "settlement").title()
+        if settlement not in {"Physical", "Cash"}:
+            raise ValueError("FX swap settlement must be Physical or Cash")
+        object.__setattr__(self, "settlement", settlement)
+
+    def components(self) -> tuple[FXForward, FXForward]:
+        """Return ORE's signed `-near + far` as independent deliverable legs."""
+        near = FXForward(
+            f"{self.trade_id}.near", self.counterparty, self.netting_set,
+            self.near_date, self.near_bought_currency, self.near_bought_amount,
+            self.near_sold_currency, self.near_sold_amount,
+            payment_date=self.near_date,
+        )
+        far = FXForward(
+            f"{self.trade_id}.far", self.counterparty, self.netting_set,
+            self.far_date, self.near_sold_currency, self.far_bought_amount,
+            self.near_bought_currency, self.far_sold_amount,
+            payment_date=self.far_date,
+        )
+        return near, far
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,4 +284,4 @@ class CapFloorTrade:
         if not isinstance(self.fixing_days_explicit, bool):
             raise ValueError("fixing_days_explicit must be bool")
 
-Trade = Swap | FXForward | CapFloorTrade
+Trade = Swap | FXForward | FXSwap | CapFloorTrade

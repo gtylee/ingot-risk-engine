@@ -14,7 +14,9 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 )
 from ingot.adapters.market_inputs.exposure_ccs_ir_instruments import _curve_view, _pydate
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_model_config import transform_lgm_parameters
 from ingot.adapters.scenario_inputs.ore_exposure_lgm_market import build_ore_lgm_scenario_market
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureGeneratedPaths, OreExposureScenarioMarket, generate_ore_exposure_paths,
@@ -27,6 +29,7 @@ from ingot.calibration.lgm.types import CalibrationResult
 from ingot.calibration.minimal_setup.fx_fit import GaussianFxCalibrationFit
 from ingot.conventions.daycounts import year_fraction
 from ingot.errors import UnsupportedInputError
+from ingot.scenario_identity import canonical_day_counter
 from ingot.simulation import LGMParams
 from ingot.simulation.cross_asset_lgm import FxLgmFactor
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
@@ -60,21 +63,51 @@ def _selected_role_market(
             *source.model_discount_references, *source.scenario_discount_references)
     }
     ccs_market = assembly.ccs_calibration_market
-    discount_refs.update(
-        basket.discount_curve_reference for basket in ir_inputs.baskets.values())
     forward_refs = {reference for _index, reference in source.forward_references}
     spot_refs = {binding.source_reference for binding in source.fx_spot_bindings}
     all_refs = discount_refs | forward_refs | spot_refs
     if not discount_refs or not forward_refs or not spot_refs:
         raise UnsupportedInputError("selected CCS simulation role is missing curves or FX spots")
-    source_curves = dict(assembly.available_curves)
+    # Preserve the selected discount/index role all the way into the path
+    # market. A raw reference may legitimately be reused in both roles while
+    # the two ORE structures have distinct spreaded offsets.
+    simulation_discounts = {}
+    simulation_forwards = {}
+    # Keep calibration and simulation bindings in separate namespaces. A
+    # reference can be identical across roles while the role-selected curves
+    # differ (for example, under a configured simulation bump).
+    calibration_discounts = {}
+    if ccs_market is not None:
+        for basket in ir_inputs.baskets.values():
+            reference = basket.discount_curve_reference
+            curve = ccs_market.curve_for(basket.discount_curve_role, reference)
+            if curve is None:
+                raise UnsupportedInputError(
+                    f"selected CCS calibration curve is unavailable: {reference}")
+            calibration_discounts[reference] = curve
+    for market_key, reference in simulation.selector.objects["DiscountingCurves"].values.items():
+        curve = simulation.discount_curves.get(market_key)
+        if curve is not None:
+            simulation_discounts[reference] = curve
+    for market_key, reference in simulation.selector.objects["IndexForwardingCurves"].values.items():
+        curve = simulation.index_curves.get(market_key)
+        if curve is not None:
+            simulation_forwards[reference] = curve
     source_spots = dict(assembly.available_fx_spots)
     if ccs_market is not None:
-        for reference, curve in ccs_market.curve_objects.items():
-            source_curves.setdefault(reference, curve)
         for reference, spot in ccs_market.fx_spots.items():
             source_spots.setdefault(reference, spot.value)
-    missing_curves = (discount_refs | forward_refs) - set(source_curves)
+    selected_discounts = {reference: simulation_discounts.get(reference) for reference in discount_refs}
+    selected_forwards = {reference: simulation_forwards.get(reference) for reference in forward_refs}
+    if ccs_market is not None:
+        for reference in discount_refs:
+            selected_discounts[reference] = selected_discounts[reference] or ccs_market.curve_for(
+                "DiscountingCurves", reference)
+        for reference in forward_refs:
+            selected_forwards[reference] = selected_forwards[reference] or ccs_market.curve_for(
+                "IndexForwardingCurves", reference)
+    missing_curves = ({reference for reference, curve in selected_discounts.items() if curve is None}
+                      | {reference for reference, curve in selected_forwards.items() if curve is None})
     missing_spots = spot_refs - set(source_spots)
     if missing_curves or missing_spots:
         raise UnsupportedInputError(
@@ -85,7 +118,7 @@ def _selected_role_market(
                    ).encode("utf-8")
     provenance = {
         reference: sha256(reference.encode("utf-8") + b"\0" + lineage).hexdigest()
-        for reference in all_refs
+        for reference in all_refs | set(calibration_discounts)
     }
     role_configs = {
         name: item.selector.selected_configuration
@@ -98,10 +131,12 @@ def _selected_role_market(
     )
     return OreExposureScenarioMarket(
         assembly.asof,
-        {reference: source_curves[reference] for reference in discount_refs},
-        {reference: source_curves[reference] for reference in forward_refs},
+        {reference: curve for reference, curve in selected_discounts.items()
+         if curve is not None},
+        {reference: selected_forwards[reference] for reference in forward_refs},
         {reference: source_spots[reference] for reference in spot_refs},
         role_configs, provenance, source_hashes, grid,
+        calibration_discount_curves=calibration_discounts,
     )
 
 
@@ -109,6 +144,12 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
     if set(ir_inputs.baskets) != set(ir_results):
         raise UnsupportedInputError("CCS IR results must cover all selected calibration baskets")
     source_hashes = tuple(sorted(market.source_sha256.items()))
+    simulation_model = resolve_rates_fx_marginal(
+        assembly.source_files["simulationFile"].read_bytes()).model
+    if simulation_model.source_sha256 != market.source_sha256.get("simulationFile"):
+        raise UnsupportedInputError("CCS LGM transformation source differs from selected simulation")
+    configurations = {model.currency: model
+                      for model in simulation_model.cross_asset.rate_models}
     rate_params = {}
     for factor, basket in ir_inputs.baskets.items():
         result = ir_results[factor]
@@ -138,7 +179,9 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
                 basket.instruments, basket.projection_curve_references, strict=True)
         }
         for reference in references:
-            ql_curve = market.curve_objects.get(reference)
+            curve_role = (basket.discount_curve_role if reference == basket.discount_curve_reference
+                          else "IndexForwardingCurves")
+            ql_curve = market.curve_for(curve_role, reference)
             if ql_curve is None:
                 ql_curve = assembly.available_curves.get(reference)
             if ql_curve is None:
@@ -155,13 +198,19 @@ def _validate_ir_curve_closure(assembly, market, ir_inputs, ir_results) -> dict[
                             projection_digest_by_reference[reference]]))
             if source_curve_digest(view) != expected:
                 raise UnsupportedInputError(f"selected CCS curve economics differ: {reference}")
-        rate_params[basket.request.currency] = LGMParams(
+        untransformed = LGMParams(
             result.alpha_times, result.alpha_values, (), (result.kappa,),
             model_reference_date=result.model_reference_date,
             model_day_counter=result.model_day_counter,
             provenance=(f"ccs-selected-fit:{result.calibration_digest};"
                         f"simulation={market.source_sha256['simulationFile']}"),
         )
+        try:
+            config = configurations[basket.request.currency]
+        except KeyError as exc:
+            raise UnsupportedInputError(
+                f"CCS LGM source has no rate configuration for {basket.request.currency}") from exc
+        rate_params[basket.request.currency] = transform_lgm_parameters(untransformed, config)
     return rate_params
 
 
@@ -226,7 +275,7 @@ def _resolve_exposure_ccs_model_market(
             )
             curve_digests = dict(basket.inputs.curve_digests)
             for reference, role in reference_curves:
-                ql_curve = market.curve_objects.get(reference)
+                ql_curve = market.curve_for("DiscountingCurves", reference)
                 if ql_curve is None:
                     ql_curve = assembly.available_curves.get(reference)
                 if ql_curve is None:
@@ -253,9 +302,11 @@ def _resolve_exposure_ccs_model_market(
         source = replace(
             source,
             model_discount_references=source.scenario_discount_references,
+            model_discount_role="simulation",
         )
         if (source.model.cross_asset.factor_order != market.requests.factor_order
-                or source.model.process.day_counter != source.grid.model_clock):
+                or canonical_day_counter(source.model.process.day_counter)
+                != canonical_day_counter(source.grid.model_clock)):
             raise UnsupportedInputError("resolved CCS model order or process clock changed before simulation")
         for name, resolved in source.market_roles.items():
             selected = assembly.roles.get(name)

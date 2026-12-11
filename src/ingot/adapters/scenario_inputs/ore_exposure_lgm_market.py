@@ -8,6 +8,7 @@ from ingot.adapters.scenario_inputs.ore_exposure_paths import (
 from ingot.errors import UnsupportedInputError
 from ingot.curve_views import curve_fingerprint
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
+from ingot.scenario_pricing.curve_grid_validation import scenario_curve_fingerprint_key
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 
 
@@ -27,9 +28,13 @@ def build_ore_lgm_scenario_market(
 
     rate_params = dict(source.rate_params)
     model_refs = dict(source.model_discount_references)
+    model_curves = (dict(selected_market.discount_curves)
+                    | dict(selected_market.calibration_discount_curves)
+                    if source.model_discount_role == "lgmcalibration"
+                    else selected_market.discount_curves)
     model_views = {
         currency: _GridCurveView(
-            reference, selected_market.discount_curves[reference], source,
+            reference, model_curves[reference], source,
             selected_market.object_provenance[reference],
             model_day_counter=rate_params[currency].model_day_counter,
         )
@@ -41,11 +46,15 @@ def build_ore_lgm_scenario_market(
         tuple((currency, model_views[currency]) for currency in cross.currencies),
         source.fx_factors, cross.correlation, cross.measure, source.grid.model_clock,
     )
-    curve_views = dict(model_views)
+    # Market bindings carry the raw source role curve and its role fingerprint.
+    # The model-discount views remain attached only to the LGM spec above.
+    curve_views = {}
     conditional_cache = {}
 
     def view(reference: str, *, forwarding: bool = False):
-        if reference not in curve_views:
+        role = "projection" if forwarding else "discount"
+        key = (role, reference)
+        if key not in curve_views:
             curves = selected_market.forward_curves if forwarding else selected_market.discount_curves
             try:
                 curve = curves[reference]
@@ -54,9 +63,9 @@ def build_ore_lgm_scenario_market(
                 kind = "forwarding" if forwarding else "discount"
                 raise UnsupportedInputError(
                     f"selected ORE {kind} curve is unavailable: {reference}") from exc
-            curve_views[reference] = _GridCurveView(
+            curve_views[key] = _GridCurveView(
                 reference, curve, source, provenance)
-        return curve_views[reference]
+        return curve_views[key]
 
     def conditional_view(reference: str, *, forwarding: bool, currency: str):
         key = (reference, forwarding, currency.upper())
@@ -77,11 +86,19 @@ def build_ore_lgm_scenario_market(
             reference, sampled, source, selected_market.object_provenance[reference],
             model_day_counter=rate_params[currency].model_day_counter,
         )
+        # Path generation fingerprints the selected raw role curve, not the
+        # model-discount view (which may carry a model day-counter override).
+        role_fingerprint_view = _GridCurveView(
+            reference, raw_curve, source, selected_market.object_provenance[reference])
         source_fingerprint = curve_fingerprint(
-            raw, generated.scenarios.grid.calendar_dates,
+            role_fingerprint_view, generated.scenarios.grid.calendar_dates,
             generated.scenarios.grid.model_times,
         )
-        if source_fingerprint != generated.scenarios.curve_fingerprints.get(reference):
+        role = "projection" if forwarding else "discount"
+        fingerprint = generated.scenarios.curve_fingerprints.get(
+            scenario_curve_fingerprint_key(role, reference),
+            generated.scenarios.curve_fingerprints.get(reference))
+        if source_fingerprint != fingerprint:
             raise UnsupportedInputError(
                 f"scenario grid source curve differs from generated paths: {reference}")
         sampled_view.source_curve_fingerprint = source_fingerprint
@@ -114,6 +131,11 @@ def build_ore_lgm_scenario_market(
     return LgmScenarioMarket(
         generated.scenarios, spec, discounts, projections,
         conditional_discounts, conditional_projections, selected_market.scenario_curve_grid,
+        fixing_update_dates=(
+            (generated.scenarios.identity.clock_reference_date,
+             *generated.closeout_grid.valuation_dates)
+            if generated.closeout_grid is not None
+            else generated.scenarios.grid.calendar_dates),
     )
 
 

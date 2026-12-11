@@ -21,7 +21,7 @@ from ingot.incremental import (
 )
 
 session, initial = IncrementalSession.open(
-    request,
+    request=request,
     adapter=NativeIncrementalAdapter(),
     artifact_budget_bytes=64 * 1024**2,
 )

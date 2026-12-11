@@ -15,7 +15,7 @@ from pathlib import Path
 import tempfile
 
 from ingot.domain import PricingResult
-from ingot.domain import CapFloorTrade, FXForward, Swap
+from ingot.domain import CapFloorTrade, FXForward, FXSwap, Swap
 from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
 )
@@ -40,7 +40,7 @@ def _render_npv(result: PricingResult) -> str:
         notional_base = valuation.notional_base
         rows.append(OreNpvReportRow(
             trade_id=trade.trade_id,
-            trade_type="Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxForward",
+            trade_type="Swap" if isinstance(trade, Swap) else "CapFloor" if isinstance(trade, CapFloorTrade) else "FxSwap" if isinstance(trade, FXSwap) else "FxForward",
             maturity=maturity,
             maturity_time=_maturity_time(result.context.asof, maturity),
             npv_local=npv, npv_currency=currency, npv_base=npv_base,
@@ -106,6 +106,18 @@ def _render_flows(result: PricingResult) -> str:
                 effective_floor_volatility=optionlet.effective_volatility if projected and not is_cap else None,
                 effective_cap_volatility=optionlet.effective_volatility if projected and is_cap else None,
             ))
+    for flow in result.fx_swap_cashflows:
+        rows.append(OreCashflowReportRow(
+            trade_id=flow.trade_id, trade_type="FxSwap", cashflow_no=1,
+            leg_no=flow.leg_no, payment_date=flow.payment_date, flow_type="Notional",
+            amount=flow.amount, currency=flow.currency,
+            coupon=None, accrual=None, accrual_start=None, accrual_end=None,
+            accrued_amount=None, fixing_date=None, fixing_value=None, notional=None,
+            discount_factor=flow.discount_factor, present_value=flow.present_value,
+            fx_rate_local_to_base=flow.fx_rate_local_to_base,
+            present_value_base=flow.present_value_base,
+            base_currency=result.context.base_currency,
+        ))
     order = {trade.trade_id: i for i, trade in enumerate(result.trades)}
     rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.cashflow_no))
     return render_ore_cashflow_report(rows, number_format=OreCashflowNumberFormat.CORE)

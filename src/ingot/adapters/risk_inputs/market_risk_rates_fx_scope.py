@@ -104,6 +104,45 @@ def _cross_gamma_index_dependencies(sensitivity_file: Path, currencies: set[str]
             return result
         result.update(additional)
 
+
+def _option_only_dependencies(portfolio_path: Path, base_currency: str):
+    """Resolve currencies, FX pairs, and projection indices from option contracts."""
+    root = ET.parse(portfolio_path).getroot()
+    currencies, pairs, indices = {base_currency}, set(), set()
+    types = {node.findtext("TradeType") for node in root.findall("./Trade")}
+    if not types & {"FxOption", "Swaption"}:
+        raise UnsupportedSensitivityError("zero-rate market slice requires an FX option or swaption")
+    if types & {"Swap", "FxForward", "CapFloor"}:
+        raise UnsupportedSensitivityError("zero-rate option slice cannot include linear or cap/floor trades")
+    for node in root.findall("./Trade"):
+        trade_type = node.findtext("TradeType")
+        trade_id = node.get("id", "")
+        if trade_type == "FxOption":
+            data = node.find("./FxOptionData")
+            bought = (data.findtext("BoughtCurrency") or "").strip().upper() if data is not None else ""
+            sold = (data.findtext("SoldCurrency") or "").strip().upper() if data is not None else ""
+            if len(bought) != 3 or len(sold) != 3 or bought == sold:
+                raise UnsupportedSensitivityError(f"FX option {trade_id} has invalid currencies")
+            currencies.update((bought, sold))
+            pairs.add(frozenset((bought, sold)))
+        elif trade_type == "Swaption":
+            legs = node.findall("./SwaptionData/LegData")
+            if not legs:
+                raise UnsupportedSensitivityError(f"swaption {trade_id} has no underlying legs")
+            for leg in legs:
+                currency = (leg.findtext("Currency") or "").strip().upper()
+                if len(currency) != 3:
+                    raise UnsupportedSensitivityError(f"swaption {trade_id} has an invalid leg currency")
+                currencies.add(currency)
+                index = (leg.findtext("./FloatingLegData/Index") or "").strip()
+                if leg.find("./FloatingLegData") is not None:
+                    if not index:
+                        raise UnsupportedSensitivityError(f"swaption {trade_id} has an unnamed projection index")
+                    if resolve_index(index).currency != currency:
+                        raise UnsupportedSensitivityError(f"swaption {trade_id} index currency differs from leg")
+                    indices.add(index)
+    return currencies, pairs, indices
+
 def build_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
     additional_index_names: tuple[str, ...] = (), include_swap_extensions: bool = False,
@@ -126,24 +165,27 @@ def build_market_risk_rates_fx_scope(
     sensitivity_file = _safe_input_file(input_dir, controls.get("sensitivityConfigFile", ""), "sensitivity config")
     simulation_file = _safe_input_file(input_dir, controls.get("marketConfigFile", ""), "sensitivity market")
     par, align = par_controls(controls)
-    if not par:
-        raise UnsupportedSensitivityError("expanded rates/FX slice requires source par sensitivity")
     selected, excluded = _select_trades(portfolio_path, trade_ids)
     fx_ids = tuple(trade.trade_id for trade in selected if isinstance(trade, FXForward))
-    if not fx_ids:
+    if par and not fx_ids:
         raise UnsupportedSensitivityError("expanded cross-currency risk slice requires selected FX forwards")
+    option_currencies, option_pairs, option_indices = (set(), set(), set()) if par else _option_only_dependencies(
+        portfolio_path, (source.findtext("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']") or "").strip().upper())
     # The ordinary request's public pricing slice rejects non-base swaps.
     # Resolve the same file and FX settlements first, then attach parsed,
     # engine-validated plain swap terms to the risk-only typed request.
-    request = read_request(entrypoint, analytic_scope=frozenset({"npv"}), trade_ids=fx_ids)
-    validate_pricing_engines(setup, request.input_dir,
-                             {"Swap", "FxForward"} if any(isinstance(t, Swap) for t in selected)
-                             else {"FxForward"})
+    request = read_request(entrypoint, analytic_scope=frozenset({"npv"}),
+                           trade_ids=fx_ids if par else (), allow_empty_portfolio=not par,
+                           allow_external_pricing_engines=not par)
+    if par:
+        validate_pricing_engines(setup, request.input_dir,
+                                 {"Swap", "FxForward"} if any(isinstance(t, Swap) for t in selected)
+                                 else {"FxForward"})
     if request.imply_todays_fixings:
         raise UnsupportedSensitivityError("implied today's fixings are outside this explicit risk scope")
     request = replace(request, portfolio=selected)
-    currencies = {request.context.base_currency}
-    indices = set()
+    currencies = {request.context.base_currency} | option_currencies
+    indices = set(option_indices)
     for trade in selected:
         if isinstance(trade, Swap):
             currencies.update(leg.currency for leg in trade.legs)
@@ -182,13 +224,13 @@ def build_market_risk_rates_fx_scope(
     sim_base = sim_root.findtext("./Market/BaseCurrency")
     if sim_base != request.context.base_currency:
         raise UnsupportedSensitivityError("expanded rates/FX simulation base differs from reporting base")
-    currencies, par_indices = cross_currency_par_dependencies(
-        sensitivity_file, request.conventions_file, currencies, sim_base)
-    indices.update(par_indices)
+    if par:
+        currencies, par_indices = cross_currency_par_dependencies(
+            sensitivity_file, request.conventions_file, currencies, sim_base)
+        indices.update(par_indices)
     indices = _cross_gamma_index_dependencies(sensitivity_file, currencies, indices)
-    pairs = {frozenset((sim_base, currency)) for currency in currencies if currency != sim_base}
-    if not pairs:
-        raise UnsupportedSensitivityError("expanded par risk requires configured FX pairs")
+    pairs = ({frozenset((sim_base, currency)) for currency in currencies if currency != sim_base}
+             if par else option_pairs)
     risk = resolve_market_risk_sensitivity_scope(
         sensitivity_file, audit_market_risk_entrypoint(entrypoint), request,
         pairs, currencies, indices)

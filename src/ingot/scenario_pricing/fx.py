@@ -110,6 +110,13 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
     settlement = evaluated.maturity
     if settlement <= dates[0] or settlement < trade.maturity or settlement not in dates:
         raise ValueError("FX settlement must be after as-of and on the exact scenario grid")
+    if trade.settlement == "Cash":
+        if (trade.payment_date != settlement or trade.fixing_date not in dates
+                or trade.fixing_date < dates[0] or trade.fixing_date > settlement):
+            raise ValueError("cash FX fixing and payment dates must be present on the scenario grid")
+    elif (trade.fixing_date is not None
+          or (trade.payment_date is not None and trade.payment_date != settlement)):
+        raise ValueError("physical FX payment date differs from evaluated settlement")
     maturity_index = dates.index(settlement)
     maturity_time = paths.grid.model_times[maturity_index]
     spot = paths.fx_spots[pair]
@@ -127,11 +134,17 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
                           rtol=1e-12, atol=0):
             raise ValueError("evaluated FX discount factor differs from scenario curve")
 
-    expected_notional = physical_fx_forward_notional(
-        trade.bought_currency, trade.bought_amount, trade.sold_currency, trade.sold_amount,
-        evaluated.traded_fx_spot * evaluated.bought_discount_factor / evaluated.sold_discount_factor,
+    expected_notional = (
+        (trade.sold_amount if trade.settlement_currency == trade.sold_currency else trade.bought_amount,
+         trade.settlement_currency)
+        if trade.settlement == "Cash" else
+        physical_fx_forward_notional(
+            trade.bought_currency, trade.bought_amount, trade.sold_currency, trade.sold_amount,
+            evaluated.traded_fx_spot * evaluated.bought_discount_factor / evaluated.sold_discount_factor,
+        )
     )
-    if (evaluated.npv_currency != trade.sold_currency
+    expected_npv_currency = trade.settlement_currency if trade.settlement == "Cash" else trade.sold_currency
+    if (evaluated.npv_currency != expected_npv_currency
             or (evaluated.notional, evaluated.notional_currency) != expected_notional):
         raise ValueError("evaluated FX contract metadata differs from contractual legs")
 
@@ -140,6 +153,45 @@ def price_fx_forward_paths(trade: FXForward, evaluated: EvaluatedFXForward,
     paid = np.zeros(shape)
     bought = np.zeros(shape)
     sold = np.zeros(shape)
+    if trade.settlement == "Cash":
+        fixing_index = dates.index(trade.fixing_date)
+        fixing_time = paths.grid.model_times[fixing_index]
+        payment_currency = trade.settlement_currency
+        payment_time = paths.grid.model_times[maturity_index]
+        payment_to_domestic = path_fx_rate(paths, payment_currency, domestic)
+        bought_to_sold = path_fx_rate(paths, trade.bought_currency, trade.sold_currency)
+        fixed_rate = bought_to_sold[fixing_index]
+        fixed_payout = (trade.bought_amount - trade.sold_amount / fixed_rate
+                        if payment_currency == trade.bought_currency
+                        else trade.bought_amount * fixed_rate - trade.sold_amount)
+        for i, (value_date, time) in enumerate(zip(dates, paths.grid.model_times)):
+            if value_date >= settlement:
+                continue
+            pay_discount = curves[payment_currency].discount(payment_time) / curves[payment_currency].discount(time)
+            if value_date < trade.fixing_date:
+                forward = (bought_to_sold[i]
+                           * curves[trade.bought_currency].discount(fixing_time)
+                           / curves[trade.bought_currency].discount(time)
+                           / (curves[trade.sold_currency].discount(fixing_time)
+                              / curves[trade.sold_currency].discount(time)))
+                expected_payout = (trade.bought_amount - trade.sold_amount / forward
+                                   if payment_currency == trade.bought_currency
+                                   else trade.bought_amount * forward - trade.sold_amount)
+                values[i] = expected_payout * pay_discount * payment_to_domestic[i]
+            else:
+                values[i] = fixed_payout * pay_discount * payment_to_domestic[i]
+        if payment_currency == trade.bought_currency:
+            bought[maturity_index] = trade.bought_amount * payment_to_domestic[maturity_index]
+            sold[maturity_index] = (-trade.sold_amount / fixed_rate
+                                    * payment_to_domestic[maturity_index])
+        else:
+            bought[maturity_index] = (trade.bought_amount * fixed_rate
+                                      * payment_to_domestic[maturity_index])
+            sold[maturity_index] = -trade.sold_amount * payment_to_domestic[maturity_index]
+        paid[maturity_index] = bought[maturity_index] + sold[maturity_index]
+        return FXForwardPathValues(dates, values, paid, bought, sold, paths.identity,
+                                   trade.trade_id, settlement, domestic, foreign)
+
     for i, (value_date, time) in enumerate(zip(dates, paths.grid.model_times)):
         if value_date > settlement:
             continue

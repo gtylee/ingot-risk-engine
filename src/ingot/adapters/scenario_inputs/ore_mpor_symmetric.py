@@ -14,7 +14,7 @@ from math import floor
 
 import numpy as np
 
-from ingot.collateral.ore_margin_account import STORED_DEFAULT_MODES, replay_margin_account
+from ingot.collateral.ore_margin_account import MARGIN_REPLAY_MODES, replay_margin_account
 from ingot.collateral.ore_request_types import NettingSetTerms
 from ingot.collateral.remuneration import PathwiseFixingLedger
 from ingot.errors import UnsupportedInputError
@@ -44,7 +44,7 @@ class OreSymmetricDefaultExposure:
                 or len(self.stored_exposure) != len(self.default_dates)
                 or len(self.settled_collateral) != len(self.default_dates)
                 or not self.netting_set
-                or self.calculation_type not in STORED_DEFAULT_MODES
+                or self.calculation_type not in MARGIN_REPLAY_MODES
                 or self.convention != _convention(self.calculation_type)):
             raise ValueError("ORE symmetric exposure must retain its complete observed-date axes")
         for values in (self.stored_exposure, self.settled_collateral):
@@ -58,6 +58,7 @@ def _convention(calculation_type):
         "Symmetric": "ore_symmetric_lagged_collateral_stored_default_cube",
         "AsymmetricCVA": "ore_asymmetric_cva_stored_default_cube",
         "AsymmetricDVA": "ore_asymmetric_dva_stored_default_cube",
+        "NoLag": "ore_nolag_sticky_closeout_default_cube",
     }[calculation_type]
 
 
@@ -70,6 +71,7 @@ def ore_symmetric_default_exposure(
     maturity: date,
     quantile: float,
     calculation_type: str = "Symmetric",
+    closeout_cube: DiscountedMarkCube | None = None,
 ) -> OreSymmetricDefaultExposure:
     """Replay source cash VM in ORE stored default-date cube coordinates.
 
@@ -93,8 +95,19 @@ def ore_symmetric_default_exposure(
             or not np.isfinite(quantile) or not 0 <= quantile <= 1
             or type(maturity) is not date or maturity < cube.dates[0]):
         raise UnsupportedInputError("ORE symmetric source cube, CSA, rates or maturity axes differ")
-    if calculation_type not in STORED_DEFAULT_MODES:
+    if calculation_type not in MARGIN_REPLAY_MODES:
         raise UnsupportedInputError("unsupported stored-default-cube calculation type")
+    if calculation_type == "NoLag":
+        if (not isinstance(closeout_cube, DiscountedMarkCube)
+                or closeout_cube.trade_ids != cube.trade_ids
+                or closeout_cube.dates != cube.dates
+                or closeout_cube.path_ids != cube.path_ids
+                or closeout_cube.identity != cube.identity
+                or closeout_cube.currency != cube.currency
+                or closeout_cube.clock_id != cube.clock_id):
+            raise UnsupportedInputError("NoLag requires paired deflated closeout marks on the exact default axes")
+    elif closeout_cube is not None:
+        raise UnsupportedInputError("paired closeout marks are supported only for NoLag")
     if terms.independent_amount_type != "FIXED":
         raise UnsupportedInputError("native stored-cube ledger requires fixed independent amount")
     if terms.eligible_collateral_currencies != (terms.currency,):
@@ -106,7 +119,12 @@ def ore_symmetric_default_exposure(
     if not trades:
         raise UnsupportedInputError("source portfolio has no trades assigned to the selected netting set")
     # Native FloatNPVCube storage precedes all collateral and exposure calculations.
-    marks = np.sum(np.asarray(cube.values, dtype=np.float32)[trades], axis=0, dtype=float).T
+    default_marks = np.sum(np.asarray(cube.values, dtype=np.float32)[trades], axis=0, dtype=float).T
+    # Native stores closeout NPVs in FloatNPVCube before CubeInterpretation
+    # divides each trade by its paired default-date numeraire. Preserve those
+    # per-trade ratios in float64 through netting (no second float32 rounding).
+    marks = (default_marks if closeout_cube is None else
+             np.sum(np.asarray(closeout_cube.values, dtype=float)[trades], axis=0, dtype=float).T)
     rates = np.asarray(remuneration.rates, dtype=float)
     fx = (np.asarray(remuneration.collateral_fx.rates, dtype=float)
           if remuneration.collateral_fx else np.ones_like(marks))
@@ -117,19 +135,19 @@ def ore_symmetric_default_exposure(
     days = np.asarray([(day - asof).days for day in cube.dates], dtype=int)
     npaths = len(cube.path_ids)
     settled = replay_margin_account(
-        terms, marks, fx, rates, days, (account_end - asof).days,
+        terms, default_marks, fx, rates, days, (account_end - asof).days,
         calculation_type=calculation_type,
     )
     values = marks - settled
     # Native t0 report uses uncollateralised NPV in the absence of a supplied
     # opening balance, but its ExpectedCollateral column uses full t0 NPV.
-    values[0] = marks[0]
+    values[0] = default_marks[0]
     epe = np.maximum(values, 0).mean(axis=1)
     ene = np.maximum(-values, 0).mean(axis=1)
     pfe_index = floor(quantile * (npaths - 1) + .5)
     pfe = np.maximum(np.sort(values, axis=1)[:, pfe_index], 0)
     expected = np.mean(settled, axis=1)
-    expected[0] = marks[0, 0]
+    expected[0] = default_marks[0, 0]
     profiles = DeflatedExposureProfiles(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
                                          cube.currency, cube.clock_id, cube.path_ids, cube.identity)
     return OreSymmetricDefaultExposure(cube.identity, terms.netting_set_id, cube.dates[1:],

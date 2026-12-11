@@ -1,12 +1,4 @@
-"""Measure-preserving conditional market views for ORE LGM scenarios.
-
-ORE's cross-asset scenario generator moves each currency discount curve and
-each named index forwarding curve to the current scenario state. Product
-engines revalue against those curves, convert to the domestic currency, and
-divide by the LGM numeraire once. This module provides that curve view without
-turning LGM paths into domestic bank-account paths or adding a covariance
-adjustment that the ordinary discounting engine does not apply.
-"""
+"""Measure-preserving conditional curve views for ORE LGM scenarios."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -22,6 +14,7 @@ from ingot.curve_views import curve_fingerprint
 from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.scenario_pricing.curve_grid_validation import validate_conditional_curve_views
+from ingot.scenario_pricing.curve_grid_validation import scenario_curve_fingerprint_key
 from ingot.scenario_pricing.lgm_market_clock import LgmMarketClock
 from ingot.scenario_pricing.lgm_conditional_bonds import RowBondCache, RowVectorCache
 from ingot.scenario_pricing.lgm_moving_curve import MovingLgmCurveGrid
@@ -51,17 +44,7 @@ class LgmCurveBinding:
 
 @dataclass(frozen=True, slots=True)
 class LgmScenarioMarket:
-    """Selected conditional discount, projection, FX, and numeraire views.
-
-    The process clock remains the path-grid clock. Each currency's model
-    clock is retained separately from its parameterisation and exposed via
-    :meth:`model_time`; native conditional bonds use the process coordinate
-    supplied to ORE's scenario generator, just as its ``timeGrid_`` does.
-    Valuation dates must be present on the exact scenario grid. Curve
-    maturities may be exact off-grid dates supported by the selected source
-    term structure. The scenario numeraire is the LGM numeraire for the first
-    (domestic/measure) currency only.
-    """
+    """Source-selected conditional curves, FX views, and measure numeraire."""
 
     paths: ScenarioPaths
     spec: CrossAssetLgmSpec
@@ -71,6 +54,7 @@ class LgmScenarioMarket:
     conditional_projection_curves: Mapping[str, DiscountCurve] | None = None
     conditional_curve_grid: ScenarioCurveGrid | None = None
     additional_yield_curves: Mapping[str, LgmCurveBinding] | None = None
+    fixing_update_dates: tuple[date, ...] | None = None
     _clock: LgmMarketClock = field(init=False, repr=False, compare=False)
     _moving_curve: MovingLgmCurveGrid = field(init=False, repr=False, compare=False)
     _row_bonds: RowBondCache = field(init=False, repr=False, compare=False)
@@ -132,23 +116,37 @@ class LgmScenarioMarket:
         if set(paths.fx_spots) != set(expected_pairs):
             raise ValueError("conditional market FX factors differ from the generated path factors")
         for index, binding in projections.items():
+            projection_fingerprint = paths.curve_fingerprints.get(
+                scenario_curve_fingerprint_key("projection", binding.reference),
+                paths.curve_fingerprints.get(binding.reference))
             if (not index or binding.currency not in currencies
                     or binding.curve.reference_date != paths.identity.clock_reference_date
-                    or paths.curve_fingerprints.get(binding.reference) != curve_fingerprint(
+                    or projection_fingerprint != curve_fingerprint(
                         binding.curve, paths.grid.calendar_dates, paths.grid.model_times)):
                 raise ValueError(f"selected projection curve differs from the generated paths: {index}")
         if set(discounts) != set(currencies):
             raise ValueError("conditional market requires each selected scenario discount curve")
         for currency, binding in discounts.items():
+            discount_fingerprint = paths.curve_fingerprints.get(
+                scenario_curve_fingerprint_key("discount", binding.reference),
+                paths.curve_fingerprints.get(binding.reference))
             if (binding.currency != currency
                     or binding.curve.reference_date != paths.identity.clock_reference_date
-                    or paths.curve_fingerprints.get(binding.reference) != curve_fingerprint(
+                    or discount_fingerprint != curve_fingerprint(
                         binding.curve, paths.grid.calendar_dates, paths.grid.model_times)):
                 raise ValueError(f"selected scenario discount curve differs from generated paths: {currency}")
         additional = validate_additional_yield_roles(
             paths, spec, discounts, projections, self.additional_yield_curves,
             self.conditional_curve_grid, binding_type=LgmCurveBinding)
+        fixing_dates = (tuple(self.fixing_update_dates) if self.fixing_update_dates is not None
+                        else tuple(paths.grid.calendar_dates))
+        path_dates = tuple(paths.grid.calendar_dates)
+        if (not fixing_dates or fixing_dates[0] != path_dates[0]
+                or any(a >= b for a, b in zip(fixing_dates, fixing_dates[1:]))
+                or not set(fixing_dates) <= set(path_dates)):
+            raise ValueError("fixing-update dates must be an ordered subset of the scenario path grid")
         object.__setattr__(self, "additional_yield_curves", MappingProxyType(additional))
+        object.__setattr__(self, "fixing_update_dates", fixing_dates)
         object.__setattr__(self, "discount_curves", MappingProxyType(discounts))
         object.__setattr__(self, "projection_curves", MappingProxyType(projections))
         object.__setattr__(self, "conditional_discount_curves",
@@ -288,13 +286,7 @@ class LgmScenarioMarket:
     def fx_index_forward(self, base_currency: str, quote_currency: str,
                          valuation_date: date, spot_value_date: date,
                          fixing_value_date: date) -> np.ndarray:
-        """Forecast an ORE FX-index fixing using its spot settlement date.
-
-        ORE's ``FxIndex::forecastFixing`` treats the scenario spot as a quote
-        for ``spot_value_date`` and carries it to the fixing's value date.
-        This is distinct from a spot-start FX forward when the index has a
-        settlement lag.
-        """
+        """Forecast an ORE FX-index fixing from spot date to fixing value date."""
         if (spot_value_date < valuation_date
                 or fixing_value_date < spot_value_date):
             raise ValueError("FX-index value dates must be ordered after valuation")

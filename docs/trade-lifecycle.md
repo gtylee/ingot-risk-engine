@@ -61,24 +61,29 @@ from ingot.scenario_identity import ScenarioIdentity
 
 asof = date(2025, 1, 2)
 index = "EUR-EURIBOR-6M"
-swap = Swap("EUR_SWAP", "CP", "NS", (
-    SwapLeg(True, "EUR", 1_000_000, "fixed", asof, date(2026, 1, 2),
-            "1Y", "TARGET", "MF", "MF", "ACT/360", fixed_rate=0.02),
-    SwapLeg(False, "EUR", 1_000_000, "float", date(2025, 1, 6),
-            date(2026, 1, 6), "6M", "TARGET", "MF", "MF", "ACT/360",
+swap = Swap(trade_id="EUR_SWAP", counterparty="CP", netting_set="NS", legs=(
+    SwapLeg(payer=True, currency="EUR", notional=1_000_000, leg_type="fixed", start=asof,
+        end=date(2026, 1, 2),
+            tenor="1Y", calendar="TARGET", convention="MF", term_convention="MF", day_count="ACT/360",
+            fixed_rate=0.02),
+    SwapLeg(payer=False, currency="EUR", notional=1_000_000, leg_type="float", start=date(2025, 1, 6),
+            end=date(2026, 1, 6), tenor="6M", calendar="TARGET", convention="MF", term_convention="MF",
+            day_count="ACT/360",
             index=index, spread=0.001),
 ))
-fixing = FixingKey(index, asof)
+fixing = FixingKey(index=index, fixing_date=asof)
 plan = compile_lifecycle(
-    (swap,), asof,
+    trades=(swap,), asof=asof,
     projected_fixings={fixing: 0.018},
     missing_today_fixing=MissingTodayFixing.PROJECT,
     asof_payment_treatment="pending",
 )
 identity = ScenarioIdentity(
-    "demo", "EUR", "EUR", "NPV", asof, "Actual/365 Fixed", (0,))
-state = initial_state(plan, identity, 0)
-state = advance(plan, state, PathObservation(asof, fixings={fixing: 0.019}))
+    run_id="demo", base_currency="EUR", measure_currency="EUR", measure="NPV", clock_reference_date=asof,
+    day_counter="Actual/365 Fixed", path_ids=(0,))
+state = initial_state(plan=plan, identity=identity, path_id=0)
+state = advance(plan=plan, state=state,
+    observation=PathObservation(observation_date=asof, fixings={fixing: 0.019}))
 assert state.fixings[fixing].status == FixingStatus.LOCKED
 assert state.fixings[fixing].value == 0.019
 ```

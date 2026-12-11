@@ -44,7 +44,8 @@ def inputs(*, fine=False):
         terms = ScheduleTerms(start=issue, end=maturity, tenor="6M",
             calendar=calendar, convention="Following", term_convention="Following",
             rule="Forward", end_of_month=False, payment_lag=0, payment_calendar=calendar,
-            payment_convention="Following", coupon_day_count="ACT/ACT" if calendar == "TARGET" else "ACT/365F",
+            payment_convention="Following",
+            coupon_day_count="ACT/ACT" if calendar == "TARGET" else "ACT/365F",
             notional=face, payer=False, fixed_rate=coupon)
         return BondContract(trade_id=trade_id, security_id=security_id, currency=ccy,
             issue_date=issue, maturity_date=maturity, settlement_days=settlement,
@@ -55,20 +56,23 @@ def inputs(*, fine=False):
                        "TARGET", 1.5, "eur-reference", face=150_000., coupon=.035, settlement=2)
     holder_put = replace(issuer_call, trade_id="short-puttable", security_id="issuer-b", holdings=-.7)
     event = date(2026,5,18)
-    call = CallableBondContract(bond=issuer_call, exercises=(BondExercise(event, "Call", 100.),))
-    put = CallableBondContract(bond=holder_put, exercises=(BondExercise(event, "Put", 102.),))
+    call = CallableBondContract(bond=issuer_call,
+        exercises=(BondExercise(exercise_date=event, exercise_type="Call", price_per100=100.),))
+    put = CallableBondContract(bond=holder_put,
+        exercises=(BondExercise(exercise_date=event, exercise_type="Put", price_per100=102.),))
 
     convertible_bond = bond("long-convertible", "issuer-c", "GBP", date(2024,4,9), date(2027,4,9),
                             "UK", 1.2, "gbp-riskfree", face=100_000., coupon=.03, settlement=0)
-    expiry = compile_schedule(convertible_bond.coupon_terms)[-1].payment_date
+    expiry = compile_schedule(terms=convertible_bond.coupon_terms)[-1].payment_date
     convert = ConvertibleBondContract(bond=convertible_bond, underlying_id="SyntheticShares",
         conversion_ratio=2000., exercise_date=expiry)
-    short_convert = replace(convert, bond=replace(convertible_bond, trade_id="short-convertible", holdings=-.35))
+    short_convert = replace(convert,
+        bond=replace(convertible_bond, trade_id="short-convertible", holdings=-.35))
     option = EquityOptionContract(trade_id="short-equity-put", counterparty="synthetic-cp",
         netting_set="synthetic-net", underlying_id="SyntheticShares", currency="GBP",
         expiry=expiry, option_type="Put", strike=48., quantity=3000., position=-1)
     spot = EquitySpotQuote(quote_id="equity-spot", underlying_id="SyntheticShares", currency="GBP",
-                          asof=asof, value=48.)
+        asof=asof, value=48.)
     point = EquityBlackVolatilityPoint(quote_id="equity-vol", underlying_id="SyntheticShares",
         currency="GBP", asof=asof, expiry=expiry, strike=48., volatility=.22, day_count="ACT/365F")
     equity = NativeEquityMarketSelection(configuration_id="selected-equity", spot=spot,
@@ -79,10 +83,11 @@ def inputs(*, fine=False):
                        NativeBondSecuritySettings(security_id="issuer-b", security_spread=.001)),
         callable_models=(
             NativeCallableBondModelSelection(security_id="issuer-a",
-                model=HullWhiteCallableModel(mean_reversion=.03, volatility=.01, time_steps=400 if fine else 200)),
+                model=HullWhiteCallableModel(mean_reversion=.03, volatility=.01,
+                    time_steps=400 if fine else 200)),
             NativeCallableBondModelSelection(security_id="issuer-b",
                 model=G2CallableModel(mean_reversion_a=.03, volatility_a=.01, mean_reversion_b=.07,
-                                      volatility_b=.008, correlation=-.35, time_steps=160 if fine else 80))),
+                    volatility_b=.008, correlation=-.35, time_steps=160 if fine else 80))),
         equities=(equity,),
         convertibles=(NativeConvertibleSettings(configuration_id="TF-CRR",
             issuer_spread=IssuerCreditSpreadQuote(quote_id="issuer-spread-c", security_id="issuer-c",
@@ -96,21 +101,22 @@ def inputs(*, fine=False):
             curve("gbp-riskfree", "GBP", (.03, .03, .03)),
             curve("gbp-dividend", "GBP", (.01, .01, .01))), fixings={},
             provenance="synthetic exact stress dated curves"),
-        market_configuration=MarketConfiguration(configuration_id="stress", discount_curves={}, projection_curves={}),
+        market_configuration=MarketConfiguration(configuration_id="stress", discount_curves={},
+            projection_curves={}),
         product_market=products,
         spots=(FxSpotQuote(base_currency="GBP", quote_currency="EUR", rate=1.17,
-                           provenance="synthetic oriented FX spot", asof=asof),))
+            provenance="synthetic oriented FX spot", asof=asof),))
 
 
 def build(*, fine=False):
     source = inputs(fine=fine)
     prepared = prepare_nonlinear_stress_market(**source)
     domain = StressDomain.from_portfolio(portfolio=source["portfolio"], market=prepared.market, limits=(
-        RatesLimit(move=BasisPoints(-400., 500.)),
-        CreditLimit(move=BasisPoints(0., 300.)),
-        FxLimit(move=Percent(-20., 20.)),
-        EquityLimit(move=Percent(-50., 50.)),
-        VolatilityLimit(move=Percent(-50., 50.)),
+        RatesLimit(move=BasisPoints(lower=-400., upper=500.)),
+        CreditLimit(move=BasisPoints(lower=0., upper=300.)),
+        FxLimit(move=Percent(lower=-20., upper=20.)),
+        EquityLimit(move=Percent(lower=-50., upper=50.)),
+        VolatilityLimit(move=Percent(lower=-50., upper=50.)),
     ))
     # Severe but feasible joint moves. Callable curve twist uses its original
     # dated coordinate, not a raw quote. No hand-fit search or price proxy.
@@ -130,7 +136,7 @@ def build(*, fine=False):
 
 if __name__ == "__main__":
     prepared, domain, candidates = build()
-    result = search_nonlinear_stress_candidates(domain, prepared=prepared, candidates=candidates)
+    result = search_nonlinear_stress_candidates(domain=domain, prepared=prepared, candidates=candidates)
     print(f"Native source NPV {result.reporting_currency} {result.base.npv:,.2f}")
     for row in result.evaluations:
         print(f"{row.candidate_id}: NPV {row.valuation.npv:,.2f}, loss {row.loss:,.2f}")

@@ -541,7 +541,7 @@ def test_missing_selected_quote_fails_closed(assembly, tmp_path):
     altered = tmp_path / "market.txt"
     altered.write_text("\n".join(line for line in raw.splitlines() if missing not in line) + "\n")
     roles = {name: role.selector for name, role in assembly.roles.items()}
-    with pytest.raises(ExposureCcsMarketError, match="selected CCS market quote is missing"):
+    with pytest.raises(ExposureCcsMarketError, match="selected ORE market quote is missing"):
         build_exposure_ccs_calibration_market(
             simulation_file=assembly.simulation_source.path,
             curve_config_file=assembly.source_files["curveConfigFile"],

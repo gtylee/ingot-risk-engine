@@ -12,6 +12,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_fx_vol_types import (
     ExposureFxVolSourceError, ExposureFxVolSources,
 )
+from ingot.adapters.ore_market_selection import resolve_market_roles
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,7 @@ class ExposureFxVolClosure:
     source_sha256: tuple[tuple[str, str], ...]
     surface: object
     dimension: str = "ATM"
+    quote_duplicates: tuple = ()
 
     def volatility(self, expiry: date) -> float:
         if self.dimension != "ATM":
@@ -113,35 +115,15 @@ def build_exposure_fx_vol(sources: ExposureFxVolSources, pair: str, *,
                                ("todaysmarket", "marketConfigFile"), ("market", "marketDataFile")):
             if _configured_file(input_dir, _parameter(setup, parameter), parameter) != path[key]:
                 raise ValueError(f"{key} differs from the configured raw source path")
-        selectors = [item for item in root.findall("./Markets/Parameter")
-                     if item.get("name") == role_name]
-        if len(selectors) != 1 or not (selectors[0].text or "").strip():
-            raise ValueError(f"requested ORE market role {role_name!r} is missing or duplicated")
-        market_root = ET.fromstring(raw["todaysmarket"])
-        configurations = [item for item in market_root.findall("./Configuration")
-                          if item.get("id") == selectors[0].text.strip()]
-        defaults = [item for item in market_root.findall("./Configuration")
-                    if item.get("id") == "default"]
-        if len(configurations) != 1 or len(defaults) > 1:
-            raise ValueError("selected FX market configuration is missing or duplicated")
-        def selected_section(section):
-            configured = configurations[0].findtext(f"{section}Id")
-            fallback = defaults[0].findtext(f"{section}Id") if defaults else None
-            identifier = (configured or fallback or "default").strip()
-            candidates = [item for item in market_root.findall(f"./{section}")
-                          if item.get("id") == identifier]
-            if len(candidates) != 1:
-                raise ValueError(f"selected {section} configuration {identifier!r} is missing or duplicated")
-            return candidates[0]
+        roles = resolve_market_roles(root, path["todaysmarket"])
+        selected_role = roles.get(role_name)
+        if selected_role is None:
+            raise ValueError(f"requested ORE market role {role_name!r} is missing")
         pair = pair.strip().upper()
         if len(pair) != 6 or not pair.isalpha() or pair[:3] == pair[3:]:
             raise ValueError("explicit FX currency pair is required")
-        fx_volatilities = {item.get("pair", "").strip().upper(): (item.text or "").strip()
-                           for item in selected_section("FxVolatilities").findall("./FxVolatility")}
-        fx_spots = {item.get("pair", "").strip().upper(): (item.text or "").strip()
-                    for item in selected_section("FxSpots").findall("./FxSpot")}
-        surface_ref = fx_volatilities.get(pair)
-        spot_ref = fx_spots.get(pair)
+        surface_ref = selected_role.objects["FxVolatilities"].values.get(pair)
+        spot_ref = selected_role.objects["FxSpots"].values.get(pair)
         if not surface_ref or not spot_ref:
             raise ValueError("selected FX volatility or spot mapping is absent")
         if spot_ref != f"FX/{pair[:3]}/{pair[3:]}":
@@ -189,7 +171,8 @@ def build_exposure_fx_vol(sources: ExposureFxVolSources, pair: str, *,
                 _one(node, "AtmType", required=False) or "BFRR",
                 _one(node, "DeltaType", required=False) or "BFRR",
                 _one(node, "TimeInterpolation", required=False) or "V",
-                "source-configured", (), tuple(sorted(hashes.items())), surface, "Smile")
+                "source-configured", (), tuple(sorted(hashes.items())), surface, "Smile",
+                tuple(surface.quote_duplicates))
         if dimension.casefold() != "atm":
             raise ValueError(f"unsupported selected FX volatility dimension {dimension!r}")
         spot_value = _market_quotes(path["market"], asof, {spot_quote})[spot_quote]

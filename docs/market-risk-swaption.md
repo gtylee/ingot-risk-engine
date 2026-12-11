@@ -34,12 +34,15 @@ delta difference 0.004111, gamma/cross 0.004951), 622 published scenario NPVs
 (max 0.004670), and 29 published par risk rows (max 0.004684). The native
 run completed in 2.97 seconds. INGOT did not read native outputs to price.
 
-Scope: European physical full exercise, same-date notice and settlement,
-fixed/Ibor legs, matching configured normal ATM matrices, and represented
-aligned rate/FX axes. Cash settlement, callable/Bermudan/American exercise,
-non-ATM smiles, exercise fees, keyed rate overrides, shifted-lognormal
-surfaces, and volatility cross filters remain outside this adapter. This is
-not a stochastic swaption/XVA acceptance claim.
+Scope of this original comparison: European physical full exercise,
+same-date notice and settlement, fixed/Ibor legs, matching configured normal
+ATM matrices, and represented aligned rate/FX axes. The later bounded normal
+cash-settled SensiSmile option adapter supports full simulated
+expiry/term/strike-spread shocks and ATM-only shocks retaining the initial
+source smile; see the separate [native reconciliation](market-risk-swaption-native-reconciliation.md).
+These cases do not establish general settlement/exercise, keyed rate
+overrides, shifted-lognormal smile, extra volatility cross filters or
+stochastic swaption/XVA parity.
 
 Run the selective fresh regression with:
 

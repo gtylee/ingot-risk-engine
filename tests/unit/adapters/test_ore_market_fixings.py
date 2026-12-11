@@ -38,6 +38,20 @@ def test_accepts_ore_iso_fixing_dates(tmp_path: Path) -> None:
     assert dict(parsed.fixings) == {("EUR-EURIBOR-6M", date(2016, 2, 5)): 0.000246}
 
 
+def test_reads_csv_fixings_and_preserves_hash_suffix_in_index_id(tmp_path: Path) -> None:
+    source = tmp_path / "fixings.csv"
+    source.write_text(
+        "# source fixings\n2024-10-06,GENERIC-PortfolioBasket#1,100\n",
+        encoding="utf-8",
+    )
+
+    parsed = read_selected_fixings(_request(source))
+
+    assert dict(parsed.fixings) == {
+        ("GENERIC-PortfolioBasket#1", date(2024, 10, 6)): 100.0,
+    }
+
+
 def test_omitted_fixing_file_has_no_values_or_source_hash() -> None:
     parsed = read_selected_fixings(_request(None))
     assert dict(parsed.fixings) == {}

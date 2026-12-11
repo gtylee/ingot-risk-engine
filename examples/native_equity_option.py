@@ -15,17 +15,23 @@ def main():
     equity = "ExampleEquity"
     currency = "GBP"
     contract = EquityOptionContract(
-        "option-1", "counterparty-1", "netting-1", equity,
-        currency, expiry, "Call", 100.0, 250.0)
+        trade_id="option-1", counterparty="counterparty-1", netting_set="netting-1", underlying_id=equity,
+        currency=currency, expiry=expiry, option_type="Call", strike=100.0, quantity=250.0)
     market = EquityOptionMarket(
-        "sample", EquitySpotQuote("equity-spot", equity, currency, asof, 104.0),
-        DatedCurve("payment-discount", currency, ((asof, 1.0), (expiry, 0.95))),
-        DatedCurve("equity-dividends", currency, ((asof, 1.0), (expiry, 0.98))),
-        EquityBlackVolatilityPoint("equity-black-vol", equity, currency, asof,
-                                   expiry, contract.strike, 0.20, "ACT/365F"),
-        "explicit synthetic sample market",
+        configuration_id="sample",
+        spot=EquitySpotQuote(quote_id="equity-spot", underlying_id=equity, currency=currency, asof=asof,
+            value=104.0),
+        discount_curve=DatedCurve(curve_id="payment-discount", currency=currency,
+            knots=((asof, 1.0), (expiry, 0.95))),
+        dividend_curve=DatedCurve(curve_id="equity-dividends", currency=currency,
+            knots=((asof, 1.0), (expiry, 0.98))),
+        volatility=EquityBlackVolatilityPoint(quote_id="equity-black-vol", underlying_id=equity,
+            currency=currency, asof=asof,
+            expiry=expiry, strike=contract.strike, volatility=0.20,
+            day_count="ACT/365F"),
+        provenance="explicit synthetic sample market",
     )
-    result = price_equity_option(contract, market)
+    result = price_equity_option(contract=contract, market=market)
     print(f"Equity spot: {market.spot.value:.2f} {currency}")
     print(f"Payment discount: {result.market.discount_factor:.6f}")
     print(f"Dividend discount: {result.market.dividend_discount_factor:.6f}")

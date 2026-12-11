@@ -1,7 +1,11 @@
 """Native GBP swap pricing, quote bootstraps, exposure, CVA/DVA and sensitivity.
 
 No XML/CSV data, no QuantLib handles in the caller's API. The numbers are
-constructed examples, not live market quotes or certified ORE comparisons.
+constructed historical-date examples, not live quotes or certified ORE
+comparisons. Ask how much a fixed-payer swap is worth, how its future
+unsecured exposures drive bilateral static-credit CVA/DVA, and how a 1bp
+market quote change affects today's NPV. Model parameters are illustrative
+and frozen, not calibrated; no CSA, funding or XVA Greeks are requested.
 """
 from datetime import date
 
@@ -21,49 +25,104 @@ def main():
     asof, start, maturity = date(2024, 2, 29), date(2024, 4, 2), date(2026, 4, 2)
     discount_id, projection_id = "discount", "libor3m-projection"
     index = "GBP-LIBOR-3M"
-    discount = NativeCurveRecipe(discount_id, "GBP", tuple(
-        DepositQuote(f"deposit-{tenor}", rate, tenor, 0, "UK", "MF", False, "ACT/365F")
-        for tenor, rate in (("3M", .03), ("1Y", .032), ("3Y", .036), ("5Y", .04))),
-        "ACT/360")
-    projection = NativeCurveRecipe(projection_id, "GBP", (
-        DepositQuote("deposit-3M", .04, "3M", 0, "UK", "MF", False, "ACT/365F"),
-        SwapRateQuote("swap-2Y", .043, "2Y", 0, "UK", "MF", False,
-                      "1Y", "ACT/365F", index, "MF"),
-        SwapRateQuote("swap-4Y", .046, "4Y", 0, "UK", "MF", False,
-                      "1Y", "ACT/365F", index, "MF"),
-    ), "ACT/365F", discount_curve_id=discount_id)
-    market = MarketInputs(asof, (discount, projection), {}, "constructed GBP quotes")
-    mapping = MarketConfiguration("native-example", {"GBP": discount_id}, {index: projection_id})
-    swap = Swap("swap-01", "counterparty", "netting-set", (
-        SwapLeg(True, "GBP", 1_000_000, "fixed", start, maturity, "1Y", "UK",
-                "MF", "MF", "ACT/365F", fixed_rate=.042),
-        SwapLeg(False, "GBP", 1_000_000, "float", start, maturity, "3M", "UK",
-                "MF", "MF", "ACT/365F", index=index, fixing_days_explicit=False),
-    ))
+    discount = NativeCurveRecipe(
+        curve_id=discount_id,
+        currency="GBP",
+        quotes=tuple(
+            DepositQuote(
+                quote_id=f"deposit-{tenor}", rate=rate, tenor=tenor,
+                settlement_days=0, calendar="UK", convention="MF",
+                end_of_month=False, day_count="ACT/365F",
+            )
+            for tenor, rate in (("3M", .03), ("1Y", .032), ("3Y", .036), ("5Y", .04))
+        ),
+        day_count="ACT/360",
+    )
+    projection = NativeCurveRecipe(
+        curve_id=projection_id,
+        currency="GBP",
+        quotes=(
+            DepositQuote(
+                quote_id="deposit-3M", rate=.04, tenor="3M", settlement_days=0,
+                calendar="UK", convention="MF", end_of_month=False, day_count="ACT/365F",
+            ),
+            SwapRateQuote(
+                quote_id="swap-2Y", rate=.043, tenor="2Y", settlement_days=0,
+                calendar="UK", convention="MF", end_of_month=False,
+                fixed_tenor="1Y", fixed_day_count="ACT/365F", index_name=index,
+                float_convention="MF",
+            ),
+            SwapRateQuote(
+                quote_id="swap-4Y", rate=.046, tenor="4Y", settlement_days=0,
+                calendar="UK", convention="MF", end_of_month=False,
+                fixed_tenor="1Y", fixed_day_count="ACT/365F", index_name=index,
+                float_convention="MF",
+            ),
+        ),
+        day_count="ACT/365F",
+        discount_curve_id=discount_id,
+    )
+    market = MarketInputs(
+        asof=asof, curves=(discount, projection), fixings={},
+        provenance="constructed GBP quotes",
+    )
+    mapping = MarketConfiguration(
+        configuration_id="native-example", discount_curves={"GBP": discount_id},
+        projection_curves={index: projection_id},
+    )
+    swap = Swap(
+        trade_id="swap-01", counterparty="counterparty", netting_set="netting-set",
+        legs=(
+            SwapLeg(
+                payer=True, currency="GBP", notional=1_000_000, leg_type="fixed",
+                start=start, end=maturity, tenor="1Y", calendar="UK",
+                convention="MF", term_convention="MF", day_count="ACT/365F",
+                fixed_rate=.042,
+            ),
+            SwapLeg(
+                payer=False, currency="GBP", notional=1_000_000, leg_type="float",
+                start=start, end=maturity, tenor="3M", calendar="UK",
+                convention="MF", term_convention="MF", day_count="ACT/365F",
+                index=index, fixing_days_explicit=False,
+            ),
+        ),
+    )
+    # The process clock is deliberately distinct from model and curve clocks.
     model = ModelConfiguration(
-        {"GBP": LGMParams.constant(.01, .03, model_reference_date=asof, model_day_counter="ACT/360")},
-        {"GBP": discount_id}, ("GBP",), (), ((1.,),), "GBP", "ACT/ACT")
+        rate_parameters={
+            "GBP": LGMParams.constant(
+                alpha=.01, kappa=.03, model_reference_date=asof,
+                model_day_counter="ACT/360",
+            )
+        },
+        model_discount_curves={"GBP": discount_id},
+        currencies=("GBP",), fx_factors=(), correlation=((1.,),),
+        measure_currency="GBP", process_clock="ACT/ACT",
+    )
     # Contractual fixing and payment dates are added to the simulation grid.
     observation_dates = (asof, date(2024, 6, 1), date(2024, 9, 1),
                          date(2025, 1, 1), date(2025, 6, 1), date(2026, 1, 1), maturity)
-    scenario = NativeScenarioConfiguration(observation_dates, path_count=512, seed=42)
+    scenario = NativeScenarioConfiguration(observation_dates=observation_dates, path_count=512, seed=42)
     horizon = date(2028, 6, 1)
-    counterparty = HazardRateNodes("counterparty", asof, "ACT/365F",
-        (asof, horizon), (.03, .03), "error", "constructed counterparty hazard")
-    own = HazardRateNodes("own", asof, "ACT/360",
-        (asof, horizon), (.02, .02), "error", "constructed own hazard")
-    credit = NativeCreditConfiguration((
-        NativeNettingCredit("netting-set", "counterparty", counterparty, own, .4, .4),
+    counterparty = HazardRateNodes(obligor="counterparty", reference_date=asof, day_counter="ACT/365F",
+        dates=(asof, horizon), rates=(.03, .03), extrapolation="error",
+        provenance="constructed counterparty hazard")
+    own = HazardRateNodes(obligor="own", reference_date=asof, day_counter="ACT/360",
+        dates=(asof, horizon), rates=(.02, .02), extrapolation="error", provenance="constructed own hazard")
+    credit = NativeCreditConfiguration(netting_sets=(
+        NativeNettingCredit(netting_set="netting-set", counterparty="counterparty",
+            counterparty_curve=counterparty, own_curve=own, counterparty_recovery=.4, own_recovery=.4),
     ))
-    risk = NativeSensitivityConfiguration((
-        ShiftSpec(native_quote_factor(discount_id, "deposit-3Y"), .0001),
-        ShiftSpec(native_quote_factor(projection_id, "swap-2Y"), .0001),
+    risk = NativeSensitivityConfiguration(shifts=(
+        ShiftSpec(key=native_quote_factor(curve_id=discount_id, quote_id="deposit-3Y"), size=.0001),
+        ShiftSpec(key=native_quote_factor(curve_id=projection_id, quote_id="swap-2Y"), size=.0001),
     ))
-    result = run(AnalyticsRequest(
-        ValuationContext(asof, "GBP"), Portfolio((swap,)), market, mapping,
+    result = run(request=AnalyticsRequest(
+        context=ValuationContext(asof=asof, base_currency="GBP"), portfolio=Portfolio(trades=(swap,)),
+        market=market, market_configuration=mapping,
         model=model, scenario=scenario, credit=credit, risk=risk,
         analytics=AnalyticsSelection(pricing=True, simulation=True, exposure=True, xva=True,
-                                     sensitivity=True),
+            sensitivity=True),
     ))
     print(f"GBP NPV: {result.pricing.npvs['swap-01']:,.2f}")
     print("Pillar residuals:")

@@ -19,6 +19,7 @@ from ingot.market_builders.compounded_tenor_basis_curve import build_compounded_
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_requirements import ExposurePortfolioRequirements, selected_pair_key
+from ingot.errors import UnsupportedInputError
 
 
 @dataclass(slots=True)
@@ -156,7 +157,13 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     basis_specs = []
     for reference in basis_refs:
         curve_id = reference.rsplit("/", 1)[-1]
-        spec = resolve_curve_specs(request, {curve_id})[curve_id]
+        try:
+            spec = resolve_curve_specs(request, {curve_id})[curve_id]
+        except (UnsupportedInputError, ValueError, KeyError, TypeError):
+            # Keep unsupported optional role curves as ordinary closure
+            # blockers. They must not prevent unrelated, explicitly selected
+            # pricing dependencies (e.g. FX option curves) from being built.
+            continue
         if any(segment.segment_type == "Tenor Basis Swap" and segment.tenor_basis is not None
                and segment.tenor_basis.subperiod_coupon_type.casefold() == "compounding"
                and segment.projection_curve_pay == spec.curve_id

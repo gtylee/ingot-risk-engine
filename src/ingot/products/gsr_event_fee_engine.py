@@ -155,6 +155,8 @@ def price_with_event_fee_dates(
     """
     if not isinstance(asof, date) or isinstance(asof, datetime):
         raise ValueError("valuation date must be a calendar date")
+    if spec.underlying.fixed_payment_lag or spec.underlying.floating_payment_lag:
+        raise ValueError("QuantLib NonstandardSwaption pricing does not support ORE payment lags or explicit payment calendars")
     if len(fee_payment_dates) != len(spec.exercise_dates):
         raise ValueError("fee payment dates must align with contractual exercise dates")
     if any(not isinstance(day, date) or isinstance(day, datetime) for day in fee_payment_dates):

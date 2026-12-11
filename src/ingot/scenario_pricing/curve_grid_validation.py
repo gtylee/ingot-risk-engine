@@ -11,6 +11,13 @@ from ingot.market_builders.scenario_curve_grid import ScenarioCurveGrid
 from ingot.simulation.paths import ScenarioPaths
 
 
+def scenario_curve_fingerprint_key(role: str, reference: str) -> str:
+    """Identify a physical curve within its ORE discount/index role."""
+    if role not in {"discount", "projection"} or not reference:
+        raise ValueError("scenario curve fingerprint requires a selected role and reference")
+    return f"ore-scenario-role:{role}:{reference}"
+
+
 def validate_conditional_curve_views(
     paths: ScenarioPaths,
     discount_bindings: Mapping[str, object],
@@ -50,9 +57,12 @@ def validate_conditional_curve_views(
             curve = sampled_views[key]
             source = getattr(binding.curve, "term_structure", None)
             actual = getattr(curve, "term_structure", None)
+            role_key = scenario_curve_fingerprint_key(role, binding.reference)
+            path_fingerprint = paths.curve_fingerprints.get(
+                role_key, paths.curve_fingerprints.get(binding.reference))
             if (source is None or actual is None
                     or getattr(curve, "source_curve_fingerprint", None)
-                    != paths.curve_fingerprints.get(binding.reference)
+                    != path_fingerprint
                     or getattr(curve, "scenario_curve_grid_sha256", None) != grid.digest):
                 raise ValueError(f"conditional {role} grid identity differs from source: {key}")
             expected = grid.sample(source, asof)

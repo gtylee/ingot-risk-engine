@@ -56,6 +56,22 @@ def test_raw_ore_bfrr_quote_binding_and_delta_smile(smile_quote):
     assert smile_quote.nodes[2][1] == pytest.approx(0.050021885)
 
 
+def test_bfrr_spot_duplicate_uses_ore_first_quote_and_keeps_diagnostics():
+    if not SOURCES.ore.exists():
+        pytest.skip("staged pinned Products example unavailable")
+    quote = build_exposure_fx_smile_quote(
+        SOURCES, "EURUSD", "1M", 0.25,
+        domestic_discount_factor=1.0, foreign_discount_factor=1.0,
+        domestic_discount_reference="Yield/USD/USD-SOFR",
+        foreign_discount_reference="Yield/EUR/EUR-IN-USD")
+    assert quote.spot == pytest.approx(1.03181717)
+    duplicate, = quote.quote_duplicates
+    assert duplicate.quote_id == "FX/RATE/EUR/USD"
+    assert (duplicate.kept_value, duplicate.skipped_value) == pytest.approx(
+        (1.03181717, 1.02615295))
+    assert duplicate.kept_line < duplicate.skipped_line
+
+
 def test_unconfigured_delta_and_wrong_curve_binding_fail_closed():
     if not SOURCES.ore.exists():
         pytest.skip("staged pinned Products example unavailable")

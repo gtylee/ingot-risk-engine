@@ -15,6 +15,7 @@ from ingot.adapters.ore_ois_inputs import resolve_ois_convention
 from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
 from ingot.conventions.indices import make_index, make_overnight_index, resolve_index
 from ingot.market_builders.term_helper import build_term_swap_helper, build_term_fra_helper
+from ingot.market_builders.helper_pillars import ql_pillar_choice
 from ingot.market_builders.ois_helper import build_ois_rate_helper
 from ingot.market.ql_conventions import _bday, _day_counter, _period, _source_calendar
 
@@ -130,7 +131,7 @@ def _deposit_index_and_terms(
             or not quote_id.startswith("MM/RATE/")):
         raise UnsupportedInputError("CCS raw curve recipe requires an index-based money-market deposit")
     fields = quote_id.split("/")
-    if len(fields) != 5:
+    if len(fields) not in {5, 6}:
         raise UnsupportedInputError(f"unsupported selected deposit quote {quote_id!r}")
     tenor, start_days = fields[-1], _day_token(fields[-2])
     index_name = _one(convention, "Index")
@@ -194,6 +195,23 @@ def _fra_helper(
 ) -> ql.RateHelper:
     convention = _convention(conventions, "FRA", _one(segment, "Conventions"))
     fields = quote_id.split("/")
+    pillar_choice = source_helper_policy(segment).pillar_choice
+    if len(fields) == 5 and fields[0] == "IMM_FRA":
+        if fields[1] != "RATE":
+            raise UnsupportedInputError(f"unsupported selected IMM FRA quote {quote_id!r}")
+        try:
+            imm1, imm2 = int(fields[3]), int(fields[4])
+        except ValueError as exc:
+            raise UnsupportedInputError(f"unsupported selected IMM FRA quote {quote_id!r}") from exc
+        if imm1 < 0 or imm2 <= imm1:
+            raise UnsupportedInputError(f"selected IMM FRA quote {quote_id!r} has invalid IMM months")
+        index = _term_index(_one(convention, "Index"), forwarding, conventions=conventions)
+        if fields[2] != index.currency().code():
+            raise UnsupportedInputError(f"selected IMM FRA index differs from quote {quote_id!r}")
+        # ORE YieldCurve::addFras passes the source IMM counters directly to
+        # QuantLib's IMM FRA RateHelper overload.
+        return ql.FraRateHelper(value, imm1, imm2, index,
+                                ql_pillar_choice(pillar_choice), ql.Date(), True)
     if len(fields) != 5 or fields[0] != "FRA":
         raise UnsupportedInputError(f"unsupported selected FRA quote {quote_id!r}")
     index = _term_index(_one(convention, "Index"), forwarding, conventions=conventions)
@@ -201,7 +219,7 @@ def _fra_helper(
             or fields[2] != index.currency().code()):
         raise UnsupportedInputError(f"selected FRA index tenor differs from quote {quote_id!r}")
     return build_term_fra_helper(value, _period(fields[-2]), index,
-                                 pillar_choice=source_helper_policy(segment).pillar_choice)
+                                 pillar_choice=pillar_choice)
 
 
 def _swap_helper(
@@ -282,8 +300,8 @@ def _basis_helper(
     other_index = pay_index if spread_on_receive else receive_index
     spread_unknown = receive_unknown if spread_on_receive else pay_unknown
     fields = quote_id.split("/")
-    if (len(fields) != 6 or fields[:2] != ["BASIS_SWAP", "BASIS_SPREAD"]
-            or fields[-2] != currency
+    if (len(fields) not in {6, 7} or fields[:2] != ["BASIS_SWAP", "BASIS_SPREAD"]
+            or fields[4] != currency
             or tuple(_period(f) for f in fields[2:4]) not in (
                 (pay_index.tenor(), receive_index.tenor()), (receive_index.tenor(), pay_index.tenor()))):
         raise UnsupportedInputError(f"unsupported selected tenor-basis quote {quote_id!r}")

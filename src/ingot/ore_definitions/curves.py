@@ -45,8 +45,10 @@ class CurvesRequest:
             raise UnsupportedCurvesReport(f"unrepresented curves parameter(s): {sorted(extra)}")
         if parameters.get("active", "N").upper() != "Y":
             raise UnsupportedCurvesReport("curves analytic is not active")
-        calibration = parameters.get("outputTodaysMarketCalibration", "Y").upper()
-        if calibration not in {"Y", "N"}:
+        calibration = parameters.get("outputTodaysMarketCalibration", "Y").strip().casefold()
+        calibration_flags = {"y": True, "yes": True, "true": True, "1": True,
+                             "n": False, "no": False, "false": False, "0": False}
+        if calibration not in calibration_flags:
             raise UnsupportedCurvesReport("invalid outputTodaysMarketCalibration flag")
         filename = parameters.get("outputFileName", "curves.csv")
         precision = 8
@@ -59,7 +61,7 @@ class CurvesRequest:
             configuration=parameters.get("configuration", "default"),
             grid=parameters.get("grid", "240,1M"),
             calendar=parameters.get("calendar", "TARGET"),
-            output_todays_market_calibration=calibration == "Y",
+            output_todays_market_calibration=calibration_flags[calibration],
             output_file_name=filename,
             todays_market_calibration_precision=precision,
         )

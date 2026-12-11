@@ -11,10 +11,11 @@ ingot "$tmp/Examples/ExposureWithCollateral/Input/ore.xml"
 ingot "$tmp/Examples/ExposureWithCollateral/Input/ore_mpor.xml"
 ```
 
-Both invocations currently return incomplete status (255), **while publishing
-their supported reports**. The requested full ORE curve/calibration report
-companions remain explicitly unsupported. The receipt distinguishes that
-limitation from the completed predecessor and static Symmetric XVA reports.
+Supported predecessor and consumer invocations return status 0 when their
+requested core analytics complete. Their manifests still mark the overall
+request incomplete when requested curve/calibration companions are unavailable.
+The receipt distinguishes those supplemental artifacts from completed
+predecessor, simulation and Symmetric XVA reports.
 
 The producer identifies its uniquely matching sibling consumer by the raw
 source contract, not by an entry-point name. It publishes a depth-three
@@ -38,9 +39,11 @@ CSA contract, reports include ordinary NPV/cashflows, net and trade EPE/ENE/PFE,
 Basel measures, signed marginal EPE/ENE, CVA and DVA, named funding adjustments
 (including the own/all survival exclusions), COLVA/CollateralFloor and signed
 allocated CVA/DVA. Inactive CVA sensitivity has its native header-only report.
-MVA, KVA, dynamic credit, active CVA sensitivity, other allocation methods and
-other MPOR modes are not implied by this scope; active unsupported requests
-fail rather than fabricating adjustments.
+MVA, KVA, dynamic credit, standalone active `cvaSensi`, other allocation
+methods and other MPOR modes are not implied by this scope; unsupported active
+requests fail rather than fabricating adjustments. The separately integrated
+classic `xvaSensitivity` scenario adapter is documented in
+[active CVA sensitivity](active-cva-sensitivity.md).
 
 ## Independent numerical comparison
 

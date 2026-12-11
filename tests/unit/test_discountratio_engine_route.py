@@ -98,7 +98,7 @@ def test_relative_case_root_invocation_resolves_renamed_discount_ratio_xml(
     output = case_root / "Output/discountratio/eur_base"
     assert {path.name for path in output.iterdir()} == {
         "curves.csv", "flows.csv", "npv.csv", "todaysmarketcalibration.csv",
-        "todaysmarketcalibration_cashflows.csv", "log.txt",
+        "todaysmarketcalibration_cashflows.csv", "ingot_original_report_manifest.json", "log.txt",
     }
 
 
@@ -169,10 +169,11 @@ def test_ordinary_cli_publishes_only_reports_produced_by_raw_ratio_builder(
     output = case_root / "Output/ratio-run"
     assert (status == 0) is decision.prepared_result.complete
     expected_names = tuple(name for name, _ in expected)
-    assert {path.name for path in output.iterdir()} == {*expected_names, "log.txt"}
+    receipt_name = "ingot_original_report_manifest.json"
+    assert {path.name for path in output.iterdir()} == {*expected_names, receipt_name, "log.txt"}
     log = (output / "log.txt").read_text(encoding="utf-8")
     assert f"status: {'complete' if decision.prepared_result.complete else 'incomplete'}" in log
-    assert f"planned reports: {', '.join(expected_names)}" in log
+    assert f"planned reports: {', '.join((*expected_names, receipt_name))}" in log
     assert all((output / filename).read_text(encoding="utf-8") == content
                for filename, content in expected)
     unavailable = decision.prepared_result.unsupported_outputs
@@ -180,6 +181,10 @@ def test_ordinary_cli_publishes_only_reports_produced_by_raw_ratio_builder(
         assert status == 255
         assert "todaysmarketcalibration_cashflows.csv" in capsys.readouterr().out
         assert not (output / "todaysmarketcalibration_cashflows.csv").exists()
+    import json
+    manifest = json.loads((output / receipt_name).read_text())
+    assert manifest["capability"] == "curvebuilding_discount_ratio"
+    assert manifest["source_sha256"]
 
 
 def test_engine_run_publishes_the_resolved_ratio_result(tmp_path, monkeypatch):

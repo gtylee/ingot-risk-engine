@@ -13,14 +13,21 @@ from ingot.collateral.active_adjustments import active_collateral_adjustments
 from ingot.errors import UnsupportedInputError
 
 
-def select_linear_active_terms(assembly, controls, counterparties):
-    """Apply the existing bounded Symmetric ledger only to selected legal nets."""
+def select_linear_active_terms(assembly, controls, counterparties, *, closeout_grid=None,
+                               inactive_sensitivity_base=False):
+    """Apply the bounded source CSA ledger to supported selected legal nets."""
     active = tuple(net for net in counterparties if controls.csa_active_flags[net] == "true")
+    calculation_type=controls.params.get("calculationType", "Symmetric")
     if not active:
+        if inactive_sensitivity_base and controls.params.get("active") == "N":
+            return {}
         if (controls.params.get("mporCashFlowMode") == "BothPay"
-                or controls.params.get("calculationType", "Symmetric") != "Symmetric"):
+                or calculation_type not in {"Symmetric", "NoLag"}):
             raise UnsupportedInputError("nondefault source XVA MPOR control requires selected active CSA")
+        if calculation_type == "NoLag":
+            raise UnsupportedInputError("active NoLag XVA requires at least one selected bilateral active CSA")
         return {}
+    closeout_mpor = calculation_type == "NoLag"
     # Apply the same source contract as CCS. Own credit and named funding are
     # resolved by the shared static-credit and funding kernels below.
     params = dict(controls.params)
@@ -42,10 +49,21 @@ def select_linear_active_terms(assembly, controls, counterparties):
         raise UnsupportedInputError("active linear CSA simulation source changed during selection")
     simulation = ET.fromstring(sim_raw)
     parameters = simulation.find("Parameters")
-    if (parameters is None or parameters.findtext("MporMode", "ActualDate") != "ActualDate"
+    expected_mode="StickyDate" if closeout_mpor else "ActualDate"
+    if closeout_grid is None:
+        closeout_grid=getattr(assembly.simulation_source,"closeout_grid",None)
+    if (parameters is None or parameters.findtext("MporMode", "ActualDate") != expected_mode
             or parameters.findtext("storeFlows", "N").strip().upper() != "N"
             or parameters.findtext("storeCreditStateNPVs", "0").strip() != "0"):
-        raise UnsupportedInputError("active linear CSA requires source ActualDate depth-one stored marks")
+        raise UnsupportedInputError("active linear CSA rejects ActualDate depth-one closeout; it requires source StickyDate closeout mode or supported ActualDate default mode, no stored flows, and zero credit-state depth")
+    if closeout_mpor and (closeout_grid is None or closeout_grid.lag.amount <= 0):
+        raise UnsupportedInputError("active NoLag XVA requires a positive source StickyDate closeout lag")
+    if closeout_mpor:
+        pairs=closeout_grid.valuation_to_close_out
+        if (len({default for default,_ in pairs})!=len(pairs)
+                or len({closeout for _,closeout in pairs})!=len(pairs)
+                or any(closeout<=default for default,closeout in pairs)):
+            raise UnsupportedInputError("StickyDate closeout dates must be unique and after each default date")
     indices = {(node.text or "").strip() for node in simulation.findall(".//AggregationScenarioDataIndices/Index")}
     currencies = {(node.text or "").strip() for node in simulation.findall(".//AggregationScenarioDataCurrencies/Currency")}
     for term in terms.values():
@@ -60,7 +78,7 @@ def select_linear_active_terms(assembly, controls, counterparties):
 
 def build_linear_active_exposures(assembly, market, stored, assignments, terms,
                                    credit_by_net, maturities, *, quantile, calculation_type="Symmetric",
-                                   numeraires):
+                                   numeraires, closeout_cube=None):
     """Collateralize already-netted native stored marks once per agreement."""
     if not terms:
         return {}, {}
@@ -70,10 +88,12 @@ def build_linear_active_exposures(assembly, market, stored, assignments, terms,
     adjustments = {}
     for net, term in terms.items():
         ledger = _source_remuneration_ledger(market, term, historical_fixings=history,
-                                              asof=assembly.asof, source_hashes=hashes)
+                                              asof=assembly.asof, source_hashes=hashes,
+                                              update_dates=stored.dates)
         active = build_active_csa_mpor_netting_result(
             stored, assignments, term, ledger, credit_by_net[net],
-            maturity=maturities[net], quantile=quantile, calculation_type=calculation_type).exposure
+            maturity=maturities[net], quantile=quantile, calculation_type=calculation_type,
+            closeout_cube=closeout_cube).exposure
         result[net] = active
         # Match ORE NettedExposureCalculator: signed collateral spread and CSA
         # index floor are integrated pathwise on the simulation date intervals.

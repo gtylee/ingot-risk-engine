@@ -1,7 +1,7 @@
 """Strict resolver for the exercise subset of ORE OptionData."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from math import isfinite
 import re
 from typing import Callable
@@ -16,7 +16,12 @@ from ingot.lifecycle.exercise import (
     ExerciseSettlement,
     ExerciseStyle,
     FeeSettlementReference,
+    PaymentRelativeTo,
     SettlementMethod,
+)
+from ingot.lifecycle.types import CashflowId, ExerciseSettlementObligation
+from ingot.adapters.product_inputs.ore_exercise_xml import (
+    _bool, _calendar, _calendar_date, _convention, _parse_date, _python_date, _single, _text,
 )
 
 
@@ -28,73 +33,9 @@ _OPTION_CHILDREN = {
     "ExercisePrices", "ExerciseDates", "ExerciseSchedule", "AutomaticExercise", "ExerciseData",
     "PaymentData", "MidCouponExercise", "SettlementData", "ExerciseFraction",
 }
-_BDCS = {
-    "F": (ql.Following, "Following"), "FOLLOWING": (ql.Following, "Following"),
-    "MF": (ql.ModifiedFollowing, "ModifiedFollowing"),
-    "MODIFIEDFOLLOWING": (ql.ModifiedFollowing, "ModifiedFollowing"),
-    "MODIFIED FOLLOWING": (ql.ModifiedFollowing, "ModifiedFollowing"),
-    "MODFOLLOWING": (ql.ModifiedFollowing, "ModifiedFollowing"),
-    "P": (ql.Preceding, "Preceding"), "PRECEDING": (ql.Preceding, "Preceding"),
-    "MP": (ql.ModifiedPreceding, "ModifiedPreceding"),
-    "MODIFIEDPRECEDING": (ql.ModifiedPreceding, "ModifiedPreceding"),
-    "MODIFIED PRECEDING": (ql.ModifiedPreceding, "ModifiedPreceding"),
-    "U": (ql.Unadjusted, "Unadjusted"), "UNADJUSTED": (ql.Unadjusted, "Unadjusted"),
-    "INDIFF": (ql.Unadjusted, "Unadjusted"), "NONE": (ql.Unadjusted, "Unadjusted"),
-    "HMMF": (ql.HalfMonthModifiedFollowing, "HalfMonthModifiedFollowing"),
-    "HALFMONTHMODIFIEDFOLLOWING": (ql.HalfMonthModifiedFollowing, "HalfMonthModifiedFollowing"),
-    "NEAREST": (ql.Nearest, "Nearest"),
-}
 _PERIOD_UNITS = {ql.Days: "D", ql.Weeks: "W", ql.Months: "M", ql.Years: "Y"}
 _QL_UNITS = {value: key for key, value in _PERIOD_UNITS.items()}
 _PERIOD_PATTERN = re.compile(r"^(0|[1-9][0-9]*)([DWMY])$", re.IGNORECASE)
-_DATE_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-
-
-def _calendar_date(value: date, label: str) -> ql.Date:
-    if not isinstance(value, date) or isinstance(value, datetime):
-        raise ValueError(f"{label} must be a calendar date")
-    return ql.Date(value.day, value.month, value.year)
-
-
-def _python_date(value: ql.Date) -> date:
-    return date(value.year(), value.month(), value.dayOfMonth())
-
-
-def _parse_date(text: str, label: str) -> date:
-    if not isinstance(text, str) or _DATE_PATTERN.fullmatch(text.strip()) is None:
-        raise ValueError(f"ORE {label} must be YYYY-MM-DD")
-    try:
-        result = date.fromisoformat(text.strip())
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"ORE {label} must be YYYY-MM-DD") from exc
-    return result
-
-
-def _single(parent: ET.Element, name: str, *, required: bool = False) -> ET.Element | None:
-    matches = parent.findall(name)
-    if len(matches) > 1 or (required and not matches):
-        raise ValueError(f"ORE {parent.tag} requires at most one {name}" if not required
-                         else f"ORE {parent.tag} requires exactly one {name}")
-    return matches[0] if matches else None
-
-
-def _text(parent: ET.Element, name: str, default: str | None = None) -> str | None:
-    node = _single(parent, name)
-    if node is None:
-        return default
-    value = (node.text or "").strip()
-    return value if value else default
-
-
-def _bool(value: str | None, *, default: bool) -> bool:
-    if value is None:
-        return default
-    parsed = {"Y": True, "YES": True, "TRUE": True, "1": True,
-              "N": False, "NO": False, "FALSE": False, "0": False}
-    try:
-        return parsed[value.strip().upper()]
-    except KeyError as exc:
-        raise ValueError(f"unsupported ORE boolean {value!r}") from exc
 
 
 def _period(value: str | None, *, default: str) -> ExercisePeriod:
@@ -104,26 +45,6 @@ def _period(value: str | None, *, default: str) -> ExercisePeriod:
         raise ValueError(f"unsupported ORE exercise period {raw!r}; expected nonnegative D/W/M/Y")
     length, unit = int(match.group(1)), match.group(2)
     return ExercisePeriod(length, unit)
-
-
-def _convention(value: str | None, *, default: str) -> tuple[int, str]:
-    raw = default if value is None else value
-    try:
-        return _BDCS[raw.strip().upper()]
-    except KeyError as exc:
-        raise ValueError(f"unsupported ORE business-day convention {raw!r}") from exc
-
-
-def _calendar(name: str | None, resolver: Callable[[str], ql.Calendar]) -> tuple[ql.Calendar, str | None]:
-    if name is None:
-        return ql.NullCalendar(), None
-    try:
-        result = resolver(name)
-    except Exception as exc:
-        raise ValueError(f"ORE exercise calendar {name!r} is unresolved") from exc
-    if not isinstance(result, ql.Calendar):
-        raise ValueError(f"calendar resolver did not resolve ORE exercise calendar {name!r}")
-    return result, name
 
 
 def _option_data(value: ET.Element | str | bytes) -> ET.Element:
@@ -140,23 +61,6 @@ def _option_data(value: ET.Element | str | bytes) -> ET.Element:
     if len(matches) != 1:
         raise ValueError("provide exactly one ORE OptionData node")
     return matches[0]
-
-
-def _exercise_dates(option: ET.Element) -> tuple[date, ...]:
-    unsupported = option.find("ExerciseSchedule")
-    if unsupported is not None:
-        raise ValueError("ORE ExerciseSchedule is not yet resolved; provide explicit ExerciseDates")
-    node = _single(option, "ExerciseDates", required=True)
-    assert node is not None
-    if node.attrib:
-        raise ValueError("ORE ExerciseDates attributes are unsupported")
-    children = list(node)
-    if not children or any(child.tag != "ExerciseDate" or child.attrib or list(child) for child in children):
-        raise ValueError("ORE ExerciseDates must contain explicit ExerciseDate values only")
-    dates = tuple(sorted(_parse_date(child.text or "", "ExerciseDate") for child in children))
-    if any(a == b for a, b in zip(dates, dates[1:])):
-        raise ValueError("ORE exercise dates must be unique")
-    return dates
 
 
 def _fee_terms(option: ET.Element) -> tuple[ExerciseFeeTerm, ...]:
@@ -182,6 +86,7 @@ def _fee_terms(option: ET.Element) -> tuple[ExerciseFeeTerm, ...]:
     return tuple(terms)
 
 
+
 def resolve_ore_exercise_terms(
     value: ET.Element | str | bytes,
     *,
@@ -200,7 +105,7 @@ def resolve_ore_exercise_terms(
         raise ValueError(f"unsupported ORE OptionData fields: {', '.join(unknown)}")
     if _single(option, "ExerciseFraction") is not None:
         raise ValueError("ORE partial exercise rights are unsupported")
-    for name in ("ExercisePrices", "ExerciseData", "PaymentData", "SettlementData"):
+    for name in ("ExercisePrices", "SettlementData"):
         if _single(option, name) is not None:
             raise ValueError(f"ORE {name} is not represented by ExerciseLifecycleTerms")
     for field in ("PayoffType", "PayoffType2"):
@@ -212,7 +117,10 @@ def resolve_ore_exercise_terms(
         style = ExerciseStyle(style_text)
     except ValueError as exc:
         raise ValueError(f"unsupported ORE exercise style {style_text!r}") from exc
-    dates = _exercise_dates(option)
+    from ingot.adapters.product_inputs.ore_exercise_schedule import (
+        resolve_exercise_dates, resolve_historical_exercise, resolve_option_payment_dates,
+    )
+    dates = resolve_exercise_dates(option, calendar_resolver)
     if style == ExerciseStyle.EUROPEAN and len(dates) != 1:
         raise ValueError("ORE European exercise requires exactly one date")
     if style == ExerciseStyle.AMERICAN and len(dates) != 2:
@@ -268,13 +176,48 @@ def resolve_ore_exercise_terms(
     payoff = _bool(_text(option, "PayOffAtExpiry"), default=True)
     automatic = _bool(_text(option, "AutomaticExercise"), default=False)
     mid_coupon = _bool(_text(option, "MidCouponExercise"), default=style == ExerciseStyle.AMERICAN)
+    payments = resolve_option_payment_dates(option, dates, calendar_resolver)
+    history = resolve_historical_exercise(option, dates, calendar_resolver)
     return ExerciseLifecycleTerms(
         style=style, exercise_dates=dates, effective_exercise_dates=tuple(effective),
         notice_dates=tuple(notices), notice_period=notice_period,
         notice_calendar=notice_calendar_name, notice_convention=notice_bdc_name,
-        settlement=settlement, settlement_method=method, option_payment_dates=dates,
+        settlement=settlement, settlement_method=method, option_payment_dates=payments,
         payoff_at_expiry=payoff, mid_coupon_exercise=mid_coupon, automatic_exercise=automatic,
         exercise_fees=fees, fee_settlement_period=fee_period,
         fee_settlement_calendar=fee_calendar_name, fee_settlement_convention=fee_bdc_name,
         fee_settlement_reference=fee_reference, fee_payment_dates=fee_dates,
+        payment_relative_to=(PaymentRelativeTo(_text(_single(option, "PaymentData")[0], "RelativeTo", "Expiry"))
+                             if _single(option, "PaymentData") is not None
+                             and _single(option, "PaymentData")[0].tag == "Rules" else PaymentRelativeTo.EXPIRY),
+        historical_exercise=history,
     )
+
+
+def historical_exercise_settlement(
+    terms: ExerciseLifecycleTerms,
+    *,
+    cashflow_id: CashflowId,
+    netting_set: str,
+    currency: str,
+    long_position: bool,
+) -> ExerciseSettlementObligation | None:
+    """Translate a source-recorded cash exercise into a fixed lifecycle payment.
+
+    The caller supplies trade identity, netting and currency from its resolved
+    source contract. No exercise decision or mark is inferred here.
+    """
+    if not isinstance(terms, ExerciseLifecycleTerms):
+        raise TypeError("ExerciseLifecycleTerms required")
+    if type(long_position) is not bool:
+        raise ValueError("long_position must be bool")
+    history = terms.historical_exercise
+    if history is None or history.cash_amount is None:
+        return None
+    if terms.settlement is not ExerciseSettlement.CASH:
+        raise ValueError("historical exercise cash amount requires ORE Cash settlement")
+    if history.cash_payment_date is None:
+        raise ValueError("historical cash exercise is missing its resolved payment date")
+    amount = history.cash_amount if long_position else -history.cash_amount
+    return ExerciseSettlementObligation(cashflow_id, history.cash_payment_date, netting_set,
+                                        currency, amount)

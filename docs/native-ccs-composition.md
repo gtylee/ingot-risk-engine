@@ -25,7 +25,7 @@ composition = NativeCcsComposition(
     fx_value_dates=contractual_future_fx_value_dates,
     observed_fx_fixings=historical_and_today_fx_fixings,
 )
-paths, exposure, xva = run_native_ccs_composition(composition)
+paths, exposure, xva = run_native_ccs_composition(composition=composition)
 ```
 
 The CCS book contains coupons and signed principal exchanges with either fixed

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Mapping
-from math import prod
+from math import isfinite, prod
 
 import QuantLib as ql
 
@@ -28,22 +28,27 @@ def _resolved_tenor_basis(
     terms: ResolvedTenorBasisConventionSpec,
     index_overrides: Mapping[str, IndexOverrideSpec],
 ):
-    """Resolve both configured compounded receive and term pay legs.
+    """Resolve configured compounded receive and pay legs.
 
-    This supports the explicitly resolved ORE convention subset where the
-    spread is on the receive leg, is outside the compounded floating product,
-    and the receive leg compounds its shorter index over its payment frequency.
-    Schedule calendars, fixing days, day counts, and roll rules come from the
-    two resolved index definitions.
+    This supports explicitly resolved ORE conventions where the spread is on
+    the receive leg and sits outside its compounded product. For overnight
+    indices, each payment coupon compounds daily fixings over the configured
+    payment frequency. Schedule calendars, fixing days, day counts, and roll
+    rules come from the two resolved index definitions.
     """
     if (not terms.spread_on_receive or terms.include_spread
             or terms.subperiod_coupon_type.strip().lower() != "compounding"):
         raise ValueError("unsupported tenor-basis spread or subperiod convention")
     pay_definition = resolve_index(terms.pay_index)
     receive_definition = resolve_index(terms.receive_index)
-    if (pay_definition.currency != receive_definition.currency
-            or pay_definition.overnight or receive_definition.overnight):
-        raise ValueError("tenor-basis indices must be same-currency term indices")
+    if pay_definition.currency != receive_definition.currency:
+        raise ValueError("tenor-basis indices must be in the same currency")
+    if pay_definition.overnight != receive_definition.overnight:
+        raise ValueError("tenor-basis indices must both be term or both overnight")
+    if pay_definition.overnight:
+        return _resolved_overnight_tenor_basis(
+            tenor, projection_pay, projection_receive, discount, asof, terms,
+            index_overrides)
     receive_frequency = _period(terms.receive_frequency)
     if receive_frequency < ql.Period(receive_definition.tenor):
         raise ValueError("receive frequency is shorter than its configured index tenor")
@@ -97,6 +102,95 @@ def _resolved_tenor_basis(
             tuple(rates), tuple(accruals), float(discount.discount(end)),
             float(receive_index.dayCounter().yearFraction(start, end))))
     return pay_schedule[-1], pay_leg, pay_cashflows, receive_coupons, receive_dates
+
+
+def _resolved_overnight_tenor_basis(
+    tenor: ql.Period,
+    projection_pay: ql.YieldTermStructure | ql.YieldTermStructureHandle,
+    projection_receive: ql.YieldTermStructure,
+    discount: ql.YieldTermStructure,
+    asof: ql.Date,
+    terms: ResolvedTenorBasisConventionSpec,
+    index_overrides: Mapping[str, IndexOverrideSpec],
+):
+    """Resolve the native ORE two-overnight-leg, compounded tenor basis subset."""
+    if (terms.include_spread or terms.subperiod_coupon_type.strip().casefold() != "compounding"
+            or any(curve.referenceDate() != asof for curve in (
+                projection_pay, projection_receive, discount))):
+        raise ValueError("overnight tenor-basis roles or coupon convention are unsupported")
+    pay_index = make_index(
+        terms.pay_index, forwarding_curve=projection_pay,
+        override=index_overrides.get(terms.pay_index))
+    receive_index = make_index(
+        terms.receive_index, forwarding_curve=projection_receive,
+        override=index_overrides.get(terms.receive_index))
+    if not isinstance(pay_index, ql.OvernightIndex) or not isinstance(receive_index, ql.OvernightIndex):
+        raise ValueError("overnight tenor-basis convention does not resolve to overnight indices")
+    pay_calendar = pay_index.fixingCalendar()
+    receive_calendar = receive_index.fixingCalendar()
+    effective = pay_calendar.advance(
+        pay_calendar.adjust(asof), pay_index.fixingDays(), ql.Days)
+    termination = effective + tenor
+
+    def schedule(index: ql.OvernightIndex, frequency: str) -> ql.Schedule:
+        calendar = index.fixingCalendar()
+        return ql.Schedule(
+            effective, termination, _period(frequency), calendar,
+            index.businessDayConvention(), index.businessDayConvention(),
+            ql.DateGeneration.Backward, index.endOfMonth())
+
+    pay_schedule = schedule(pay_index, terms.pay_frequency)
+    receive_schedule = schedule(receive_index, terms.receive_frequency)
+    pay_leg = ql.OvernightLeg(
+        [1.0], pay_schedule, pay_index, spreads=[0.0],
+        telescopicValueDates=True, averagingMethod=ql.RateAveraging.Compound)
+    receive_leg = ql.OvernightLeg(
+        [1.0], receive_schedule, receive_index, spreads=[0.0],
+        telescopicValueDates=True, averagingMethod=ql.RateAveraging.Compound)
+    pay_cashflows = tuple(
+        DiscountedCashflow(float(flow.amount()), float(discount.discount(flow.date())))
+        for flow in pay_leg)
+    receive_coupons = []
+    receive_dates = []
+    for flow in receive_leg:
+        coupon = ql.as_overnight_indexed_coupon(flow)
+        accrual = float(coupon.accrualPeriod())
+        rate = float(coupon.rate())
+        start, end = coupon.accrualStartDate(), coupon.accrualEndDate()
+        fixing_dates = coupon.fixingDates()
+        if not fixing_dates:
+            raise ValueError("overnight coupon has no underlying fixing dates")
+        receive_coupons.append(CompoundedBasisCoupon(
+            (rate,), (accrual,), float(discount.discount(coupon.date())), accrual))
+        receive_dates.append((start, end, fixing_dates[-1]))
+    return pay_schedule[-1], pay_leg, pay_cashflows, tuple(receive_coupons), tuple(receive_dates)
+
+
+def fair_overnight_tenor_basis_quote(
+    tenor: ql.Period, projection_pay: ql.YieldTermStructure,
+    projection_receive: ql.YieldTermStructure,
+    discount: ql.YieldTermStructure, asof: ql.Date,
+    terms: ResolvedTenorBasisConventionSpec,
+    index_overrides: Mapping[str, IndexOverrideSpec],
+) -> tuple[ql.Date, float]:
+    """Price ORE's two compounded overnight legs and solve receive spread."""
+    maturity, _, pay_cashflows, receive_coupons, _ = _resolved_tenor_basis(
+        tenor, projection_pay, projection_receive, discount, asof, terms, index_overrides)
+    spread_annuity = 0.0
+    receive_value = 0.0
+    for row in receive_coupons:
+        product = 1.0
+        for rate, accrual in zip(row.observation_rates, row.accrual_fractions):
+            product *= 1.0 + rate * accrual
+        receive_value += (product - 1.0) * row.discount_factor
+        spread_annuity += row.spread_accrual_fraction * row.discount_factor
+    if not isfinite(spread_annuity) or spread_annuity <= 0:
+        raise ValueError("overnight basis spread annuity must be positive")
+    fair = (sum(row.amount * row.discount_factor for row in pay_cashflows)
+            - receive_value) / spread_annuity
+    if not isfinite(fair):
+        raise ValueError("overnight basis fair spread is not finite")
+    return maturity, fair
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,4 +288,5 @@ def tenor_basis_helper_cashflows(
 
 
 __all__ = ["fair_tenor_basis_quote", "tenor_basis_helper_cashflows",
-           "PreparedTenorBasisQuote", "prepare_tenor_basis_quote"]
+           "PreparedTenorBasisQuote", "prepare_tenor_basis_quote",
+           "fair_overnight_tenor_basis_quote"]

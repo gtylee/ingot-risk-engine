@@ -23,9 +23,10 @@ class LgmIndexFixings:
     Each distinct scenario update is cached per named index.
     """
 
-    def __init__(self, market: LgmScenarioMarket, name: str, index: ql.IborIndex,
+    def __init__(self, market: LgmScenarioMarket, name: str, index: ql.Index,
                  history: Mapping[date, float], *,
-                 asof_update_policy: Literal["freeze", "scenario_backfill"] = "freeze"):
+                 asof_update_policy: Literal["freeze", "scenario_backfill"] = "freeze",
+                 scenario_market=None):
         if name not in market.projection_curves:
             raise ValueError(f"no selected scenario forwarding curve for {name}")
         if index.currency().code() != market.projection_curves[name].currency:
@@ -34,8 +35,15 @@ class LgmIndexFixings:
             raise ValueError("unsupported as-of fixing update policy")
         self.asof_update_policy = asof_update_policy
         self.market, self.name, self.index = market, name, index
+        if (scenario_market is not None
+                and (getattr(scenario_market,"source_market",None) is not market
+                     or scenario_market.paths is not market.paths)):
+            raise ValueError("StickyDate fixing valuation requires the exact source scenario market")
+        self.scenario_market=scenario_market
         self.history = dict(history)
-        self.dates = market.paths.grid.calendar_dates
+        # Closeout scenario dates are state rows, not FixingManager updates.
+        self.dates = tuple(getattr(market,"fixing_update_dates",
+                                   market.paths.grid.calendar_dates))
         self._cache: dict[date, np.ndarray] = {}
 
     def index_forecast(self, today: date, fixing: date) -> np.ndarray:
@@ -84,4 +92,5 @@ class LgmIndexFixings:
             return np.full(len(self.market.paths.path_ids), self.history[fixing])
         if fixing < today:
             return self.backfill(fixing)
-        return self.market.forward_rate(self.name, today, value_date, maturity, accrual)
+        market=(self.market if self.scenario_market is None else self.scenario_market)
+        return market.forward_rate(self.name, today, value_date, maturity, accrual)

@@ -10,13 +10,17 @@ from ingot.adapters.product_inputs.exposure_trade_partition import ExposureTrade
 from ingot.adapters.report_inputs.exposure_capfloor_partition_ordinary import price_exposure_capfloor_ordinary
 from ingot.adapters.report_inputs.exposure_fx_forward_partition_ordinary import price_exposure_fx_forward_ordinary
 from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
-from ingot.adapters.report_inputs.exposure_ordinary_rows import ExposureOrdinaryRows
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_partition
 from ingot.adapters.report_inputs.exposure_fra_reports import price_exposure_fra_overnight_ordinary_rows
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions.npv import parse_npv_report_config
+from ingot.adapters.report_inputs.original_curves import (
+    inspect_original_curves_report, render_original_curve_diagnostics,
+)
+from ingot.reports.additional_result_serialization import render_configured_additional_results
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
+from ingot.reports.curves import render_curves_csv
 
 
 def _caps(assembly, ids):
@@ -28,8 +32,7 @@ def _fx(assembly, ids):
 
 
 def _swaps(assembly, ids):
-    rows=price_local_exposure_swaps(assembly,compile_exposure_term_swap_partition(assembly,ids))
-    return ExposureOrdinaryRows(rows.npv,rows.cashflows)
+    return price_local_exposure_swaps(assembly,compile_exposure_term_swap_partition(assembly,ids))
 
 
 def _ccs(assembly, ids):
@@ -58,7 +61,7 @@ def build_heterogeneous_ordinary_artifacts(assembly):
     if unsupported:
         raise UnsupportedInputError("unsupported heterogeneous ordinary families: "+
                                     ", ".join(sorted(kind.value for kind in unsupported)))
-    npv,flows=[],[]
+    npv,flows,additional_results=[],[],[]
     for kind,pricer in _ORDINARY_DISPATCH.items():
         ids=selection.select(kind)
         if not ids:continue
@@ -66,6 +69,7 @@ def build_heterogeneous_ordinary_artifacts(assembly):
         if {row.trade_id for row in rows.npv}!=set(ids):
             raise UnsupportedInputError("ordinary report partition differs from assigned source trade identities")
         npv.extend(rows.npv);flows.extend(rows.cashflows)
+        additional_results.extend(getattr(rows,"additional_results",()))
     if len(npv)!=len(selection.trade_ids) or {row.trade_id for row in npv}!=set(selection.trade_ids):
         raise UnsupportedInputError("ordinary report must price every selected trade once")
     keys={(row.trade_id,row.leg_no,row.cashflow_no) for row in flows}
@@ -91,23 +95,60 @@ def build_heterogeneous_ordinary_artifacts(assembly):
             add(active["cashflow"].parameter("outputFileName","flows.csv"),"cashflow",render_ore_cashflow_report(
                 sorted(flows,key=lambda row:(row.trade_id,row.leg_no,row.cashflow_no)),
                 number_format=OreCashflowNumberFormat.SOURCE_FIXED),len(flows))
-    if parse_npv_report_config(assembly.entrypoint).additional_results:
-        block("additional_results","npv","full heterogeneous additional results are outside scope")
-    for analytic in sorted(set(active)-{"npv","cashflow","simulation","xva"}):
+    npv_config=parse_npv_report_config(assembly.entrypoint)
+    if npv_config.additional_results:
+        if ({result.trade_id for result in additional_results} == set(selection.trade_ids)
+                and len(additional_results) == len(selection.trade_ids)):
+            content=render_configured_additional_results(npv_config,additional_results)
+            add("additional_results.csv","additional_results",
+                content,sum(1 for _ in content.splitlines())-1)
+        else:
+            block("additional_results","npv",
+                  "typed additional results do not cover every selected trade")
+    if "curves" in active:
+        try:
+            coverage=inspect_original_curves_report(assembly)
+        except (ValueError,RuntimeError,ArithmeticError) as exc:
+            block("curves","curves",str(exc))
+        else:
+            if coverage.complete_curves_csv_available:
+                add(coverage.request.output_file_name,"curves",
+                    render_curves_csv(coverage.report_values),len(coverage.grid))
+            else:
+                diagnostics=render_original_curve_diagnostics(coverage)
+                for filename,content in diagnostics.items():
+                    if filename in reports:
+                        raise UnsupportedInputError("curve diagnostic filename collides with another report")
+                    reports[filename]=content
+                statuses.append({"name":"curves","analytic":"curves","requested":True,
+                    "status":"PARTIAL" if diagnostics else "UNSUPPORTED",
+                    "output_files":tuple(diagnostics),"row_count":len(coverage.grid),
+                    "blockers":coverage.blockers})
+    for analytic in sorted(set(active)-{"npv","cashflow","curves","simulation","xva",
+                                      "xvaSensitivity"}):
         block(analytic,analytic,"heterogeneous report analytic is outside scope")
     assembly.assert_sources_unchanged()
     return reports,tuple(statuses),tuple(active)
 
 
-def build_heterogeneous_cli_artifacts(source):
+def build_heterogeneous_cli_artifacts(source, *, xva_sensitivity_base=False):
     """Use one source calibration and path set for the complete static credit book."""
     from ingot.adapters.report_inputs.exposure_linear_lgm_xva import build_original_exposure_linear_lgm_xva
     from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import build_linear_cli_path_artifacts
-    run=build_original_exposure_linear_lgm_xva(source)
+    run=build_original_exposure_linear_lgm_xva(
+        source, allow_sensitivity_base=xva_sensitivity_base)
     assembly=run.source.assembly
     ordinary,artifacts,active=build_heterogeneous_ordinary_artifacts(assembly)
     computed,path_artifacts=build_linear_cli_path_artifacts(source,run=run)
-    if set(ordinary)&set(computed):
+    sensitivity_reports, sensitivity_artifacts = {}, ()
+    if xva_sensitivity_base:
+        from ingot.adapters.report_inputs.xva_sensitivity_cli import (
+            build_classic_xva_sensitivity_cli_reports,
+        )
+        sensitivity_reports, sensitivity_artifacts = build_classic_xva_sensitivity_cli_reports(
+            source, calibrated_source=run.source, base_xva=run)
+    if set(ordinary)&(set(computed) | set(sensitivity_reports)):
         raise UnsupportedInputError("heterogeneous ordinary and path report filenames collide")
     assembly.assert_sources_unchanged()
-    return {**ordinary,**computed},(*artifacts,*path_artifacts),active
+    return ({**ordinary,**computed,**sensitivity_reports},
+            (*artifacts,*path_artifacts,*sensitivity_artifacts),active)

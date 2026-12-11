@@ -155,6 +155,65 @@ def test_fx_maturity_and_settlement_are_exact_and_signed_legs_are_paid_once():
     assert len({row.cashflow_id for row in result.paid_ledger}) == 2
 
 
+def test_cash_fx_fixing_locks_once_and_pays_net_in_settlement_currency():
+    fixing_date = date(2025, 1, 6)
+    value_date = date(2025, 1, 8)
+    payment_date = date(2025, 1, 10)
+    trade = FXForward("NDF", "CP", "NS", value_date, "EUR", 1_000_000,
+                      "USD", 1_080_000, "Cash", "USD", "FX-ECB-EUR-USD",
+                      fixing_date, payment_date)
+    plan = compile_lifecycle((trade,), ASOF,
+                             fx_settlement_dates={trade.trade_id: payment_date})
+    assert [(event.kind, event.event_date) for event in plan.events] == [
+        (EventKind.FIXING, fixing_date), (EventKind.MATURITY, value_date),
+        (EventKind.SETTLEMENT, payment_date)]
+    result = replay_path(plan, identity(3), 3, (
+        PathObservation(ASOF),
+        PathObservation(fixing_date, {("FX-ECB-EUR-USD", fixing_date): 1.2}),
+        PathObservation(value_date), PathObservation(payment_date)))
+    assert result.remaining_cashflow_ids == ()
+    assert [(row.currency, row.signed_amount) for row in result.paid_ledger] == [
+        ("USD", 1_200_000), ("USD", -1_080_000)]
+
+
+@pytest.mark.parametrize("index,rate", [("FX-ECB-EUR-USD", 1.2),
+                                         ("FX-ECB-USD-EUR", 1 / 1.2)])
+def test_cash_fx_replay_normalizes_inverse_index_to_contract_pair(index, rate):
+    fixing_date, value_date, payment_date = date(2025, 1, 6), date(2025, 1, 8), date(2025, 1, 10)
+    trade = FXForward("NDF", "CP", "NS", value_date, "EUR", 1_000_000,
+                      "USD", 1_080_000, "Cash", "USD", index, fixing_date, payment_date)
+    plan = compile_lifecycle((trade,), ASOF, fx_settlement_dates={"NDF": payment_date})
+    result = replay_path(plan, identity(3), 3, (
+        PathObservation(ASOF), PathObservation(fixing_date, {(index, fixing_date): rate}),
+        PathObservation(value_date), PathObservation(payment_date)))
+    assert sum(row.signed_amount for row in result.paid_ledger) == pytest.approx(120_000)
+
+
+@pytest.mark.parametrize("index,rate", [("FX-ECB-EUR-USD", 0.0),
+                                         ("FX-ECB-EUR-GBP", 1.2)])
+def test_cash_fx_replay_rejects_invalid_fixing(index, rate):
+    fixing_date, value_date, payment_date = date(2025, 1, 6), date(2025, 1, 8), date(2025, 1, 10)
+    trade = FXForward("NDF", "CP", "NS", value_date, "EUR", 1_000_000,
+                      "USD", 1_080_000, "Cash", "USD", index, fixing_date, payment_date)
+    plan = compile_lifecycle((trade,), ASOF, fx_settlement_dates={"NDF": payment_date})
+    with pytest.raises(LifecycleError, match="FX fixing"):
+        replay_path(plan, identity(3), 3, (
+            PathObservation(ASOF), PathObservation(fixing_date, {(index, fixing_date): rate}),
+            PathObservation(value_date), PathObservation(payment_date)))
+
+
+def test_cash_fx_replay_rejects_missing_fixing():
+    fixing_date, value_date, payment_date = date(2025, 1, 6), date(2025, 1, 8), date(2025, 1, 10)
+    trade = FXForward("NDF", "CP", "NS", value_date, "EUR", 1_000_000,
+                      "USD", 1_080_000, "Cash", "USD", "FX-ECB-EUR-USD",
+                      fixing_date, payment_date)
+    plan = compile_lifecycle((trade,), ASOF, fx_settlement_dates={"NDF": payment_date})
+    with pytest.raises(MissingFixingError, match="missing fixing"):
+        replay_path(plan, identity(3), 3, (
+            PathObservation(ASOF), PathObservation(fixing_date),
+            PathObservation(value_date), PathObservation(payment_date)))
+
+
 def test_fx_settlement_resolves_from_native_convention_adjusted_value_date(tmp_path):
     convention_file = tmp_path / "conventions.xml"
     convention_file.write_text(
@@ -400,5 +459,5 @@ def test_duplicate_ids_and_unsupported_trade_lifecycle_actions_fail_closed():
     trade = floating_trade()
     with pytest.raises(LifecycleError, match="trade_id values must be unique"):
         compile_lifecycle((trade, trade), ASOF, missing_today_fixing="project")
-    with pytest.raises(UnsupportedLifecycleError, match="only Swap, FXForward and CapFloorTrade"):
+    with pytest.raises(UnsupportedLifecycleError, match="only Swap, FXForward, FXSwap and CapFloorTrade"):
         compile_lifecycle((object(),), ASOF)

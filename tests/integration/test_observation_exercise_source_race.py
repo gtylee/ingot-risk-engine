@@ -9,7 +9,7 @@ import shutil
 
 import pytest
 
-from ingot.adapters.scenario_inputs import exposure_observation_exercise as source_adapter
+from ingot.adapters.scenario_inputs import exposure_observation_exercise_builder as source_adapter
 
 
 @pytest.mark.skipif(os.environ.get("INGOT_EXERCISE_RACE") != "1",

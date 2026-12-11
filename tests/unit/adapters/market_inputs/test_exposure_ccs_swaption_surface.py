@@ -65,7 +65,7 @@ def test_missing_tagged_quote_does_not_fall_back_to_legacy(tmp_path):
 
 
 @pytest.mark.parametrize(("field", "value", "message"), [
-    ("VolatilityType", "ShiftedLognormal", "selected CCS market quote is missing"),
+    ("VolatilityType", "ShiftedLognormal", "selected ORE market quote is missing"),
     ("OutputVolatilityType", "Lognormal", "OutputVolatilityType conversion"),
     ("Interpolation", "SABR", "unsupported swaption interpolation"),
     ("ModelShift", "0.01", "ModelShift/OutputShift"),

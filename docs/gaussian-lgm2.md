@@ -63,7 +63,7 @@ For a floating payment at Tₚ with index value and maturity dates Tᵥ,Tₘ,
 the payment-forward expected future fixing includes the multiplier
 
 $$
-C=\exp\left((H_m-H_v)^T[Z(f)-Z(t)](H_m-H_p)\right),
+C=\exp\left((H_m-H_v)^\top\left[Z(f)-Z(t)\right](H_m-H_p)\right),
 $$
 
 where f is the contractual fixing date. The deterministic projection basis

@@ -75,6 +75,59 @@ def test_source_ccs_paid_eur_flows_and_marks_reach_selected_csa_closeout():
     assert result.gap_included_payment_ids == (( '["swap-a","coupon-1"]',),)
 
 
+def test_sticky_date_closeout_keeps_mpor_flows_in_mark_and_does_not_add_them_again():
+    book, values = _source_values()
+    inputs = ccs_closeout_inputs(book, values, netting_set="ns-a")
+    numeraires = NumerairePaths(
+        DATES, ((1, 2, 4), (1, 3, 6)), "ACT/365F", values.identity.path_ids,
+        values.identity)
+    margin = MarginEventSchedule(DATES, ())
+    closeout = CloseoutSchedule((DATES[0],), (DATES[2],))
+    with pytest.raises(ValueError, match="must match the valuation mode"):
+        closeout_with_selected_csa(
+            inputs, margin, closeout, numeraires, CsaTerms(currency="EUR"),
+            cashflow_mode="NonePay", mpor_mode="StickyDate",
+        )
+    sticky_inputs = replace(inputs, mark_mpor_mode="StickyDate")
+    result = closeout_with_selected_csa(
+        sticky_inputs, margin, closeout, numeraires, CsaTerms(currency="EUR"),
+        cashflow_mode="NonePay", mpor_mode="StickyDate",
+    )
+
+    assert result.gap_included_payment_ids == ((),)
+    assert result.raw_exposure == ((40.0, 50.0),)
+    assert result.cashflow_mode == "NonePay"
+    assert result.mpor_mode == "StickyDate"
+
+    with pytest.raises(ValueError, match="only NonePay"):
+        closeout_with_selected_csa(
+            sticky_inputs, margin, closeout, numeraires,
+            CsaTerms(currency="EUR"), cashflow_mode="TheyPay", mpor_mode="StickyDate",
+        )
+
+
+def test_sticky_date_ledger_can_retain_off_grid_payment_provenance():
+    book, values = _source_values()
+    inputs = ccs_closeout_inputs(book, values, netting_set="ns-a")
+    off_grid_ledger = replace(
+        inputs.payments,
+        payment_dates=(DATES[2] + timedelta(days=1),),
+    )
+    sticky_inputs = replace(inputs, payments=off_grid_ledger, mark_mpor_mode="StickyDate")
+    numeraires = NumerairePaths(
+        DATES, ((1, 2, 4), (1, 3, 6)), "ACT/365F", values.identity.path_ids,
+        values.identity)
+    result = closeout_with_selected_csa(
+        sticky_inputs, MarginEventSchedule(DATES, ()),
+        CloseoutSchedule((DATES[0],), (DATES[2],)), numeraires,
+        CsaTerms(currency="EUR"), cashflow_mode="NonePay", mpor_mode="StickyDate",
+    )
+
+    assert off_grid_ledger.payment_dates == (DATES[2] + timedelta(days=1),)
+    assert result.gap_included_payment_ids == ((),)
+    assert result.raw_exposure == ((40.0, 50.0),)
+
+
 def test_closeout_rejects_nonmatching_numeraire_identity_and_currency():
     book, values = _source_values()
     inputs = ccs_closeout_inputs(book, values, netting_set="ns-a")

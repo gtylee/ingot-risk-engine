@@ -1,6 +1,6 @@
 # Optional proxy-stratified PFE
 
-**Walkthrough:** [notebook 18 — proxy-stratified PFE](../notebooks/18_proxy_stratified_pfe.ipynb) derives the probability design, explains Black deltas and idealized frozen-VM closeout, demonstrates the typed exact callback, independently prices every nominal path and visualizes the measured error/cost trade-offs.
+**Walkthrough:** [notebook 18 — budgeted PFE sampling](../notebooks/18_budgeted_pfe_sampling.ipynb) Part I derives the proxy-stratified probability design, explains Black deltas and idealized frozen-VM closeout, demonstrates the typed exact callback, independently prices every nominal path and visualizes measured error/cost trade-offs. Part II is a separate example of likelihood-weighted importance sampling and a digital control on a typed LGM request; its unequal weighted paths do not use this guide’s finite-pool stratification estimator.
 
 **Purpose:** reduce the number of expensive path revaluations required to
 estimate a high exposure quantile. First score a large pool of cheap scenario
@@ -128,7 +128,7 @@ def exact_value(requested_point, ordered_ids):
         signed_marks=[exact_net_marks[i] for i in ordered_ids],
     )
 
-receipt = estimate_proxy_stratified_pfe(request, evaluate_exact=exact_value)
+receipt = estimate_proxy_stratified_pfe(request=request, evaluate_exact=exact_value)
 print(receipt.pfe, receipt.exact_count, receipt.selected_ids)
 print(receipt.probability_weights)  # exact Fraction values; sum to one
 print(receipt.cdf_at(10.0))         # fixed-threshold diagnostic
@@ -266,4 +266,4 @@ no new default CLI switch or exact oracle-cube dependency.
 
 ## Notebook execution evidence
 
-Notebook 18 was executed from a fresh Jupyter in-process kernel on 9 December 2026 (Python 3.14.6, QuantLib 1.44, NumPy 2.5.5): all 12 code cells passed, four charts rendered, approximately 2.5 seconds of cell execution. The live 50,000-path source digest matched the archived source exactly; all independently priced closeout marks agreed within 7.46e-14 USD. The live 99% finite-pool PFE was 5.797408 USD versus 5.711916 USD in the larger independently seeded pool. One 250-price dynamic draw produced 5.7929 USD (−0.0774% vs pool); the 100-replicate error assessment in the benchmark is more informative than this one draw. Archived figures are used only in the comparative charts, never as pricing inputs.
+The Part I proxy-stratification portion was first executed on 9 December 2026 (Python 3.14.6, QuantLib 1.44, NumPy 2.5.5): all 12 code cells passed and four charts rendered. After consolidation, all 17 code cells in combined notebook 18 passed in a fresh IPython process on 10 December 2026 (Python 3.12.13, QuantLib 1.44, NumPy 2.5.5); all charts and tables rendered. The live 50,000-path source digest matched the archived source exactly; all independently priced closeout marks agreed within 7.46e-14 USD. The live 99% finite-pool PFE was 5.797408 USD versus 5.711916 USD in the larger independently seeded pool. One 250-price dynamic draw produced 5.7929 USD (−0.0774% vs pool); the 100-replicate error assessment in the benchmark is more informative than this one draw. Archived figures are used only in the comparative charts, never as pricing inputs.

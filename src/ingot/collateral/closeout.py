@@ -88,4 +88,5 @@ def collateralized_closeout_paths(dates, values, margin_schedule: MarginEventSch
                                        tuple(exposures), tuple(frozen_rows), terms.currency, identity, netting_set,
                                        gap_cashflows.source_ledger_id, gap_cashflows.source_payment_ids,
                                        gap_cashflows.accumulation_policy_id,
-                                       gap_cashflows.included_payment_ids)
+                                       gap_cashflows.included_payment_ids,
+                                       gap_cashflows.cashflow_mode, gap_cashflows.mpor_mode)

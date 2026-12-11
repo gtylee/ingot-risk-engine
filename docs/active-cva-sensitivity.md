@@ -29,3 +29,19 @@ This implements fixed-exposure credit bucket sensitivity. Scenario-repriced
 XVA sensitivity under bumped market scenarios remains unimplemented; that
 requires a scenario-by-path XVA cube with common path identities and a source
 contract for the additional market bumps.
+
+## Classic `xvaSensitivity` source analytic
+
+The public ordinary XML dispatcher also supports the classic
+`xvaSensitivity` analytic as an independent request, including when standalone
+`xva` is inactive. It builds the analytic's internal XVA base from the same
+raw source, then evaluates the supported configured credit and market-factor
+states. It does not depend on standalone XVA being active and does not imply
+that this classic analytic can run through active NoLag closeout.
+
+The source-specific native receipt covers 16 states and 48 output groups.
+Rates, survival, spot and swaption-volatility results agree within the
+recorded sub-cent bounds; FX-volatility sensitivity retains an explicitly
+disclosed residual of about €0.16. That residual remains visible and no
+acceptance threshold was widened. The public raw-source CLI run remains a
+separate verification item from these native state/output comparisons.

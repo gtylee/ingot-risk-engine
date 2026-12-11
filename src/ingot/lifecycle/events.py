@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from ingot.capfloor import CapFloorContract
-from ingot.domain import (CapFloorTrade, CashflowSpec, FXForward, RunRequest,
+from ingot.domain import (CapFloorTrade, CashflowSpec, FXForward, FXSwap, RunRequest,
                           Swap, Trade, ValuationContext)
 from ingot.market import compile_capfloor_contracts, compile_cashflow_specs
 from ingot.market.ql_conventions import _fx_adjusted_value_date
@@ -21,6 +21,7 @@ from ingot.lifecycle.types import (
     LifecycleError,
     LifecycleEvent,
     LifecyclePlan,
+    ExerciseSettlementObligation,
     MissingFixingError,
     MissingTodayFixing,
     OffGridEventError,
@@ -97,6 +98,7 @@ def compile_lifecycle(
     observation_dates: Iterable[date] | None = None,
     off_grid_policy: OffGridPolicy | str = OffGridPolicy.REJECT,
     asof_payment_treatment: AsOfPaymentTreatment | str = AsOfPaymentTreatment.SETTLED,
+    exercise_settlements: Iterable[ExerciseSettlementObligation] = (),
 ) -> LifecyclePlan:
     """Compile event dates and fixing requirements without repricing the market.
 
@@ -111,8 +113,8 @@ def compile_lifecycle(
     """
     _date(asof, "asof")
     trade_tuple = tuple(trades)
-    if any(not isinstance(trade, (Swap, FXForward, CapFloorTrade)) for trade in trade_tuple):
-        raise UnsupportedLifecycleError("only Swap, FXForward and CapFloorTrade lifecycle events are supported")
+    if any(not isinstance(trade, (Swap, FXForward, FXSwap, CapFloorTrade)) for trade in trade_tuple):
+        raise UnsupportedLifecycleError("only Swap, FXForward, FXSwap and CapFloorTrade lifecycle events are supported")
     ids = [trade.trade_id for trade in trade_tuple]
     if len(ids) != len(set(ids)):
         raise LifecycleError("trade_id values must be unique in a lifecycle plan")
@@ -133,14 +135,17 @@ def compile_lifecycle(
     settlement_dates = dict(fx_settlement_dates or {})
     for trade_id, settlement_date in settlement_dates.items():
         _date(settlement_date, f"fx_settlement_dates[{trade_id!r}]")
-    fx_trade_ids = {trade.trade_id for trade in trade_tuple if isinstance(trade, FXForward)}
+    fx_components = tuple(
+        component for trade in trade_tuple
+        for component in (trade.components() if isinstance(trade, FXSwap) else
+                          (trade,) if isinstance(trade, FXForward) else ())
+    )
+    fx_trade_ids = {trade.trade_id for trade in fx_components}
     if request is not None:
         if request.context.asof != asof or request.portfolio != trade_tuple:
             raise ValueError("request context and portfolio must match lifecycle asof and trades")
-        resolved = {
-            trade.trade_id: _fx_adjusted_value_date(request, trade)
-            for trade in trade_tuple if isinstance(trade, FXForward)
-        }
+        resolved = {trade.trade_id: _fx_adjusted_value_date(request, trade)
+                    for trade in fx_components}
         if settlement_dates and settlement_dates != resolved:
             raise ValueError("explicit FX settlement dates disagree with convention-resolved value dates")
         settlement_dates = resolved
@@ -157,6 +162,22 @@ def compile_lifecycle(
         raise ValueError("fx_settlement_dates contains unknown or non-FX trade IDs")
 
     cashflows, capfloors = _compile_contracts(trade_tuple, contract_context)
+    exercise_settlement_tuple = tuple(exercise_settlements)
+    if any(not isinstance(item, ExerciseSettlementObligation) for item in exercise_settlement_tuple):
+        raise ValueError("exercise_settlements must contain ExerciseSettlementObligation values")
+    scheduled_ids = {
+        CashflowId(spec.trade_id, spec.leg_no, spec.cashflow_no) for spec in cashflows
+    }
+    scheduled_ids.update(
+        CashflowId(contract.trade_id, 0, number)
+        for contract in capfloors for number, _ in enumerate(contract.optionlets, start=1)
+    )
+    scheduled_ids.update(
+        CashflowId(trade.trade_id, leg_no, 0)
+        for trade in trade_tuple if isinstance(trade, FXForward) for leg_no in (0, 1)
+    )
+    if scheduled_ids.intersection(item.cashflow_id for item in exercise_settlement_tuple):
+        raise ValueError("exercise settlement cashflow IDs collide with scheduled trade cashflows")
     events: list[LifecycleEvent] = []
     requirements: list[FixingRequirement] = []
     requirements_by_key: dict[FixingKey, list[CashflowId]] = {}
@@ -187,15 +208,36 @@ def compile_lifecycle(
                 f"PAYMENT|{cashflow_id.trade_id}|{cashflow_id.leg_no}|{cashflow_id.cashflow_no}",
                 row.pay_date, EventKind.PAYMENT, contract.trade_id, (cashflow_id,)))
 
+    for obligation in exercise_settlement_tuple:
+        cashflow_id = obligation.cashflow_id
+        events.append(LifecycleEvent(
+            f"PAYMENT|{cashflow_id.trade_id}|{cashflow_id.leg_no}|{cashflow_id.cashflow_no}",
+            obligation.payment_date, EventKind.PAYMENT, cashflow_id.trade_id, (cashflow_id,)))
+
     for trade in trade_tuple:
         if isinstance(trade, FXForward):
             bought_id = CashflowId(trade.trade_id, 0, 0)
             sold_id = CashflowId(trade.trade_id, 1, 0)
             events.append(LifecycleEvent(
                 f"MATURITY|{trade.trade_id}", trade.maturity, EventKind.MATURITY, trade.trade_id))
+            if trade.settlement == "Cash":
+                key = FixingKey(trade.fixing_index, trade.fixing_date)
+                requirements.append(FixingRequirement(key, bought_id))
+                requirements_by_key.setdefault(key, []).append(bought_id)
             events.append(LifecycleEvent(
                 f"SETTLEMENT|{trade.trade_id}", settlement_dates[trade.trade_id], EventKind.SETTLEMENT,
                 trade.trade_id, (bought_id, sold_id)))
+        elif isinstance(trade, FXSwap):
+            ids = tuple(CashflowId(trade.trade_id, leg_no, 0) for leg_no in range(4))
+            events.append(LifecycleEvent(
+                f"MATURITY|{trade.trade_id}", trade.far_date,
+                EventKind.MATURITY, trade.trade_id))
+            events.append(LifecycleEvent(
+                f"SETTLEMENT|{trade.trade_id}.near", trade.near_date,
+                EventKind.SETTLEMENT, trade.trade_id, ids[:2]))
+            events.append(LifecycleEvent(
+                f"SETTLEMENT|{trade.trade_id}.far", trade.far_date,
+                EventKind.SETTLEMENT, trade.trade_id, ids[2:]))
 
     for key, linked_ids in requirements_by_key.items():
         events.append(LifecycleEvent(
@@ -257,7 +299,8 @@ def compile_lifecycle(
 
     return LifecyclePlan(
         asof, trade_tuple, cashflows, tuple(capfloors), tuple(events), tuple(requirements),
-        history, projections, settlement_dates, today_policy, grid_policy, payment_treatment, grid)
+        history, projections, settlement_dates, today_policy, grid_policy, payment_treatment, grid,
+        exercise_settlement_tuple)
 
 
 __all__ = ["compile_lifecycle"]

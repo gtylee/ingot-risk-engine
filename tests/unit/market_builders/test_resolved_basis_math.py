@@ -74,7 +74,7 @@ def test_prepared_tenor_basis_relinks_trial_and_preserves_quote_order():
     def curve(rate):
         return ql.FlatForward(asof, rate, ql.Actual365Fixed())
     terms = ResolvedTenorBasisConventionSpec('EUR-basis', 'EUR-EURIBOR-6M',
-        'EUR-EURIBOR-3M', '6M', True, False, 'Compounding')
+        'EUR-EURIBOR-3M', '6M', '3M', True, False, 'Compounding')
     receive, discount = curve(.015), curve(.009)
     trials = (curve(.012), curve(.03), curve(-.003))
     with source_curve_ql_state(date(2016,2,5)):

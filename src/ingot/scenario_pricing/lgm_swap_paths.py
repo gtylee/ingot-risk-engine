@@ -7,7 +7,7 @@ from datetime import date
 from math import isfinite
 from heapq import merge
 from types import MappingProxyType
-from typing import Mapping, Sequence, NamedTuple
+from typing import Mapping, Sequence
 
 import numpy as np
 import QuantLib as ql
@@ -23,6 +23,10 @@ from ingot.scenario_pricing.lgm_overnight_path_marks import (
 from ingot.domain.cashflows import CashflowSpec
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 from ingot.scenario_identity import ScenarioIdentity
+from ingot.scenario_pricing.lgm_swap_terms import (
+    IndexBackfill, IndexPeriod, ResolvedCouponTerm, ResolvedForwardSource,
+    _backfill_sources, iter_resolved_swap_terms,
+)
 
 
 CashflowKey = tuple[str, int, int]
@@ -36,25 +40,6 @@ def _qdate(value: date) -> ql.Date:
 
 def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
-
-
-@dataclass(frozen=True, slots=True)
-class IndexPeriod:
-    value_date: date
-    maturity_date: date
-    accrual: float
-
-    def __post_init__(self) -> None:
-        if (self.maturity_date <= self.value_date or not isfinite(self.accrual)
-                or self.accrual <= 0):
-            raise ValueError("LGM swap index period must have positive dates and accrual")
-
-
-@dataclass(frozen=True, slots=True)
-class IndexBackfill:
-    update_date: date
-    forecast_fixing_date: date
-    period: IndexPeriod
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,9 +202,7 @@ def _coupon_period(index: ql.IborIndex, flow: CashflowSpec, fixing_days: int, *,
                    at_par: bool = True) -> IndexPeriod:
     if flow.fixing_date is None:
         raise ValueError("floating swap cashflow has no fixing date")
-    # Match the native IborCouponPricer: value-date lag is the INDEX lag,
-    # while next fixing derives from the explicit coupon lag. These differ
-    # for e.g. a 2-day coupon on a 0-day index. Reuse deterministic convention.
+    # Match native IborCouponPricer lag rules; reuse deterministic convention.
     value, maturity, accrual = ql_ibor_coupon_projection_period(
         index, _qdate(flow.fixing_date), _qdate(flow.accrual_end),
         fixing_days=fixing_days, at_par=at_par)
@@ -245,6 +228,7 @@ def build_lgm_swap_path_bindings(
     if not isinstance(market, LgmScenarioMarket):
         raise TypeError("source-configured LgmScenarioMarket is required")
     asof, dates = market.paths.grid.calendar_dates[0], market.paths.grid.calendar_dates
+    update_dates = tuple(market.fixing_update_dates)
     indices = dict(ibor_indices)
     fixing_days = dict(fixing_days_by_leg)
     periods: dict[CashflowKey, IndexPeriod] = {}
@@ -260,11 +244,11 @@ def build_lgm_swap_path_bindings(
             raise ValueError(f"missing resolved swap index or fixing-day setting: {exc.args[0]}") from exc
         key = flow.trade_id, flow.leg_no, flow.cashflow_no
         periods[key] = _coupon_period(index, flow, days, at_par=use_at_par_coupons)
-        if flow.fixing_date < dates[-1]:
-            update_index = bisect_right(dates, flow.fixing_date)
-            if update_index >= len(dates):
+        if flow.fixing_date < update_dates[-1]:
+            update_index = bisect_right(update_dates, flow.fixing_date)
+            if update_index >= len(update_dates):
                 raise ValueError("future swap fixing has no later ORE scenario update")
-            update_date = dates[update_index]
+            update_date = update_dates[update_index]
             forecast_date = _next_valid_fixing(index, update_date)
             backfills[key] = IndexBackfill(update_date, forecast_date,
                                            _index_period(index, forecast_date))
@@ -282,93 +266,27 @@ def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks
         return _price_lgm_swap_path_marks(bindings)
 
 
-class ResolvedForwardSource(NamedTuple):
-    """The actual forecast valuation date and index period, including backfills."""
-    index: str
-    valuation_date: date
-    period: IndexPeriod
-
-
-class ResolvedCouponTerm(NamedTuple):
-    """One live coupon on an exact date/trade, in native addition order."""
-    row: int
-    ordinal: int
-    flow: CashflowSpec
-    rate: float | ResolvedForwardSource
-    backfill_key: CashflowKey | None
-
-
-def _backfill_sources(cashflows, index_backfills):
-    by_key = {}
-    for flow in cashflows:
-        by_key.setdefault((flow.trade_id, flow.leg_no, flow.cashflow_no), flow)
-    return {
-        key: ResolvedForwardSource(by_key[key].index, update.update_date, update.period)
-        for key, update in index_backfills.items()
-    }
-
-
-def iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
-                             index_backfills, asof_fixing_treatment, *, backfill_sources=None):
-    """Resolve fixing/payment branches without touching any scenario vectors.
-
-    Terms are date-major, then original trade-major and coupon order; the
-    ordinal counts only live coupon contributions for each trade/date.
-    """
-    asof = dates[0]
-    backfill_sources = (_backfill_sources(cashflows, index_backfills)
-                        if backfill_sources is None else backfill_sources)
-    by_trade = {}
-    for flow in cashflows:
-        by_trade.setdefault(flow.trade_id, []).append(
-            (flow, (flow.trade_id, flow.leg_no, flow.cashflow_no)))
-    for row, valuation_date in enumerate(dates):
-        for trade_flows in by_trade.values():
-            ordinal = 0
-            for flow, key in trade_flows:
-                if flow.pay_date <= valuation_date:
-                    continue
-                backfill_key = None
-                if flow.fixed_rate is not None:
-                    rate = flow.fixed_rate
-                else:
-                    assert flow.index is not None and flow.fixing_date is not None
-                    resolved_today = (flow.fixing_date == asof
-                        and (asof_fixing_treatment is AsOfFixingTreatment.RESOLVED_AT_T0
-                             or valuation_date == asof and (flow.index, flow.fixing_date) in observed_fixings))
-                    if flow.fixing_date < asof or resolved_today:
-                        rate = observed_fixings[(flow.index, flow.fixing_date)]
-                    elif flow.fixing_date < valuation_date:
-                        try:
-                            rate = backfill_sources[key]
-                        except KeyError as exc:
-                            raise ValueError(f"missing ORE pseudo-fixing for swap coupon {key}") from exc
-                        backfill_key = key
-                    else:
-                        rate = ResolvedForwardSource(flow.index, valuation_date, index_periods[key])
-                yield ResolvedCouponTerm(row, ordinal, flow, rate, backfill_key)
-                ordinal += 1
-
-
 def _evaluate_forward(market, source):
     index, valuation, period = source
     return market.forward_rate(index, valuation, period.value_date,
                                period.maturity_date, period.accrual)
 
 
-def local_swap_coupon_amount(scale, rate, spread):
-    """Exact signed nominal-accrual times index rate plus contractual spread."""
-    return scale * (rate + spread)
+def local_swap_coupon_amount(scale, rate, spread, gearing=1.0):
+    """Exact signed nominal-accrual times geared index rate plus spread."""
+    return scale * (gearing * rate + spread)
 
 
 def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
-                                 index_periods, index_backfills, asof_fixing_treatment):
-    """Shared exact fixing/payment selection and coupon contributions."""
+                                 index_periods, index_backfills, asof_fixing_treatment,
+                                 *, backfill_market=None, valuation_row=None):
     sources = _backfill_sources(cashflows, index_backfills)
     # Preserve the native eager backfill evaluation order and errors.
-    backfilled = {key: _evaluate_forward(market, source) for key, source in sources.items()}
+    fixing_market = market if backfill_market is None else backfill_market
+    backfilled = {key: _evaluate_forward(fixing_market, source) for key, source in sources.items()}
     for term in iter_resolved_swap_terms(cashflows, dates, observed_fixings, index_periods,
-            index_backfills, asof_fixing_treatment, backfill_sources=sources):
+            index_backfills, asof_fixing_treatment, backfill_sources=sources,
+            valuation_row=valuation_row):
         flow, rate = term.flow, term.rate
         if term.backfill_key is not None:
             rate = backfilled[term.backfill_key]
@@ -376,7 +294,8 @@ def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
             rate = (market.projected_coupon_rate(flow, rate) if hasattr(market,"projected_coupon_rate")
                     else _evaluate_forward(market, rate))
         scale = flow.notional * flow.accrual
-        amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread)
+        amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread,
+                                          flow.gearing)
         yield flow, term.row, market.cashflow_mark(
             flow.currency, amount, dates[term.row], flow.pay_date)
 

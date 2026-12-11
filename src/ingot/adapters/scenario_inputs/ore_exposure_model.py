@@ -12,6 +12,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
+import QuantLib as ql
 
 from ingot.adapters.model_inputs.cross_asset import (
     OreSimulationModelInput, parse_ore_simulation_model,
@@ -24,6 +25,8 @@ from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_margi
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
+from ingot.ore_definitions import CloseOutGrid, parse_period
+from ingot.scenario_identity import canonical_day_counter
 from ingot.ore_definitions._grid import (
     _calendar_name_from_ore_tokens, _day_counter, _resolve_grid,
 )
@@ -67,8 +70,17 @@ class OreExposureModelSource:
     fx_spot_bindings: tuple[FxSpotBinding, ...]
     source_sha256: tuple[tuple[str, str], ...]
     calendar_adjustments: tuple[tuple[str, tuple[date, ...], tuple[date, ...]], ...]
+    closeout_grid: CloseOutGrid | None = None
+    model_discount_role: str = "lgmcalibration"
 
     def __post_init__(self) -> None:
+        if self.model_discount_role not in {"lgmcalibration", "simulation"}:
+            raise ValueError("ORE model discount role must be lgmcalibration or simulation")
+        if self.closeout_grid is not None:
+            expected_dates = (self.asof, *tuple(
+                day for day in self.closeout_grid.dates if day > self.asof))
+            if self.grid.calendar_dates != expected_dates:
+                raise ValueError("ORE closeout grid and generated scenario dates differ")
         if (self.asof != self.grid.calendar_dates[0]
                 or self.stream.model_times != self.grid.model_times
                 or self.stream.factor_order != self.model.cross_asset.factor_order
@@ -317,12 +329,31 @@ def load_ore_exposure_model(
     process = replace(process, resolved_calendar_name=calendar_name)
     cross = replace(cross, process=process)
     parsed = replace(parsed, cross_asset=cross, process=process)
+    simulation_root = ET.fromstring(raw_simulation)
+    parameter_node = simulation_root.find("./Parameters")
+    if parameter_node is None:
+        raise UnsupportedInputError("selected ORE simulation source has no Parameters")
+    closeout_text = (parameter_node.findtext("./CloseOutLag") or "").strip()
+    closeout_lag = parse_period(closeout_text, allow_zero=True) if closeout_text else None
+    mpor_mode = (parameter_node.findtext("./MporMode") or "ActualDate").strip()
+    if mpor_mode not in {"ActualDate", "StickyDate"}:
+        raise UnsupportedInputError("selected ORE simulation source has an unknown MporMode")
     resolved_grid = _resolve_grid(process.grid_input, asof,
         process.resolved_calendar_name or ",".join(process.calendar),
-        _day_counter(process.day_counter), None, "ActualDate", calendar=calendar)
-    if resolved_grid.day_counter_name != process.day_counter:
+        _day_counter(process.day_counter), closeout_lag,
+        mpor_mode, calendar=calendar)
+    if canonical_day_counter(resolved_grid.day_counter_name) != canonical_day_counter(process.day_counter):
         raise UnsupportedInputError("resolved ORE model clock differs from the source process clock")
-    grid = SimulationGrid(resolved_grid.dates, resolved_grid.model_times, process.day_counter)
+    closeout_grid = resolved_grid.close_out_grid
+    if closeout_grid is None:
+        grid_dates, grid_times = resolved_grid.dates, resolved_grid.model_times
+    else:
+        grid_dates = (asof, *tuple(day for day in closeout_grid.dates if day > asof))
+        reference = ql.Date(asof.day, asof.month, asof.year)
+        day_counter = _day_counter(process.day_counter)
+        grid_times = tuple(float(day_counter.yearFraction(
+            reference, ql.Date(day.day, day.month, day.year))) for day in grid_dates)
+    grid = SimulationGrid(grid_dates, grid_times, process.day_counter)
     stream = SobolBridgeStream(process.seed, grid.model_times, cross.factor_order,
         tuple(range(process.samples)), "domestic_cross_asset",
         full_factor_order=None if marginal is None else marginal.full_factor_order)
@@ -336,7 +367,7 @@ def load_ore_exposure_model(
     return OreExposureModelSource(
         entrypoint, asof, parsed, grid, stream, tuple(rate_params), tuple(fx_factors),
         tuple(calibration_inputs), roles, model_discounts, scenario_discounts,
-        tuple(forwards), tuple(fx_bindings), tuple(hashes), adjustments,
+        tuple(forwards), tuple(fx_bindings), tuple(hashes), adjustments, closeout_grid,
     )
 
 

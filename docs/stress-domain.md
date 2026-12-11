@@ -31,13 +31,13 @@ domain = StressDomain.from_portfolio(
     portfolio=book,
     market=market,
     limits=[
-        RatesLimit(move=BasisPoints(-150, 150)),
-        RatesLimit(currency="JPY", move=BasisPoints(-50, 100)),
-        RatesLimit(currency="USD", tenor="10Y", move=BasisPoints(-75, 75)),
-        CreditLimit(move=BasisPoints(0, 200)),
-        CreditLimit(sector="Financials", rating="BBB", move=BasisPoints(0, 350)),
-        EquityLimit(region="Europe", move=Percent(-30, 10)),
-        FxLimit(pair="USDJPY", move=Percent(-10, 10)),
+        RatesLimit(move=BasisPoints(lower=-150, upper=150)),
+        RatesLimit(currency="JPY", move=BasisPoints(lower=-50, upper=100)),
+        RatesLimit(currency="USD", tenor="10Y", move=BasisPoints(lower=-75, upper=75)),
+        CreditLimit(move=BasisPoints(lower=0, upper=200)),
+        CreditLimit(sector="Financials", rating="BBB", move=BasisPoints(lower=0, upper=350)),
+        EquityLimit(region="Europe", move=Percent(lower=-30, upper=10)),
+        FxLimit(pair="USDJPY", move=Percent(lower=-10, upper=10)),
     ],
     dependence=historical_dependence,
 )
@@ -225,13 +225,13 @@ candidates = (
 )
 
 worst = search_batched_stress_candidates(
-    domain,
+    domain=domain,
     prepared=prepared,
     candidates=candidates,
 )
 
 reverse = search_batched_stress_candidates(
-    domain,
+    domain=domain,
     prepared=prepared,
     candidates=candidates,
     objective=StressObjective(

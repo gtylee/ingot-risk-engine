@@ -5,18 +5,20 @@ import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap, ValuationContext
+from ingot.domain import CapFloorTrade, FXForward, FXSwap, RunRequest, Swap, ValuationContext
 from ingot.errors import UnsupportedInputError
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_market_selection import resolve_pricing_configuration
-from .ore_fx_conventions import resolve_fx_trade_settlements
+from .ore_fx_conventions import resolve_fx_trade_conventions, resolve_fx_trade_settlements
 from .ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades, _use_at_par_coupons_curves
 from .ore_xml import _active, _date_ore, _param, _resolve, _xml
 
 
 def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
-                 trade_ids: tuple[str, ...] | None = None) -> RunRequest:
+                 trade_ids: tuple[str, ...] | None = None,
+                 allow_empty_portfolio: bool = False,
+                 allow_external_pricing_engines: bool = False) -> RunRequest:
     """Parse raw ORE inputs and reject unsupported active features early.
 
     The input layout is resolved relative to a case root (normally with
@@ -95,13 +97,18 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
             configured_base_currency = _param(analytic, "baseCurrency", "").upper() or None
     if not reports:
         raise ValueError("at least one supported active analytic is required")
-    portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids)
+    portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids,
+                                 conventions_file=conventions,
+                                 allow_empty=allow_empty_portfolio)
     try:
+        external_engine_root = case_root.parent if case_root.name.casefold() == "marketrisk" else case_root
         validate_pricing_engines(setup, input_dir,
                                  {("CapFlooredOvernightIndexedCouponLeg" if t.in_arrears else "CapFloor")
                                   if isinstance(t, CapFloorTrade) else
-                                  "FxForward" if isinstance(t, FXForward) else type(t).__name__
-                                  for t in portfolio})
+                                  "FxForward" if isinstance(t, (FXForward, FXSwap)) else type(t).__name__
+                                  for t in portfolio},
+                                 allow_external=allow_external_pricing_engines,
+                                 external_root=external_engine_root)
     except UnsupportedRunConfiguration as exc:
         raise UnsupportedInputError(str(exc)) from exc
     if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:
@@ -117,6 +124,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     for trade in portfolio:
         if isinstance(trade, FXForward):
             portfolio_currencies.update((trade.bought_currency, trade.sold_currency))
+        elif isinstance(trade, FXSwap):
+            portfolio_currencies.update((trade.near_bought_currency, trade.near_sold_currency))
     if configured_base_currency is None:
         if len(portfolio_currencies) != 1:
             raise UnsupportedInputError(
@@ -140,6 +149,7 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         raise ValueError("implyTodaysFixings must be Y or N")
     use_at_par_coupons_trades = _use_at_par_coupons_trades(setup)
     fx_settlement_dates = resolve_fx_trade_settlements(conventions, portfolio)
+    fx_spot_conventions = resolve_fx_trade_conventions(conventions, portfolio)
     return RunRequest(ValuationContext(asof, base_currency),
                       portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
@@ -147,4 +157,5 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                       imply_today_text == "Y", fx_settlement_dates,
                       use_at_par_coupons_trades=use_at_par_coupons_trades,
                       use_at_par_coupons_curves=_use_at_par_coupons_curves(setup),
-                      ore_file=ore_xml, source_files=source_files)
+                      ore_file=ore_xml, source_files=source_files,
+                      fx_spot_conventions=fx_spot_conventions)

@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments
+from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, TradeMarkCube
 from ingot.reports.chunks import ReportChunks, text_chunks
 
 
@@ -37,7 +37,7 @@ def _quoted_prefix(identifier: str, label: str) -> str:
         return buffer.getvalue()[:-1] + ","
 
 
-def _report_lines(ids, labels, matrix, dates, paths):
+def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None):
     yield "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value\n"
     prefixes = tuple(_quoted_prefix(identifier, label)
                      for identifier, label in zip(ids, labels, strict=True))
@@ -50,15 +50,17 @@ def _report_lines(ids, labels, matrix, dates, paths):
     for i, prefix in enumerate(prefixes):
         for d, day in enumerate(dates[1:], 1):
             dated_prefix = f"{prefix}{d},{day},"
+            depth=(future_depth_by_id or {}).get(ids[i],0)
             for start in range(0, len(paths), _PATH_ROW_BLOCK):
                 stop = min(start + _PATH_ROW_BLOCK, len(paths))
                 block = matrix[i, start:stop, d].tolist()
                 for suffix, value in zip(suffixes[start:stop], block, strict=True):
-                    yield f"{dated_prefix}{suffix}{value:.4f}\n"
+                    yield f"{dated_prefix}{suffix.replace(',0,', f',{depth},')}{value:.4f}\n"
 
 
 def stream_ore_cube_reports(cube: DiscountedMarkCube,
-                            assignments: NettingAssignments) -> tuple[ReportChunks, ReportChunks]:
+                            assignments: NettingAssignments, *, future_depth_by_id=None
+                            ) -> tuple[ReportChunks, ReportChunks]:
     """Capture native rawcube/netcube values and stream the existing CSV rows."""
     values = _stored_matrix(cube)
     if assignments.trade_ids != cube.trade_ids:
@@ -75,14 +77,52 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
     ids, labels = cube.trade_ids, assignments.netting_sets
     dates, paths = tuple(day.isoformat() for day in cube.dates), cube.path_ids
     return (
-        ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths))),
-        ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets), net_values, dates, paths))),
+        ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths,
+            future_depth_by_id=future_depth_by_id))),
+        ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets), net_values, dates, paths,
+            future_depth_by_id=future_depth_by_id))),
     )
+
+
+def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
+                               closeout_raw_cube,
+                               assignments: NettingAssignments) -> ReportChunks:
+    """Stream default depth-zero and raw StickyDate depth-one trade marks."""
+    values=_stored_matrix(cube)
+    if (not isinstance(closeout_raw_cube,TradeMarkCube)
+            or closeout_raw_cube.trade_ids!=cube.trade_ids
+            or closeout_raw_cube.dates!=cube.dates
+            or closeout_raw_cube.path_ids!=cube.path_ids
+            or closeout_raw_cube.identity!=cube.identity
+            or assignments.trade_ids!=cube.trade_ids):
+        raise ValueError("paired raw cube inputs must share exact source trade/date/path axes")
+    closeout=closeout_raw_cube.marks.array
+    if not np.array_equal(closeout[:,:,1:],closeout[:,:,1:].astype(np.float32)):
+        raise ValueError("paired closeout raw marks must retain native float32 storage values")
+    ids,labels=cube.trade_ids,assignments.netting_sets
+    dates=tuple(day.isoformat() for day in cube.dates)
+    paths=cube.path_ids
+    prefixes=tuple(_quoted_prefix(identifier,label)
+                   for identifier,label in zip(ids,labels,strict=True))
+
+    def lines():
+        yield "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value\n"
+        for i,prefix in enumerate(prefixes):
+            yield f"{prefix}0,{dates[0]},0,0,{values[i,0,0]:.4f}\n"
+        for i,prefix in enumerate(prefixes):
+            for d,day in enumerate(dates[1:],1):
+                dated_prefix=f"{prefix}{d},{day},"
+                for start in range(0,len(paths),_PATH_ROW_BLOCK):
+                    stop=min(start+_PATH_ROW_BLOCK,len(paths))
+                    for path in range(start,stop):
+                        yield f"{dated_prefix}{path+1},0,{values[i,path,d]:.4f}\n"
+                        yield f"{dated_prefix}{path+1},1,{closeout[i,path,d]:.4f}\n"
+    return ReportChunks(lambda:text_chunks(lines()))
 
 
 def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
                                        assignments: NettingAssignments,
-                                       active_exposures) -> ReportChunks:
+                                       active_exposures, *, closeout_depth=False) -> ReportChunks:
     """Stream ORE's netted cube, substituting computed active-CSA exposure.
 
     The native netted cube contains the post-VM, post-MPOR net exposure for
@@ -111,7 +151,9 @@ def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
         cube.path_ids, cube.identity,
     )
     _raw, net = stream_ore_cube_reports(
-        net_cube, NettingAssignments(nets, nets))
+        net_cube, NettingAssignments(nets, nets),
+        future_depth_by_id=({key:(1 if key in active_exposures else 0) for key in nets}
+                            if closeout_depth else None))
     return net
 
 
@@ -166,4 +208,5 @@ def render_ore_serialized_cube(cube: DiscountedMarkCube, *, scenario_generator_x
 
 
 __all__ = ["render_ore_cube_reports", "render_ore_serialized_cube",
-           "stream_ore_cube_reports", "stream_ore_serialized_cube"]
+           "stream_ore_cube_reports", "stream_ore_paired_raw_cube",
+           "stream_ore_serialized_cube"]

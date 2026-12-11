@@ -7,7 +7,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 from .context import ValuationContext
-from .trades import CapFloorTrade, FXForward, Swap, Trade
+from .trades import CapFloorTrade, FXForward, FXSwap, Swap, Trade
 from .validation import _text
 
 
@@ -31,6 +31,7 @@ class RunRequest:
     reports: dict[str, str]
     imply_todays_fixings: bool = False
     fx_settlement_dates: dict[str, date] | None = None
+    fx_spot_conventions: dict[str, object] | None = None
     use_at_par_coupons_trades: bool = True
     use_at_par_coupons_curves: bool = True
     ore_file: Path | None = None
@@ -40,7 +41,7 @@ class RunRequest:
         if not isinstance(self.context, ValuationContext):
             raise ValueError("context must be a ValuationContext")
         portfolio = tuple(self.portfolio)
-        if any(not isinstance(trade, (Swap, FXForward, CapFloorTrade)) for trade in portfolio):
+        if any(not isinstance(trade, (Swap, FXForward, FXSwap, CapFloorTrade)) for trade in portfolio):
             raise ValueError("portfolio must contain supported Trade values")
         ids = [trade.trade_id for trade in portfolio]
         if len(ids) != len(set(ids)):
@@ -73,10 +74,26 @@ class RunRequest:
                 or any(isinstance(day, datetime) or not isinstance(day, date)
                        for day in settlements.values())):
             raise ValueError("fx_settlement_dates must map trade IDs to calendar dates")
-        fx_ids = {trade.trade_id for trade in portfolio if isinstance(trade, FXForward)}
+        fx_ids = {component.trade_id for trade in portfolio
+                  for component in (trade.components() if isinstance(trade, FXSwap) else
+                                    (trade,) if isinstance(trade, FXForward) else ())}
+        fx_component_ids = [component.trade_id for trade in portfolio
+                            for component in (trade.components() if isinstance(trade, FXSwap) else
+                                              (trade,) if isinstance(trade, FXForward) else ())]
+        if len(fx_component_ids) != len(set(fx_component_ids)):
+            raise ValueError("FX swap component IDs must not collide with other FX trade IDs")
         if settlements and set(settlements) != fx_ids:
             raise ValueError("fx_settlement_dates must cover exactly the FX trades")
         object.__setattr__(self, "fx_settlement_dates", MappingProxyType(settlements))
+        fx_conventions = dict(self.fx_spot_conventions or {})
+        if (any(not isinstance(key, str) or not key.strip() for key in fx_conventions)
+                or any(not all(hasattr(value, name) for name in
+                               ("identifier", "pair", "spot_days", "advance_calendar"))
+                       for value in fx_conventions.values())):
+            raise ValueError("fx_spot_conventions must map trade IDs to FX convention specs")
+        if fx_conventions and set(fx_conventions) != fx_ids:
+            raise ValueError("fx_spot_conventions must cover exactly the FX trades")
+        object.__setattr__(self, "fx_spot_conventions", MappingProxyType(fx_conventions))
         if any(isinstance(trade, FXForward) for trade in portfolio) and any(
             "cashflow" in name.lower() or "cashflow" in path.lower()
             for name, path in self.reports.items()

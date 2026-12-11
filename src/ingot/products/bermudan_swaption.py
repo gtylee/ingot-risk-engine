@@ -38,6 +38,12 @@ class BermudanUnderlying:
     payment_convention: int | None = None
     projection_index_id: str | None = None
     reverse_option_legs_for_long: bool = False
+    fixed_payment_lag: int = 0
+    floating_payment_lag: int = 0
+    fixed_payment_calendar: ql.Calendar | None = None
+    floating_payment_calendar: ql.Calendar | None = None
+    fixed_payment_convention: int | None = None
+    floating_payment_convention: int | None = None
 
     def __post_init__(self):
         _date(self.start)
@@ -82,6 +88,19 @@ class BermudanUnderlying:
                 ql.Following, ql.ModifiedFollowing, ql.Preceding, ql.ModifiedPreceding,
                 ql.Unadjusted, ql.HalfMonthModifiedFollowing, ql.Nearest}:
             raise ValueError("payment_convention must be a resolved QuantLib convention")
+        for name in ("fixed_payment_lag", "floating_payment_lag"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 0:
+                raise ValueError(f"{name} must be nonnegative business days")
+        for name in ("fixed_payment_calendar", "floating_payment_calendar"):
+            calendar = getattr(self, name)
+            if calendar is not None and not isinstance(calendar, ql.Calendar):
+                raise ValueError(f"{name} must be a resolved QuantLib calendar")
+        for name in ("fixed_payment_convention", "floating_payment_convention"):
+            value = getattr(self, name)
+            if value is not None and value not in {
+                    ql.Following, ql.ModifiedFollowing, ql.Preceding, ql.ModifiedPreceding,
+                    ql.Unadjusted, ql.HalfMonthModifiedFollowing, ql.Nearest}:
+                raise ValueError(f"{name} must be a resolved QuantLib convention")
 
     @property
     def currency(self) -> str:
@@ -290,6 +309,10 @@ def price_bermudan_swaption(spec: BermudanSwaptionSpec, *, asof: date,
     if (not isfinite(volatility) or volatility <= 0 or not isfinite(reversion)
             or reversion < 0 or integration_points < 16):
         raise ValueError("GSR requires strictly positive volatility and valid reversion/integration points")
+    if (spec.underlying.fixed_payment_lag or spec.underlying.floating_payment_lag
+            or spec.underlying.fixed_payment_calendar is not None
+            or spec.underlying.floating_payment_calendar is not None):
+        raise ValueError("QuantLib NonstandardSwaption pricing does not support ORE payment lags or explicit payment calendars")
     try:
         discount_curve.currentLink()
         forwarding_curve.currentLink()

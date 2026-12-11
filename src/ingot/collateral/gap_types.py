@@ -3,9 +3,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from enum import Enum
 import math
 from ingot.scenario_identity import ScenarioIdentity
 from ._validation import _ordered_dates, _validate_identity_currency
+
+
+class MporCashFlowMode(str, Enum):
+    """Signed payment treatment during MPOR, following ORE's XVA modes."""
+
+    NONE_PAY = "NonePay"
+    WE_PAY = "WePay"
+    THEY_PAY = "TheyPay"
+    BOTH_PAY = "BothPay"
 
 
 @dataclass(frozen=True)
@@ -122,6 +132,9 @@ class GapCashflowPaths:
     source_payment_ids: tuple[str, ...]
     accumulation_policy_id: str
     included_payment_ids: tuple[tuple[str, ...], ...]
+    cashflow_mode: str = MporCashFlowMode.NONE_PAY.value
+    mpor_mode: str = "ActualDate"
+    source_ledger_fingerprint: str | None = None
 
     def __post_init__(self):
         defaults = _ordered_dates(self.default_dates, "default_dates")
@@ -132,6 +145,8 @@ class GapCashflowPaths:
         paths = tuple(self.path_ids)
         source_ids = tuple(self.source_payment_ids)
         included = tuple(tuple(row) for row in self.included_payment_ids)
+        cashflow_mode = (self.cashflow_mode.value if isinstance(self.cashflow_mode, MporCashFlowMode)
+                         else self.cashflow_mode)
         if not amounts or len(amounts) != len(defaults) or not paths or any(len(row) != len(paths) for row in amounts):
             raise ValueError("gap cashflow amounts must have [default event, path] dimensions")
         if any(not math.isfinite(x) for row in amounts for x in row):
@@ -140,12 +155,27 @@ class GapCashflowPaths:
             raise ValueError("gap cashflow convention must be accumulated_to_closeout")
         if self.deflation_status != "raw":
             raise ValueError("gap cashflows must be raw and not numeraire-deflated")
+        if cashflow_mode not in {mode.value for mode in MporCashFlowMode}:
+            raise ValueError("unknown MPOR cashflow mode")
+        if self.mpor_mode not in {"ActualDate", "StickyDate"}:
+            raise ValueError("MPOR mode must be ActualDate or StickyDate")
+        if self.mpor_mode == "StickyDate" and cashflow_mode != MporCashFlowMode.NONE_PAY.value:
+            raise ValueError("StickyDate MPOR supports only NonePay")
+        if self.mpor_mode == "StickyDate" and (
+                any(value != 0.0 for row in amounts for value in row)
+                or any(included)):
+            raise ValueError("StickyDate MPOR gap flows must remain in closeout marks and be counted once")
         if (not isinstance(self.netting_set, str) or not self.netting_set.strip()
                 or not isinstance(self.source_ledger_id, str) or not self.source_ledger_id.strip()
                 or not isinstance(self.accumulation_policy_id, str) or not self.accumulation_policy_id.strip()
                 or any(not isinstance(x, str) or not x for x in source_ids)
                 or len(set(source_ids)) != len(source_ids)):
             raise ValueError("netting set, source ledger and explicit accumulation policy are required")
+        if (self.source_ledger_fingerprint is not None
+                and (not isinstance(self.source_ledger_fingerprint, str)
+                     or len(self.source_ledger_fingerprint) != 64
+                     or any(char not in "0123456789abcdef" for char in self.source_ledger_fingerprint))):
+            raise ValueError("source ledger fingerprint must be a lowercase SHA-256 digest")
         if len(included) != len(defaults) or any(
             any(not isinstance(x, str) or not x for x in row) or len(row) != len(set(row))
             for row in included
@@ -163,3 +193,4 @@ class GapCashflowPaths:
         object.__setattr__(self, "currency", self.currency.upper())
         object.__setattr__(self, "source_payment_ids", source_ids)
         object.__setattr__(self, "included_payment_ids", included)
+        object.__setattr__(self, "cashflow_mode", cashflow_mode)

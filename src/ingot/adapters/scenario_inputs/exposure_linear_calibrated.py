@@ -46,6 +46,7 @@ class ExposureLinearCalibratedRun:
 
 def build_exposure_linear_calibrated_run(
     ore_xml: str | Path, *, path_count: int | None = None,
+    assembly_override: ExposureMarketAssembly | None = None,
 ) -> ExposureLinearCalibratedRun:
     """Resolve source IR/FX baskets, fit and generate the unmodified grid.
 
@@ -54,8 +55,12 @@ def build_exposure_linear_calibrated_run(
     portfolio products are rates/FX. Native equality is independently tested,
     never inferred from calibration alone.
     """
-    assembly = assemble_exposure_market(Path(ore_xml), include_simulation_index_curves=True,
-                                        include_ccs_calibration_market=False)
+    entrypoint = Path(ore_xml).resolve()
+    if assembly_override is not None and assembly_override.entrypoint.resolve() != entrypoint:
+        raise UnsupportedInputError("calibrated market override belongs to another raw entrypoint")
+    assembly = assembly_override or assemble_exposure_market(
+        entrypoint, include_simulation_index_curves=True,
+        include_ccs_calibration_market=False)
     supported = frozenset({"FxForward", "FxOption", "ForwardRateAgreement", "Swap", "CapFloor",
                            "Swaption", "CallableSwap"})
     if not assembly.product_types or not set(assembly.product_types) <= supported:
@@ -81,6 +86,21 @@ def build_exposure_linear_calibrated_run(
         existing_curves=assembly.available_curves,
         existing_curve_evidence=assembly.curve_quote_evidence, rates_fx_marginal=True,
     )
+    if assembly.ccs_calibration_market is not None:
+        role_curves = dict(calibration.role_curve_objects)
+        role_curves.update(assembly.ccs_calibration_market.role_curve_objects)
+        targets = dict(calibration.target_surface_volatilities)
+        targets.update(assembly.ccs_calibration_market.target_surface_volatilities)
+        swaption_surfaces = dict(calibration.swaption_surfaces)
+        swaption_surfaces.update(assembly.ccs_calibration_market.swaption_surfaces)
+        fx_vol_surfaces = dict(calibration.fx_vol_surfaces)
+        fx_vol_surfaces.update(assembly.ccs_calibration_market.fx_vol_surfaces)
+        fx_spots = dict(calibration.fx_spots)
+        fx_spots.update(assembly.ccs_calibration_market.fx_spots)
+        calibration = replace(calibration, role_curve_objects=role_curves,
+                              target_surface_volatilities=targets,
+                              swaption_surfaces=swaption_surfaces,
+                              fx_vol_surfaces=fx_vol_surfaces, fx_spots=fx_spots)
     assembly = replace(assembly, ccs_calibration_market=calibration)
     ir_inputs = build_exposure_ccs_ir_calibration_inputs(
         market=calibration, role=assembly.roles["lgmcalibration"].selector,

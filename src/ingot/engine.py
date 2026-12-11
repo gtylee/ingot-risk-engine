@@ -23,6 +23,7 @@ from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
                            CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
 from ingot.reports.ore_csv import write_reports
+from ingot.reports.ore_request import OreReportRequest
 
 if TYPE_CHECKING:
     from ingot.adapters.minimal_setup_request import MinimalSetupRequest
@@ -36,11 +37,18 @@ class EngineCapabilityStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class EngineCapabilityDispatch:
+    """One capability decision and the typed source analytic selection.
+
+    Report-driven adapters share ``report_request`` so the dispatcher, CLI,
+    and neighboring analytic lanes can consume the same parsed ORE selector.
+    """
+
     capability: str
     status: EngineCapabilityStatus
     request: MinimalSetupRequest | None = None
     error: str | None = None
     prepared_result: object | None = None
+    report_request: OreReportRequest | None = None
 
 
 def _entrypoint_working_directory(
@@ -58,6 +66,37 @@ def _entrypoint_working_directory(
     if entrypoint.parent.name.casefold() == "input":
         return entrypoint.parent.parent
     return entrypoint.parent
+
+
+def report_output_directory(ore_xml: Path) -> Path:
+    root = ET.parse(Path(ore_xml)).getroot()
+    setups = root.findall("./Setup")
+    if len(setups) != 1:
+        raise ValueError("one ORE Setup block is required for output publication")
+    values = setups[0].findall("./Parameter[@name='outputPath']")
+    if len(values) > 1:
+        raise ValueError("Setup outputPath is ambiguous")
+    configured = Path((values[0].text or "Output").strip() if values else "Output")
+    case_root = _entrypoint_working_directory(Path(ore_xml), None)
+    output_dir = (configured if configured.is_absolute() else case_root / configured).resolve()
+    if not output_dir.is_relative_to(case_root):
+        raise ValueError("outputPath must stay within the ORE case directory")
+    return output_dir
+
+
+def publish_resolved_report_route(dispatch: EngineCapabilityDispatch, output_dir: Path):
+    """Execute publication for either prepared source-bound report route."""
+    if dispatch.status is not EngineCapabilityStatus.RESOLVED:
+        raise ValueError("report publication requires a resolved capability")
+    if dispatch.capability == "original_cli_reports":
+        from ingot.adapters.original_cli_reports import publish_original_cli_reports
+
+        return publish_original_cli_reports(dispatch.prepared_result, output_dir)
+    if dispatch.capability == "curvebuilding_discount_ratio":
+        from ingot.adapters.curvebuilding_discountratio_cli import run_discountratio_reports
+
+        return run_discountratio_reports(dispatch.prepared_result, output_dir)
+    raise ValueError(f"capability {dispatch.capability!r} has no prepared report publisher")
 
 
 def dispatch_ore_capability(
@@ -78,6 +117,9 @@ def dispatch_ore_capability(
         if scenario_backend != "torch-cpu" or capability != "exposure_ccs_original":
             return EngineCapabilityDispatch("scenario_backend", EngineCapabilityStatus.INVALID_SUPPORTED,
                 error="CPU Torch scenario backend currently supports only configured CCS-containing swap portfolios with inactive CSA")
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
+        report_request = read_ore_report_request(ET.parse(Path(ore_xml)).getroot())
         prepared = build_original_cli_reports(Path(ore_xml), capability, scenario_backend=scenario_backend)
         if not prepared.complete:
             blockers = tuple(reason for item in prepared.artifacts for reason in item.get("blockers", ())
@@ -85,7 +127,7 @@ def dispatch_ore_capability(
             return EngineCapabilityDispatch("scenario_backend", EngineCapabilityStatus.INVALID_SUPPORTED,
                 error=prepared.error or "; ".join(blockers) or prepared.diagnostic)
         return EngineCapabilityDispatch("original_cli_reports", EngineCapabilityStatus.RESOLVED,
-                                        prepared_result=prepared)
+                                        prepared_result=prepared, report_request=report_request)
     from ingot.adapters.minimal_setup_profile import minimal_setup_profile_matches
     from ingot.adapters.minimal_setup_request import (
         MinimalSetupRequest, resolve_minimal_setup_request,
@@ -124,18 +166,24 @@ def dispatch_ore_capability(
         except Exception as exc:
             return EngineCapabilityDispatch(
                 ratio_capability, EngineCapabilityStatus.INVALID_SUPPORTED, error=str(exc))
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
         return EngineCapabilityDispatch(
-            ratio_capability, EngineCapabilityStatus.RESOLVED, prepared_result=prepared)
+            ratio_capability, EngineCapabilityStatus.RESOLVED, prepared_result=prepared,
+            report_request=read_ore_report_request(ET.parse(Path(ore_xml)).getroot()))
 
     from ingot.adapters.original_cli_reports import (
         build_original_cli_reports, select_original_cli_capability,
     )
     original_capability = select_original_cli_capability(Path(ore_xml))
     if original_capability is not None:
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
+        report_request = read_ore_report_request(ET.parse(Path(ore_xml)).getroot())
         prepared = build_original_cli_reports(Path(ore_xml), original_capability)
         return EngineCapabilityDispatch(
             "original_cli_reports", EngineCapabilityStatus.RESOLVED,
-            prepared_result=prepared)
+            prepared_result=prepared, report_request=report_request)
     return EngineCapabilityDispatch(capability, EngineCapabilityStatus.NOT_APPLICABLE)
 
 
@@ -154,42 +202,8 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
         raise ValueError(dispatch.error or "invalid supported ORE request")
     if dispatch.status is EngineCapabilityStatus.RESOLVED:
-        if dispatch.capability == "curvebuilding_discount_ratio":
-            from ingot.adapters.curvebuilding_discountratio_cli import run_discountratio_reports
-
-            root = ET.parse(Path(ore_xml)).getroot()
-            setup_blocks = root.findall("./Setup")
-            if len(setup_blocks) != 1:
-                raise ValueError("one ORE Setup block is required for output publication")
-            output_values = setup_blocks[0].findall("./Parameter[@name='outputPath']")
-            if len(output_values) > 1:
-                raise ValueError("Setup outputPath is ambiguous")
-            configured = Path(
-                (output_values[0].text or "").strip() if output_values else "Output")
-            case_root = _entrypoint_working_directory(Path(ore_xml), None)
-            output_dir = configured if configured.is_absolute() else case_root / configured
-            output_dir = output_dir.resolve()
-            if not output_dir.is_relative_to(case_root):
-                raise ValueError("outputPath must stay within the ORE case directory")
-            return run_discountratio_reports(dispatch.prepared_result, output_dir)
-        if dispatch.capability == "original_cli_reports":
-            root = ET.parse(Path(ore_xml)).getroot()
-            setup = root.find("./Setup")
-            if setup is None:
-                raise ValueError("one ORE Setup block is required for output publication")
-            output_values = setup.findall("./Parameter[@name='outputPath']")
-            if len(output_values) > 1:
-                raise ValueError("Setup outputPath is ambiguous")
-            configured = Path((output_values[0].text or "Output").strip()
-                              if output_values else "Output")
-            case_root = _entrypoint_working_directory(Path(ore_xml), None)
-            output_dir = configured if configured.is_absolute() else case_root / configured
-            output_dir = output_dir.resolve()
-            if not output_dir.is_relative_to(case_root):
-                raise ValueError("outputPath must stay within the ORE case directory")
-            from ingot.adapters.original_cli_reports import publish_original_cli_reports
-
-            return publish_original_cli_reports(dispatch.prepared_result, output_dir)
+        if dispatch.capability in {"curvebuilding_discount_ratio", "original_cli_reports"}:
+            return publish_resolved_report_route(dispatch, report_output_directory(Path(ore_xml)))
         from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
 
         return run_original_minimal_setup_cli(Path(ore_xml), request=dispatch.request)
@@ -236,6 +250,7 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
             max(row.pay_date for row in contract.optionlets),
         ))
     result = PricingResult(request.context, request.portfolio, linear_result.cashflows,
-                           npvs, tuple(valuations), tuple(capfloor_values))
+                           npvs, tuple(valuations), tuple(capfloor_values),
+                           linear_result.fx_swap_legs, linear_result.fx_swap_cashflows)
     write_reports(result, request.output_dir, request.reports)
     return result

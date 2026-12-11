@@ -5,7 +5,11 @@ The scoped APIs are:
 - `ingot.adapters.report_inputs.exposure_fx_forward.populate_exposure_fx_forward_additional_results(request)` for a typed subset of the two raw EUR-bought/USD-sold forwards.
 - `ingot.adapters.report_inputs.exposure_fx_option.populate_exposure_fx_option_additional_results(request)` for the three FX options loaded directly from the pinned source portfolio. This request must have an empty typed portfolio because the general INGOT trade model does not yet represent `FxOption`.
 
-Both build the pinned market through `build_exposure_usd_in_eur_closure`, retain raw source hashes, and produce `AdditionalTradeResults` suitable for the configured NPV additional-results renderer. Neither API changes CLI routing or makes a complete original-portfolio acceptance claim.
+Both consume source-selected market assembly, retain raw source hashes, and
+produce `AdditionalTradeResults` for the configured NPV renderer. The original
+FX source-report dispatcher also uses these product-specific inputs. This
+does not imply that the general typed portfolio reader accepts every FX option
+or that all original side reports are complete.
 
 ## Forwards
 
@@ -23,7 +27,7 @@ The option adapter reads source European cash-settled contracts and rejects unsu
 
 The contractual live maturity is the later of option expiry and any unpaid premium date. An expired option with a future premium therefore retains its premium NPV and cashflow in ordinary reports. Both public stochastic option routes preserve position and premium terms. The domestic-account route emits conditional marks and a signed paid-cashflow ledger, so future expiry and premium payment dates must be exact grid dates. The LGM route emits conditional market marks only: expiry may fall between grid dates, with the option mark switching off at the first grid date on or after expiry; an unpaid premium remains marked through its payment date, which must be on the grid so the mark clears on payment. The public LGM XVA wrapper uses the later of expiry and any unpaid premium date as the live trade maturity, retaining premium-only exposure and XVA after option expiry.
 
-For the configured EURUSD ATM surface, it builds a QuantLib `BlackVarianceCurve` with the source defaults: `Actual/365 (Fixed)`, the EUR/USD joint calendar, linear interpolation in variance, non-monotone variance allowed, and flat-volatility time extrapolation. The selected BFRR surface is not a QuantLib term structure; the option adapter explicitly rejects BFRR option pricing until an end-to-end native raw-source/option regression is available. The requested EUR/USD expiry is 24 calendar days beyond the last configured 10-year quote, so the source flat-volatility extrapolation applies. Pricing uses the selected bought- and sold-currency curves and FX spot. The expiry date remains contractual; cash-option expiration is not adjusted.
+For the configured EURUSD ATM surface, it builds a QuantLib `BlackVarianceCurve` with the source defaults: `Actual/365 (Fixed)`, the EUR/USD joint calendar, linear interpolation in variance, non-monotone variance allowed, and flat-volatility time extrapolation. For a selected BFRR surface, pricing queries the source smile at the contract expiry and strike, then uses its total variance in the Black calculation. The requested EUR/USD expiry is 24 calendar days beyond the last configured 10-year quote, so the source flat-volatility extrapolation applies. Pricing uses the selected bought- and sold-currency curves and FX spot. The expiry date remains contractual; cash-option expiration is not adjusted.
 
 Raw QuantLib NPVs are USD 288852.4527052442 for the call and USD 85737.73606130417 for the put, or EUR 255094.0689081468 and EUR 75717.50818113703 after conversion at the source spot. The adapter emits the source trade fields, the eight `AnalyticEuropeanEngine` result fields (`spot`, discounts, forward, strike, volatility, time to expiry, and discount factor), the expected-flow cashflow result, and the position-signed `instMultiplier`. The same-day option is expired under the pinned default reference-date event setting: NPV zero, trade fields present, and no instrument result map or multiplier row. The empty engine map is accepted only with a source event context proving the option expiry, valuation date, all six input-file hashes, and exact emitted trade data.
 
@@ -31,4 +35,18 @@ The original simulation output has t0 `TimeWeightedBaselEPE` values of EUR 25509
 
 ## Boundaries
 
-The general input parser, domain model, and CLI still do not accept FX options as portfolio trades; the option API is a dedicated source adapter. The EUR/USD ATM option case and standalone EURCHF/EURUSD BFRR points have separate native regression evidence; standalone smile-point agreement does not establish raw-curve plus BFRR-option NPV parity, so the option route fails closed for BFRR. Past-settled forwards, physical option exercise, delayed option settlement, declared settlement methods, alternate engine parameters, and source combinations outside the tested selected market remain unsupported. The source `ore_fx.xml` also activates analytics beyond the current CLI input slice. These results are bounded candidates, not complete portfolio acceptance or general native ORE parity.
+The general typed ordinary portfolio reader does not accept arbitrary FX
+options; the option API is a dedicated source adapter. Strike-aware BFRR
+queries are implemented for ordinary option pricing, but a full raw-source
+BFRR-option NPV regression is still open: the selected Products market
+requires additional curve recipes. See
+[the surface and option evidence](fx-bfrr-surface-adapter.md) and
+[remaining source dependencies](market-risk-swaption-native-reconciliation.md).
+The ATM stochastic routes described above are separately scoped; their
+unmoved volatility models do not establish BFRR pathwise parity. The older
+EUR/USD forward additional-results adapter rejects past-settled forwards;
+the newer general XML settlement lane has separate contracts. Physical
+option exercise, delayed option settlement, declared settlement methods,
+alternate engine parameters, and unrepresented market combinations remain
+unsupported in this option route. See [current status](current-status.md)
+for the broader original-report coverage.

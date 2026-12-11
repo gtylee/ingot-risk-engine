@@ -6,6 +6,7 @@ from datetime import date
 import math
 from ingot.scenario_identity import ScenarioIdentity
 from ._validation import _ordered_dates, _validate_identity_currency
+from .gap_types import MporCashFlowMode
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,8 @@ class CollateralizedCloseoutPaths:
     gap_source_payment_ids: tuple[str, ...]
     gap_accumulation_policy_id: str
     gap_included_payment_ids: tuple[tuple[str, ...], ...]
+    cashflow_mode: str = MporCashFlowMode.NONE_PAY.value
+    mpor_mode: str = "ActualDate"
 
     def __post_init__(self):
         defaults = _ordered_dates(self.default_dates, "default_dates")
@@ -65,6 +68,8 @@ class CollateralizedCloseoutPaths:
             raise ValueError("closeout output netting_set is required")
         source_ids = tuple(self.gap_source_payment_ids)
         included_ids = tuple(tuple(row) for row in self.gap_included_payment_ids)
+        cashflow_mode = (self.cashflow_mode.value if isinstance(self.cashflow_mode, MporCashFlowMode)
+                         else self.cashflow_mode)
         if (not isinstance(self.gap_source_ledger_id, str) or not self.gap_source_ledger_id.strip()
                 or not isinstance(self.gap_accumulation_policy_id, str) or not self.gap_accumulation_policy_id.strip()
                 or any(not isinstance(x, str) or not x for x in source_ids)
@@ -75,6 +80,12 @@ class CollateralizedCloseoutPaths:
                        or any(x not in source_ids for x in row)
                        for row in included_ids)):
             raise ValueError("closeout output included payment provenance must match event axes")
+        if cashflow_mode not in {mode.value for mode in MporCashFlowMode}:
+            raise ValueError("closeout output MPOR cashflow mode is invalid")
+        if self.mpor_mode not in {"ActualDate", "StickyDate"}:
+            raise ValueError("closeout output MPOR mode must be ActualDate or StickyDate")
+        if self.mpor_mode == "StickyDate" and cashflow_mode != MporCashFlowMode.NONE_PAY.value:
+            raise ValueError("StickyDate closeout supports only NonePay")
         _validate_identity_currency(self.identity, self.currency)
         if len(exposure[0]) != len(self.identity.path_ids) or defaults[0] < self.identity.clock_reference_date:
             raise ValueError("closeout output axes must match scenario identity")
@@ -85,3 +96,4 @@ class CollateralizedCloseoutPaths:
         object.__setattr__(self, "currency", self.currency.upper())
         object.__setattr__(self, "gap_source_payment_ids", source_ids)
         object.__setattr__(self, "gap_included_payment_ids", included_ids)
+        object.__setattr__(self, "cashflow_mode", cashflow_mode)

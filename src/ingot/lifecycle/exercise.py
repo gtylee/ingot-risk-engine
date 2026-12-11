@@ -30,6 +30,34 @@ class FeeSettlementReference(str, Enum):
     NOTICE_DATE = "notice_date"
 
 
+class PaymentRelativeTo(str, Enum):
+    """ORE option payment rules reference the contractual expiry or exercise."""
+
+    EXPIRY = "Expiry"
+    EXERCISE = "Exercise"
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalExercise:
+    """Source-recorded exercise; price is present only for a cash obligation."""
+
+    recorded_date: date
+    matched_exercise_date: date
+    cash_amount: float | None = None
+    cash_payment_date: date | None = None
+
+    def __post_init__(self) -> None:
+        _calendar_date(self.recorded_date, "historical exercise recorded_date")
+        _calendar_date(self.matched_exercise_date, "historical exercise matched_exercise_date")
+        if self.cash_amount is not None and (isinstance(self.cash_amount, bool)
+                or not isinstance(self.cash_amount, (int, float)) or not isfinite(self.cash_amount)):
+            raise ValueError("historical exercise cash amount must be finite")
+        if self.cash_payment_date is not None:
+            _calendar_date(self.cash_payment_date, "historical exercise cash_payment_date")
+        if (self.cash_amount is None) != (self.cash_payment_date is None):
+            raise ValueError("historical cash exercise amount and payment date must be supplied together")
+
+
 @dataclass(frozen=True, slots=True)
 class ExercisePeriod:
     """A nonnegative ORE calendar period with a preserved unit."""
@@ -99,6 +127,8 @@ class ExerciseLifecycleTerms:
     fee_settlement_convention: str = "Unadjusted"
     fee_settlement_reference: FeeSettlementReference = FeeSettlementReference.EXERCISE_DATE
     fee_payment_dates: tuple[date, ...] = ()
+    payment_relative_to: PaymentRelativeTo = PaymentRelativeTo.EXPIRY
+    historical_exercise: HistoricalExercise | None = None
 
     def __post_init__(self) -> None:
         style = ExerciseStyle(self.style)
@@ -108,6 +138,7 @@ class ExerciseLifecycleTerms:
         object.__setattr__(self, "settlement", settlement)
         object.__setattr__(self, "settlement_method", method)
         object.__setattr__(self, "fee_settlement_reference", FeeSettlementReference(self.fee_settlement_reference))
+        object.__setattr__(self, "payment_relative_to", PaymentRelativeTo(self.payment_relative_to))
 
         dates = _dates(self.exercise_dates, "exercise_dates")
         effective = _dates(self.effective_exercise_dates, "effective_exercise_dates")
@@ -177,6 +208,11 @@ class ExerciseLifecycleTerms:
         if not fees and fee_payments:
             raise ValueError("fee payment dates cannot be present without exercise fees")
         object.__setattr__(self, "exercise_fees", fees)
+        if self.historical_exercise is not None and not isinstance(self.historical_exercise, HistoricalExercise):
+            raise ValueError("historical_exercise must be a HistoricalExercise value")
+        if (style != ExerciseStyle.AMERICAN and self.historical_exercise is not None
+                and self.historical_exercise.matched_exercise_date not in dates):
+            raise ValueError("historical exercise must match a contractual exercise date")
 
 
 def _calendar_date(value: date, field: str) -> None:

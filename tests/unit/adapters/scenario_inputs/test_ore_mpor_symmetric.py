@@ -71,6 +71,20 @@ def test_zero_parity_for_all_default_cube_modes():
         assert result.stored_exposure == ((0., 0.), (0., 0.))
 
 
+def test_nolag_uses_default_marks_for_margin_and_paired_closeout_marks_for_exposure():
+    cube, assignments, terms, ledger, maturity = _fixture(
+        ((100., 160., 200.), (100., 40., -50.)))
+    closeout = replace(cube, values=(((100., 300., 400.), (100., 20., 10.)),))
+    result = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+        maturity=maturity, quantile=.95, calculation_type="NoLag", closeout_cube=closeout)
+    assert result.settled_collateral == ((160., 40.), (200., -50.))
+    assert result.stored_exposure == ((140., -20.), (200., 60.))
+    assert result.profiles.epe == (100., 70., 130.)
+    assert result.profiles.ene == (0., 10., 0.)
+    assert result.profiles.pfe == (100., 140., 200.)
+    assert result.calculation_type == "NoLag"
+
+
 def test_directional_asymmetry_and_fixed_independent_amount():
     cube, assignments, terms, ledger, maturity = _fixture(((100., 160., 200.), (100., 40., -50.)))
     terms = replace(terms, independent_amount_held=10.)
@@ -113,10 +127,11 @@ def test_next_account_date_is_path_specific_between_non_daily_calls():
     assert result.settled_collateral == ((100., 100.), (100., 100.), (160., 40.))
 
 
-@pytest.mark.parametrize("mode", ("NoLag", "Unknown"))
-def test_missing_closeout_or_unknown_mode_fails_closed(mode):
+@pytest.mark.parametrize(("mode", "message"), (("NoLag", "paired deflated closeout"),
+                                                  ("Unknown", "unsupported stored-default-cube")))
+def test_missing_closeout_or_unknown_mode_fails_closed(mode, message):
     cube, assignments, terms, ledger, maturity = _fixture(((100., 160., 200.), (100., 40., -50.)))
-    with pytest.raises(UnsupportedInputError, match="unsupported stored-default-cube"):
+    with pytest.raises(UnsupportedInputError, match=message):
         ore_symmetric_default_exposure(
             cube, assignments, terms, ledger, maturity=maturity, quantile=.95,
             calculation_type=mode)

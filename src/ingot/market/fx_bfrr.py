@@ -232,7 +232,7 @@ class FxBfrrSurface:
                  long_atm_type: Atm, risk_reversal_in_favor: str = "Call",
                  butterfly_style: str = "Broker", smile_interpolation: str = "Cubic",
                  time_interpolation: str = "V", time_weighting: str = "",
-                 butterfly_error_tolerance: float = 0.01):
+                 butterfly_error_tolerance: float = 0.01, quote_duplicates=()):
         if not pillars or any(b.expiry <= a.expiry for a, b in zip(pillars, pillars[1:])):
             raise ValueError("BFRR expiry pillars must be nonempty and strictly ascending")
         if any(len(p.butterflies) != len(deltas) for p in pillars):
@@ -258,6 +258,7 @@ class FxBfrrSurface:
         self.broker = butterfly_style == "Broker"
         self.interpolation, self.time_interpolation = smile_interpolation, time_interpolation
         self.bf_tolerance = butterfly_error_tolerance
+        self.quote_duplicates = tuple(quote_duplicates)
         self.spot_settle = self.spot_calendar.advance(ql.Date.from_date(asof), spot_days, ql.Days)
         self.spot_dom_disc = self.dom_curve.discount(self.spot_settle)
         self.spot_for_disc = self.for_curve.discount(self.spot_settle)

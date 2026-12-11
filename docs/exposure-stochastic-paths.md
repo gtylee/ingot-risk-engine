@@ -25,23 +25,28 @@ Build `ExposurePathMarket` from either original XML file, then supply a
 ```python
 from ingot.adapters.scenario_inputs.exposure_path_market import build_exposure_path_market
 from ingot.adapters.scenario_inputs.exposure_path_pricing import price_original_exposure_paths
+from ingot.adapters.scenario_inputs.exposure_scenario_context import ExposureScenarioContext
 
-market = build_exposure_path_market(".../Exposure/Input/ore_fx.xml")
+market = build_exposure_path_market(ore_xml=".../Exposure/Input/ore_fx.xml")
 # `paths` and `models` must be built by the caller for the EUR/USD pair,
 # with EUR as domestic/measure currency and the same bound market curves.
-result = price_original_exposure_paths(market, paths, models)
+context = ExposureScenarioContext(market=market, paths=paths, models=models)
+result = price_original_exposure_paths(context=context)
 cube = result.trade_mark_cube()
 ```
 
 `result.marks_eur[trade_id]` and `result.paid_eur[trade_id]` have shape
 `[date, path]`. Marks are ex-dividend; signed cash is recorded on its payment
-or exercise date. Expired options without an outstanding premium and already
-settled forwards remain in the trade map as zero arrays and are listed in
-`expired_trade_ids` or `settled_trade_ids`. A future premium on an expired
-option remains a signed conditional mark through its payment date and is
-recorded as a paid amount on that date. Source option position and premium
-terms are propagated into the path contract; scenario grids must contain each
-future expiry and premium payment date. `deflated_gain()` joins marks and paid amounts using the
+or exercise date. The metadata `expired_trade_ids` reports expired optionality
+(not necessarily a fully settled trade), and `settled_trade_ids` reports
+settled forwards. The trade map includes explicit zero arrays for contracts
+without outstanding cashflows. A future premium on an expired option remains
+a signed conditional mark strictly before its payment date, clears on payment,
+and is recorded in the paid ledger on that date. Source option position and
+premium terms are propagated into the path contract; the domestic paid-ledger
+scenario grid must contain each future expiry and premium payment date. The
+separate [LGM mark-only route](exposure-linear-lgm-xva.md) allows an off-grid
+option expiry. `deflated_gain()` joins marks and paid amounts using the
 domestic path deflator exactly once and checks the source, model, curve, grid,
 and path-array identities.
 

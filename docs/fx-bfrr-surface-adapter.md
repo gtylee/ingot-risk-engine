@@ -6,8 +6,10 @@ configured delta axes, FX option conventions, spot quote, calendars, and the
 two named yield curves. Pass the already-built curves selected by ORE as
 `domestic_curve` and `foreign_curve`, and pass their exact `Yield/CCY/ID`
 references. The result implements QuantLib-style `blackVol(date, strike,
-extrapolate=True)` (and `black_vol(date, strike)`) so a pricing adapter can
-consume it anywhere it accepts an FX Black volatility term structure. The
+extrapolate=True)` (and `black_vol(date, strike)`). It is a Python surface,
+not a SWIG QuantLib `BlackVolTermStructure` handle; adapters must query its
+volatility/variance explicitly rather than pass it to a QuantLib handle
+constructor. The
 single-quote `build_exposure_fx_smile_quote` remains available to inspect a
 particular quote row and its delta-derived nodes.
 
@@ -49,12 +51,43 @@ or missing configured quote axes, and nonempty `TimeWeighting`. Surface time
 interpolation currently supports ORE `V` and `V2T`. Do not route another ORE
 surface convention through this adapter until it has its own native comparison.
 
-The source market dispatcher now routes selected `Dimension=Smile` FX
-volatilities through this builder after the source-selected yield curves are
-available. The resulting surface is retained under the configured FX volatility
-reference and retained in the selected market, but the current source FX
-option pricer rejects BFRR surfaces before pricing because the Python surface
-is not a QuantLib `BlackVolTermStructure` and has no verified strike-dependent
-option engine. Standalone native volatility-point agreement does not establish
-end-to-end FX option NPV support. ATM `BlackVarianceCurve` handling remains in
-the same dispatcher.
+The source market dispatcher routes selected `Dimension=Smile` FX volatilities
+through this builder after the source-selected yield curves are available. The
+MarketRisk FX-option adapter keeps that source BFRR surface and queries it at
+each option's contractual strike. Its existing ATM expiry shocks are applied as
+a parallel volatility change on top of the queried smile. ATM
+`BlackVarianceCurve` handling is unchanged. The ordinary FX option adapter now uses the source's strike/expiry total
+variance in a QuantLib Black calculation. Unsupported smile conventions and
+configurations still fail rather than substituting an ATM curve. These are
+ordinary and sensitivity-market adapters; they do not establish stochastic
+BFRR path valuation.
+
+## Fresh native option and quote-bump comparison
+
+Using the pinned native ORE executable, a fresh temporary copy of the Products
+input was narrowed to one European EUR/USD FX call. A duplicate as-of spot row
+was removed from that isolated copy. The Python surface used discount curves
+reconstructed from the same run's raw-source calibration report. At the
+contract strike and expiry, the returned BFRR volatility agreed with native
+`additional_results.csv` within `5.2e-10`.
+
+The raw 10Y 25-delta risk-reversal quote and butterfly quote were each bumped
+up by `0.0001` in separate copies and repriced natively. Using the ORE reported
+cash-settlement discounting and premium cashflow, the absolute NPV differences
+were below `0.00045` in all three cases. The native versus Python NPV changes
+were:
+
+| Raw market input | Native NPV change | Python NPV change | Change difference |
+| --- | ---: | ---: | ---: |
+| 10Y 25RR + 1bp | -13.314307 | -13.314307 | 0.000000 |
+| 10Y 25BF + 1bp | 20.368170 | 20.368171 | 0.000001 |
+
+These option results are a fresh EUR/USD 25-delta quote-bump check. The earlier
+EUR/CHF and held-out EUR/USD ATM/wing volatility-point comparisons above cover
+the 10/25-delta and interpolated-expiry coordinates; they remain separate
+from a full MarketRisk dispatcher or independently built raw-market NPV
+parity claim. The quote-bump exercise used native-calibration curve information
+and native settlement discounting, so it isolates the smile calculation, not
+the whole market construction. The public raw-source Products BFRR option
+still needs the selected curve dependencies documented in
+[scope reconciliation](market-risk-swaption-native-reconciliation.md).

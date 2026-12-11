@@ -34,6 +34,7 @@ class CashflowSpec:
     index_accrual: float | None = None
     index_day_count: str | None = None
     coupon_day_count: str | None = None
+    gearing: float = 1.0
 
     def __post_init__(self) -> None:
         # Validate structural fields using the identical evaluated cashflow contract.
@@ -75,6 +76,9 @@ class CashflowSpec:
                 not isinstance(self.coupon_day_count, str) or not self.coupon_day_count.strip()):
             raise ValueError("coupon day count must be a non-empty string")
         _finite(self.spread, "spread")
+        _finite(self.gearing, "gearing")
+        if self.index is None and self.gearing != 1.0:
+            raise ValueError("gearing is only defined for floating cashflows")
 
 
 @dataclass(frozen=True, slots=True)

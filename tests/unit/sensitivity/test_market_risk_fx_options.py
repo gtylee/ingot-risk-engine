@@ -131,3 +131,72 @@ def test_additional_index_scope_is_source_declared_and_default_unchanged():
     assert {s.key for s in ordinary.sensitivity.shifts} < {s.key for s in expanded.sensitivity.shifts}
     with pytest.raises(UnsupportedSensitivityError, match="source-declared"):
         build_market_risk_rates_fx_scope(SOURCE, additional_index_names=("USD-SIFMA",))
+
+
+def test_bfrr_risk_variance_uses_option_strike_and_preserves_parallel_atm_bump():
+    import QuantLib as ql
+    from ingot.adapters.market_inputs.exposure_fx_vol import build_exposure_fx_vol
+    from ingot.adapters.market_inputs.exposure_fx_vol_types import ExposureFxVolSources
+    from ingot.adapters.risk_inputs.market_risk_fx_volatility import FxRiskVolatility
+    from ingot.risk_factors import BuiltNodeKey
+    from tests.fixtures.test_source_roots import PYTHONORE_EXAMPLES
+
+    base = PYTHONORE_EXAMPLES / "Products/Input"
+    sources = ExposureFxVolSources(base / "ore.xml", base / "curveconfig.xml",
+                                   base / "todaysmarket.xml", base / "marketdata.csv")
+    if not sources.ore.is_file():
+        pytest.skip("staged pinned Products BFRR source unavailable")
+    asof = ql.Date(10, 2, 2025)
+    ql.Settings.instance().evaluationDate = asof
+    curves = {"Yield/CHF/CHF-IN-USD": ql.FlatForward(asof, .025, ql.Actual365Fixed()),
+              "Yield/EUR/EUR-IN-USD": ql.FlatForward(asof, .012, ql.Actual365Fixed())}
+    closure = build_exposure_fx_vol(sources, "EURCHF", curve_objects=curves)
+    assert closure.dimension == "Smile"
+    selected_expiry = closure.surface.pillars[2].expiry
+    expiry = ql.Date.from_date(selected_expiry)
+    raw = closure.surface
+    settle = raw.spot_calendar.advance(expiry, raw.spot_days, ql.Days)
+    forward = raw.spot * (raw.for_curve.discount(settle) / raw.spot_for_disc) / (
+        raw.dom_curve.discount(settle) / raw.spot_dom_disc)
+    simulation_dates = tuple(ql.Date.from_date(p.expiry) for p in raw.pillars)
+    simulation_times = tuple(raw.day_counter.yearFraction(asof, d) for d in simulation_dates)
+    base_vols = tuple(closure.black_vol(d.to_date(), forward) for d in simulation_dates)
+    key = RiskFactorKey("FX_VOLATILITY", "EURCHF", {"expiry": "1Y", "strike": "ATM"})
+    shift = ResolvedShift(key, OREFactorLabel("FxVolatility", "EURCHF", 0),
+        BuiltNodeKey("raw/BFRR/EURCHF/1Y/ATM"), "FxVolatilities", "black_volatility",
+        "decimal", None, "fx", .01, "absolute", "forward")
+    base_node = closure.black_vol(selected_expiry, forward)
+    risk = FxRiskVolatility("EURCHF", "FXVolatility/EUR/CHF/EURCHF", (), (), asof,
+        raw.day_counter, (), simulation_dates, simulation_times, base_vols, (shift,),
+        (raw.day_counter.yearFraction(asof, expiry),), {key: base_node}, True,
+        closure, "Smile")
+    strike = forward * .92
+    original = closure.black_variance(selected_expiry, strike)
+    assert risk.variance(expiry, {key: base_node}, strike) == pytest.approx(original, abs=1e-13)
+    bumped = risk.variance(expiry, {key: base_node + .01}, strike)
+    assert bumped == pytest.approx((closure.black_vol(selected_expiry, strike) + .01) ** 2 *
+                                   raw.day_counter.yearFraction(asof, expiry), abs=1e-12)
+    assert original != pytest.approx(closure.black_variance(selected_expiry, forward), abs=1e-7)
+    with pytest.raises(UnsupportedSensitivityError, match="explicit positive strike"):
+        risk.variance(expiry, {key: base_node})
+
+
+@pytest.mark.skipif(not SOURCE.is_file(), reason="original ORE raw inputs unavailable")
+def test_atm_fx_option_risk_does_not_require_a_dummy_moneyness_grid(tmp_path):
+    from dataclasses import replace
+
+    scope = build_market_risk_rates_fx_scope(SOURCE)
+    tree = ET.parse(scope.simulation_file)
+    fx = tree.getroot().find("./Market/FxVolatilities")
+    assert fx is not None
+    surface = fx.find("./Surface")
+    if surface is not None:
+        fx.remove(surface)
+    simulation = tmp_path / "atm-simulation.xml"
+    tree.write(simulation, encoding="utf-8")
+    no_surface_scope = replace(scope, simulation_file=simulation)
+
+    volatility = build_market_risk_fx_volatility(no_surface_scope, "USDEUR")
+    assert volatility.dimension == "ATM"
+    assert volatility.base_volatilities
+    assert not volatility.native_shift_size_available

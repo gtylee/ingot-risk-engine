@@ -521,24 +521,6 @@ def test_fx_option_adapter_prices_dynamic_ids_short_positions_and_premiums(tmp_p
     )
 
 
-def test_fx_option_adapter_explicitly_rejects_bfrr_without_native_option_gate(
-    tmp_path, monkeypatch,
-):
-    from dataclasses import replace as dataclass_replace
-    from ingot.adapters.report_inputs import exposure_fx_option
-
-    request = _request(tmp_path, ())
-    original_assembly, market, volatilities = exposure_fx_option._resolve_selected_market(request)
-    selected = dict(volatilities)
-    selected["EURUSD"] = dataclass_replace(selected["EURUSD"], dimension="Smile")
-    monkeypatch.setattr(
-        exposure_fx_option, "_resolve_selected_market",
-        lambda _request, assembly=None: (assembly or original_assembly, market, selected),
-    )
-    with pytest.raises(ExposureFxAdditionalResultsError, match="BFRR FX volatility is not enabled"):
-        populate_exposure_fx_option_additional_results(request, assembly=original_assembly)
-
-
 def test_caller_mutated_original_trade_terms_are_rejected_before_market_build(tmp_path):
     from dataclasses import replace
 

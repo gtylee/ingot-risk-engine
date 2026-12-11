@@ -361,7 +361,8 @@ def build_ore_mpor_predecessor_run(
     )
     # Calibrate on the calibration-role curves, then relink the model
     # to the selected simulation market before path generation (ORE CAM builder).
-    source = replace(source, model_discount_references=source.scenario_discount_references)
+    source = replace(source, model_discount_references=source.scenario_discount_references,
+                     model_discount_role="simulation")
     if source.model.cross_asset.factor_order != calibration_market.requests.factor_order:
         raise UnsupportedInputError("MPOR calibration factors differ from configured source factor order")
     extrapolation_enabled = _extrapolation_policy(source_files["simulationFile"])

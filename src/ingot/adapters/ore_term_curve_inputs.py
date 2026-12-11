@@ -37,8 +37,8 @@ def _tenor_basis_convention(
     receive_terms = resolve_index(receive)
     pay_terms = resolve_index(pay)
     pay_default = "1Y" if pay_terms.overnight else pay_terms.tenor
-    pay_frequency = (node.findtext("PayFrequency") or "").strip()
-    if pay_frequency and pay_frequency != pay_default:
+    pay_frequency = (node.findtext("PayFrequency") or "").strip() or pay_default
+    if not pay_terms.overnight and pay_frequency != pay_default:
         raise UnsupportedInputError("nonstandard tenor basis PayFrequency is outside the resolved recipe")
     # Native TenorBasisSwapConvention::build defaults flags and frequency
     # when omitted; the convention, not the quote label, determines the legs.
@@ -46,7 +46,7 @@ def _tenor_basis_convention(
         "1Y" if receive_terms.overnight else receive_terms.tenor)
     return ResolvedTenorBasisConventionSpec(
         identifier=identifier, pay_index=pay, receive_index=receive,
-        receive_frequency=frequency,
+        pay_frequency=pay_frequency, receive_frequency=frequency,
         spread_on_receive=(_source_bool(node, "SpreadOnRec", True, identifier)
                            if (node.findtext("SpreadOnRec") or "").strip() else True),
         include_spread=(_source_bool(node, "IncludeSpread", False, identifier)

@@ -195,6 +195,23 @@ The account is closed after `min(netting-set maturity, last cube date) + MPR`;
 the source helper then closes it one calendar day later. Carrying collateral
 past that cutoff changes the requested exposure profile.
 
+## Closeout MPOR signed-flow policy
+
+`accumulate_gap_cashflows()` accepts ORE's explicit `NonePay`, `WePay`,
+`TheyPay`, and `BothPay` modes. `NonePay` includes both signed sides of each
+payment in `(default, closeout]`; `WePay` keeps positive rows and `TheyPay`
+keeps negative rows; `BothPay` contributes zero. Factors and the source ledger
+remain bound and payments are included at most once.
+
+`StickyDate` is separate: classic NoLag XVA requires `MporCashFlowMode=NonePay`,
+but its closeout valuation already carries the intervening flows. The adapter
+therefore requires `ExposureProductCloseoutInputs.mark_mpor_mode` to bind
+`StickyDate`, records the mode while returning a zero separate gap, and rejects
+other payment modes. This prevents paid-flow ledgers from being added on top
+of an unverified or sticky-date closeout mark. The generic closeout kernel
+still returns raw closeout exposure and does not itself implement the native
+XVA report path.
+
 ## Deferred report and allocation work
 
 The generic closeout kernel returns raw closeout exposure per netting set. Its

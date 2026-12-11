@@ -145,10 +145,12 @@ For example, GBP IRS sensitivity-market base NPV is EUR 149,550.64
 (native GBP 121,425.85); EUR/GBP forward base NPV is EUR 147,355.51, and
 its GBPEUR spot delta EUR -35,738.09. All agree at native report precision.
 Measured independent executable runs took 11.32 seconds (INGOT) and
-3.34 seconds (ORE). INGOT's CLI correctly remains partial (exit 255):
+3.34 seconds (ORE). At this recorded checkpoint the INGOT CLI returned partial status (255):
 all requested trade risk rows in this slice reconcile, but ordinary
 NPV/cashflow publication and unrelated configured asset factors are still
-explicitly deferred. This does not establish full MarketRisk CLI parity,
+explicitly deferred. The later ordinary dispatcher has broader core-report
+coverage; see [current scope](current-status.md). This comparison does not
+establish full MarketRisk CLI parity,
 three-currency option or credit risk, arbitrary triangulated non-reporting
 FX crosses, coupled/cyclic cross-currency target-curve dependency graphs,
 or every tenor-basis or resettable convention.

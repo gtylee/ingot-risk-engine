@@ -5,14 +5,14 @@ import xml.etree.ElementTree as ET
 from hashlib import sha256
 from typing import Mapping
 from ingot.errors import UnsupportedInputError
-from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.adapters.ore_market_selection import resolve_market_roles, resolve_pricing_configuration
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_index_inputs import resolve_index_overrides, resolve_configured_index
 from ingot.adapters.ore_capfloor_vol import capfloor_quote_selections, capfloor_calibration_specs
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
-from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
+from ingot.domain import CapFloorTrade, FXForward, FXSwap, RunRequest, Swap
 from ingot.market_types import MarketSnapshot, ResolvedMarketRole
 from ingot.risk_factors import RiskFactorKey
 
@@ -26,9 +26,18 @@ def _yield_reference(reference: str, label: str) -> tuple[str, str]:
 
 
 def _selected_mappings(request: RunRequest, *,
-                       risk_factor_keys: tuple[RiskFactorKey, ...] | None = None) -> tuple[
+                       risk_factor_keys: tuple[RiskFactorKey, ...] | None = None,
+                       market_role: str = "pricing") -> tuple[
         ResolvedMarketRole, dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
-    pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
+    if market_role == "pricing":
+        pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
+    else:
+        if request.ore_file is None:
+            raise UnsupportedInputError("non-pricing market role needs its source ORE entrypoint")
+        root = ET.parse(request.ore_file).getroot()
+        pricing = resolve_market_roles(root, request.market_config_file).get(market_role)
+        if pricing is None:
+            raise UnsupportedInputError(f"selected source lacks market role {market_role!r}")
     if risk_factor_keys is not None and any(not isinstance(key, RiskFactorKey) for key in risk_factor_keys):
         raise UnsupportedInputError("risk factor keys must be typed RiskFactorKey values")
     trade_discounts: set[str] = set()
@@ -48,6 +57,14 @@ def _selected_mappings(request: RunRequest, *,
             trade_discounts.update(currencies)
             # A forward's own market FX quote can be independent of both
             # reporting conversions in a shocked, non-arbitrage-free market.
+            required_fx_pairs.add(frozenset(currencies))
+            trade_discounts.add(request.context.base_currency)
+            for currency in currencies:
+                if currency != request.context.base_currency:
+                    required_fx_pairs.add(frozenset((request.context.base_currency, currency)))
+        elif isinstance(trade, FXSwap):
+            currencies = (trade.near_bought_currency.upper(), trade.near_sold_currency.upper())
+            trade_discounts.update(currencies)
             required_fx_pairs.add(frozenset(currencies))
             trade_discounts.add(request.context.base_currency)
             for currency in currencies:
@@ -178,10 +195,15 @@ def load_market_snapshot(request: RunRequest, *,
                 f"configured for {curve_specs[curve_id].currency}")
     required_pairs = set()
     for trade in request.portfolio:
-        currencies = ((trade.bought_currency, trade.sold_currency) if isinstance(trade, FXForward)
-                     else ((trade.currency,) if isinstance(trade, CapFloorTrade)
-                           else tuple(leg.currency for leg in trade.legs)))
         if isinstance(trade, FXForward):
+            currencies = (trade.bought_currency, trade.sold_currency)
+        elif isinstance(trade, FXSwap):
+            currencies = (trade.near_bought_currency, trade.near_sold_currency)
+        elif isinstance(trade, CapFloorTrade):
+            currencies = (trade.currency,)
+        else:
+            currencies = tuple(leg.currency for leg in trade.legs)
+        if isinstance(trade, (FXForward, FXSwap)):
             required_pairs.update((currencies, currencies[::-1]))
         for currency in currencies:
             if currency != request.context.base_currency:

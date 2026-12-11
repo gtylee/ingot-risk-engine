@@ -33,6 +33,11 @@ from ingot.native_risk import run_native_sensitivity
 from ingot.portfolio_compression import (
     CompressedAnalyticsRequest, CompressedAnalyticsResult, execute_compressed,
 )
+from ingot.staged_api import (
+    PreparedPlan, EquityOptionPlan, StagedScenarios, SwapValuations,
+    EquityLogSpotStates, EquityOptionValuations, PairedCollateralRequest, StagedExposureResult,
+    prepare, simulate, value, exposure, state_coordinate_delta, paid_cashflow_ledger,
+)
 
 
 
@@ -205,4 +210,7 @@ def run(request: AnalyticsRequest | CompressedAnalyticsRequest | ExposureRequest
                            paths, exposure, xva, sensitivity)
 
 
-__all__ = ["run"]
+__all__ = ["run", "PreparedPlan", "EquityOptionPlan", "StagedScenarios", "SwapValuations",
+           "EquityLogSpotStates", "EquityOptionValuations",
+           "PairedCollateralRequest", "prepare", "simulate", "value", "exposure",
+           "StagedExposureResult", "state_coordinate_delta", "paid_cashflow_ledger"]

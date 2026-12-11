@@ -12,7 +12,7 @@ from ingot import (
     MarketInputs, ModelConfiguration, NativeCreditConfiguration, NativeCurveRecipe,
     NativeNettingCredit, NativeScenarioConfiguration, NativeSensitivityConfiguration,
     Portfolio, Swap, SwapLeg, SwapRateQuote, ValuationContext, ValuationSettings,
-    native_quote_factor, native_zero_node_factor, run,
+    native_quote_factor, native_zero_node_factor, run, prepare, simulate, value,
 )
 from ingot.credit import HazardRateNodes
 from ingot.errors import UnsupportedAnalyticsError
@@ -113,6 +113,11 @@ def test_native_zero_vol_paths_and_static_credit_match_independent_cashflow_disc
     result = run(replace(req, analytics=AnalyticsSelection(exposure=True, xva=True)))
     expected_npv, ql_flows = _ql_value(req.market.curves)
     assert result.pricing.npvs["swap"] == pytest.approx(expected_npv, abs=1e-7)
+    staged_plan = prepare(request=req)
+    staged_market = simulate(plan=staged_plan)
+    staged_values = value(plan=staged_plan, scenarios=staged_market)
+    np.testing.assert_allclose(staged_values.marks["swap"][0], expected_npv,
+                               atol=1e-7, rtol=0)
     raw = result.exposure.raw_cube
     dfl = result.exposure.deflated_cube
     discount = _qlcurve(req.market.curves[0])

@@ -1,4 +1,3 @@
-"""Route supported original ORE report bundles to ordinary CLI publication."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,19 +9,17 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio,
-    configured_curvebuilding_scope, heterogeneous_linear_candidate,
+    configured_curvebuilding_scope, generic_linear_exposure_candidate,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
+from ingot.adapters.original_cli_completion import core_analytics_complete
+from ingot.adapters.original_cli_publisher import publish_original_cli_reports as _publish
 
 from ingot.reports.chunks import ReportChunks, ReportContent
-from ingot.reports.publication import (
-    publish_report_generation, report_filename,
-)
+from ingot.reports.publication import report_filename
 
 
 MANIFEST_FILENAME = "ingot_original_report_manifest.json"
-_MANIFEST_SCHEMA = "ingot-original-cli-report-manifest-v2"
-_LEGACY_SCHEMA = "ingot-original-cli-report-manifest-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +62,7 @@ class OriginalCliReportBundle:
             "source_entrypoint_sha256": self.source_sha256,
             "requested_analytics": self.requested_analytics,
             "complete": self.complete,
+            "core_analytics_complete": self.core_analytics_complete,
             "error": self.error,
             "artifacts": [dict(row) for row in self.artifacts],
         }
@@ -72,6 +70,10 @@ class OriginalCliReportBundle:
     @property
     def publication_names(self) -> tuple[str, ...]:
         return (*self.reports, MANIFEST_FILENAME)
+
+    @property
+    def core_analytics_complete(self) -> bool:
+        return core_analytics_complete(self.requested_analytics, self.artifacts)
 
     @property
     def diagnostic(self) -> str:
@@ -89,7 +91,6 @@ def _active_analytics(root: ET.Element) -> tuple[str, ...]:
 
 
 def select_original_cli_capability(ore_xml: str | Path) -> str | None:
-    """Select a bounded report adapter from active analytics and trade types."""
     source = Path(ore_xml).resolve()
     try:
         root = ET.parse(source).getroot()
@@ -100,6 +101,11 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         product_kinds = set(trade_types)
     except (OSError, ET.ParseError, ValueError):
         return None
+    from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
+        supports_fixed_float_ccs_report,
+    )
+    if supports_fixed_float_ccs_report(source, root, analytics, product_kinds):
+        return "curvebuilding_fixed_float_ccs"
     if configured_curvebuilding_scope(source, root, analytics, product_kinds):
         return "curvebuilding_scoped_reports"
     if "sensitivity" in analytics:
@@ -113,7 +119,7 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
     if (product_kinds == {"swap"} and {"npv", "simulation", "xva"} <= analytics
             and _cross_currency_swap_portfolio(source, root)):
         return "exposure_ccs_original"
-    linear_lgm = {"npv", "simulation", "xva"} <= analytics
+    linear_lgm={"npv","simulation"}<=analytics and bool(analytics&{"xva","xvaSensitivity"})
     if (linear_lgm and product_kinds & {"swaption", "callableswap"}
             and product_kinds <= {"swap", "swaption", "callableswap"}):
         return "exposure_observation_exercise"
@@ -122,10 +128,8 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fx_deterministic"
     if ("forwardrateagreement" in product_kinds
             and product_kinds <= {"forwardrateagreement", "swap"} and "npv" in analytics):
-        # Route by supported product family and requested analytics. The
-        # source adapter validates every resolved contract, not its count.
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
-    if linear_lgm and heterogeneous_linear_candidate(product_kinds,source,root):
+    if linear_lgm and generic_linear_exposure_candidate(product_kinds,source,root):
         return "exposure_linear_lgm_original"
     if product_kinds == {"capfloor"} and "npv" in analytics:
         if linear_lgm:
@@ -305,14 +309,15 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
         ordinary = _build_fx(source, native_live=True)
     elif kinds == {"capfloor"}:
         ordinary = _build_capfloor(source)
-    elif heterogeneous_linear_candidate(kinds,source,root):
+    elif generic_linear_exposure_candidate(kinds,source,root):
         from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_artifacts
-        reports, artifacts, active = build_heterogeneous_cli_artifacts(source)
+        reports, artifacts, active = build_heterogeneous_cli_artifacts(
+            source, xva_sensitivity_base="xvaSensitivity" in _active_analytics(root))
         return _bundle("exposure_linear_lgm_original", source, active, reports,
             all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
-            ("mixed active CSA CVA diagnostic"
+            ("active CSA CVA diagnostic"
              if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
-             "source-selected heterogeneous portfolio on shared paths and static credit"), artifacts)
+             "source-selected linear portfolio on shared paths and static credit"), artifacts)
     elif "forwardrateagreement" in kinds:
         ordinary = _build_fra(source)
     else:
@@ -370,8 +375,11 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
 def build_original_cli_reports(
     ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
 ) -> OriginalCliReportBundle:
-    """Build existing typed report bundles selected from raw ORE capabilities."""
+    """Build a typed bundle from source ORE capabilities."""
     source = Path(ore_xml).resolve()
+    from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
+        build_fixed_float_ccs_reports,
+    )
     builders = {
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,
@@ -383,6 +391,7 @@ def build_original_cli_reports(
         "exposure_mpor_producer": _build_mpor,
         "exposure_mpor_consumer": _build_mpor,
         "curvebuilding_scoped_reports": lambda path: build_curvebuilding_bundle(path, _bundle),
+        "curvebuilding_fixed_float_ccs": lambda path: build_fixed_float_ccs_reports(path, _bundle),
     }
     try:
         if scenario_backend == "numpy":
@@ -408,18 +417,8 @@ def build_original_cli_reports(
 def publish_original_cli_reports(
     bundle: OriginalCliReportBundle, output_dir: Path,
 ) -> dict[str, object]:
-    """Publish the current generation and retire only its predecessors' owned files."""
-    output_dir = Path(output_dir).resolve()
-    names = publish_report_generation(
-        bundle.reports, output_dir, manifest_name=MANIFEST_FILENAME,
-        schema=_MANIFEST_SCHEMA, legacy_schema=_LEGACY_SCHEMA,
-        metadata=bundle.generation_metadata)
-    return {
-        "ordinary_request_complete": bundle.complete,
-        "published_report_names": names,
-        "output_path": str(output_dir),
-        "diagnostic": bundle.diagnostic,
-    }
+    """Publish reports and retire prior owned outputs."""
+    return _publish(bundle, output_dir)
 
 
 __all__ = [

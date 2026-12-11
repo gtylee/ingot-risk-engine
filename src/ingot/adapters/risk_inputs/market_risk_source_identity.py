@@ -10,15 +10,48 @@ from ingot.adapters.risk_inputs.market_risk_scope import _parameters, _safe_inpu
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
 
+def _engine_file(scope, value: str, label: str) -> Path:
+    request = scope.request
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        candidate = request.input_dir / candidate
+    candidate = candidate.resolve()
+    selected = request.source_files.get("pricingEnginesFile")
+    case_root = (scope.entrypoint.parent.parent if scope.entrypoint.parent.name.casefold() == "input"
+                 else scope.entrypoint.parent)
+    external_root = case_root.parent if case_root.name.casefold() == "marketrisk" else case_root
+    if candidate.is_relative_to(request.input_dir) and candidate.is_file():
+        return candidate
+    # The option-only ORE examples intentionally reference shared engine XML
+    # in the parent Examples/Input directory. Trust only the path that the
+    # explicit empty-portfolio request resolver bound from this entrypoint.
+    if (not scope.par_sensitivity and selected is not None
+            and candidate.is_relative_to(external_root.resolve()) and candidate.is_file()):
+        return candidate
+    raise UnsupportedSensitivityError(f"{label} is outside the selected ORE input directory")
+
+
+def market_risk_engine_files(scope):
+    """Resolve pricing and sensitivity engine XML paths from their ORE controls."""
+    root = ET.parse(scope.entrypoint).getroot()
+    setup = _parameters(root.find("./Setup"), "Setup")
+    controls = dict(scope.sensitivity_controls)
+    pricing = _engine_file(scope, setup.get("pricingEnginesFile", ""), "pricing engines")
+    sensitivity = _engine_file(scope, controls.get("pricingEnginesFile", setup.get("pricingEnginesFile", "")),
+                               "sensitivity pricing engines")
+    return pricing, sensitivity
+
+
 def market_risk_source_paths(scope):
     """Resolve actual files selected by the entrypoint and typed risk scope."""
     request = scope.request
     root = ET.parse(scope.entrypoint).getroot()
     setup = _parameters(root.find("./Setup"), "Setup")
+    pricing_engines, sensitivity_engines = market_risk_engine_files(scope)
     paths = {
         "ore_xml": scope.entrypoint,
         "portfolio_file": _safe_input_file(request.input_dir, setup.get("portfolioFile", ""), "portfolio"),
-        "pricing_engines_file": _safe_input_file(request.input_dir, setup.get("pricingEnginesFile", ""), "pricing engines"),
+        "pricing_engines_file": pricing_engines,
         "sensitivity_file": scope.sensitivity_file,
         "simulation_file": scope.simulation_file,
         "curve_config_file": request.curve_config_file,
@@ -26,11 +59,8 @@ def market_risk_source_paths(scope):
         "market_config_file": request.market_config_file,
         "market_data_file": request.market_data_file,
     }
-    controls = dict(scope.sensitivity_controls)
-    if controls.get("pricingEnginesFile"):
-        sensitivity_engine = _safe_input_file(request.input_dir, controls["pricingEnginesFile"], "sensitivity pricing engines")
-        if sensitivity_engine != paths["pricing_engines_file"]:
-            paths["sensitivity_pricing_engines_file"] = sensitivity_engine
+    if sensitivity_engines != pricing_engines:
+        paths["sensitivity_pricing_engines_file"] = sensitivity_engines
     if request.fixing_data_file is not None:
         paths["fixing_data_file"] = request.fixing_data_file
     return MappingProxyType(paths)

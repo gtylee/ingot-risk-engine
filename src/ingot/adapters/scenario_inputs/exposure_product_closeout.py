@@ -24,7 +24,7 @@ from ingot.adapters.scenario_inputs.exposure_fra_paths import ExposureFraPathVal
 from ingot.collateral import (
     CsaTerms, CloseoutSchedule, GapCashflowAccumulationFactors, GapCashflowPaths,
     MarginEventSchedule, PaidCashflowLedger, CollateralizedCloseoutPaths,
-    accumulate_gap_cashflows, collateralized_closeout_from_raw_marks,
+    MporCashFlowMode, accumulate_gap_cashflows, collateralized_closeout_from_raw_marks,
 )
 from ingot.exposure import (NettingAssignments, NumerairePaths, TradeMarkCube,
                             numeraire_paths_from_date_path)
@@ -41,6 +41,7 @@ class ExposureProductCloseoutInputs:
     assignments: NettingAssignments
     payments: PaidCashflowLedger
     source_digest: str
+    mark_mpor_mode: str = "ActualDate"
 
     def __post_init__(self) -> None:
         if not isinstance(self.netting_set, str) or not self.netting_set.strip():
@@ -54,6 +55,8 @@ class ExposureProductCloseoutInputs:
         if (len(self.source_digest) != 64
                 or any(ch not in "0123456789abcdef" for ch in self.source_digest)):
             raise ValueError("source closeout digest must be SHA-256")
+        if self.mark_mpor_mode not in {"ActualDate", "StickyDate"}:
+            raise ValueError("source marks must declare ActualDate or StickyDate MPOR valuation")
 
 
 def _source_digest(*parts: object) -> str:
@@ -276,12 +279,17 @@ def closeout_with_selected_csa(
     numeraire_paths: NumerairePaths,
     csa_terms: CsaTerms,
     *, initial_vm: float = 0.0,
+    cashflow_mode: MporCashFlowMode | str = MporCashFlowMode.NONE_PAY,
+    mpor_mode: str = "ActualDate",
 ) -> CollateralizedCloseoutPaths:
     """Feed raw source values through the generic active-CSA closeout kernels.
 
     The caller must resolve an active CSA and its currency/remuneration terms
-    before calling. Gap payments are accumulated by the supplied measure
-    numeraire from payment date to closeout date; no rate or currency is inferred.
+    before calling. ActualDate gap payments are selected by ORE's signed
+    ``NonePay``/``WePay``/``TheyPay``/``BothPay`` policy and accumulated by
+    the supplied measure numeraire from payment date to closeout date. For
+    ``StickyDate``, only ``NonePay`` is valid and the closeout mark already
+    carries the intervening flows, so its separate gap is zero.
     """
     if not isinstance(inputs, ExposureProductCloseoutInputs):
         raise TypeError("source exposure closeout inputs are required")
@@ -297,9 +305,13 @@ def closeout_with_selected_csa(
     if (identity.measure_currency != identity.base_currency
             or csa_terms.currency != identity.measure_currency):
         raise ValueError("selected CSA currency must equal the raw source mark/measure currency")
+    if inputs.mark_mpor_mode != mpor_mode:
+        raise ValueError("closeout gap mode must match the valuation mode bound to source marks")
     date_index = {day: index for index, day in enumerate(numeraire_paths.dates)}
-    if any(day not in date_index for day in closeout_schedule.default_dates
-           + closeout_schedule.closeout_dates + inputs.payments.payment_dates):
+    required_dates = closeout_schedule.default_dates + closeout_schedule.closeout_dates
+    if mpor_mode == "ActualDate":
+        required_dates += inputs.payments.payment_dates
+    if any(day not in date_index for day in required_dates):
         raise ValueError("numeraire grid omits a default, payment, or closeout date")
     factors = []
     for default, closeout in zip(closeout_schedule.default_dates,
@@ -307,6 +319,9 @@ def closeout_with_selected_csa(
         event = []
         close_index = date_index[closeout]
         for payment in inputs.payments.payment_dates:
+            if mpor_mode == "StickyDate":
+                event.append((1.0,) * len(numeraire_paths.path_ids))
+                continue
             payment_index = date_index[payment]
             event.append(tuple(
                 numeraire_paths.values[path][close_index]
@@ -323,7 +338,8 @@ def closeout_with_selected_csa(
         factors=tuple(factors), currency=inputs.payments.currency,
         path_ids=inputs.payments.path_ids, identity=identity)
     gaps: GapCashflowPaths = accumulate_gap_cashflows(
-        inputs.payments, closeout_schedule, accumulation)
+        inputs.payments, closeout_schedule, accumulation,
+        cashflow_mode=cashflow_mode, mpor_mode=mpor_mode)
     return collateralized_closeout_from_raw_marks(
         inputs.marks, inputs.assignments, inputs.netting_set, margin_schedule,
         closeout_schedule, gaps, csa_terms, expected_identity=identity,

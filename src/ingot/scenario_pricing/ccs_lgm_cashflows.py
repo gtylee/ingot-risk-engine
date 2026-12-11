@@ -48,6 +48,11 @@ class CcsPathCashflows:
         if self.market is bindings.market:
             self.backend = NumericalBackend.numpy()
             self.path_count = len(bindings.market.paths.path_ids)
+        elif (getattr(self.market,"_sticky_date_scenario_view",False)
+                and getattr(self.market,"source_market",None) is bindings.market
+                and self.market.paths is bindings.market.paths):
+            self.backend = NumericalBackend.numpy()
+            self.path_count = len(bindings.market.paths.path_ids)
         else:
             if (getattr(self.market, "source_market", None) is not bindings.market
                     or self.market.paths is not bindings.market.paths

@@ -212,7 +212,9 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     terms.index_name, currency, convention_id, conventions, index_overrides)
                 terms = ResolvedFraConventionSpec(convention_id, index_name)
                 for quote_spec in segment_quote_specs:
-                    if quote_spec.index_tenor != resolve_index_from_map(index_name, overrides=index_overrides).tenor:
+                    if (quote_spec.index_tenor != "IMM"
+                            and quote_spec.index_tenor != resolve_index_from_map(
+                                index_name, overrides=index_overrides).tenor):
                         raise UnsupportedInputError(
                             f"FRA quote {quote_spec.quote_id!r} index tenor differs from its convention")
                 helper_segments.append(CurveHelperSegmentSpec(
@@ -241,16 +243,29 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     **helper_policy_fields(segment)))
             elif segment_type == "Tenor Basis Swap" and segment.tag == "TenorBasis":
                 terms = _tenor_basis_convention(conventions, convention_id)
-                pay_index = validate_term_index(
-                    terms.pay_index, currency, convention_id, conventions, index_overrides)
-                receive_index = validate_term_index(
-                    terms.receive_index, currency, convention_id, conventions, index_overrides)
+                try:
+                    pay_resolved, pay_override = resolve_configured_index(conventions, terms.pay_index)
+                    receive_resolved, receive_override = resolve_configured_index(conventions, terms.receive_index)
+                except ValueError as exc:
+                    raise UnsupportedInputError(
+                        f"unsupported tenor basis index in convention {convention_id!r}: {exc}") from exc
+                if (pay_resolved.currency != currency or receive_resolved.currency != currency
+                        or (pay_resolved.overnight != receive_resolved.overnight)):
+                    raise UnsupportedInputError(
+                        f"tenor basis indices in {convention_id!r} must share the selected currency "
+                        "and both be term or both overnight")
+                if pay_override is not None:
+                    index_overrides[pay_resolved.name] = pay_override
+                if receive_override is not None:
+                    index_overrides[receive_resolved.name] = receive_override
+                pay_index, receive_index = pay_resolved.name, receive_resolved.name
                 terms = ResolvedTenorBasisConventionSpec(
-                    terms.identifier, pay_index, receive_index, terms.receive_frequency,
+                    terms.identifier, pay_index, receive_index, terms.pay_frequency,
+                    terms.receive_frequency,
                     terms.spread_on_receive, terms.include_spread,
                     terms.subperiod_coupon_type)
-                pay_tenor = resolve_index_from_map(pay_index, overrides=index_overrides).tenor
-                receive_tenor = resolve_index_from_map(receive_index, overrides=index_overrides).tenor
+                pay_tenor = pay_resolved.tenor or "1D"
+                receive_tenor = receive_resolved.tenor or "1D"
                 for quote_spec in segment_quote_specs:
                     if quote_spec.basis_leg_tenors not in {(receive_tenor, pay_tenor), (pay_tenor, receive_tenor)}:
                         raise UnsupportedInputError(

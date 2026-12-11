@@ -11,6 +11,7 @@ from ingot.conventions.calendars import resolve_calendar
 from ingot.domain import FXForward, RunRequest
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_identity import canonical_day_counter
+from ingot.market_types import FXSpotConventionSpec
 
 
 def _date(value: date) -> ql.Date:
@@ -108,5 +109,14 @@ def _fx_adjusted_value_date(request: RunRequest, trade: FXForward) -> date:
     return request.fx_settlement_dates[trade.trade_id]
 
 
+def fx_value_date(maturity: date, convention: FXSpotConventionSpec) -> date:
+    """Resolve an FX fixing's settlement date from prevalidated source terms."""
+    calendar = _calendar(convention.advance_calendar)
+    fixing = _date(maturity)
+    adjusted = calendar.advance(fixing, convention.spot_days, ql.Days, ql.Following)
+    return _pydate(adjusted)
+
+
 __all__ = ["_date", "_pydate", "_continuous_day_count_time", "_period", "_calendar",
-           "_source_calendar", "_bday", "_day_counter", "_fx_adjusted_value_date"]
+           "_source_calendar", "_bday", "_day_counter", "_fx_adjusted_value_date",
+           "fx_value_date"]

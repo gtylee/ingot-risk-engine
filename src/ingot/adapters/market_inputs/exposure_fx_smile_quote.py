@@ -13,6 +13,7 @@ from ingot.market.fx_delta_smile import FxDeltaSmile
 from ingot.adapters.market_inputs.exposure_fx_vol_types import (
     ExposureFxVolSourceError, ExposureFxVolSources,
 )
+from ingot.adapters.market_inputs.ore_market_csv import OREQuoteDuplicate, read_ore_market_quotes
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,7 @@ class ExposureFxSmileQuote:
     butterfly_tolerance: float
     configured_deltas: tuple[float, ...]
     configured_expiries: tuple[str, ...]
+    quote_duplicates: tuple[OREQuoteDuplicate, ...] = ()
 
     @property
     def nodes(self) -> tuple[tuple[float, float], ...]:
@@ -68,7 +70,6 @@ def build_exposure_fx_smile_quote(
     their curve identities are checked against selected FX vol configuration.
     Market quote conventions (RR sign, ATM and delta type) are read from ORE XML.
     """
-    import csv
     from ingot.adapters.ore_market_selection import resolve_market_roles
     from ingot.adapters.ore_exposure_source import _parameter, _configured_file
     from ingot.adapters.market_inputs.exposure_ccs_surface_market import _period
@@ -95,34 +96,13 @@ def build_exposure_fx_smile_quote(
             input_dir, _parameter(setup, "conventionsFile"), "conventionsFile")
         convention_raw = convention_path.read_bytes()
         conventions = ET.fromstring(convention_raw)
-        market_root = ET.fromstring(raw["todaysmarket"])
-        selectors = [item for item in ore.findall("./Markets/Parameter")
-                     if item.get("name") == role_name]
-        if len(selectors) != 1 or not (selectors[0].text or "").strip():
-            raise ValueError(f"requested ORE market role {role_name!r} is missing or duplicated")
-        configuration = (selectors[0].text or "").strip()
-        configs = [item for item in market_root.findall("./Configuration")
-                   if item.get("id") == configuration]
-        if len(configs) != 1:
-            raise ValueError(f"selected market configuration {configuration!r} is missing or duplicated")
-        default_configs = [item for item in market_root.findall("./Configuration")
-                           if item.get("id") == "default"]
-        if len(default_configs) > 1:
-            raise ValueError("duplicate default market configuration")
-        def selected_section(section):
-            configured = configs[0].findtext(f"{section}Id")
-            fallback = default_configs[0].findtext(f"{section}Id") if default_configs else None
-            identifier = (configured or fallback or "default").strip()
-            candidates = [item for item in market_root.findall(f"./{section}")
-                          if item.get("id") == identifier]
-            if len(candidates) != 1:
-                raise ValueError(f"selected {section} configuration {identifier!r} is missing or duplicated")
-            return candidates[0]
-        fxvol_map = {item.get("pair"): (item.text or "").strip()
-                     for item in selected_section("FxVolatilities").findall("FxVolatility")}
-        spot_map = {item.get("pair"): (item.text or "").strip()
-                    for item in selected_section("FxSpots").findall("FxSpot")}
-        selected_section("DiscountingCurves")  # validate the selected market section exists
+        role = resolve_market_roles(ore, path["todaysmarket"]).get(role_name)
+        if role is None:
+            raise ValueError(f"requested ORE market role {role_name!r} is missing")
+        fxvol_map = role.objects["FxVolatilities"].values
+        spot_map = role.objects["FxSpots"].values
+        if not role.objects["DiscountingCurves"].values:
+            raise ValueError("selected market has no discount curves")
         pair = pair.strip().upper()
         tenor = tenor.strip().upper()
         if len(pair) != 6 or not pair.isalpha() or pair[:3] == pair[3:]:
@@ -220,35 +200,18 @@ def build_exposure_fx_smile_quote(
         prefix = f"FX_OPTION/RATE_LNVOL/{pair[:3]}/{pair[3:]}/{tenor}/"
         quote_ids = tuple(prefix + part for part in ("ATM", f"{int(requested_delta*100)}BF",
                                                        f"{int(requested_delta*100)}RR"))
-        # ORE market files occur in whitespace or CSV form. Parse both strictly.
-        quote_rows = {}
-        for line in raw["market"].decode("utf-8").splitlines():
-            line = line.partition("#")[0].strip()
-            if not line:
-                continue
-            fields = next(csv.reader([line])) if "," in line else line.split()
-            if len(fields) != 3 or fields[1] not in quote_ids:
-                continue
-            if fields[0].replace("-", "") != asof.strftime("%Y%m%d") or fields[1] in quote_rows:
-                raise ValueError(f"selected quote {fields[1]} is duplicated or has wrong date")
-            quote_rows[fields[1]] = float(fields[2])
-        if set(quote_rows) != set(quote_ids):
-            missing = sorted(set(quote_ids) - quote_rows.keys())
-            raise ValueError(f"selected FX smile quote is missing: {missing[0] if missing else 'duplicate'}")
+        spot_quote = f"FX/RATE/{pair[:3]}/{pair[3:]}"
+        quote_rows, quote_duplicates = read_ore_market_quotes(
+            path["market"], asof, set(quote_ids) | {spot_quote}, require_all=False)
+        missing_smile = sorted(set(quote_ids) - quote_rows.keys())
+        if missing_smile:
+            raise ValueError(f"selected FX smile quote is missing: {missing_smile[0]}")
+        if spot_quote not in quote_rows:
+            raise ValueError("selected FX spot quote is missing")
         atm, bf, rr = (quote_rows[key] for key in quote_ids)
         if rr_direction == "Put":
             rr = -rr
-        spot_quote = f"FX/RATE/{pair[:3]}/{pair[3:]}"
-        spot_rows = [line for line in raw["market"].decode("utf-8").splitlines()
-                     if spot_quote in line]
-        spot_values = []
-        for line in spot_rows:
-            fields = next(csv.reader([line])) if "," in line else line.split()
-            if len(fields) == 3 and fields[1] == spot_quote and fields[0].replace("-", "") == asof.strftime("%Y%m%d"):
-                spot_values.append(float(fields[2]))
-        if len(spot_values) != 1:
-            raise ValueError("selected FX spot quote is missing or duplicated")
-        spot = spot_values[0]
+        spot = quote_rows[spot_quote]
         calendar_text = (node.findtext("Calendar") or f"{pair[:3]},{pair[3:]}").strip()
         calendar = resolve_calendar(calendar_text)
         if calendar is None:
@@ -292,7 +255,8 @@ def build_exposure_fx_smile_quote(
             tuple(sorted(hashes.items())),
             calendar_text, (node.findtext("DayCounter") or "A365").strip(), spot_days,
             spot_calendar_text, smile_interpolation, time_interpolation, time_weighting,
-            style, rr_direction, butterfly_tolerance, deltas, configured_expiries)
+            style, rr_direction, butterfly_tolerance, deltas, configured_expiries,
+            quote_duplicates)
     except (OSError, UnicodeError, ET.ParseError, KeyError, ValueError, RuntimeError,
             ArithmeticError, TypeError) as exc:
         raise ExposureFxVolSourceError(str(exc)) from exc

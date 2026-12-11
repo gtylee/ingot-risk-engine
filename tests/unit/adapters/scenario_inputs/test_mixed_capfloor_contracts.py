@@ -1,9 +1,10 @@
 """Pure mixed exposure source and coupon-clock contract tests."""
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
+import numpy as np
 import pytest
 
 from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
@@ -35,6 +36,418 @@ def test_cubic_grid_uses_selected_clock_for_dynamic_time_queries():
     assert grid.volatility_at_time(.75,.015)==grid.volatility(asof+270,.015)
     with pytest.raises(ValueError,match="invalid"):
         grid.volatility_at_time(float("nan"),.015)
+
+
+@pytest.mark.parametrize(("vol_type", "quote_type", "shift"), [
+    ("Lognormal", "RATE_LNVOL", None),
+    ("ShiftedLognormal", "RATE_SLNVOL", .03),
+])
+def test_public_source_selected_scenario_resolver_builds_direct_black_optionlets(
+        tmp_path, vol_type, quote_type, shift):
+    """Exercise selected surface routing without altering pinned Exposure inputs."""
+    from ingot.products.capfloor import CapFloorContract
+    from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
+
+    asof=date(2016, 2, 5)
+    qd=ql.Date.from_date(asof)
+    curve=ql.FlatForward(qd, .02, ql.Actual365Fixed())
+    curve.enableExtrapolation()
+    discount_ref="Yield/USD/USD1D"
+    forward_ref="Yield/USD/USD3M"
+    ref="CapFloorVolatility/USD/USD_CF_B"
+    values={"DiscountingCurves":SimpleNamespace(values={"USD":discount_ref}),
+            "IndexForwardingCurves":SimpleNamespace(values={"USD-LIBOR-3M":forward_ref}),
+            "CapFloorVolatilities":SimpleNamespace(values={"USD":ref})}
+    selector=SimpleNamespace(objects=values)
+    pricing=SimpleNamespace(selector=selector, discount_curves={"USD":curve},
+                            index_curves={"USD-LIBOR-3M":curve})
+    simulation=SimpleNamespace(selector=SimpleNamespace(objects=values))
+    config=tmp_path/"curveconfig.xml"
+    config.write_text(f"""<CurveConfiguration>
+      <YieldCurves><YieldCurve><CurveId>USD1D</CurveId><Currency>USD</Currency></YieldCurve></YieldCurves>
+      <CapFloorVolatilities><CapFloorVolatility>
+        <CurveId>USD_CF_B</CurveId><VolatilityType>{vol_type}</VolatilityType>
+        <Extrapolation>Linear</Extrapolation><InterpolateOn>OptionletVolatilities</InterpolateOn>
+        <InputType>OptionletVolatilities</InputType><TimeInterpolation>LinearFlat</TimeInterpolation>
+        <StrikeInterpolation>LinearFlat</StrikeInterpolation><IncludeAtm>FALSE</IncludeAtm>
+        <DayCounter>Actual/365 (Fixed)</DayCounter><Calendar>UnitedStates</Calendar>
+        <BusinessDayConvention>Following</BusinessDayConvention><Tenors>1Y,2Y</Tenors>
+        <Strikes>0.01,0.02</Strikes><IborIndex>USD-LIBOR-3M</IborIndex>
+        <DiscountCurve>{discount_ref}</DiscountCurve></CapFloorVolatility></CapFloorVolatilities>
+      </CurveConfiguration>""")
+    market=tmp_path/"market.txt"
+    quotes=[f"{asof:%Y%m%d} CAPFLOOR/{quote_type}/USD/{expiry}/3M/0/0/{strike} 0.20"
+            for expiry in ("1Y", "2Y") for strike in ("0.01", "0.02")]
+    if shift is not None:
+        quotes.append(f"{asof:%Y%m%d} CAPFLOOR/SHIFT/USD/3M {shift}")
+    market.write_text("\n".join(quotes)+"\n")
+    simulation_file=tmp_path/"simulation.xml"
+    simulation_file.write_text("""<Simulation><Market><CapFloorVolatilities>
+      <Simulate>false</Simulate><ReactionToTimeDecay>ConstantVariance</ReactionToTimeDecay>
+      <Currencies><Currency>USD</Currency></Currencies></CapFloorVolatilities></Market></Simulation>""")
+    ore=tmp_path/"ore.xml"
+    ore.write_text("<ORE><Setup><Parameter name='useAtParCouponsCurves'>Y</Parameter></Setup></ORE>")
+    contract=CapFloorContract("cap", "cap", 1, asof, date(2026,2,5), 1e6,
+        .02, None, "USD", "USD-LIBOR-3M", "3M", ql.UnitedStates(ql.UnitedStates.GovernmentBond),
+        ql.UnitedStates(ql.UnitedStates.GovernmentBond), ql.Following, ql.ModifiedFollowing,
+        ql.Following, ql.DateGeneration.Forward, False, ql.Actual360(), 2, 1., 0.)
+    assembly=SimpleNamespace(asof=asof, entrypoint=ore, roles={"pricing":pricing,"simulation":simulation},
+        source_files={"curveConfigFile":config,"marketDataFile":market,"simulationFile":simulation_file},
+        available_curves={discount_ref:curve,forward_ref:curve}, source_sha256={"fixture":"raw"},
+        assert_sources_unchanged=lambda:None)
+    selected=resolve_exposure_optionlets(assembly,(contract,))["USD-LIBOR-3M"]
+    surface=selected.ordinary_surface()
+    assert surface.volatility_type==vol_type
+    assert surface.displacement==(shift or 0.)
+    assert surface.volatility(date(2017,2,5),.02)==pytest.approx(.20)
+
+
+def test_public_source_selected_overnight_surface_uses_one_day_quote_tenor(tmp_path):
+    from ingot.adapters.market_inputs.exposure_capfloor_surface import resolve_exposure_optionlets
+
+    asof=date(2016, 2, 5)
+    qd=ql.Date.from_date(asof)
+    curve=ql.FlatForward(qd,.02,ql.Actual365Fixed())
+    curve.enableExtrapolation()
+    discount_ref="Yield/USD/USD1D"
+    forward_ref="Yield/USD/USDON"
+    ref="CapFloorVolatility/USD/USD_ON_B"
+    values={"DiscountingCurves":SimpleNamespace(values={"USD":discount_ref}),
+            "IndexForwardingCurves":SimpleNamespace(values={"USD-SOFR":forward_ref}),
+            "CapFloorVolatilities":SimpleNamespace(values={"USD":ref})}
+    selector=SimpleNamespace(objects=values)
+    pricing=SimpleNamespace(selector=selector,discount_curves={"USD":curve},
+        index_curves={"USD-SOFR":curve})
+    simulation=SimpleNamespace(selector=SimpleNamespace(objects=values))
+    config=tmp_path/"curveconfig.xml"
+    config.write_text(f"""<CurveConfiguration>
+      <YieldCurves><YieldCurve><CurveId>USD1D</CurveId><Currency>USD</Currency></YieldCurve></YieldCurves>
+      <CapFloorVolatilities><CapFloorVolatility>
+        <CurveId>USD_ON_B</CurveId><VolatilityType>Lognormal</VolatilityType>
+        <Extrapolation>Linear</Extrapolation><InterpolateOn>TermVolatilities</InterpolateOn>
+        <InputType>OptionletVolatilities</InputType><TimeInterpolation>LinearFlat</TimeInterpolation>
+        <StrikeInterpolation>LinearFlat</StrikeInterpolation><IncludeAtm>FALSE</IncludeAtm>
+        <DayCounter>Actual/360</DayCounter><Calendar>UnitedStates</Calendar>
+        <BusinessDayConvention>Following</BusinessDayConvention><Tenors>1Y,2Y</Tenors>
+        <Strikes>0.01,0.02</Strikes><Index>USD-SOFR</Index>
+        <RateComputationPeriod>1M</RateComputationPeriod>
+        <DiscountCurve>{discount_ref}</DiscountCurve></CapFloorVolatility></CapFloorVolatilities>
+      </CurveConfiguration>""")
+    market=tmp_path/"market.txt"
+    quote_ids=[f"CAPFLOOR/RATE_LNVOL/USD/{expiry}/1D/0/0/{strike}"
+               for expiry in ("1Y","2Y") for strike in ("0.01","0.02")]
+    market.write_text("\n".join(f"{asof:%Y%m%d} {key} 0.20" for key in quote_ids)+"\n")
+    simulation_file=tmp_path/"simulation.xml"
+    simulation_file.write_text("""<Simulation><Market><CapFloorVolatilities>
+      <Simulate>false</Simulate><ReactionToTimeDecay>ConstantVariance</ReactionToTimeDecay>
+      <Currencies><Currency>USD</Currency></Currencies></CapFloorVolatilities></Market></Simulation>""")
+    ore=tmp_path/"ore.xml"
+    ore.write_text("<ORE><Setup><Parameter name='useAtParCouponsCurves'>Y</Parameter></Setup></ORE>")
+    contract=SimpleNamespace(trade_id="on",index_name="USD-SOFR",currency="USD",tenor="1M",index_override=None)
+    assembly=SimpleNamespace(asof=asof,entrypoint=ore,roles={"pricing":pricing,"simulation":simulation},
+        source_files={"curveConfigFile":config,"marketDataFile":market,"simulationFile":simulation_file},
+        available_curves={discount_ref:curve,forward_ref:curve},source_sha256={"fixture":"raw"},
+        assert_sources_unchanged=lambda:None)
+    selected=resolve_exposure_optionlets(assembly,(contract,))["USD-SOFR"]
+    assert selected.optionlet_surface is not None
+    assert selected.optionlet_surface.volatility_type=="Lognormal"
+    assert selected.optionlet_surface.fixing_dates[0] > asof
+
+
+@pytest.mark.parametrize(("vol_type", "shift"), [("Lognormal", 0.), ("ShiftedLognormal", .03)])
+def test_lgm_capfloor_black_scenario_mark_uses_index_rate_distribution(vol_type, shift):
+    from ingot.products.capfloor import CapFloorContract
+    from ingot.scenario_pricing.lgm_capfloor import price_lgm_capfloor
+
+    asof=date(2016,2,5)
+    currency_calendar=ql.UnitedStates(ql.UnitedStates.GovernmentBond)
+    contract=CapFloorContract("black-cap", "cap", 1, date(2016,5,9), date(2016,8,9), 1e6,
+        .02, None, "USD", "USD-LIBOR-3M", "3M", currency_calendar, currency_calendar,
+        ql.Following, ql.ModifiedFollowing, ql.Following, ql.DateGeneration.Forward,
+        False, ql.Actual360(), 2, 1., 0.)
+    dates=(asof,date(2016,8,9))
+    market=SimpleNamespace(paths=SimpleNamespace(
+        grid=SimpleNamespace(calendar_dates=dates),path_ids=(0,1,2,3)),
+        cashflow_mark=lambda currency,amount,today,payment:amount)
+    index=ql.USDLibor(ql.Period("3M"))
+    fixings=SimpleNamespace(name="USD-LIBOR-3M",index=index,
+        rate=lambda today,fixing,start,end,accrual:np.full(4,.03))
+    sigma=.12
+    actual=price_lgm_capfloor(contract,market,fixings,lambda *_:sigma,
+        volatility_type=vol_type,displacement=shift)
+    schedule=ql.Schedule(ql.Date.from_date(contract.start),ql.Date.from_date(contract.end),ql.Period("3M"),
+        currency_calendar,ql.Following,ql.ModifiedFollowing,ql.DateGeneration.Forward,False)
+    coupons=ql.IborLeg([1e6],schedule,index,ql.Actual360(),ql.Following,[2],[1.],[0.],
+                       withIndexedCoupons=False)
+    unit=ql.blackFormula(ql.Option.Call,.02,.03,sigma,1.,shift)
+    expected=1e6*sum(ql.as_floating_rate_coupon(coupon).accrualPeriod()*unit for coupon in coupons)
+    np.testing.assert_allclose(actual[0],expected,rtol=0,atol=1e-8)
+
+
+def _overnight_optionlet_path_fixture(volatility=.15):
+    from ingot.cashflows.native_path_book import OvernightOptionletPathCoupon, OvernightPathCoupon
+    from ingot.scenario_pricing.lgm_overnight_path_marks import price_overnight_optionlet_path_coupons
+    from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings
+
+    index=ql.Sofr()
+    calendar=index.fixingCalendar()
+    asof=date(2024,1,2)
+    qasof=ql.Date.from_date(asof)
+    start=calendar.advance(qasof,1,ql.Days)
+    values=[start]
+    for _ in range(4):
+        values.append(calendar.advance(values[-1],1,ql.Days))
+    fixings=tuple(index.fixingDate(value).to_date() for value in values[:-1])
+    value_dates=tuple(value.to_date() for value in values)
+    weights=tuple(index.dayCounter().yearFraction(a,b) for a,b in zip(values[:-1],values[1:]))
+    pay=calendar.advance(values[-1],2,ql.Days).to_date()
+    last=fixings[-1]
+    partial=calendar.advance(ql.Date.from_date(fixings[0]),2,ql.Days).to_date()
+    dates=(asof,partial,last,pay)
+    geometry=OvernightPathCoupon("ON-cap",1,1,pay,value_dates[0],value_dates[-1],
+        sum(weights),sum(weights),"index",1_000_000.,True,"USD","USD-SOFR",0.,
+        fixings,value_dates,weights)
+    optionlet=OvernightOptionletPathCoupon(geometry,"cap",1.,.01)
+    path_ids=(0,1,2,3)
+    scenario_rates=np.asarray([.015,.02,.025,.03])
+    market=SimpleNamespace(paths=SimpleNamespace(path_ids=path_ids,
+        grid=SimpleNamespace(calendar_dates=dates)),
+        projection_curves={"USD-SOFR":SimpleNamespace(currency="USD",curve=object())},
+        conditional_projection_curves={},
+        forward_rate=lambda index,today,value,maturity,accrual:scenario_rates.copy(),
+        conditional_bond=lambda currency,today,maturity,curve=None:
+            np.exp(-scenario_rates*np.asarray([(maturity-today).days/360.]*len(path_ids))),
+        cashflow_mark=lambda currency,amount,today,payment:np.asarray(amount,dtype=float))
+    settings=ql.Settings.instance()
+    previous_evaluation_date=settings.evaluationDate
+    settings.evaluationDate=qasof
+    index_with_curve=ql.Sofr()
+    # LgmIndexFixings' scenario backfill is exercised against the same named
+    # index contract, with the fake market serving only its path rates/bonds.
+    resolver=LgmIndexFixings(market,"USD-SOFR",index_with_curve,{},
+                             asof_update_policy="scenario_backfill")
+    queried=[]
+    surface=SimpleNamespace(index="USD-SOFR",day_counter="Actual/360",
+        volatility_type="Normal",displacement=0.,
+        volatility=lambda day,strike:(queried.append(day) or volatility))
+    marks=price_overnight_optionlet_path_coupons((optionlet,),dates,market,
+        {"USD-SOFR":resolver},{"USD-SOFR":surface})["ON-cap"]
+    settings.evaluationDate=previous_evaluation_date
+    return marks,dates,fixings,weights,scenario_rates,queried,geometry,optionlet,market,resolver,index
+
+
+def test_compounded_overnight_cap_has_intrinsic_full_fixing_and_zero_paid_mark():
+    marks,dates,fixings,weights,rates,queried,geometry,*_=_overnight_optionlet_path_fixture(0.)
+    assert np.all(marks[-1]==0.)
+    assert np.all(marks[2]>0.)
+    compounded=np.prod([1.+rates*w for w in weights],axis=0)
+    rate=(compounded-1.)/geometry.rate_accrual
+    expected=1_000_000.*geometry.accrual*np.maximum(rate-.01,0.)
+    np.testing.assert_allclose(marks[2],expected,rtol=0,atol=1.e-8)
+
+
+def test_compounded_overnight_cap_four_path_partial_marks_use_moving_variance_clock():
+    marks,dates,fixings,weights,rates,queried,geometry,*_=_overnight_optionlet_path_fixture(.15)
+    assert marks.shape==(4,4)
+    assert len(set(marks[1]))>1
+    assert dates[1]+timedelta(days=1) in queried
+    assert np.all(marks[-1]==0.)
+
+
+def test_four_path_overnight_cap_matches_native_quantlib_pricer_at_partial_fixing_date():
+    marks,dates,fixing_dates,weights,rates,queried,geometry,optionlet,market,resolver,index = (
+        _overnight_optionlet_path_fixture(.15))
+    today=dates[1]
+    qtoday=ql.Date.from_date(today)
+    settings=ql.Settings.instance()
+    previous=settings.evaluationDate
+    previous_enforce=settings.enforcesTodaysHistoricFixings
+    actual=[]
+    try:
+        settings.evaluationDate=qtoday
+        settings.enforcesTodaysHistoricFixings=False
+        for path,rate in enumerate(rates):
+            curve=ql.FlatForward(ql.Date.from_date(geometry.accrual_start),float(rate),
+                                 ql.Actual360(),ql.Continuous)
+            qindex=ql.Sofr(ql.YieldTermStructureHandle(curve))
+            historical=[]
+            for i,fixing in enumerate(fixing_dates):
+                if fixing <= today:
+                    value=resolver.rate(today,fixing,geometry.value_dates[i],
+                        geometry.value_dates[i+1],weights[i])[path]
+                    historical.append((ql.Date.from_date(fixing),float(value)))
+            if historical:
+                qindex.addFixings([d for d,_ in historical],[v for _,v in historical])
+            coupon=ql.OvernightIndexedCoupon(ql.Date.from_date(geometry.pay_date),geometry.notional,
+                ql.Date.from_date(geometry.accrual_start),ql.Date.from_date(geometry.accrual_end),
+                qindex,1.,0.,dayCounter=ql.Actual360())
+            vol=ql.OptionletVolatilityStructureHandle(ql.ConstantOptionletVolatility(
+                qtoday,qindex.fixingCalendar(),ql.Following,.15,ql.Actual360(),ql.Normal))
+            pricer=ql.BlackCompoundingOvernightIndexedCouponPricer(vol,False)
+            capped=ql.CappedFlooredOvernightIndexedCoupon(coupon,.01,ql.nullDouble(),True,False)
+            capped.setPricer(pricer)
+            actual.append(capped.rate()*geometry.notional*geometry.accrual)
+            qindex.clearFixings()
+    finally:
+        settings.evaluationDate=previous
+        settings.enforcesTodaysHistoricFixings=previous_enforce
+    np.testing.assert_allclose(marks[1],actual,rtol=2.e-4,atol=1.e-2)
+
+
+def test_source_partition_compiles_overnight_cap_to_typed_daily_optionlet_geometry(tmp_path):
+    from hashlib import sha256
+    from pathlib import Path
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import (
+        ExposureOvernightCapFloorContract, compile_exposure_capfloor_partition,
+    )
+
+    asof=date(2016,2,5)
+    portfolio=ET.parse(Path(__file__).resolve().parents[3]/
+        "fixtures/fast_validation/pythonore_ported/capfloor_collar/Input/portfolio_capfloor.xml")
+    node=portfolio.getroot().find("Trade[@id='cap_01']")
+    node.set("id","on-cap")
+    node.findtext("TradeType")
+    leg=node.find("./CapFloorData/LegData")
+    leg.find("./FloatingLegData/Index").text="USD-SOFR"
+    leg.find("./FloatingLegData/IsInArrears").text="true"
+    leg.find("./FloatingLegData/FixingDays").text="0"
+    rules=leg.find("./ScheduleData/Rules")
+    rules.find("StartDate").text="20160208"
+    rules.find("EndDate").text="20170208"
+    rules.find("Tenor").text="1M"
+    portfolio_file=tmp_path/"portfolio.xml"
+    portfolio.write(portfolio_file)
+    ore=tmp_path/"ore.xml"
+    ore.write_text("""<ORE><Setup><Parameter name='useAtParCouponsCurves'>Y</Parameter>
+      <Parameter name='useAtParCouponsTrades'>Y</Parameter><Parameter name='implyTodaysFixings'>Y</Parameter>
+      </Setup></ORE>""")
+    conventions=tmp_path/"conventions.xml"; conventions.write_text("<Conventions/>")
+    engines=tmp_path/"engines.xml"
+    engines.write_text("<PricingEngines><Product type='CapFloor'><Model>IborCapModel</Model>"
+                       "<Engine>IborCapEngine</Engine></Product></PricingEngines>")
+    fixings=tmp_path/"fixings.txt"; fixings.write_text("")
+    asof_ql=ql.Date.from_date(asof)
+    settings=ql.Settings.instance()
+    previous_evaluation_date=settings.evaluationDate
+    settings.evaluationDate=asof_ql
+    curve=ql.FlatForward(asof_ql,.02,ql.Actual365Fixed())
+    discount_ref="Yield/USD/USD1D"; projection_ref="Yield/USD/USDON"
+    roles=SimpleNamespace(selector=SimpleNamespace(objects={
+        "DiscountingCurves":SimpleNamespace(values={"USD":discount_ref}),
+        "IndexForwardingCurves":SimpleNamespace(values={"USD-SOFR":projection_ref})}),
+        discount_curves={"USD":curve},index_curves={"USD-SOFR":curve})
+    files={"portfolioFile":portfolio_file,"conventionsFile":conventions,
+           "pricingEnginesFile":engines,"fixingDataFile":fixings}
+    hashes={"portfolioFile":sha256(portfolio_file.read_bytes()).hexdigest(),
+            "conventionsFile":sha256(conventions.read_bytes()).hexdigest(),
+            "oreXml":sha256(ore.read_bytes()).hexdigest()}
+    assembly=SimpleNamespace(asof=asof,entrypoint=ore,product_types=("CapFloor",),
+        source_files=files,source_sha256=hashes,roles={"pricing":roles},
+        available_curves={discount_ref:curve,projection_ref:curve},
+        assert_sources_unchanged=lambda:None)
+    book=compile_exposure_capfloor_partition(assembly,("on-cap",))
+    settings.evaluationDate=previous_evaluation_date
+    assert isinstance(book.path_contracts[0],ExposureOvernightCapFloorContract)
+    optionlet=book.path_contracts[0].optionlets[0]
+    assert optionlet.option_type=="cap" and optionlet.coupon.index=="USD-SOFR"
+    assert len(optionlet.coupon.fixing_dates)==len(optionlet.coupon.weights)
+
+
+def test_overnight_capfloor_binds_raw_model_state_and_only_actual_source_observations():
+    from ingot.adapters.scenario_inputs.exposure_capfloor_partition_marks import (
+        _overnight_source_fixings, _validate_overnight_scenario_source,
+    )
+    from ingot.cashflows.native_path_book import OvernightOptionletPathCoupon, OvernightPathCoupon
+
+    asof=date(2016,2,5)
+    coupon=OvernightPathCoupon("on-cap",1,1,date(2016,3,1),date(2016,2,4),
+        date(2016,2,10),.01,.01,"coupon",1_000_000.,True,"GBP","GBP-SONIA",0.,
+        (date(2016,2,3),date(2016,2,4),date(2016,2,5),date(2016,2,8)),
+        (date(2016,2,4),date(2016,2,5),date(2016,2,8),date(2016,2,9),date(2016,2,10)),
+        (.002777777777777778,.002777777777777778,.008333333333333333,
+         .002777777777777778))
+    optionlet=OvernightOptionletPathCoupon(coupon,"cap",1.,.02)
+    contract=SimpleNamespace(index_name="GBP-SONIA",currency="GBP",optionlets=(optionlet,))
+    observed={("GBP-SONIA",date(2016,2,3)):.01,
+              ("GBP-SONIA",date(2016,2,4)):.02,
+              ("GBP-SONIA",date(2016,2,5)):.03,
+              ("GBP-SONIA",date(2016,2,2)):.04}
+    history=_overnight_source_fixings(SimpleNamespace(asof=asof),(contract,),observed)
+    assert history=={date(2016,2,3):.01,date(2016,2,4):.02}
+    with pytest.raises(UnsupportedInputError,match="missing required historical GBP-SONIA"):
+        _overnight_source_fixings(SimpleNamespace(asof=asof),(contract,),
+                                  {key:value for key,value in observed.items()
+                                   if key[1]!=date(2016,2,4)})
+    # ORE's source loader ignores a same-day fixing under this lane's
+    # implyTodaysFixings policy; t0 therefore uses the scenario state.
+    assert date(2016,2,5) not in history
+
+    assembly=SimpleNamespace(asof=asof,roles={"pricing":SimpleNamespace(selector=SimpleNamespace(
+        objects={"IndexForwardingCurves":SimpleNamespace(values={"GBP-SONIA":"Yield/GBP/GBP1D"})}))})
+    dates=(asof,date(2016,2,10))
+    market=SimpleNamespace(paths=SimpleNamespace(identity=SimpleNamespace(clock_reference_date=asof),
+        grid=SimpleNamespace(calendar_dates=dates)),projection_curves={"GBP-SONIA":
+            SimpleNamespace(reference="Yield/GBP/GBP1D",currency="GBP")})
+    surface=SimpleNamespace(index="GBP-SONIA",asof=asof)
+    _validate_overnight_scenario_source(assembly,market,contract,surface)
+    market.projection_curves["GBP-SONIA"].reference="Yield/GBP/OTHER"
+    with pytest.raises(UnsupportedInputError,match="not bound to the raw GBP-SONIA projection curve"):
+        _validate_overnight_scenario_source(assembly,market,contract,surface)
+    market.projection_curves["GBP-SONIA"].reference="Yield/GBP/GBP1D"
+    market.paths.identity.clock_reference_date=date(2016,2,4)
+    with pytest.raises(UnsupportedInputError,match="model state date differs"):
+        _validate_overnight_scenario_source(assembly,market,contract,surface)
+
+
+def test_overnight_capfloor_partition_entrypoint_passes_source_history_to_path_pricer(monkeypatch):
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import (
+        ExposureCapFloorPartition, ExposureOvernightCapFloorContract,
+    )
+    from ingot.adapters.scenario_inputs import exposure_capfloor_partition_marks as adapter
+    from ingot.cashflows.native_path_book import OvernightOptionletPathCoupon, OvernightPathCoupon
+
+    asof=date(2016,2,5)
+    coupon=OvernightPathCoupon("on-cap",1,1,date(2016,3,1),date(2016,2,4),
+        date(2016,2,10),.01,.01,"coupon",1_000_000.,True,"GBP","GBP-SONIA",0.,
+        (date(2016,2,3),date(2016,2,4),date(2016,2,5),date(2016,2,8)),
+        (date(2016,2,4),date(2016,2,5),date(2016,2,8),date(2016,2,9),date(2016,2,10)),
+        (.002777777777777778,.002777777777777778,.008333333333333333,
+         .002777777777777778))
+    optionlet=OvernightOptionletPathCoupon(coupon,"cap",1.,.02)
+    contract=ExposureOvernightCapFloorContract("on-cap","GBP","GBP-SONIA","1M",(optionlet,))
+    components=((SimpleNamespace(trade_id="on-cap",option_type="cap"),),)
+    observed={("GBP-SONIA",date(2016,2,3)):.01,("GBP-SONIA",date(2016,2,4)):.02,
+              ("GBP-SONIA",asof):.03,("GBP-SONIA",date(2016,2,2)):.04}
+    book=ExposureCapFloorPartition(components,(contract,),observed,"portfolio-hash")
+    dates=(asof,date(2016,2,10))
+    identity=SimpleNamespace(clock_reference_date=asof,path_ids=(0,1),base_currency="GBP")
+    paths=SimpleNamespace(identity=identity,grid=SimpleNamespace(calendar_dates=dates),
+        path_ids=(0,1),model_spec_fingerprint="model-spec")
+    binding=SimpleNamespace(reference="Yield/GBP/GBP1D",currency="GBP")
+    market=SimpleNamespace(paths=paths,projection_curves={"GBP-SONIA":binding})
+    selector=SimpleNamespace(objects={"IndexForwardingCurves":SimpleNamespace(
+        values={"GBP-SONIA":"Yield/GBP/GBP1D"})})
+    assembly=SimpleNamespace(asof=asof,source_sha256={"portfolioFile":"portfolio-hash"},
+        roles={"pricing":SimpleNamespace(selector=selector)},assert_sources_unchanged=lambda:None)
+    run=SimpleNamespace(assembly=assembly,
+        calibrated_run=SimpleNamespace(pricing_market=market))
+    surface=SimpleNamespace(index="GBP-SONIA",asof=asof)
+    monkeypatch.setattr(adapter,"resolve_exposure_optionlets",
+        lambda _assembly,_contracts:{"GBP-SONIA":SimpleNamespace(optionlet_surface=surface)})
+    seen={}
+    def price(optionlets,valuation_dates,scenario_market,fixings_by_index,surfaces_by_index):
+        seen["optionlets"]=optionlets
+        seen["dates"]=valuation_dates
+        seen["surface"]=surfaces_by_index["GBP-SONIA"]
+        seen["history"]=fixings_by_index["GBP-SONIA"].history
+        assert scenario_market is market
+        return {"on-cap":np.ones((len(dates),len(paths.path_ids)))}
+    monkeypatch.setattr(adapter,"price_overnight_optionlet_path_coupons",price)
+    result=adapter.price_exposure_capfloor_partition(run,book)
+    assert seen["history"]=={date(2016,2,3):.01,date(2016,2,4):.02}
+    assert tuple(seen["optionlets"])==(optionlet,) and seen["dates"]==dates
+    assert seen["surface"] is surface
+    assert result["on-cap"].shape==(len(dates),len(paths.path_ids))
 
 
 @pytest.mark.parametrize("simulate,decay",[("true","ConstantVariance"),("false","ForwardVariance")])

@@ -221,3 +221,33 @@ def test_model_fx_rejects_independent_volatility_and_preserves_diagnostic_route(
     assert diagnostic.pricing_semantics == MARKET_SURFACE_DIAGNOSTIC
     assert not diagnostic.is_model_consistent_conditional
     assert diagnostic.marks[0, 0] > 0
+
+
+@pytest.mark.parametrize("volatility_type,shift", [
+    ("Lognormal", 0.0), ("ShiftedLognormal", .03),
+])
+def test_black_capfloor_direct_surface_scenario_mark_and_paid_partition(volatility_type, shift):
+    contract, fixing, payment, value, forecast_end, accrual, models, curves, paths = (
+        _capfloor_paths(.01))
+    index = ql.USDLibor(ql.Period("3M"))
+    index_accrual = index.dayCounter().yearFraction(
+        ql.Date.from_date(value), ql.Date.from_date(forecast_end))
+    forward = (curves["USD"].discount_date(value)
+               / curves["USD"].discount_date(forecast_end)-1.0)/index_accrual
+    requested = []
+    vol = .24
+    result = price_domestic_capfloor_paths(
+        contract, paths, models, curves, curves["USD"], curves["USD"],
+        lambda observation, expiry, strike: requested.append((observation, expiry, strike)) or vol,
+        {}, volatility_type=volatility_type, displacement=shift)
+    stddev = vol*sqrt((fixing-paths.grid.calendar_dates[0]).days/365.)
+    expected = (contract.notional*accrual*curves["USD"].discount_date(payment)
+        * ql.blackFormula(ql.Option.Call, contract.cap_strike, forward, stddev, 1., shift))
+    assert result.marks[0, 0] == pytest.approx(expected, abs=1e-8)
+    assert requested and all(row[2] == pytest.approx(contract.cap_strike) for row in requested)
+    assert result.paid_cashflows[paths.grid.calendar_dates.index(payment), 0] > 0
+    assert np.count_nonzero(result.marks[paths.grid.calendar_dates.index(payment)]) == 0
+    with pytest.raises(ValueError, match="volatility type or displacement"):
+        price_domestic_capfloor_paths(
+            contract, paths, models, curves, curves["USD"], curves["USD"],
+            lambda *_: vol, {}, volatility_type="Lognormal", displacement=.03)

@@ -17,9 +17,145 @@ from ingot.adapters.original_cli_reports import (
 )
 from ingot.cli import main
 from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
+from ingot.adapters.original_cli_completion import core_analytics_complete
 
 
 EXAMPLES = PYTHONORE_ROOT / 'Examples'
+
+
+@pytest.mark.parametrize("missing", ("sensitivity", "xva"))
+def test_core_completion_requires_every_requested_economic_analytic(missing):
+    artifacts = ({"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+                 {"name": missing, "analytic": missing, "status": "UNSUPPORTED"})
+    assert not core_analytics_complete(("npv", missing), artifacts)
+
+
+def test_supplemental_only_missing_artifact_does_not_block_core_completion():
+    artifacts = ({"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+                 {"name": "curves", "analytic": "curves", "status": "PARTIAL"},)
+    assert core_analytics_complete(("npv", "curves"), artifacts)
+    assert not core_analytics_complete(("curves",), artifacts)
+
+
+def test_missing_required_analytic_artifact_fails_closed():
+    assert not core_analytics_complete(("npv", "xva"), (
+        {"name": "npv", "analytic": "npv", "status": "COMPLETE"},))
+
+
+def test_incomplete_requested_cva_sensitivity_cannot_be_masked_by_complete_xva():
+    artifacts = (
+        {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "UNSUPPORTED"},
+    )
+    assert not core_analytics_complete(("npv", "xvaSensitivity"), artifacts)
+
+
+def test_incomplete_nested_cva_sensitivity_fails_requested_xva():
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "UNSUPPORTED"},
+    )
+    assert not core_analytics_complete(("xva",), artifacts)
+
+
+def test_every_requested_xva_output_must_be_complete():
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "COMPLETE"},
+    )
+    assert core_analytics_complete(("xva",), artifacts)
+
+
+def test_standalone_xva_sensitivity_is_not_satisfied_by_completed_xva():
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "xva_zero_sensitivity_cva", "analytic": "xvaSensitivity",
+         "status": "UNSUPPORTED"},
+    )
+    assert not core_analytics_complete(("xva", "xvaSensitivity"), artifacts)
+
+
+def test_classic_manifest_xva_and_standalone_sensitivity_outputs_complete():
+    # Replays the prior classic manifest's economic artifact contract without
+    # rerunning the native pricing CLI.
+    artifacts = (
+        {"name": "raw_npv_cube", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "cva_sensitivity", "analytic": "xva", "status": "COMPLETE"},
+        {"name": "xva_zero_sensitivity_cva", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+        {"name": "xva_sensitivity_scenarios", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+        {"name": "xva_par_sensitivity", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+        {"name": "xva_sensitivity_jacobian", "analytic": "xvaSensitivity",
+         "status": "COMPLETE"},
+    )
+    assert core_analytics_complete(("xva", "xvaSensitivity"), artifacts)
+
+
+def _prepared_route_case(tmp_path: Path):
+    source = tmp_path / "Input" / "request.xml"
+    source.parent.mkdir()
+    source.write_text("""<ORE><Setup>
+      <Parameter name="outputPath">Output</Parameter>
+    </Setup><Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter>
+    </Analytic></Analytics></ORE>""")
+    bundle = OriginalCliReportBundle(
+        "test-route", source.resolve(), sha256(source.read_bytes()).hexdigest(),
+        ("npv", "sensitivity"), {"npv.csv": "npv\\n"}, False,
+        "required sensitivity unsupported", (
+            {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+            {"name": "sensitivity", "analytic": "sensitivity", "status": "UNSUPPORTED"},
+        ))
+    return source, bundle
+
+
+def test_cli_dispatches_and_publishes_prepared_report_generation_once(
+    tmp_path, monkeypatch, capsys,
+):
+    source, bundle = _prepared_route_case(tmp_path)
+    dispatch_calls = []
+    publish_calls = []
+    dispatch = EngineCapabilityDispatch(
+        "original_cli_reports", EngineCapabilityStatus.RESOLVED, prepared_result=bundle)
+
+    def resolve(*args, **kwargs):
+        dispatch_calls.append(args)
+        return dispatch
+
+    from ingot.engine import publish_resolved_report_route
+
+    def publish_once(*args, **kwargs):
+        publish_calls.append(args)
+        return publish_resolved_report_route(*args, **kwargs)
+
+    monkeypatch.setattr(cli_module, "dispatch_ore_capability", resolve)
+    monkeypatch.setattr(cli_module, "publish_resolved_report_route", publish_once)
+    assert main([str(source)]) == 255
+    assert len(dispatch_calls) == len(publish_calls) == 1
+    manifest = json.loads((tmp_path / "Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["core_analytics_complete"] is False
+    assert "Original request remains incomplete" in capsys.readouterr().out
+
+
+def test_engine_publishes_prepared_route_once_without_redispatch(tmp_path, monkeypatch):
+    from ingot import engine
+
+    source, bundle = _prepared_route_case(tmp_path)
+    dispatch = EngineCapabilityDispatch(
+        "original_cli_reports", EngineCapabilityStatus.RESOLVED, prepared_result=bundle)
+    dispatch_calls = []
+
+    def resolve(*args, **kwargs):
+        dispatch_calls.append(args)
+        return dispatch
+
+    monkeypatch.setattr(engine, "dispatch_ore_capability", resolve)
+    manifest = engine.run(source)
+    assert len(dispatch_calls) == 1
+    assert manifest["core_analytics_complete"] is False
+    assert manifest["published_report_names"] == ("npv.csv", "ingot_original_report_manifest.json")
 
 
 def _stage(tmp_path: Path, relative: str) -> Path:
@@ -70,6 +206,32 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
     assert "Original request remains incomplete" in captured.out and not captured.err
 
 
+def test_cli_succeeds_for_complete_core_with_truthful_supplemental_gap(tmp_path, monkeypatch, capsys):
+    source = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
+    def builder(path, selected):
+        reports = {"npv.csv": "npv\n", "flows.csv": "flows\n",
+                   "additional_results.csv": "additional\n",
+                   "curves_supported.csv": "curve\n", "curves_coverage.csv": "coverage\n"}
+        artifacts = (
+            {"name": "npv", "analytic": "npv", "status": "COMPLETE"},
+            {"name": "cashflow", "analytic": "cashflow", "status": "COMPLETE"},
+            {"name": "additional_results", "analytic": "additional_results", "status": "COMPLETE"},
+            {"name": "curves", "analytic": "curves", "status": "PARTIAL", "blockers": ("coverage gap",)},
+        )
+        return OriginalCliReportBundle(selected, path.resolve(), sha256(path.read_bytes()).hexdigest(),
+            ("npv", "cashflow", "additional_results", "curves"), reports, False,
+            "supplemental coverage gap", artifacts)
+    monkeypatch.setattr("ingot.adapters.original_cli_reports.build_original_cli_reports", builder)
+    assert main([str(source)]) == 0
+    out = capsys.readouterr().out
+    assert "supplemental reports incomplete" in out
+    configured = ET.parse(source).getroot().findtext("./Setup/Parameter[@name='outputPath']", "Output")
+    output = source.parent.parent / configured
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is False and manifest["core_analytics_complete"] is True
+    assert "status: partial" in (output / "log.txt").read_text()
+
+
 def test_capability_selection_uses_active_analytics_and_product_types(tmp_path):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fx.xml")
     assert select_original_cli_capability(ore_xml) == "exposure_linear_lgm_original"
@@ -85,6 +247,86 @@ def test_generic_swap_request_does_not_select_original_product_route():
     ore_xml = Path(__file__).resolve().parents[1] / "fixtures/minimal_eur_swap/Input/ore.xml"
     assert select_original_cli_capability(ore_xml) is None
 
+
+def test_fixed_float_curvebuilding_selects_narrow_source_route(tmp_path):
+    case = tmp_path / "Examples" / "CurveBuilding" / "Input"
+    case.mkdir(parents=True)
+    (case / "portfolio.xml").write_text("""<Portfolio><Trade id="xccy">
+      <TradeType>Swap</TradeType><SwapData><LegData><Currency>USD</Currency></LegData>
+      <LegData><Currency>TRY</Currency></LegData></SwapData></Trade></Portfolio>""")
+    (case / "market.xml").write_text("""<TodaysMarket>
+      <DiscountingCurves id="default"><DiscountingCurve currency="TRY">
+      Yield/TRY/TRY-IN-USD</DiscountingCurve></DiscountingCurves></TodaysMarket>""")
+    (case / "curves.xml").write_text("""<CurveConfiguration><YieldCurves><YieldCurve>
+      <CurveId>TRY-IN-USD</CurveId><Segments><CrossCurrency>
+      <Type>Cross Currency Fix Float Swap</Type></CrossCurrency></Segments>
+      </YieldCurve></YieldCurves></CurveConfiguration>""")
+    source = case / "ore.xml"
+    source.write_text("""<ORE><Setup><Parameter name="inputPath">Input</Parameter>
+      <Parameter name="portfolioFile">portfolio.xml</Parameter>
+      <Parameter name="marketConfigFile">market.xml</Parameter>
+      <Parameter name="curveConfigFile">curves.xml</Parameter></Setup>
+      <Markets><Parameter name="pricing">default</Parameter></Markets>
+      <Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter></Analytic>
+      <Analytic type="cashflow"><Parameter name="active">Y</Parameter></Analytic>
+      <Analytic type="curves"><Parameter name="active">Y</Parameter></Analytic>
+      </Analytics></ORE>""")
+    assert select_original_cli_capability(source) == "curvebuilding_fixed_float_ccs"
+
+
+def test_single_term_swap_uses_typed_linear_dispatch_after_source_mutations(
+    tmp_path, monkeypatch,
+):
+    """A supported term swap is selected from source contracts, not its example name."""
+    from ingot.engine import dispatch_ore_capability, EngineCapabilityStatus
+
+    source = _stage(tmp_path, "Exposure/Input/ore_swap.xml")
+    case = source.parent.parent
+    portfolio = source.parent / "portfolio_swap.xml"
+    portfolio_root = ET.parse(portfolio).getroot()
+    portfolio_root.find("./Trade").set("id", "RenamedTrade")
+    ET.ElementTree(portfolio_root).write(portfolio, encoding="utf-8", xml_declaration=True)
+
+    market = case.parent / "Input" / "todaysmarket.xml"
+    market_root = ET.parse(market).getroot()
+    forwarding = market_root.find("./IndexForwardingCurves[@id='default']/Index[@name='EUR-EURIBOR-6M']")
+    assert forwarding is not None
+    forwarding.text = "Yield/EUR/EUR3M"
+    ET.ElementTree(market_root).write(market, encoding="utf-8", xml_declaration=True)
+
+    renamed = source.with_name("renamed-source.xml")
+    source.rename(renamed)
+    assert select_original_cli_capability(renamed) == "exposure_linear_lgm_original"
+    monkeypatch.setattr(
+        "ingot.adapters.original_cli_reports.build_original_cli_reports",
+        lambda path, capability: OriginalCliReportBundle(
+            capability, path.resolve(), "0" * 64, ("npv",), {}, False,
+            "dispatcher contract test"),
+    )
+    dispatch = dispatch_ore_capability(renamed)
+    assert dispatch.status is EngineCapabilityStatus.RESOLVED
+    assert dispatch.report_request is not None
+    assert set(dispatch.report_request.active_by_name) == {
+        "npv", "cashflow", "curves", "simulation", "xva",
+    }
+    assert dispatch.report_request.active_by_name["npv"].parameter("additionalResults") == "Y"
+    assert dispatch.prepared_result.capability == "exposure_linear_lgm_original"
+
+
+def test_active_xva_sensitivity_selects_generic_linear_route_when_standalone_xva_is_inactive(
+    tmp_path,
+):
+    source = _stage(tmp_path, "Exposure/Input/ore_swap.xml")
+    root = ET.parse(source).getroot()
+    xva = root.find("./Analytics/Analytic[@type='xva']/Parameter[@name='active']")
+    assert xva is not None
+    xva.text = "N"
+    analytic = ET.SubElement(root.find("./Analytics"), "Analytic", type="xvaSensitivity")
+    ET.SubElement(analytic, "Parameter", name="active").text = "Y"
+    ET.SubElement(analytic, "Parameter", name="sensitivityConfigFile").text = "sensitivity.xml"
+    changed = source.with_name("renamed_sensitivity_source.xml")
+    ET.ElementTree(root).write(changed, encoding="utf-8", xml_declaration=True)
+    assert select_original_cli_capability(changed) == "exposure_linear_lgm_original"
 
 def test_cli_marks_a_complete_prepared_bundle_complete(tmp_path, monkeypatch, capsys):
     ore_xml = tmp_path / "ore.xml"

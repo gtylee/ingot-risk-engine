@@ -160,6 +160,8 @@ def build_exposure_ccs_fx_calibration_inputs(
     }
     source_hashes = tuple(sorted(market.source_sha256.items()))
     curves = dict(market.curve_objects)
+    curves.update({reference: curve for (role, reference), curve in market.role_curve_objects.items()
+                   if role == "DiscountingCurves"})
     for reference, curve in (available_curves or {}).items():
         curves.setdefault(reference, curve)
     asof = market.requests.clock.asof
@@ -206,10 +208,12 @@ def build_exposure_ccs_fx_calibration_inputs(
                     f"selected FX discount curves are unavailable for {request.factor}: "
                     + "; ".join(details))
             domestic_curve = _curve_view(
-                curves[domestic_reference], domestic_reference,
+                market.curve_for("DiscountingCurves", domestic_reference)
+                or curves[domestic_reference], domestic_reference,
                 source_hashes, role="discount")
             foreign_curve = _curve_view(
-                curves[foreign_reference], foreign_reference,
+                market.curve_for("DiscountingCurves", foreign_reference)
+                or curves[foreign_reference], foreign_reference,
                 source_hashes, role="discount")
             domestic_factor, foreign_factor = f"IR:{domestic}", f"IR:{foreign}"
             if domestic_factor not in fitted_params or foreign_factor not in fitted_params:

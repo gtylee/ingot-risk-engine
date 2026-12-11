@@ -58,7 +58,7 @@ def exposure_request(*, paths=512, seed=42, **changes):
     )
     model = ModelConfiguration(
         rate_parameters={currency: LGMParams.constant(
-            .015, .03, model_reference_date=asof, model_day_counter="ACT/365F",
+            alpha=.015, kappa=.03, model_reference_date=asof, model_day_counter="ACT/365F",
         )},
         model_discount_curves={currency: curve_id},
         currencies=(currency,), fx_factors=(), correlation=((1.,),),
@@ -94,7 +94,7 @@ def exposure_request(*, paths=512, seed=42, **changes):
 
 
 if __name__ == "__main__":
-    result = run(exposure_request())
+    result = run(request=exposure_request())
     print("Sampling:", result.sampling.status)
     print("Total exact paths, including pilot:", result.sampling.total_valued_paths)
     print("Production ESS:", round(result.sampling.effective_sample_size))

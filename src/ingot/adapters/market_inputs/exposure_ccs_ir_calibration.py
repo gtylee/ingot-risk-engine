@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -40,6 +41,7 @@ class CcsIrCalibrationBasket:
     float_spread_mapping: str
     spec: LGMCalibrationSpec
     source_sha256: tuple[tuple[str, str], ...]
+    discount_curve_role: str = "DiscountingCurves"
 
     def __post_init__(self) -> None:
         instruments = tuple(self.instruments)
@@ -51,6 +53,7 @@ class CcsIrCalibrationBasket:
                 or set(projections) != {item.projection_curve_digest for item in instruments}
                 or not self.float_spread_mapping.strip()
                 or self.discount_curve_reference == ""
+                or self.discount_curve_role not in {"DiscountingCurves", "IndexForwardingCurves"}
                 or self.spec.source_curve_digest != source_curve_digest(self.discount_curve)):
             raise ValueError("CCS IR calibration basket is incomplete or inconsistently bound")
         object.__setattr__(self, "instruments", instruments)
@@ -121,7 +124,11 @@ def build_exposure_ccs_ir_calibration_inputs(
                 raise ExposureCcsMarketError(f"selected CCS swaption surface is missing for {request.factor}")
             long_discount_index = _swap_index_discount_reference(
                 surface.swap_index_base, swap_index_group, role)
-            discount_curve = market.curve_objects.get(long_discount_index)
+            # ORE's SwapIndexCurves/Discounting child names an Index, whose
+            # selected market object is resolved through IndexForwardingCurves.
+            # It is independent of the CAM currency discount curve (and can
+            # therefore receive a different XVA INDEX_CURVE scenario).
+            discount_curve = market.curve_for("IndexForwardingCurves", long_discount_index)
             if discount_curve is None:
                 raise ExposureCcsMarketError(
                     f"selected ORE swap-index discount curve is unavailable for {request.factor}: "
@@ -147,7 +154,7 @@ def build_exposure_ccs_ir_calibration_inputs(
                 if not projection_reference:
                     raise ExposureCcsMarketError(
                         f"selected ORE projection index {schedule.index_name!r} has no role curve")
-                projection_qcurve = market.curve_objects.get(projection_reference)
+                projection_qcurve = market.curve_for("IndexForwardingCurves", projection_reference)
                 if projection_qcurve is None:
                     raise ExposureCcsMarketError(
                         f"selected ORE projection curve is unavailable for {request.factor}: "
@@ -204,8 +211,17 @@ def build_exposure_ccs_ir_calibration_inputs(
                 kappa = float(model.value("Reversion/InitialValue"))
                 transform_shift = float(model.value("ParameterTransformation/ShiftHorizon", default="0.0"))
                 transform_scale = float(model.value("ParameterTransformation/Scaling", default="1.0"))
-                if transform_shift != 0.0 or transform_scale != 1.0:
-                    raise ValueError("source LGM parameter transformation is unsupported")
+                if (not isfinite(transform_shift) or transform_shift < 0.0
+                        or not isfinite(transform_scale) or transform_scale <= 0.0):
+                    raise ValueError("source LGM parameter transformation is invalid")
+                # Pinned ORE's LgmBuilder applies H* = s H - H(T) and
+                # alpha* = alpha/s (where T is ShiftHorizon). Bond loadings
+                # therefore scale by s while their state variance scales by
+                # 1/s**2; the shift is a common state-coordinate origin.
+                # These transformations preserve the swaption prices used by
+                # this bootstrap, whose bond loadings are relative H values.
+                # Keep the raw settings in source provenance; no fitted
+                # parameter correction is required.
             except (KeyError, ValueError) as exc:
                 raise ExposureCcsMarketError(f"unsupported source LGM parameterization for {request.factor}: {exc}") from exc
             spec = LGMCalibrationSpec(
@@ -217,7 +233,7 @@ def build_exposure_ccs_ir_calibration_inputs(
                 request, tuple(instruments), discount_view, long_discount_index,
                 projections, tuple(projection_references),
                 model.value("FloatSpreadMapping", default="proRata"),
-                spec, source_hashes,
+                spec, source_hashes, discount_curve_role="IndexForwardingCurves",
             )
     return CcsIrCalibrationInputs(baskets, role.role, source_hashes)
 

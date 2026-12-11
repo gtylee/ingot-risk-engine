@@ -28,6 +28,7 @@ class SourceShift:
     terms: tuple[str, ...]
     strikes: tuple[float, ...]
     index: str | None
+    currency: str | None
     is_relative: bool | None
     par_conversion_xml: str | None
     source_xml: str
@@ -57,6 +58,10 @@ FAMILIES = {
     "EquityVolatilities": ("EquityVolatility", "equity", "ShiftExpiries,ShiftStrikes"),
     "SwaptionVolatilities": ("SwaptionVolatility", "key", "ShiftExpiries,ShiftTerms,ShiftStrikes"),
     "CapFloorVolatilities": ("CapFloorVolatility", "key", "ShiftExpiries,ShiftStrikes"),
+}
+SENSITIVITY_FAMILIES = {
+    **FAMILIES,
+    "CreditCurves": ("CreditCurve", "name", "ShiftTenors"),
 }
 _PERIOD = re.compile(r"[0-9]+[DWMY]\Z", re.I)
 
@@ -176,13 +181,13 @@ def parse_sensitivity_xml(xml: str | bytes | Path) -> SensitivityDefinitions:
         raise RiskDefinitionError("SensitivityAnalysis attributes are unsupported")
     controls = {"ComputeGamma", "CrossGammaFilter", "UseSpreadedTermStructures",
                 "ParConversionExcludes", "ParSensiRemoveFixing", "ParConversionMatrixRegularisation"}
-    _children(root, controls | set(FAMILIES))
+    _children(root, controls | set(SENSITIVITY_FAMILIES))
     shifts = []
     seen = set()
     for section in root:
-        if section.tag not in FAMILIES:
+        if section.tag not in SENSITIVITY_FAMILIES:
             continue
-        entry, attribute, axes = FAMILIES[section.tag]
+        entry, attribute, axes = SENSITIVITY_FAMILIES[section.tag]
         _children(section, {entry})
         for node in section:
             allowed = {"ShiftType", "ShiftSize", "ShiftScheme"} | set(filter(None, axes.split(",")))
@@ -192,7 +197,9 @@ def parse_sensitivity_xml(xml: str | bytes | Path) -> SensitivityDefinitions:
                 allowed.add("CurveType")
             if node.tag == "CapFloorVolatility":
                 allowed.add("Index")
-            if node.tag in {"DiscountCurve", "IndexCurve", "YieldCurve", "CapFloorVolatility"}:
+            if node.tag == "CreditCurve":
+                allowed.add("Currency")
+            if node.tag in {"DiscountCurve", "IndexCurve", "YieldCurve", "CapFloorVolatility", "CreditCurve"}:
                 allowed.add("ParConversion")
             _children(node, allowed)
             qualifier = _qualifier(node, attribute)
@@ -210,6 +217,9 @@ def parse_sensitivity_xml(xml: str | bytes | Path) -> SensitivityDefinitions:
             expiries = _list(node, "ShiftExpiries", periods=True, required="ShiftExpiries" in allowed)
             terms = _list(node, "ShiftTerms", periods=True, required="ShiftTerms" in allowed)
             strikes = _list(node, "ShiftStrikes", numbers=True)
+            currency = _value(node, "Currency", required=True) if "Currency" in allowed else None
+            if currency is not None and (len(currency) != 3 or not currency.isascii() or not currency.isalpha()):
+                raise RiskDefinitionError("CreditCurve Currency must be a three-letter code")
             relative_raw = _value(node, "IsRelative", required=False) if "IsRelative" in allowed else None
             par = _one(node, "ParConversion", required=False) if "ParConversion" in allowed else None
             if par is not None:
@@ -227,7 +237,7 @@ def parse_sensitivity_xml(xml: str | bytes | Path) -> SensitivityDefinitions:
                 raise RiskDefinitionError(f"missing buckets in {node.tag}")
             shifts.append(SourceShift(section.tag, qualifier, attribute, shift_type, size, scheme,
                                       keyed_types, keyed_sizes, keyed_schemes, tenors, expiries,
-                                      terms, strikes, index,
+                                      terms, strikes, index, currency,
                                       _bool(relative_raw) if relative_raw is not None else None,
                                       ET.tostring(par, encoding="unicode") if par is not None else None,
                                       ET.tostring(node, encoding="unicode")))

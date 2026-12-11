@@ -15,7 +15,7 @@ except ImportError as exc:
 from ingot.errors import UnsupportedInputError
 from ingot.curve_views import ContinuousCurveView
 from ingot.domain import (CashflowSpec, CompiledCashflow, EvaluatedFXForward,
-                          CapFloorTrade, FXForward, RunRequest, Swap, SwapLeg,
+                          CapFloorTrade, FXForward, FXSwap, RunRequest, Swap, SwapLeg,
                           ValuationContext)
 from ingot.market_types import BuiltMarket
 from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_factor,
@@ -23,7 +23,7 @@ from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_
 from ingot.scenario_identity import canonical_day_counter
 from ingot.cashflows.ibor import compile_ibor_coupon, ql_ibor_coupon_projection_period, raw_fixing
 from ingot.conventions.indices import find_index_override, make_index
-from .ql_conventions import _date, _fx_adjusted_value_date
+from .ql_conventions import _date, _fx_adjusted_value_date, fx_value_date
 
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 NAMED_INDEX_FORWARD = "named-index-forward"
@@ -82,7 +82,12 @@ def evaluate_cashflows(
         for spec in specs:
             specs_by_trade_leg.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
         flows: list[CompiledCashflow | EvaluatedFXForward] = []
-        for trade in request.portfolio:
+        evaluation_trades = tuple(
+            component
+            for trade in request.portfolio
+            for component in (trade.components() if isinstance(trade, FXSwap) else (trade,))
+        )
+        for trade in evaluation_trades:
             if isinstance(trade, CapFloorTrade):
                 continue
             if isinstance(trade, FXForward):
@@ -99,14 +104,78 @@ def evaluate_cashflows(
                 traded_spot = fx_spot_conversion_path_factor(
                     fx_spots_asof, trade.bought_currency, trade.sold_currency)
                 fair_forward = traded_spot * factors[trade.bought_currency] / factors[trade.sold_currency]
-                notional, notional_currency = physical_fx_forward_notional(
-                    trade.bought_currency, trade.bought_amount,
-                    trade.sold_currency, trade.sold_amount, fair_forward)
+                cash_fixing_forward = None
+                if trade.settlement == "Cash":
+                    index_pair = trade.fixing_index.split("-")[-2:]
+                    direct_pair = [trade.bought_currency, trade.sold_currency]
+                    inverse_pair = [trade.sold_currency, trade.bought_currency]
+                    if index_pair not in (direct_pair, inverse_pair):
+                        raise UnsupportedInputError(
+                            f"FX fixing {trade.fixing_index} does not match "
+                            f"{trade.bought_currency}/{trade.sold_currency}"
+                        )
+                    observed_fixing = market.fixings.get((trade.fixing_index, trade.fixing_date))
+                    fixing_is_historical = (
+                        trade.fixing_date < request.context.asof
+                        or (trade.fixing_date == request.context.asof
+                            and not request.imply_todays_fixings)
+                    )
+                    if fixing_is_historical:
+                        if observed_fixing is None:
+                            raise UnsupportedInputError(
+                                f"missing required historical FX fixing {trade.fixing_index} "
+                                f"for {trade.fixing_date.isoformat()}"
+                            )
+                        if observed_fixing <= 0:
+                            raise UnsupportedInputError("historical FX fixing must be positive")
+                        if index_pair == direct_pair:
+                            cash_fixing_forward = observed_fixing
+                        else:
+                            cash_fixing_forward = 1.0 / observed_fixing
+                    else:
+                        cash_fixing_forward = None
+                    convention = request.fx_spot_conventions.get(trade.trade_id) if request.fx_spot_conventions else None
+                    if convention is None:
+                        raise UnsupportedInputError(f"FX fixing convention for {trade.trade_id} was not resolved by the ORE adapter")
+                    fixing_value_date = fx_value_date(trade.fixing_date, convention)
+                    reference_value_date = fx_value_date(request.context.asof, convention)
+                    fixing_value_date_ql = _date(fixing_value_date)
+                    reference_value_date_ql = _date(reference_value_date)
+                    # ORE's buildFxIndex(fxIndex, nonPayCcy, payCcy) resolves
+                    # a quote in pay-currency / non-pay-currency orientation.
+                    # FxIndex forecasts from the raw spot-settlement quote;
+                    # the as-of rolled spot used by deliverable forwards is a
+                    # different market value when the FX convention is spot-relative.
+                    try:
+                        index_spot = fx_spot_conversion_path_factor(
+                            market.fx_spots_raw, trade.bought_currency, trade.sold_currency)
+                    except ValueError as exc:
+                        raise UnsupportedInputError(str(exc)) from exc
+                    source_curve = market.discount_curves[trade.bought_currency]
+                    target_curve = market.discount_curves[trade.sold_currency]
+                    if cash_fixing_forward is None:
+                        cash_fixing_forward = (
+                            index_spot
+                            * source_curve.discount(fixing_value_date_ql)
+                            * target_curve.discount(reference_value_date_ql)
+                            / (source_curve.discount(reference_value_date_ql)
+                               * target_curve.discount(fixing_value_date_ql))
+                        )
+                    notional = (trade.sold_amount if trade.settlement_currency == trade.sold_currency
+                                else trade.bought_amount)
+                    notional_currency = trade.settlement_currency
+                    npv_currency = trade.settlement_currency
+                else:
+                    notional, notional_currency = physical_fx_forward_notional(
+                        trade.bought_currency, trade.bought_amount,
+                        trade.sold_currency, trade.sold_amount, fair_forward)
+                    npv_currency = trade.sold_currency
                 flows.append(EvaluatedFXForward(
                     trade.trade_id, factors[trade.bought_currency], factors[trade.sold_currency],
                     fx_to_base(trade.bought_currency), fx_to_base(trade.sold_currency),
-                    trade.sold_currency, notional_currency, notional, value_date,
+                    npv_currency, notional_currency, notional, value_date,
                     bought_fx_to_sold=traded_spot,
+                    cash_fixing_forward=cash_fixing_forward,
                 ))
                 continue
             for leg_no, leg in enumerate(trade.legs):

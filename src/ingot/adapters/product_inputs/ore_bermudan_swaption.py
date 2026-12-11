@@ -20,6 +20,9 @@ from ingot.products.bermudan_swaption import (
     BermudanUnderlying,
     ExerciseFee,
 )
+from ingot.adapters.product_inputs.ore_bermudan_payment_lag import (
+    exercise_period_days, payment_lag_days,
+)
 
 
 def _date(text: str) -> date:
@@ -191,7 +194,8 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
         raise ValueError("CallableSwapData supports exactly one Fixed and one Floating leg")
     nested_name = "FixedLegData" if kind == "Fixed" else "FloatingLegData"
     outer_allowed = {"LegType", "Payer", "Currency", "Notionals", "DayCounter",
-                     "PaymentConvention", "ScheduleData", nested_name}
+                     "PaymentConvention", "PaymentLag", "PaymentCalendar",
+                     "ScheduleData", nested_name}
     _only_children(leg, outer_allowed)
     nested = _child(leg, nested_name)
     assert nested is not None
@@ -207,8 +211,13 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
     if any(schedule.calendar().adjust(schedule[i], payment) != schedule[i]
            for i in range(1, len(schedule))):
         raise ValueError("leg payment convention would move a resolved ORE coupon payment date")
+    payment_calendar_name = _text(leg, "PaymentCalendar", required=False, default="")
+    payment_calendar = (_calendar(payment_calendar_name, calendar_resolver)
+                        if payment_calendar_name else None)
     result = {"kind": kind, "schedule": schedule, "notionals": notionals,
               "day_counter": day_counter, "payment": payment,
+              "payment_lag": payment_lag_days(leg),
+              "payment_calendar": payment_calendar,
               "currency": _text(leg, "Currency"), "payer": _bool(_text(leg, "Payer"))}
     if kind == "Fixed":
         result["rates"] = _scheduled_values(_child(nested, "Rates"), "Rate", schedule)
@@ -226,19 +235,6 @@ def _leg(leg: ET.Element, *, calendar_resolver: Callable[[str], ql.Calendar],
         result["spreads"] = _scheduled_values(_child(nested, "Spreads", required=False),
                                                "Spread", schedule, 0.0)
     return result
-
-
-def _period_days(parent: ET.Element, name: str) -> int:
-    raw = _text(parent, name, required=False, default="")
-    if not raw:
-        return 0
-    try:
-        period = ql.Period(raw)
-    except RuntimeError as exc:
-        raise ValueError(f"unsupported ORE period {raw!r}") from exc
-    if period.units() != ql.Days or period.length() < 0:
-        raise ValueError(f"ORE {name} supports only nonnegative day periods")
-    return period.length()
 
 
 def _option_node(root: ET.Element | str | bytes) -> tuple[ET.Element, ET.Element]:
@@ -298,6 +294,11 @@ def resolve_fixed_ibor_underlying(data: ET.Element, *,
         fixed_day_counter=fixed["day_counter"], floating_day_counter=floating["day_counter"],
         fixed_rates=fixed["rates"], floating_gearings=floating["gearings"],
         floating_spreads=floating["spreads"], payment_convention=ql.Unadjusted,
+        fixed_payment_lag=fixed["payment_lag"], floating_payment_lag=floating["payment_lag"],
+        fixed_payment_calendar=fixed["payment_calendar"],
+        floating_payment_calendar=floating["payment_calendar"],
+        fixed_payment_convention=fixed["payment"],
+        floating_payment_convention=floating["payment"],
         projection_index_id=floating["index_name"], reverse_option_legs_for_long=reverse_option_legs_for_long)
 
 
@@ -333,7 +334,7 @@ def resolve_ore_callable_swaption(
 
     if _bool(_text(option, "MidCouponExercise", required=False, default="false")):
         raise ValueError("ORE MidCouponExercise is unsupported; only whole-coupon Bermudan exercise is priced")
-    notice_days = _period_days(option, "NoticePeriod")
+    notice_days = exercise_period_days(option, "NoticePeriod")
     notice_calendar_name = _text(option, "NoticeCalendar", required=False, default="")
     notice_calendar = _calendar(notice_calendar_name, calendar_resolver) if notice_calendar_name else ql.NullCalendar()
     notice_convention_text = _text(option, "NoticeConvention", required=False, default="Unadjusted")
@@ -357,7 +358,7 @@ def resolve_ore_callable_swaption(
             start_date = _date(node.get("startDate")) if node.get("startDate") else None
             fee_nodes.append(ExerciseFee(amount, kind, currency=underlying.currency,
                                          start_date=start_date))
-    fee_days = _period_days(option, "ExerciseFeeSettlementPeriod")
+    fee_days = exercise_period_days(option, "ExerciseFeeSettlementPeriod")
     fee_calendar_name = _text(option, "ExerciseFeeSettlementCalendar", required=False, default="")
     fee_calendar = _calendar(fee_calendar_name, calendar_resolver) if fee_calendar_name else ql.NullCalendar()
     fee_convention_text = _text(option, "ExerciseFeeSettlementConvention", required=False,

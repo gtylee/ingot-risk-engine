@@ -138,7 +138,8 @@ def build_exposure_fx_bfrr_surface(
             smile_interpolation=first.smile_interpolation,
             time_interpolation=first.time_interpolation,
             time_weighting=first.time_weighting,
-            butterfly_error_tolerance=first.butterfly_tolerance)
+            butterfly_error_tolerance=first.butterfly_tolerance,
+            quote_duplicates=first.quote_duplicates)
     except (OSError, UnicodeError, ET.ParseError, KeyError, ValueError, RuntimeError,
             ArithmeticError, TypeError) as exc:
         raise ExposureFxVolSourceError(str(exc)) from exc

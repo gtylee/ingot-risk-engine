@@ -141,7 +141,7 @@ class LgmCCSPathBindings:
         index_backfills = dict(self.index_backfills)
         fx_backfills = dict(self.fx_reset_backfills)
         hashes = tuple(self.source_sha256)
-        dates = self.market.paths.grid.calendar_dates
+        dates = tuple(self.market.fixing_update_dates)
         asof = dates[0]
         last = dates[-1]
         if not isinstance(self.asof_fixing_treatment, AsOfFixingTreatment):

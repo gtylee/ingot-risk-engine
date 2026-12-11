@@ -118,15 +118,15 @@ model = GaussianPhysicalModel(
 )
 
 def evaluate(batch):
-    return run_batched_market_risk(plan, batch, confidence_levels=(0.99, 0.999))
+    return run_batched_market_risk(plan=plan, batch=batch, confidence_levels=(0.99, 0.999))
 
 pilot = fit_gaussian_tail_pilot(
-    model, evaluate, valuation_identity=plan.identity,
+    model=model, evaluate=evaluate, valuation_identity=plan.identity,
 )
-proposal = directional_gaussian_mixture(model, pilot, (0.99, 0.999))
-draw = GaussianImportanceDraw(model, proposal, count=4096, seed=12345)
+proposal = directional_gaussian_mixture(model=model, pilot=pilot, confidence_levels=(0.99, 0.999))
+draw = GaussianImportanceDraw(model=model, proposal=proposal, count=4096, seed=12345)
 result = evaluate(draw.batch)
-tails = estimate_draw_tails(draw, result, (0.99, 0.999), method="direct")
+tails = estimate_draw_tails(draw=draw, result=result, confidence_levels=(0.99, 0.999), method="direct")
 ```
 
 The source-bound wrappers check the exact valuation batch digest, ordered

@@ -16,14 +16,20 @@ from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings, pydate
 
 def price_lgm_capfloor(contract: CapFloorContract, market: LgmScenarioMarket,
                        fixings: LgmIndexFixings,
-                       stddev: Callable[[date, date, float], float]) -> np.ndarray:
+                       stddev: Callable[[date, date, float], float], *,
+                       volatility_type: str = "Normal", displacement: float = 0.0) -> np.ndarray:
     """Reprice an explicit vanilla cap/floor/collar without grid augmentation.
 
     Uses ORE's at-par Ibor coupon forecast periods before the fixing and
     FixingManager pseudo fixings after it. The supplied normal volatility
-    callback selects source strike/time-decay semantics. Marks, not off-grid
-    cashflow payment ledgers, are returned in the measure currency.
+    callback selects source strike/time-decay semantics. Black and
+    shifted-Black use index-rate strikes and the configured displacement.
+    Marks, not off-grid cashflow payment ledgers, are returned in the measure currency.
     """
+    if (volatility_type not in {"Normal", "Lognormal", "ShiftedLognormal"}
+            or not isfinite(displacement) or displacement < 0
+            or (volatility_type != "ShiftedLognormal" and displacement != 0)):
+        raise ValueError("invalid cap/floor volatility type or displacement")
     if contract.index_name != fixings.name:
         raise ValueError("optionlet contract and fixing index differ")
     dates = market.paths.grid.calendar_dates
@@ -62,10 +68,23 @@ def price_lgm_capfloor(contract: CapFloorContract, market: LgmScenarioMarket,
                          float(stddev(today, fixing, index_strike)))
                 if not isfinite(sigma) or sigma < 0:
                     raise ValueError("optionlet normal standard deviation must be finite and nonnegative")
-                payoff = bachelier_optionlet_unit_value(
-                    contract.gearing * rate + contract.spread,
-                    strike, abs(contract.gearing) * sigma, call,
-                )
+                if volatility_type == "Normal":
+                    payoff = bachelier_optionlet_unit_value(
+                        contract.gearing * rate + contract.spread,
+                        strike, abs(contract.gearing) * sigma, call,
+                    )
+                else:
+                    shifted_rate = rate + displacement
+                    shifted_strike = index_strike + displacement
+                    if (not np.isfinite(shifted_rate).all() or np.any(shifted_rate <= 0)
+                            or not isfinite(shifted_strike) or shifted_strike <= 0):
+                        raise ValueError("Black optionlet forward and strike must be positive after displacement")
+                    is_call = (call and contract.gearing > 0) or (not call and contract.gearing < 0)
+                    option = ql.Option.Call if is_call else ql.Option.Put
+                    payoff = abs(contract.gearing) * np.fromiter((
+                        ql.blackFormula(option, index_strike, float(forward), sigma, 1.0, displacement)
+                        for forward in rate
+                    ), dtype=float, count=len(rate))
                 total += contract.position * leg_sign * contract.notional * coupon.accrualPeriod() * payoff
             result[row] += market.cashflow_mark(contract.currency, total, today, payment)
     return result

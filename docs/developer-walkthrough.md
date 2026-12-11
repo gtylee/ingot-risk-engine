@@ -43,7 +43,9 @@ for the pair orientation named in the key.
 For a floating coupon with index accrual `a_index`, discount factors from the
 forwarding curve give the simple forward:
 
-$$L(t_0,t_1) = \frac{P_f(0,t_0)/P_f(0,t_1)-1}{a_{index}}.$$
+$$
+L(t_0,t_1) = \frac{P_f(0,t_0)/P_f(0,t_1)-1}{a_{index}}.
+$$
 
 The contractual spread is added to that index rate. The signed cash amount is
 `amount = sign * notional * coupon * a_coupon`, where `sign = -1` for a payer
@@ -54,7 +56,9 @@ factor is applied to the local PV exactly once. The elementary formula applies t
 The market layer rolls a spot-settlement FX quote back to valuation date using
 the configured currency discount factors:
 
-$$S_{asof}^{A/B} = S_{spot}^{A/B}\frac{P_B(asof,spotDate)}{P_A(asof,spotDate)},$$
+$$
+S_{asof}^{A/B} = S_{spot}^{A/B}\frac{P_B(asof,spotDate)}{P_A(asof,spotDate)},
+$$
 
 where the stored pair `(A,B)` means units of B per unit of A. An FX forward is
 valued as the bought currency's discounted amount translated to base minus the
@@ -115,21 +119,29 @@ and model before valuation.
 For piecewise-constant volatility `alpha(t)`, mean reversion `kappa(t)`, shift
 `s`, and scale `c`, the implementation computes the exact piecewise integrals
 
-$$\zeta(t)=\int_0^t \frac{\alpha(u)^2}{c^2}\,du,$$
+$$
+\zeta(t)=\int_0^t \frac{\alpha(u)^2}{c^2}\,du,
+$$
 
-$$H(t)=s+c\int_0^t \exp\left(-\int_0^u \kappa(v)\,dv\right)du.$$
+$$
+H(t)=s+c\int_0^t \exp\left(-\int_0^u \kappa(v)\,dv\right)du.
+$$
 
 The Gaussian factor has independent increments with variance
 `zeta(t1)-zeta(t0)`. In this parameterization, `kappa` changes the bond loading
 `H`; it does not damp the factor transition mean as in an OU state. Given
 factor `x_t`, the conditional bond is
 
-$$P(t,T)=\frac{P(0,T)}{P(0,t)}\exp\left(-(H(T)-H(t))x_t -
-\tfrac12(H(T)^2-H(t)^2)\zeta(t)\right).$$
+$$
+P(t,T)=\frac{P(0,T)}{P(0,t)}\exp\left(-(H(T)-H(t))x_t -
+\tfrac12(H(T)^2-H(t)^2)\zeta(t)\right).
+$$
 
 The implemented numeraire is
 
-$$N_t=\frac{\exp(H(t)x_t+\tfrac12H(t)^2\zeta(t))}{P(0,t)}.$$
+$$
+N_t=\frac{\exp(H(t)x_t+\tfrac12H(t)^2\zeta(t))}{P(0,t)}.
+$$
 
 The initial pathwise numeraire is normalized by its own time-zero value,
 so the exposure adapter enforces `N(0)=1` for every path. This formula
@@ -157,7 +169,9 @@ coupon accrual, and a payment date. Before fixing, the projected index is
 computed from the selected forwarding curve. In a represented conditional
 LGM market this has the same forward shape as deterministic pricing:
 
-$$L_t=\frac{P_f(t,t_0)/P_f(t,t_1)-1}{a_{index}}.$$
+$$
+L_t=\frac{P_f(t,t_0)/P_f(t,t_1)-1}{a_{index}}.
+$$
 
 Use the resolved index/coupon forecast interval (including fixing calendar,
 at-par or indexed coupon policy, and any reference-period stub). Add the
@@ -198,8 +212,10 @@ units: marks are currency amounts; numeraires are dimensionless.
 For each netting set and path, trades are summed first. With net value
 `V[s,p,t]`,
 
-$$EPE_s(t)=\frac1N\sum_p \max(V[s,p,t],0),\qquad
-ENE_s(t)=\frac1N\sum_p \max(-V[s,p,t],0).$$
+$$
+EPE_s(t)=\frac1N\sum_p \max(V[s,p,t],0),\qquad
+ENE_s(t)=\frac1N\sum_p \max(-V[s,p,t],0).
+$$
 
 PFE uses the non-negative half-up order statistic with index
 `floor(q*(n-1)+0.5)` over the complete path population. Path slabs must not
@@ -211,11 +227,15 @@ schedule and its canonical clock/date grid must match the profile. For supplied
 survival probabilities `S_c`/`S_o` and recoveries `R_c`/`R_o`, the implemented
 endpoint convention is
 
-$$CVA=(1-R_c)\sum_{i=1}^{m}EPE_{deflated}(t_i)\times
-[S_c(t_{i-1})-S_c(t_i)],$$
+$$
+CVA=(1-R_c)\sum_{i=1}^{m}EPE_{deflated}(t_i)\times
+[S_c(t_{i-1})-S_c(t_i)],
+$$
 
-$$DVA=(1-R_o)\sum_{i=1}^{m}ENE_{deflated}(t_i)\times
-[S_o(t_{i-1})-S_o(t_i)].$$
+$$
+DVA=(1-R_o)\sum_{i=1}^{m}ENE_{deflated}(t_i)\times
+[S_o(t_{i-1})-S_o(t_i)].
+$$
 
 There is no extra discount factor: exposure was already divided by the
 numeraire. This formula and the pure kernels are not a complete collateral,

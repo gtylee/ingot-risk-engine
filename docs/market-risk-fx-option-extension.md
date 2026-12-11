@@ -49,7 +49,11 @@ The combined typed rate/spot/vol axis count is 117 (113 existing plus four
 FX-vol buckets), with 3,160 configured rate crosses per trade. The value is
 computed on the simulation sensitivity market, not the unbumped pricing-market
 NPV report. Raw sensitivity agreement does not claim full mixed-asset report,
-full source par report or full MarketRisk gate completion. Smile, keyed
-volatility shifts, and extra FX-vol cross-gamma filters are outside this bounded
-adapter and are rejected rather than ignored. Native renderer integration is
-owned by the common market-risk reporting lane.
+full source par report or full MarketRisk gate completion. This historical comparison is for an ATM curve. A selected BFRR source
+surface is now retained at actual strike: the supported ATM expiry shift is
+added to the queried smile volatility, rather than replacing it with an ATM
+number. Non-ATM keyed FX-vol sensitivity factors and extra FX-vol cross-gamma
+filters remain outside the represented risk contract. Standalone
+[smile and RR/BF bump evidence](fx-bfrr-surface-adapter.md) is not a full
+raw-source MarketRisk gate. The common combined dispatcher renders the
+represented scope and reports remaining dependencies explicitly.

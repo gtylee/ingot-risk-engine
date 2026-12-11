@@ -83,8 +83,12 @@ class ExposureMarketAssembly:
             "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
             "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",
         }
+        optional_files = {
+            "calendarAdjustment", "xvaSensitivityMarketConfigFile",
+            "xvaSensitivityConfigFile",
+        }
         if (not required_files.issubset(self.source_files)
-                or set(self.source_files) - required_files - {"calendarAdjustment"}
+                or set(self.source_files) - required_files - optional_files
                 or self.source_files["simulationFile"] != self.simulation_source.path
                 or not self.roles or not isinstance(self.report_request, OreReportRequest)
                 or (self.curves_request is None and self.curve_columns)):
@@ -137,7 +141,12 @@ class ExposureMarketAssembly:
                 mappings = role.selector.objects[section].values
                 for name, curve in bound.items():
                     reference = mappings.get(name)
-                    if not reference or available.get(reference) is not curve:
+                    role_section = ("DiscountingCurves" if section == "DiscountingCurves"
+                                    else "IndexForwardingCurves")
+                    scenario_curve = (ccs_market.curve_for(role_section, reference)
+                                      if ccs_market is not None and reference else None)
+                    if (not reference or (available.get(reference) is not curve
+                                          and scenario_curve is not curve)):
                         raise ValueError("Exposure role curve is not its selected shared source object")
             for pair, volatility in role.fx_volatilities.items():
                 reference = role.selector.objects["FxVolatilities"].values.get(pair)

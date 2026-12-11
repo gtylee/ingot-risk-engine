@@ -1,11 +1,14 @@
 """Exact event-grid conditional marks of simple compounded overnight coupons."""
 from __future__ import annotations
 
-from math import isfinite
+from datetime import timedelta
+from math import isfinite, sqrt
 
 import numpy as np
+import QuantLib as ql
 
-from ingot.cashflows.native_path_book import OvernightPathCoupon
+from ingot.cashflows.native_path_book import OvernightOptionletPathCoupon, OvernightPathCoupon
+from ingot.capfloor.conventions import _day_counter, _qldate
 from ingot.scenario_pricing.fixing_treatment import AsOfFixingTreatment
 
 
@@ -41,7 +44,118 @@ def validate_overnight_path_source(market, coupons, observed, treatment):
 def compounded_coupon_amount(coupon, realized, remaining):
     """Resolved QL rate denominator and additive spread on the coupon clock."""
     scale = -coupon.notional*coupon.accrual if coupon.payer else coupon.notional*coupon.accrual
-    return scale*((realized*remaining-1.)/coupon.rate_accrual+coupon.spread)
+    return scale*(coupon.gearing*(realized*remaining-1.)/coupon.rate_accrual+coupon.spread)
+
+
+def iter_overnight_rate_path_states(coupons, dates, market, fixings_by_index):
+    """Yield (coupon, row, realised-prefix, future-DF-ratio, compounded-rate).
+
+    Daily known fixings use the same scenario-backfill object as term fixings;
+    the remaining suffix is forecast from the moved conditional projection
+    curve. The payment accrual and index rate denominator stay distinct.
+    """
+    coupons, dates = tuple(coupons), tuple(dates)
+    if any(not isinstance(c, OvernightPathCoupon) for c in coupons):
+        raise TypeError("typed overnight path coupon geometry required")
+    if not dates or any(c.index not in fixings_by_index for c in coupons):
+        raise ValueError("overnight path states require dates and selected index fixings")
+    if any(b < a for a, b in zip(dates, dates[1:])):
+        raise ValueError("overnight valuation dates must be ordered")
+    prefixes = [(0, 1.) for _ in coupons]
+    for row, today in enumerate(dates):
+        for n, coupon in enumerate(coupons):
+            if coupon.pay_date <= today:
+                prefixes[n] = (len(coupon.weights), 1.)
+                continue
+            i, prefix = prefixes[n]
+            fixing = fixings_by_index[coupon.index]
+            while i < len(coupon.weights) and coupon.fixing_dates[i] <= today:
+                rate = fixing.rate(today, coupon.fixing_dates[i], coupon.value_dates[i],
+                                   coupon.value_dates[i+1], coupon.weights[i])
+                prefix *= 1. + rate * coupon.weights[i]
+                i += 1
+            prefixes[n] = (i, prefix)
+            remaining = 1.
+            if i < len(coupon.weights):
+                binding = market.projection_curves[coupon.index]
+                curve = (market.conditional_projection_curves or {}).get(coupon.index, binding.curve)
+                start = market.conditional_bond(coupon.currency, today,
+                    coupon.value_dates[i], curve=curve)
+                end = market.conditional_bond(coupon.currency, today,
+                    coupon.value_dates[-1], curve=curve)
+                remaining = start / end
+            rate = (prefix * remaining - 1.) / coupon.rate_accrual
+            yield coupon, row, prefix, remaining, rate
+
+
+def price_overnight_optionlet_path_coupons(optionlets, dates, market, fixings_by_index,
+                                           surfaces_by_index):
+    """Return scenario marks for globally capped/floored compounded coupons.
+
+    The effective variance time matches QuantLib's BlackCompounding ON
+    coupon pricer. Volatility is queried on the moving clock at the first
+    remaining fixing (or valuation date + 1 day); paid coupons are zero and
+    fully fixed coupons are intrinsic.
+    """
+    optionlets, dates = tuple(optionlets), tuple(dates)
+    if any(not isinstance(o, OvernightOptionletPathCoupon) for o in optionlets):
+        raise TypeError("typed compounded overnight optionlet coupons required")
+    by_trade = {}
+    by_geometry = {}
+    for optionlet in optionlets:
+        coupon = optionlet.coupon
+        surface = surfaces_by_index.get(coupon.index)
+        if surface is None or surface.index != coupon.index:
+            raise ValueError(f"missing selected ON optionlet surface for {coupon.index}")
+        by_trade.setdefault(coupon.trade_id, np.zeros((len(dates), len(market.paths.path_ids))))
+        by_geometry.setdefault(id(coupon), []).append(optionlet)
+    coupons = tuple({id(o.coupon): o.coupon for o in optionlets}.values())
+    for coupon, row, prefix, remaining, forward in iter_overnight_rate_path_states(
+            coupons, dates, market, fixings_by_index):
+        matching = by_geometry[id(coupon)]
+        today = dates[row]
+        if coupon.pay_date <= today:
+            continue
+        last_fixing = coupon.fixing_dates[-1]
+        for optionlet in matching:
+            surface = surfaces_by_index[coupon.index]
+            strike = optionlet.strike
+            if last_fixing <= today:
+                unit = np.maximum(forward - strike, 0.) if optionlet.option_type == "cap" else np.maximum(strike - forward, 0.)
+            else:
+                first_fixing = coupon.fixing_dates[0]
+                vol_date = max(first_fixing, today + timedelta(days=1))
+                sigma = float(surface.volatility(vol_date, strike))
+                if not isfinite(sigma) or sigma < 0:
+                    raise ValueError("overnight optionlet volatility must be finite and nonnegative")
+                dc = _day_counter(surface.day_counter)
+                start_time = dc.yearFraction(_qldate(today), _qldate(first_fixing))
+                end_time = dc.yearFraction(_qldate(today), _qldate(last_fixing))
+                start = max(start_time, 0.)
+                denominator = end_time - start_time
+                if denominator <= 0 or end_time <= 0:
+                    raise ValueError("live overnight optionlet has invalid fixing clock")
+                variance_time = start
+                if abs(end_time - start) > 1.e-14:
+                    variance_time += (end_time - start) ** 3 / denominator ** 2 / 3.
+                stddev = sigma * sqrt(max(variance_time, 0.))
+                if surface.volatility_type == "Normal":
+                    option = ql.Option.Call if optionlet.option_type == "cap" else ql.Option.Put
+                    unit = np.fromiter((ql.bachelierBlackFormula(option, strike, float(f), stddev)
+                        for f in forward), dtype=float, count=len(forward))
+                else:
+                    displacement = surface.displacement
+                    if (strike + displacement <= 0 or not np.isfinite(forward).all()
+                            or np.any(forward + displacement <= 0)):
+                        raise ValueError("overnight Black forward and strike must be positive after displacement")
+                    option = ql.Option.Call if optionlet.option_type == "cap" else ql.Option.Put
+                    unit = np.fromiter((ql.blackFormula(option, strike, float(f), stddev, 1., displacement)
+                        for f in forward), dtype=float, count=len(forward))
+            amount = (optionlet.position * coupon.notional * coupon.accrual
+                      * np.asarray(unit, dtype=float))
+            by_trade[coupon.trade_id][row] += market.cashflow_mark(
+                coupon.currency, amount, today, coupon.pay_date)
+    return {trade: marks for trade, marks in by_trade.items()}
 
 
 def iter_overnight_path_contributions(coupons, dates, market, observed_fixings):

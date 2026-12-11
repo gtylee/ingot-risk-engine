@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 from datetime import date
+from dataclasses import replace
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -11,6 +12,7 @@ import pytest
 import QuantLib as ql
 
 from ingot.adapters.scenario_inputs.ore_exposure_model import load_ore_exposure_model
+from ingot.adapters.scenario_inputs.ore_exposure_model_config import transform_lgm_parameters
 from ingot.adapters.scenario_inputs.ore_exposure_calendar import resolve_process_calendar
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureScenarioMarket, _GridCurveView, generate_ore_exposure_paths,
@@ -107,6 +109,28 @@ def test_original_fixed_exposure_input_resolves_full_model_and_clocks():
     assert {name for name, _ in source.source_sha256} == {
         "ore_xml", "simulation_xml", "market_config_xml", "calendar_adjustments_xml",
     }
+
+
+def test_calibrated_lgm_parameter_transform_supports_zero_shift_and_nonunit_scaling():
+    source = load_ore_exposure_model(_SOURCE)
+    config = source.model.cross_asset.rate_models[0]
+    fields = dict(config.fields)
+    fields["ParameterTransformation/ShiftHorizon"] = "0.0"
+    fields["ParameterTransformation/Scaling"] = "1.35"
+    config = replace(config, fields=tuple(fields.items()))
+    params = replace(dict(source.rate_params)["EUR"], shift=0.0, scaling=1.0)
+
+    transformed = transform_lgm_parameters(params, config)
+
+    assert transformed.shift == 0.0
+    assert transformed.scaling == 1.35
+    assert transformed.alpha_times == params.alpha_times
+    assert transformed.alpha_values == params.alpha_values
+    assert transformed.kappa_values == params.kappa_values
+    fields["ParameterTransformation/ShiftHorizon"] = "5.0"
+    shifted = transform_lgm_parameters(params, replace(config, fields=tuple(fields.items())))
+    assert shifted.shift == pytest.approx(-LGM1F(params).H(5.0), abs=1e-14)
+    assert shifted.scaling == 1.35
 
 
 def test_grid_curve_view_records_native_source_extrapolation_and_grid_bound():
@@ -210,6 +234,112 @@ def test_original_input_paths_preserve_full_factor_axis_and_reproduce():
     sample = paths.fx_spots[pair][1]
     standard_error = sample.std(ddof=1) / np.sqrt(len(paths.path_ids))
     assert abs(sample.mean() - expected) <= 5 * standard_error
+
+
+def test_role_selected_curve_contexts_preserve_shared_reference_and_a_b_a(tmp_path):
+    """Role maps keep calibration/simulation objects distinct for shared IDs."""
+    fixture = tmp_path / "ore"
+    shutil.copytree(_ROOT / "tests/fixtures/ore_exposure_model", fixture)
+    entry = fixture / "Exposure/Input/ore_measure_lgm_fixed.xml"
+    tree = ET.parse(entry)
+    selectors = {node.get("name"): node for node in tree.findall("./Markets/Parameter")}
+    selectors["pricing"].text = "xois_usd"
+    selectors["lgmcalibration"].text = "libor"
+    selectors["fxcalibration"].text = "xois_usd"
+    selectors["simulation"].text = "xois_eur"
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+    source = load_ore_exposure_model(entry)
+    assert {role: resolved.selected_configuration
+            for role, resolved in source.market_roles.items()} == {
+                "lgmcalibration": "libor", "fxcalibration": "xois_usd",
+                "eqcalibration": "libor", "pricing": "xois_usd",
+                "simulation": "xois_eur",
+            }
+    calibration_refs = dict(source.model_discount_references)
+    simulation_refs = dict(source.scenario_discount_references)
+    shared = set(calibration_refs.values()) & set(simulation_refs.values())
+    assert shared == {"Yield/JPY/JPY6M"}
+
+    market, _ = _market(source)
+    shared_ref = next(iter(shared))
+    asof = ql.Date.from_date(source.asof)
+    clock = ql.ActualActual(ql.ActualActual.ISDA)
+    # Identical text IDs have separate selected objects and source-role maps.
+    sim_curve = market.discount_curves[shared_ref]
+    cal_curve = ql.FlatForward(asof, 0.045, clock, ql.Continuous)
+    cal_curves = {
+        reference: (cal_curve if reference == shared_ref else market.discount_curves[reference])
+        for reference in calibration_refs.values()
+    }
+    market = replace(market, calibration_discount_curves=cal_curves)
+    assert market.discount_curves[shared_ref] is sim_curve
+    assert market.calibration_discount_curves[shared_ref] is cal_curve
+    assert market.discount_curves[shared_ref] is not market.calibration_discount_curves[shared_ref]
+
+    def paths(selected_market):
+        return generate_ore_exposure_paths(source, selected_market, path_count=64).scenarios
+
+    cal_a_generated = generate_ore_exposure_paths(source, market, path_count=64)
+    cal_a = cal_a_generated.scenarios
+    assert dict(cal_a_generated.market_role_configurations)["pricing"] == "xois_usd"
+    sim_role_fingerprint = cal_a.curve_fingerprints[
+        f"ore-scenario-role:discount:{shared_ref}"]
+    assert cal_a.curve_fingerprints["JPY"] != sim_role_fingerprint
+    cal_b_curve = ql.ZeroSpreadedTermStructure(
+        ql.YieldTermStructureHandle(cal_curve),
+        ql.QuoteHandle(ql.SimpleQuote(0.001)),
+    )
+    cal_b = replace(market, calibration_discount_curves={
+        **market.calibration_discount_curves, shared_ref: cal_b_curve,
+    })
+    cal_b_paths = paths(cal_b)
+    cal_a_again = paths(market)
+    assert market.discount_curves[shared_ref] is cal_b.discount_curves[shared_ref]
+    assert cal_a.curve_fingerprints != cal_b_paths.curve_fingerprints
+    assert not np.array_equal(cal_a.numeraires["JPY"], cal_b_paths.numeraires["JPY"])
+    assert not np.array_equal(cal_a.fx_spots["JPYEUR"], cal_b_paths.fx_spots["JPYEUR"])
+    for field in ("rate_states", "fx_spots", "numeraires"):
+        for key in getattr(cal_a, field):
+            np.testing.assert_array_equal(getattr(cal_a, field)[key],
+                                          getattr(cal_a_again, field)[key])
+
+    # Reverse the selected curve role: keep calibration fixed and put the
+    # shared ID in the simulation binding used by the model context.
+    sim_source = replace(
+        source,
+        model_discount_references=source.scenario_discount_references,
+        model_discount_role="simulation",
+    )
+    sim_a = generate_ore_exposure_paths(sim_source, market, path_count=64).scenarios
+    sim_b_curve = ql.ZeroSpreadedTermStructure(
+        ql.YieldTermStructureHandle(sim_curve),
+        ql.QuoteHandle(ql.SimpleQuote(0.001)),
+    )
+    sim_b = replace(market, discount_curves={
+        **market.discount_curves, shared_ref: sim_b_curve,
+    })
+    sim_b_paths = generate_ore_exposure_paths(sim_source, sim_b, path_count=64).scenarios
+    sim_a_again = generate_ore_exposure_paths(sim_source, market, path_count=64).scenarios
+    assert sim_b.calibration_discount_curves[shared_ref] is market.calibration_discount_curves[shared_ref]
+    assert sim_a.curve_fingerprints != sim_b_paths.curve_fingerprints
+    assert not np.array_equal(sim_a.numeraires["JPY"], sim_b_paths.numeraires["JPY"])
+    assert not np.array_equal(sim_a.fx_spots["JPYEUR"], sim_b_paths.fx_spots["JPYEUR"])
+    for field in ("rate_states", "fx_spots", "numeraires"):
+        for key in getattr(sim_a, field):
+            np.testing.assert_array_equal(getattr(sim_a, field)[key],
+                                          getattr(sim_a_again, field)[key])
+
+    # A pricing selector change is part of the resolved request/source receipt,
+    # even when the scenario market roles and numerical path inputs are held fixed.
+    pricing_entry = fixture / "Exposure/Input/ore_measure_lgm_fixed.xml"
+    pricing_tree = ET.parse(pricing_entry)
+    pricing_tree.find("./Markets/Parameter[@name='pricing']").text = "xois_eur"
+    pricing_tree.write(pricing_entry, encoding="utf-8", xml_declaration=True)
+    pricing_source = load_ore_exposure_model(pricing_entry)
+    assert pricing_source.market_roles["pricing"].selected_configuration == "xois_eur"
+    pricing_paths = generate_ore_exposure_paths(pricing_source, market, path_count=64)
+    assert dict(pricing_paths.market_role_configurations)["pricing"] == "xois_eur"
+    assert pricing_paths.source_sha256 != cal_a_generated.source_sha256
 
 
 def test_extra_active_factor_family_is_reported_and_rejected(tmp_path):

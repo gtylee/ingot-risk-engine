@@ -30,7 +30,7 @@ from ingot import (
 # The compression only needs the source valuation conventions,
 # named curve roles and observed historical fixings.
 compressed = prepare_compressed_portfolio(
-    portfolio,
+    portfolio=portfolio,
     context=context,
     market_configuration=market_configuration,
     fixings=market.fixings,
@@ -49,7 +49,7 @@ request = CompressedAnalyticsRequest(
     model_kind="lgm",
     backend="numpy",          # or "torch-cpu"
 )
-result = run(request)
+result = run(request=request)
 
 print(compressed.audit.contribution_count)
 print(len(compressed.buckets), len(compressed.pricing_buckets))
@@ -155,7 +155,7 @@ updated = update_compressed_portfolio(
 )
 print(updated.receipt)
 
-result = run(CompressedAnalyticsRequest(
+result = run(request=CompressedAnalyticsRequest(
     portfolio=updated.portfolio,
     market=market,
     model=model,

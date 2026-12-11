@@ -19,9 +19,11 @@ Discount/projection closure uses the existing generic raw helper recipe;
 FX ATM volatility resolves the actual selected pair, source files, curve
 configuration, tenor quotes and calendar, instead of requiring an original
 directory or specific pair. BFRR volatility is reconstructed from the
-selected smile axes and can be compared standalone. The option report path
-explicitly rejects BFRR until end-to-end native raw-source/option parity is
-tested. Unrepresented smile/config fields fail closed.
+selected smile axes and can be compared standalone. The ordinary option
+adapter queries the selected BFRR surface at the contractual strike and
+expiry; end-to-end native raw-source option parity remains open where
+required source curve recipes are unavailable. See [BFRR evidence](fx-bfrr-surface-adapter.md).
+Unrepresented smile/config fields fail closed.
 The raw CCS compiler now validates exact supported XML field shapes,
 source notionals, schedule, term-index currency, distinct leg currencies
 and selected FX reset conventions. It no longer requires three specific
@@ -85,8 +87,9 @@ come from the configured file and actual contract index set.
 6. The independent ExposureWithCollateral/MPOR curve report inspection
    remains a bounded source route outside this market selection change.
 
-The numerical comparison boundary and all report completion statuses remain
-unchanged for the original supported files.
+The numerical comparisons above retain their original checkpoint scope.
+See [current completion semantics](cli-compatibility.md#interpreting-completion)
+for the later original-report dispatcher.
 
 Market reuse preserves the actual quote-key digest and maximum helper
 repricing residual for each generic source-built curve. CCS and linear

@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from ingot.domain import EvaluatedFXForward, FXForward, ValuationContext
+from ingot.market_types import BuiltMarket
 from ingot.market.fx import (fx_spot_conversion_factor, fx_spot_conversion_path_factor,
                              resolve_fx_spot_conversion_path)
+from ingot.pricing import price
 
 
 def test_spot_conversion_uses_direct_or_inverse_selected_quote():
@@ -52,3 +57,17 @@ def test_selected_fx_path_provenance_distinguishes_direct_inverse_and_cross_quot
     via_reporting = resolve_fx_spot_conversion_path(quotes, "GBP","USD")
     assert via_reporting.factor == pytest.approx(1.12/.8)
     assert via_reporting.source_pairs == (("EUR","GBP"),("EUR","USD"))
+
+
+@pytest.mark.parametrize(("fixing", "expected"), [(1.0, -400_000.0), (2.0, 600_000.0)])
+def test_cash_fx_forward_uses_contract_quote_for_fixed_cash_payout(fixing, expected):
+    asof = date(2016, 2, 5)
+    trade = FXForward("NDF", "CP", "NS", date(2016, 2, 8), "GBP", 1_000_000,
+                      "USD", 1_400_000, "Cash", "USD", "FX-ECB-GBP-USD",
+                      date(2016, 2, 4), date(2016, 2, 10))
+    evaluated = EvaluatedFXForward("NDF", 1.0, 1.0, fixing, 1.0, "USD", "USD",
+                                   1_400_000, date(2016, 2, 10),
+                                   bought_fx_to_sold=fixing, cash_fixing_forward=fixing)
+    market = BuiltMarket(asof, "USD", {}, {}, {}, {}, {})
+    result = price(ValuationContext(asof, "USD"), (trade,), (evaluated,), market)
+    assert result.valuations[0].npv_local == pytest.approx(expected)

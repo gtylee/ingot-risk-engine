@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date
 
 import numpy as np
+import QuantLib as ql
 
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_partition
 from ingot.adapters.product_inputs.exposure_trade_partition import (
@@ -16,7 +17,8 @@ from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLi
 from ingot.conventions.indices import make_index
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_pricing.lgm_fra import price_lgm_overnight_coupon, price_lgm_fra
-from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings
+from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings, pydate
+from ingot.scenario_pricing.lgm_sticky_swap_paths import LgmStickyDateScenarioView
 
 
 def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun, trade_ids: tuple[str,...] | None = None):
@@ -95,3 +97,56 @@ def price_exposure_lgm_fra(run: ExposureLinearCalibratedRun, trade_ids: tuple[st
     return ExposureLinearPortfolioMarks(
         result, maturities, market.paths.grid.calendar_dates,
         market.paths.identity, market.paths.model_spec_fingerprint)
+
+
+def price_exposure_fra_sticky_date_closeout_marks(run,trade_ids,closeout_grid):
+    """Price simple FRA closeout marks using default fixing state and closeout curves."""
+    trade_ids=tuple(trade_ids)
+    if (not trade_ids or len(set(trade_ids))!=len(trade_ids)
+            or getattr(closeout_grid,"mode",None)!="StickyDate"):
+        raise UnsupportedInputError("StickyDate FRA marks require exact selected trades and source grid")
+    assembly,market=run.assembly,run.calibrated_run.pricing_market
+    ordinary=price_exposure_lgm_fra(run,trade_ids)
+    if set(ordinary)!=set(trade_ids):
+        raise UnsupportedInputError("FRA default marks do not cover selected trades")
+    root=source_portfolio_root(assembly)
+    trade_nodes={node.get("id"):node for node in root.findall("Trade")
+                 if node.get("id") in set(trade_ids)}
+    terms={tid:resolve_fra(node) for tid,node in trade_nodes.items()
+           if node.findtext("TradeType")=="ForwardRateAgreement"}
+    if set(terms)!=set(trade_ids):
+        raise UnsupportedInputError("StickyDate FRA route supports simple FRA trades only")
+    bound_history={key:value for key,value in load_exposure_fixings(assembly).items()
+                   if key[0] in market.projection_curves}
+    history={}
+    for (name,day),value in bound_history.items():
+        history.setdefault(name,{})[day]=value
+    dates=market.paths.grid.calendar_dates
+    row_by_date={day:row for row,day in enumerate(dates)}
+    result={tid:np.zeros((len(dates),len(market.paths.path_ids)),dtype=float)
+            for tid in trade_ids}
+    for valuation_date,closeout_date in closeout_grid.valuation_to_close_out:
+        closeout_row=row_by_date[closeout_date]
+        view=LgmStickyDateScenarioView(market,closeout_date)
+        for tid,contract in terms.items():
+            if contract.start<=valuation_date:
+                continue
+            index=make_index(contract.index_name)
+            fixings=LgmIndexFixings(market,contract.index_name,index,
+                history.get(contract.index_name,{}),asof_update_policy="scenario_backfill",
+                scenario_market=view)
+            fixing_date=contract.fixing
+            value=index.valueDate(ql.Date.from_date(fixing_date))
+            maturity=index.maturityDate(value)
+            accrual=float(index.dayCounter().yearFraction(value,maturity))
+            rate=fixings.rate(valuation_date,fixing_date,pydate(value),pydate(maturity),accrual)
+            denominator=1.0+contract.accrual*rate
+            if np.any(denominator<=0):
+                raise UnsupportedInputError("FRA closeout advance-settlement denominator is not positive")
+            amount=(1 if contract.long else -1)*contract.notional*contract.accrual*\
+                   (rate-contract.strike)/denominator
+            result[tid][closeout_row]=view.cashflow_mark(
+                contract.currency,amount,valuation_date,contract.start)
+    assembly.assert_sources_unchanged()
+    return ExposureLinearPortfolioMarks(result,ordinary.maturity_by_trade,dates,
+        market.paths.identity,market.paths.model_spec_fingerprint)

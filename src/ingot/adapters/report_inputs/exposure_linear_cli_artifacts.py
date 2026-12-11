@@ -14,7 +14,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
     render_original_exposure_linear_lgm_reports,
 )
 from ingot.adapters.report_inputs.cva_sensitivity_source import build_source_cva_sensitivity_reports
-from ingot.reports.ore_cube import stream_ore_cube_reports
+from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_paired_raw_cube
 from ingot.reports.ore_cube import stream_ore_net_cube_with_collateral
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.inactive_csa_side import render_inactive_colva_report
@@ -39,13 +39,25 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
     All valuation runs before report serialization. The native schemas and
     configured filenames are shared with CCS; only the source adapter differs.
     """
-    run = run or build_original_exposure_linear_lgm_xva(source)
+    if run is None:
+        from xml.etree import ElementTree as ET
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+        root = ET.parse(source).getroot()
+        request = read_ore_report_request(root)
+        xva_sensitivity_base = (
+            "xvaSensitivity" in request.active_by_name
+            and not request.by_name["xva"].active
+        )
+        run = build_original_exposure_linear_lgm_xva(
+            source, allow_sensitivity_base=xva_sensitivity_base)
     assembly = run.source.assembly
     if assembly.entrypoint != Path(source).resolve():
         raise ValueError("linear path run differs from source entrypoint")
     assembly.assert_sources_unchanged()
     active = assembly.report_request.active_by_name
-    sim, xva = active["simulation"], active["xva"]
+    sim = active["simulation"]
+    xva = active.get("xva") or assembly.report_request.by_name["xva"]
+    xva_requested = xva.active
     cube_name = _safe(sim.parameter("cubeFile"), "cube.csv.gz")
     scenario_name = _safe(sim.parameter("aggregationScenarioDataFileName"), "scenariodata.csv.gz")
     raw_name = _safe(xva.parameter("rawCubeOutputFile"), "rawcube.csv")
@@ -61,11 +73,11 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
     reports = {}
     artifacts = []
 
-    def publish(name, analytic, values):
+    def publish(name, analytic, values, *, requested=True):
         if set(values) & set(reports):
             raise ValueError("configured report filenames collide")
         reports.update(values)
-        artifacts.append(_artifact(name, analytic, tuple(values)))
+        artifacts.append(_artifact(name, analytic, tuple(values), requested=requested))
 
     def block(name, analytic, files, reason):
         artifacts.append(_artifact(name, analytic, files, status="UNSUPPORTED", blockers=(reason,)))
@@ -80,15 +92,33 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         publish("scenario_cube", "simulation", {cube_name: cube})
         publish("aggregation_scenario_data", "simulation", {scenario_name: scenario})
 
-    raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
-    publish("raw_npv_cube", "xva", {raw_name: raw})
+    if run.paired_closeout_raw_cube is not None:
+        raw = stream_ore_paired_raw_cube(
+            run.discounted_cube, run.paired_closeout_raw_cube, run.assignments)
+        net = None
+    else:
+        raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
+    publish("raw_npv_cube", "xva", {raw_name: raw}, requested=xva_requested)
+    if run.paired_closeout_raw_cube is not None:
+        artifacts[-1].update({
+            "mpor_mode":"StickyDate",
+            "cashflow_mode":"NonePay",
+            "depth_semantics":{"0":"default NPV divided by default numeraire",
+                               "1":"raw closeout NPV rounded to float32"},
+            "paired_default_closeout_dates":tuple(
+                {"default":default.isoformat(),"closeout":closeout.isoformat()}
+                for default,closeout in run.source.calibrated_run.generated_paths.closeout_grid.valuation_to_close_out),
+        })
     cva_sensi = xva.parameter("cvaSensi", "N").strip().casefold() in {"y", "yes", "true", "1"}
     if run.active_exposure_by_netting_set:
         active_net = stream_ore_net_cube_with_collateral(
-            run.discounted_cube, run.assignments, run.active_exposure_by_netting_set)
-        publish("netting_cube", "xva", {net_name: active_net})
+            run.discounted_cube, run.assignments, run.active_exposure_by_netting_set,
+            closeout_depth=run.paired_closeout_raw_cube is not None)
+        publish("netting_cube", "xva", {net_name: active_net}, requested=xva_requested)
+        if run.paired_closeout_raw_cube is not None:
+            artifacts[-1]["future_depth_semantics"]="paired default-date closeout exposure after settled collateral"
         publish("active_csa_native_xva", "xva",
-                render_original_exposure_linear_lgm_reports(run))
+                render_original_exposure_linear_lgm_reports(run), requested=xva_requested)
         if cva_sensi:
             cva_reports = build_source_cva_sensitivity_reports(
                 assembly, netting_sets=tuple(sorted(run.profiles_by_netting_set)),
@@ -99,10 +129,14 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
             publish("active_cva_sensitivity", "xva", cva_reports)
             artifacts[-1]["scope"] = "source-configured CVA sensitivity on the fixed exposure profile"
     else:
-        publish("netting_cube", "xva", {net_name: net})
+        if run.paired_closeout_raw_cube is not None:
+            net = stream_ore_net_cube_with_collateral(
+                run.discounted_cube, run.assignments,
+                run.active_exposure_by_netting_set, closeout_depth=True)
+        publish("netting_cube", "xva", {net_name: net}, requested=xva_requested)
 
         publish("static_credit_and_exposure", "xva",
-                render_original_exposure_linear_lgm_reports(run))
+                render_original_exposure_linear_lgm_reports(run), requested=xva_requested)
         nets = tuple(sorted(run.profiles_by_netting_set))
         if cva_sensi:
             try:
@@ -122,7 +156,7 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
                       tuple(f"cva_sensitivity_nettingset_{name}.csv" for name in nets), str(exc))
                 block("collateral_profile", "xva",
                       tuple(f"colva_nettingset_{name}.csv" for name in nets), str(exc))
-        else:
+        elif xva_requested:
             try:
                 side = build_source_inactive_csa_side_reports(
                     assembly, netting_sets=nets, dates=run.discounted_cube.dates,

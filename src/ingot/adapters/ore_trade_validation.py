@@ -151,7 +151,7 @@ def validate_leg(
 
 
 def validate_fx_forward(data: ET.Element) -> None:
-    """Accept only physical settlement at the stated value date."""
+    """Validate the FX forward source contract, including cash settlement data."""
     if data.attrib:
         _unsupported("FxForwardData attributes")
     allowed = {"ValueDate", "BoughtCurrency", "BoughtAmount", "SoldCurrency",
@@ -165,8 +165,37 @@ def validate_fx_forward(data: ET.Element) -> None:
     required = {"ValueDate", "BoughtCurrency", "BoughtAmount", "SoldCurrency", "SoldAmount"}
     if not required.issubset(seen):
         _unsupported("incomplete FxForwardData economics")
-    settlement = (data.findtext("Settlement") or "Physical").strip()
-    if settlement.lower() != "physical":
+    settlement = (data.findtext("Settlement") or "Physical").strip().lower()
+    if settlement not in {"physical", "cash"}:
         _unsupported(f"FX Settlement {settlement!r}")
-    if data.find("SettlementData") is not None:
-        _unsupported("FX SettlementData")
+    settlement_data = data.find("SettlementData")
+    if settlement_data is not None:
+        _fields(settlement_data, {"Currency", "FXIndex", "Date", "Rules"}, "FX SettlementData")
+        rules = settlement_data.find("Rules")
+        if rules is not None:
+            _fields(rules, {"PaymentLag", "PaymentCalendar", "PaymentConvention"},
+                    "FX SettlementData Rules")
+        if settlement == "cash" and settlement_data.find("FXIndex") is None:
+            _unsupported("cash FX settlement without FXIndex")
+    elif settlement == "cash":
+        _unsupported("cash FX forward without SettlementData")
+
+
+def validate_fx_swap(data: ET.Element) -> None:
+    """Validate the compact physical FX swap fields consumed by ORE FxSwap."""
+    if data.attrib:
+        _unsupported("FxSwapData attributes")
+    allowed = {"NearDate", "FarDate", "NearBoughtCurrency", "NearBoughtAmount",
+               "NearSoldCurrency", "NearSoldAmount", "FarBoughtAmount", "FarSoldAmount",
+               "Settlement"}
+    seen: set[str] = set()
+    for child in data:
+        if child.tag not in allowed or child.tag in seen or child.attrib or list(child):
+            _unsupported(f"FxSwapData field {child.tag}")
+        seen.add(child.tag)
+    required = allowed - {"Settlement"}
+    if not required.issubset(seen):
+        _unsupported("incomplete FxSwapData economics")
+    settlement = (data.findtext("Settlement") or "Physical").strip().lower()
+    if settlement not in {"physical", "cash"}:
+        _unsupported(f"FX Swap Settlement {settlement!r}")
