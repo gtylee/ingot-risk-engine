@@ -91,3 +91,12 @@ and native settlement discounting, so it isolates the smile calculation, not
 the whole market construction. The public raw-source Products BFRR option
 still needs the selected curve dependencies documented in
 [scope reconciliation](market-risk-swaption-native-reconciliation.md).
+
+## Stochastic AMC boundary
+
+The scoped EURUSD + EUR-ESTER BFRR case does not establish stochastic path
+valuation. Pinned native ORE completed ordinary pricing, cashflow and NPV
+reports, then exited with status 139 while building the AMC cube; the same
+failure occurred with a single thread. No stochastic BFRR parity claim is
+made. The ordinary smile pricing and quote-bump checks above remain separate
+from this failed simulation route.

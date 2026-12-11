@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from importlib.metadata import version as _distribution_version
 import os
 from pathlib import Path
 import sys
@@ -18,7 +19,7 @@ from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
                           publish_resolved_report_route, report_output_directory, run)
 
 
-_VERSION = "0.1.0"
+_VERSION = _distribution_version("ingot")
 _USAGE = "usage: ingot path/to/ore.xml"
 _MINIMAL_SETUP_CALIBRATION_OUTPUTS = (
     "todaysmarketcalibration.csv",

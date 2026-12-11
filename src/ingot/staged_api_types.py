@@ -10,6 +10,7 @@ import numpy as np
 
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.cashflows import CashflowSpec
+from ingot.cashflows.native_path_book import OvernightPathCoupon
 from ingot.domain.equity_option import EquityOptionContract
 from ingot.exposure.kernels import NettingAssignments, TradeMarkCube
 from ingot.market.equity_option import EquityOptionMarket
@@ -31,6 +32,7 @@ class PreparedPlan:
 
     request: AnalyticsRequest
     cashflows: tuple[CashflowSpec, ...]
+    overnight_coupons: tuple[OvernightPathCoupon, ...]
     market_plan: PreparedNativeLgmMarket
     assignments: NettingAssignments
 

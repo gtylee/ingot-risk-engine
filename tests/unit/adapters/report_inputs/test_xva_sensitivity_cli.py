@@ -1,9 +1,14 @@
 import numpy as np
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from dataclasses import dataclass
 
 from ingot.adapters.report_inputs.xva_sensitivity_cli import (
     _base_valuation, _jacobian_rows, _scenario_factor_name,
+)
+from ingot.adapters.report_inputs.xva_sensitivity_report import (
+    aligned_volatility_keys, report_shift_size as _report_shift_size,
 )
 from ingot.market_risk.xva_sensitivity import XvaEntity
 
@@ -47,6 +52,60 @@ def test_classic_xva_scenario_csv_uses_source_factor_label():
 
     assert _scenario_factor_name(key, {key: shift}) == "DiscountCurve/EUR/0/1Y"
     assert _scenario_factor_name(None, {key: shift}) == ""
+
+
+@dataclass(frozen=True)
+class _FactorKey:
+    kind: str
+    qualifier: str
+    coordinates: tuple[tuple[str, str], ...]
+
+    def coordinate_value(self, name):
+        return dict(self.coordinates).get(name)
+
+
+def test_classic_xva_volatility_shift_size_follows_ore_node_alignment(tmp_path):
+    swaption = _FactorKey("SWAPTION_VOLATILITY", "EUR", (
+        ("expiry", "5Y"), ("term", "5Y"), ("strike", "ATM")))
+    fxvol = _FactorKey("FX_VOLATILITY", "EUR/USD", (
+        ("expiry", "5Y"), ("strike", "ATM")))
+    shifts = (SimpleNamespace(key=swaption), SimpleNamespace(key=fxvol))
+    config = tmp_path / "xvasensimarket.xml"
+    config.write_text("""<Simulation><Market>
+      <SwaptionVolatilities><Simulate>true</Simulate><Currencies>EUR</Currencies>
+        <Expiries>5Y</Expiries><Terms>5Y</Terms><SimulateATMOnly>true</SimulateATMOnly>
+      </SwaptionVolatilities>
+      <FxVolatilities><Simulate>true</Simulate><CurrencyPairs>EURUSD</CurrencyPairs>
+        <Expiries>5Y</Expiries></FxVolatilities>
+    </Market></Simulation>""")
+    assembly = SimpleNamespace(source_files={"xvaSensitivityMarketConfigFile": config},
+                               asof=date(2024, 2, 29))
+    sensitivity = SimpleNamespace(shifts=shifts)
+    aligned = aligned_volatility_keys(assembly, sensitivity)
+    assert aligned == {swaption, fxvol}
+    assert _report_shift_size(shifts[0], 0.004669, aligned) == 0.004669
+    assert _report_shift_size(shifts[1], 0.001308, aligned) == 0.001308
+
+    config.write_text(config.read_text().replace(
+        "<Expiries>5Y</Expiries></FxVolatilities>",
+        "<Expiries>5Y</Expiries><Surface><Moneyness>-0.25,0.25</Moneyness></Surface></FxVolatilities>"))
+    strike_mismatch = aligned_volatility_keys(assembly, sensitivity)
+    assert strike_mismatch == {swaption}
+    assert _report_shift_size(shifts[1], 0.001308, strike_mismatch) == 0.0
+
+    config.write_text(config.read_text().replace("<Expiries>5Y</Expiries>", "<Expiries>3Y</Expiries>", 1)
+                      .replace("<Terms>5Y</Terms>", "<Terms>3Y</Terms>")
+                      .replace("<Expiries>5Y</Expiries>", "<Expiries>3Y</Expiries>"))
+    mismatched = aligned_volatility_keys(assembly, sensitivity)
+    assert not mismatched
+    assert _report_shift_size(shifts[0], 0.004669, mismatched) == 0.0
+    assert _report_shift_size(shifts[1], 0.001308, mismatched) == 0.0
+    assert _report_shift_size(
+        SimpleNamespace(key=SimpleNamespace(kind="DISCOUNT_CURVE")), 0.0001,
+    ) == 0.0001
+    assert _report_shift_size(
+        SimpleNamespace(key=SimpleNamespace(kind="FX_SPOT")), 0.008831,
+    ) == 0.008831
 
 
 def test_classic_xva_base_preserves_cva_dva_and_trade_entity_keys():

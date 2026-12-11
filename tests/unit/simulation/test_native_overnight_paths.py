@@ -183,6 +183,48 @@ def test_configured_cad_overnight_partial_fixings_full_path_quantlib_repricing(h
         prepare_lgm_xva(req)
 
 
+def test_staged_cad_overnight_fully_fixed_unpaid_coupon_matches_run_paid_flow():
+    from ingot import prepare, simulate, value
+
+    req, declaration = _single_request()
+    trade = req.portfolio.trades[0]
+    legs = tuple(replace(leg, start=date(2024, 1, 29)) for leg in trade.legs)
+    trade = replace(trade, legs=legs)
+    _, coupons = _oracle_coupons(trade, declaration, ql.YieldTermStructureHandle())
+    fixings = {
+        (declaration.identifier, day.to_date()): .044 + (day.serialNumber() % 9) * .0001
+        for _, coupon in coupons if isinstance(coupon, ql.OvernightIndexedCoupon)
+        for day in coupon.fixingDates() if day.to_date() <= ASOF
+    }
+    req = replace(req, portfolio=Portfolio((trade,)),
+                  market=replace(req.market, fixings=fixings))
+
+    plan = prepare(request=req)
+    coupon = next(c for c in plan.overnight_coupons
+                  if c.fixing_dates[-1] < ASOF < c.pay_date)
+    scenarios = simulate(plan=plan)
+    staged = value(plan=plan, scenarios=scenarios)
+    ordinary = run(req)
+    np.testing.assert_array_equal(scenarios.market.paths.array_fingerprint,
+                                  ordinary.simulation.array_fingerprint)
+    np.testing.assert_array_equal(staged.raw_cube.marks.array,
+                                  ordinary.exposure.raw_cube.marks.array)
+
+    native_cashflow = next(row for row in ordinary.pricing.cashflows
+                           if row.trade_id == coupon.trade_id
+                           and row.leg_number == coupon.leg_no
+                           and row.payment_date == coupon.pay_date
+                           and row.accrual_start == coupon.accrual_start
+                           and row.accrual_end == coupon.accrual_end)
+    payment = staged.dates.index(coupon.pay_date)
+    same_day_paid = sum(row.signed_amount for row in ordinary.pricing.cashflows
+                        if row.trade_id == coupon.trade_id
+                        and row.payment_date == coupon.pay_date)
+    assert native_cashflow.signed_amount > 0.0  # receiver flow retains its contractual sign
+    np.testing.assert_allclose(staged.paid_flows[coupon.trade_id][payment],
+                               same_day_paid, atol=1e-10, rtol=0)
+
+
 def _cross_overnight_request(*,paths=5):
     req=cross_request("GBP",paths=paths)
     declaration=IndexOverrideSpec("USD-LOCALON","US-SET","A360",0,overnight=True)

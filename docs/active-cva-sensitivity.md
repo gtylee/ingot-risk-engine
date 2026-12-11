@@ -39,15 +39,23 @@ raw source, then evaluates the supported configured credit and market-factor
 states. It does not depend on standalone XVA being active and does not imply
 that this classic analytic can run through active NoLag closeout.
 
-The scoped raw-source comparison covers 33 CVA sensitivity keys. Keyed
-non-FX results match native; the FX-volatility component retains an
-explicitly disclosed residual of about €0.16. That residual remains visible
-and no acceptance threshold was widened. The fixture has no DVA rows, so it
-does not validate DVA sensitivity parity or support a broad DVA claim.
+The inactive-XVA raw-source comparison covers 33 zero-shift and 39 par CVA
+keys. Keyed non-FX results match native; the FX-volatility component retains
+an explicitly disclosed residual of 0.16 / 0.1608. That residual remains
+visible and no acceptance threshold was widened. This fixture has no DVA rows.
+
+A separate two-currency reverse-payer case exercises active XVA with nonzero
+DVA of 97,297.90, 33 zero-shift and 39 par keys, and FX-volatility residuals
+of 0.25 / 0.2491. These are distinct bounded cases; they do not establish
+combined-basket parity. In a separate fresh raw-only native CCS comparison,
+726,003 cube rows remained within the declared bound and XVA reports were
+byte-identical. Flow residual was at most `1.7e-8`; EPE residual at most
+`0.03`, and ENE/PFE residuals at most `0.01`. These raw-cube and XVA results
+do not broaden the classic sensitivity acceptance above.
 
 The static-credit sensitivity path reuses the already built exposure for
 credit-only states. Its earlier scoped CVA timing comparison preserved all 15
 output hashes while runtime fell from 42.55 s to 27.85 s. The classic report
-now carries CVA and DVA component values, but native validation remains
-limited to the CVA fixture described above. Neither comparison establishes
-full XVA or portfolio parity.
+carries CVA and DVA component values. Native validation remains limited to
+the distinct CVA and active reverse-payer fixtures above. Neither comparison
+establishes full XVA or portfolio parity.

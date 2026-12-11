@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ingot"
-version = "0.1.0"
+version = "0.2.0"
 description = "Independent, ORE-file-compatible rates and FX valuation engine"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,6 +13,20 @@ dependencies = ["QuantLib>=1.44", "numpy>=1.24"]
 [project.optional-dependencies]
 test = ["pytest>=8", "matplotlib>=3.8", "pandas>=2"]
 aad = ["torch>=2.7"]
+notebook = ["ipykernel>=6"]
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [project.scripts]
 ingot = "ingot.cli:main"

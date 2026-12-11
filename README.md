@@ -47,10 +47,13 @@ public factory does not expose the same two-argument operation, so a fallback
 would change the helper schedule. Install from this repository checkout:
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
+uv sync --locked
 ```
+
+For tests or notebooks, add the corresponding locked extra (for example,
+`uv sync --locked --extra test --extra notebook`). See the
+[packaging guide](docs/packaging.md) for the optional CPU AAD environment and
+wheel/sdist checks.
 
 For wheel/sdist builds, compatibility details, and release smoke checks, see
 the [packaging guide](docs/packaging.md).
@@ -123,7 +126,7 @@ standard route remains deliberately available as an independent reference.
 
 ```sh
 # Real CPU Torch and the native rates/FX AAD demonstration
-python -m pip install -e '.[aad]'
+uv sync --locked --extra aad
 python examples/native_python_aad.py
 # The same example's NumPy forward calculation works without Torch
 python examples/native_python_aad.py --numpy-only
@@ -221,7 +224,7 @@ Install the test extra and stage the pinned public ORE raw-source fixtures
 as described in the [portable test setup](docs/parallel-unit-tests.md):
 
 ```sh
-python -m pip install -e '.[test]'
+uv sync --locked --extra test
 python -m pytest -q tests/unit/sensitivity/test_repricing.py
 python scripts/run_unit_tests_parallel.py --workers 24 --output-dir /tmp/ingot-unit-run tests/unit
 python scripts/architecture/check_architecture.py

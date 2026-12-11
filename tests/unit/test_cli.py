@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from importlib.metadata import version as distribution_version
+
 from tests.fixtures.test_source_roots import NATIVE_ROOT
 
 import os
@@ -115,10 +117,11 @@ def test_missing_and_extra_arguments_match_ore_failure_channel(capsys):
 
 
 def test_version_and_hash_switches_are_available_without_ore_xml(capsys):
+    expected = f"INGOT version {distribution_version('ingot')}\n"
     assert main(["--version"]) == 0
-    assert capsys.readouterr().out == "INGOT version 0.1.0\n"
+    assert capsys.readouterr().out == expected
     assert main(["-v"]) == 0
-    assert capsys.readouterr().out == "INGOT version 0.1.0\n"
+    assert capsys.readouterr().out == expected
     assert main(["--hash"]) == 0
     result = capsys.readouterr()
     assert "INGOT source hash unavailable" in result.out
