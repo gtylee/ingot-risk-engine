@@ -44,8 +44,8 @@ def test_declared_product_operation_contracts_are_complete_and_fail_closed():
     assert "discount_curve_by_currency" in SWAP.market_roles
     assert "projection_curve_by_index" in SWAP.market_roles
     assert "expiry" in EQUITY_EUROPEAN_OPTION.lifecycle_events
-    with pytest.raises(UnsupportedAnalyticsError, match="state_delta unsupported"):
-        SWAP.invoke("state_delta")
+    assert "state_delta" in SWAP.handlers
+    assert "state_delta" not in SWAP.unsupported
     with pytest.raises(UnsupportedAnalyticsError, match="not declared"):
         EQUITY_EUROPEAN_OPTION.invoke("calibrate")
     with pytest.raises(ValueError, match="all four"):

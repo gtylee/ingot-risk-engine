@@ -10,7 +10,7 @@ from dataclasses import replace
 from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, TradeMarkCube
 from ingot.scenario_identity import ScenarioIdentity
 
-from .closeout import collateralized_closeout_paths
+from .closeout import collateral_history_and_closeout_paths, collateralized_closeout_paths
 from .margin import collateral_paths
 from .types import (CsaTerms, MarginEventSchedule, CloseoutSchedule, GapCashflowPaths,
                     CollateralStatePaths, CollateralizedCloseoutPaths)
@@ -103,3 +103,26 @@ def collateralized_closeout_from_raw_marks(
                                             initial_vm=initial_vm,
                                             remuneration_fixings=remuneration_fixings)
     return replace(result, identity=expected_identity)
+
+
+def collateral_history_and_closeout_from_raw_marks(
+    marks: TradeMarkCube, assignments: NettingAssignments, netting_set: str,
+    margin_schedule: MarginEventSchedule, closeout_schedule: CloseoutSchedule,
+    gap_cashflows: GapCashflowPaths, terms: CsaTerms, *,
+    expected_identity: ScenarioIdentity, initial_vm: float = 0.0,
+    remuneration_fixings: PathwiseFixingLedger | None = None,
+) -> tuple[CollateralStatePaths, CollateralizedCloseoutPaths]:
+    """Net once and return the full VM history plus paired default snapshots."""
+    values = _raw_netting_values(marks, assignments, netting_set,
+                                 margin_schedule, terms, expected_identity)
+    if remuneration_fixings is not None and (
+            not isinstance(remuneration_fixings, PathwiseFixingLedger)
+            or remuneration_fixings.identity != expected_identity
+            or remuneration_fixings.path_ids != marks.path_ids
+            or remuneration_fixings.currency != terms.currency):
+        raise ValueError("pathwise fixing ledger must match the collateral scenario, paths and currency")
+    return collateral_history_and_closeout_paths(
+        marks.dates, values, margin_schedule, closeout_schedule, terms,
+        gap_cashflows=gap_cashflows, identity=expected_identity,
+        netting_set=netting_set, initial_vm=initial_vm,
+        remuneration_fixings=remuneration_fixings)

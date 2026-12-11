@@ -76,6 +76,45 @@ def test_original_observation_grid_physical_european_bermudan_and_cva():
     assert result.numeraires.dates == result.dates
     assert "native_observation" in result.scope
 
+    # The mixed partition consumes the exact prepared run and delegates to
+    # the same mark valuation used by the standalone report.
+    from ingot.adapters.scenario_inputs import exposure_observation_exercise_builder as builder
+    from ingot.adapters.scenario_inputs.exposure_observation_exercise_partition import (
+        price_observation_exercise_partition,
+    )
+    selected = ("BermudanSwaptionPhysical", "BermudanSwaptionCash")
+    original_path_set = result.source.calibrated_run.pricing_market.paths
+    old_path_builder = builder.build_exposure_linear_calibrated_run
+    old_bermudan_fit = builder.fit_trade_bermudan
+    fit_calls = []
+    def counted_bermudan_fit(*args, **kwargs):
+        fit_calls.append(args[2].trade_id)
+        return old_bermudan_fit(*args, **kwargs)
+    builder.build_exposure_linear_calibrated_run = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("mixed exercise partition rebuilt portfolio scenarios"))
+    builder.fit_trade_bermudan = counted_bermudan_fit
+    try:
+        partition = price_observation_exercise_partition(result.source, selected)
+    finally:
+        builder.build_exposure_linear_calibrated_run = old_path_builder
+        builder.fit_trade_bermudan = old_bermudan_fit
+    assert partition.marks.identity == original_path_set.identity
+    assert partition.marks.model_spec_fingerprint == original_path_set.model_spec_fingerprint
+    assert partition.source is result.source
+    assert sorted(fit_calls) == sorted(selected)
+    assert set(partition.marks) == set(selected)
+    assert partition.marks.dates == original_path_set.grid.calendar_dates
+    for field in ("rate_states", "fx_spots", "numeraires"):
+        before, after = getattr(original_path_set, field), getattr(
+            partition.source.calibrated_run.pricing_market.paths, field)
+        assert before.keys() == after.keys()
+        for key in before:
+            np.testing.assert_array_equal(before[key], after[key])
+    for trade_id in selected:
+        np.testing.assert_array_equal(partition.marks.values_by_trade[trade_id], result.marks[trade_id])
+        assert partition.exercises[trade_id].exercise_event_by_path == result.exercises[trade_id].exercise_event_by_path
+        np.testing.assert_array_equal(partition.exercises[trade_id].marks, result.exercises[trade_id].marks)
+
 
     from ingot.adapters.report_inputs.exposure_observation_exercise_reports import (
         render_observation_exercise_scoped_reports,

@@ -122,6 +122,31 @@ def _curve_reference(currency: str, curve_id: str) -> str:
     return f"Yield/{currency.upper()}/{curve_id}"
 
 
+def validate_inccy_discount_reference(
+    currency: str, reference: str, config_root: ET.Element,
+) -> str:
+    """Bind an inCcy discount role to one configured curve of that currency."""
+    currency = currency.strip().upper()
+    fields = reference.split("/")
+    if (len(currency) != 3 or not currency.isascii() or not currency.isalpha()
+            or len(fields) != 3 or fields[0] != "Yield"
+            or fields[1].upper() != currency or not fields[2]):
+        raise UnsupportedInputError(
+            f"selected inCcy {currency} discount reference {reference!r} "
+            "currency differs from its role")
+    nodes = [node for node in config_root.findall("./YieldCurves/YieldCurve")
+             if (node.findtext("./CurveId") or "").strip() == fields[2]]
+    if len(nodes) != 1:
+        raise UnsupportedInputError(
+            f"selected inCcy discount reference {reference!r} has missing or duplicate curve configuration")
+    currency_nodes = nodes[0].findall("./Currency")
+    if (len(currency_nodes) != 1
+            or (currency_nodes[0].text or "").strip().upper() != currency):
+        raise UnsupportedInputError(
+            f"selected inCcy discount reference {reference!r} currency differs from its configured curve")
+    return reference
+
+
 def _deposit_index_and_terms(
     segment: ET.Element, conventions: ET.Element, quote_id: str, value: float,
     forwarding: ql.YieldTermStructureHandle,

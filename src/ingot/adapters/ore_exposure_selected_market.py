@@ -8,16 +8,19 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
+from ingot.adapters.market_inputs.exposure_ccs_curve_closure import (
     _build_curve_closure, _validate_selected_curve_roles,
 )
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot, _market_quotes
-from ingot.adapters.market_inputs.exposure_usd import (
-    ExposureUsdClosure, ExposureUsdSources, build_exposure_usd_closure,
+from ingot.adapters.market_inputs.exposure_fx_dependencies import (
+    selected_fx_smile_curve_references,
+)
+from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
+    selected_fx_forward_known_currencies, selected_native_discount_references,
 )
 from ingot.market_builders.compounded_tenor_basis_curve import build_compounded_tenor_basis_curve
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_requirements import ExposurePortfolioRequirements, selected_pair_key
 from ingot.errors import UnsupportedInputError
 
@@ -29,7 +32,6 @@ class SelectedExposureMarket:
     curve_quote_hashes: Mapping[str, str]
     blockers: Mapping[str, str]
     curve_quote_evidence: Mapping[str, tuple[str, float]]
-    source_usd: ExposureUsdClosure | None = None
 
 
 def _selected_spots(roles, paths, asof, refs, required_pairs):
@@ -131,6 +133,16 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         if len(parts) != 3 or parts[0] != "Yield" or definitions.get(parts[2]) != parts[1]:
             raise ExposureMarketAssemblyError(f"invalid selected report curve reference {reference!r}")
     refs.update(report_refs)
+    # ORE's inCcy configuration may select source curves absent from the
+    # pricing role. Resolve only the known currencies requiring their fallback.
+    if "FxOption" in requirements.kinds and "pricing" in roles:
+        refs.update(selected_fx_smile_curve_references(
+            config, roles["pricing"], requirements.option_pairs))
+    known_currencies = selected_fx_forward_known_currencies(config, refs)
+    native_discount_refs = (selected_native_discount_references(
+        roles, paths["marketConfigFile"], set(known_currencies), config_root=config)
+        if known_currencies and "pricing" in roles else {})
+    refs.update(native_discount_refs.values())
     # The legacy multi-payment-period tenor basis helper remains a strictly
     # bounded source recipe. Keep its dependency identities together if selected.
     # The generic role closure handles other currencies and configurations.
@@ -174,7 +186,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         targets = {reference: spec for reference, spec in basis_specs}
         ordinary_refs = tuple(sorted(ref for ref in refs if ref not in targets))
         curves, blockers, hashes, residuals = _build_curve_closure(
-            ordinary_refs, paths, asof, existing, spots)
+            ordinary_refs, paths, asof, existing, spots, native_discount_refs)
         pending = dict(targets)
         while pending:
             progressed = False
@@ -213,7 +225,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                 break
     else:
         curves, blockers, hashes, residuals = _build_curve_closure(
-            tuple(sorted(refs)), paths, asof, existing, spots)
+            tuple(sorted(refs)), paths, asof, existing, spots, native_discount_refs)
     # Include configured dependency references selected by the active role.
     refs.update(existing)
     for reference, digest in hashes.items():
@@ -222,9 +234,4 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             raise ExposureMarketAssemblyError(f"ambiguous selected curve id {curve_id}")
         evidence[curve_id] = digest
     by_reference = {reference: (digest, residuals[reference]) for reference, digest in hashes.items()}
-    usd = None
-    if "CapFloor" in requirements.kinds:
-        source = ExposureUsdSources(paths["curveConfigFile"], paths["conventionsFile"],
-                                    paths["marketDataFile"], asof)
-        usd = build_exposure_usd_closure(source)
-    return SelectedExposureMarket(curves, spots, evidence, blockers, by_reference, usd)
+    return SelectedExposureMarket(curves, spots, evidence, blockers, by_reference)

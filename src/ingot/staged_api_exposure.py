@@ -6,6 +6,7 @@ import numpy as np
 from ingot.domain.exposure_request import EPE, ENE, PFE, DigitalCV
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.exposure.weighted_estimation import estimate_pfe
+from ingot.exposure.sampling_results import ExposureMeasureResult, PFEResult
 from ingot.staged_api_types import (
     EquityOptionValuations, PairedCollateralRequest, StagedExposureResult,
     SwapValuations,
@@ -54,9 +55,7 @@ def _equity_option_exposure(valuations: EquityOptionValuations, measures):
     for measure in (item for item in selected if isinstance(item, PFE)):
         estimate = estimate_pfe(marks, np.zeros((len(marks), 0)), weights,
                                  measure.quantile, measure.method)
-        from ingot.native_exposure_sampling import PFEResult
         pfe.append(PFEResult(measure, (estimate[0],), (estimate[1],)))
-    from ingot.native_exposure_sampling import ExposureMeasureResult
     result = ExposureMeasureResult(
         (epe,) if epe is not None else None,
         (ene,) if ene is not None else None, tuple(pfe), None, None)
@@ -77,7 +76,6 @@ def exposure(*, valuations: SwapValuations | EquityOptionValuations,
     selected = tuple(measures) or (EPE(), ENE(), PFE())
     if any(not isinstance(item, (EPE, ENE, PFE)) for item in selected):
         raise UnsupportedAnalyticsError("staged exposure currently supports EPE, ENE and PFE")
-    from ingot.native_exposure_sampling import ExposureMeasureResult, PFEResult
     output = {}
     npath = len(valuations.identity.path_ids)
     weights = np.ones(npath)
@@ -121,14 +119,30 @@ def exposure(*, valuations: SwapValuations | EquityOptionValuations,
             or collateral.gap_cashflows.source_ledger_fingerprint
             != paid_cashflow_ledger_fingerprint(source_ledger)):
         raise ValueError("gap cashflows must derive from the exact valuation paid-flow ledger")
-    from ingot.collateral.adapter import (
-        collateral_paths_from_raw_marks, collateralized_closeout_from_raw_marks,
-    )
-    vm = collateral_paths_from_raw_marks(valuations.raw_cube, valuations.assignments,
-        collateral.netting_set, collateral.margin_schedule, collateral.terms,
+    from ingot.collateral.adapter import collateral_history_and_closeout_from_raw_marks
+    vm, closeout = collateral_history_and_closeout_from_raw_marks(
+        valuations.raw_cube, valuations.assignments, collateral.netting_set,
+        collateral.margin_schedule, collateral.closeout_schedule,
+        collateral.gap_cashflows, collateral.terms,
         expected_identity=valuations.identity, initial_vm=collateral.initial_vm)
-    closeout = collateralized_closeout_from_raw_marks(valuations.raw_cube,
-        valuations.assignments, collateral.netting_set, collateral.margin_schedule,
-        collateral.closeout_schedule, collateral.gap_cashflows, collateral.terms,
-        expected_identity=valuations.identity, initial_vm=collateral.initial_vm)
-    return StagedExposureResult(output, vm, closeout)
+    closeout_values = np.asarray(closeout.raw_exposure, dtype=float)
+    collateralized_epe = (tuple(float(np.maximum(row, 0.0).mean())
+                                for row in closeout_values)
+                          if any(isinstance(item, EPE) for item in selected) else None)
+    collateralized_ene = (tuple(float(np.maximum(-row, 0.0).mean())
+                                for row in closeout_values)
+                          if any(isinstance(item, ENE) for item in selected) else None)
+    collateralized_pfe = []
+    for item in (measure for measure in selected if isinstance(measure, PFE)):
+        if isinstance(item.method, DigitalCV):
+            raise UnsupportedAnalyticsError(
+                "DigitalCV requires retained Gaussian innovations; use empirical PFE in this staged slice")
+        estimates = tuple(estimate_pfe(row, np.zeros((npath, i)), weights,
+                                       item.quantile, item.method)
+                          for i, row in enumerate(closeout_values))
+        collateralized_pfe.append(PFEResult(item, tuple(row[0] for row in estimates),
+                                            tuple(row[1] for row in estimates)))
+    collateralized = ExposureMeasureResult(
+        collateralized_epe, collateralized_ene, tuple(collateralized_pfe), None, None)
+    return StagedExposureResult(
+        output, vm, closeout, {collateral.netting_set: collateralized})

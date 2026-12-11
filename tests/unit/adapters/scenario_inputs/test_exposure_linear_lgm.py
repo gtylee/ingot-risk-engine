@@ -40,7 +40,7 @@ from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import render_original_exposure_linear_lgm_reports
 from ingot.errors import UnsupportedInputError
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.curve_views import ContinuousCurveView
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor

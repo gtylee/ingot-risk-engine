@@ -18,7 +18,7 @@ from types import MappingProxyType
 from typing import Mapping
 import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssemblyError
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.reports.additional_result_schema import (NativeAdditionalResult, NativeAdditionalResultSet)
 from ingot.reports.additional_result_serialization import (render_native_additional_results)
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report

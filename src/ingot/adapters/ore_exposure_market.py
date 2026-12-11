@@ -33,9 +33,13 @@ from ingot.adapters.market_inputs.exposure_fx_vol import (
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
     build_exposure_ccs_calibration_market,
 )
+from ingot.adapters.market_inputs.exposure_usd import (
+    ExposureUsdSources, build_exposure_usd_closure,
+)
 from ingot.adapters.ore_exposure_market_ccs import ccs_calibration_market_summary
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_market_types import (
-    ExposureMarketAssembly, ExposureMarketAssemblyError, ExposureRoleMarket,
+    ExposureMarketAssembly, ExposureRoleMarket,
 )
 
 
@@ -63,6 +67,34 @@ def _curves_report_blockers(
         elif reference not in available:
             missing.append(f"curves: unbuilt {role} object {name}:{reference}")
     return tuple(missing)
+
+
+def _supports_legacy_usd_cubic_diagnostic(requirements, roles, curve_config: Path) -> bool:
+    """Select the bounded USD diagnostic from its resolved product/market roles.
+
+    Its source adapter models a USD LIBOR term-vol quote grid. Other cap/floor
+    contracts use the ordinary selected dependency closure and must not cause
+    this unrelated USD curve bootstrap.
+    """
+    if (requirements.kinds != {"CapFloor"}
+            or requirements.currencies != {"USD"}
+            or requirements.indexes != {"USD-LIBOR-3M"}):
+        return False
+    mapping = roles["pricing"].objects["CapFloorVolatilities"].values
+    reference = mapping.get("USD", "")
+    parts = reference.split("/")
+    if len(parts) != 3 or parts[:2] != ["CapFloorVolatility", "USD"]:
+        return False
+    root = ET.parse(curve_config).getroot()
+    nodes = [node for node in root.findall("./CapFloorVolatilities/CapFloorVolatility")
+             if (node.findtext("CurveId") or "").strip() == parts[2]]
+    if len(nodes) != 1:
+        return False
+    node = nodes[0]
+    selected_index = (node.findtext("IborIndex") or node.findtext("Index") or "").strip()
+    return (selected_index == "USD-LIBOR-3M"
+            and (node.findtext("VolatilityType") or "").strip() == "Normal"
+            and (node.findtext("InputType") or "TermVolatilities").strip() == "TermVolatilities")
 
 
 def assemble_exposure_market(
@@ -148,7 +180,12 @@ def assemble_exposure_market(
                 volatilities[mapping[key]] = fx_vol
     cubic_optionlets = None
     if kinds == {"CapFloor"}:
-        capfloor_case = capfloor_case or read_raw_usd_capfloor_case(entrypoint)
+        if capfloor_case is None and _supports_legacy_usd_cubic_diagnostic(
+                requirements, roles, paths["curveConfigFile"]):
+            capfloor_case = read_raw_usd_capfloor_case(entrypoint)
+    if capfloor_case is not None:
+        if kinds != {"CapFloor"}:
+            raise ExposureMarketAssemblyError("a CapFloor contract was supplied for another portfolio")
         expected_case_paths = (
             entrypoint, paths["portfolioFile"], paths["curveConfigFile"],
             paths["marketConfigFile"], paths["marketDataFile"],
@@ -167,8 +204,11 @@ def assemble_exposure_market(
         )
         if capfloor_case.source_sha256 != expected_case_hashes:
             raise ExposureMarketAssemblyError("CapFloor contract digests differ from resolved source files")
+        source_usd = build_exposure_usd_closure(ExposureUsdSources(
+            paths["curveConfigFile"], paths["conventionsFile"],
+            paths["marketDataFile"], asof))
         cubic_optionlets = build_raw_usd_cubic_optionlets(
-            capfloor_case, selected_market.source_usd, paths["conventionsFile"])
+            capfloor_case, source_usd, paths["conventionsFile"])
     role_markets = {}
     for role_name, selected in roles.items():
         bound_discount = {}

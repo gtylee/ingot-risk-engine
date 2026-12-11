@@ -60,6 +60,7 @@ def _build_ccs_source_yield_curve_impl(
     fixings_file: Path | None,
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    native_discount_references: Mapping[str, str] | None = None,
     capture_cashflows: bool = False,
     at_par_coupons: bool = True,
 ) -> CcsYieldRecipe:
@@ -195,7 +196,8 @@ def _build_ccs_source_yield_curve_impl(
             currency=currency, curve_id=curve_id, asof=asof, day_counter=day_counter,
             extrapolate=extrapolation in {"true", "yes", "1", "y"},
             available_curves=available_curves, selected_spots=selected_spots,
-            curve_config_file=curve_config_file,
+            native_discount_references=native_discount_references,
+            curve_config_file=curve_config_file, curve_config_root=root,
             conventions_file=conventions_file,
             fixings_file=fixings_file,
             cashflows=cashflows,
@@ -276,12 +278,14 @@ def _build_ccs_source_yield_curve_impl(
                         segment, conventions, quote_id, value, forward, discount_curve,
                         at_par_coupons=at_par_coupons)
                 else:
-                    if discount_curve is None:
+                    if discount_curve is None and discount_id not in {"", curve_id}:
                         raise UnsupportedInputError(
                             f"selected tenor-basis curve {curve_id!r} has no discount curve binding")
                     helper = _basis_helper(
                         segment, conventions, quote_id, value, curve_id, currency,
-                        forward, available_curves, discount_curve, at_par_coupons=at_par_coupons,
+                        forward, available_curves,
+                        discount_curve or ql.YieldTermStructureHandle(),
+                        at_par_coupons=at_par_coupons,
                     )
                 helpers.append((quote_id, value, helper, index_hint))
             groups.append((policy, helpers))
@@ -338,6 +342,7 @@ def build_ccs_source_yield_curve(
     fixings_file: Path | None = None,
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot] | None = None,
+    native_discount_references: Mapping[str, str] | None = None,
     capture_cashflows: bool = False,
     at_par_coupons: bool = True,
 ) -> CcsYieldRecipe:
@@ -348,6 +353,7 @@ def build_ccs_source_yield_curve(
             fixings_file=fixings_file,
             available_curves=available_curves,
             selected_spots=selected_spots or {}, capture_cashflows=capture_cashflows,
+            native_discount_references=native_discount_references,
             at_par_coupons=at_par_coupons,
         )
 

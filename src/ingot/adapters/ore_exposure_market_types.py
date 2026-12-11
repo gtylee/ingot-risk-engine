@@ -13,15 +13,12 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import ExposureCcsCalibrationMarket
+from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_source import ExposureSimulationSource
 from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets
 from ingot.market_types import ResolvedMarketRole
 from ingot.ore_definitions.curves import CurvesRequest
 from ingot.reports.ore_request import OreReportRequest
-
-
-class ExposureMarketAssemblyError(ValueError):
-    """A raw entrypoint cannot be represented by the selected Exposure market stage."""
 
 
 @dataclass(frozen=True)

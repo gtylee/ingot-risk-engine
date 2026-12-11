@@ -10,7 +10,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _convention, _curve_calendar, _curve_reference, _one,
+    _convention, _curve_calendar, _curve_reference, _one, validate_inccy_discount_reference,
 )
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _period
@@ -65,6 +65,8 @@ def _source_curve(
     day_counter: ql.DayCounter, extrapolate: bool, quote_values: Mapping[str, float],
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    native_discount_references: Mapping[str, str] | None = None,
+    curve_config_root: ET.Element | None = None,
     cashflows: list[RateHelperCashflowGroup] | None = None,
     curve_id: str | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...], CcsFxSpot, ET.Element]:
@@ -82,9 +84,18 @@ def _source_curve(
     if not isfinite(points_factor) or points_factor <= 0:
         raise UnsupportedInputError("selected FX-forward PointsFactor must be finite and positive")
     known_currency = target if currency == source else source
-    known_curve_id = _one(segment, "DiscountCurve")
-    known_curve = _required_curve(
-        available_curves, _curve_reference(known_currency, known_curve_id))
+    known_curve_id = _one(segment, "DiscountCurve", optional=True)
+    if known_curve_id:
+        known_curve_reference = _curve_reference(known_currency, known_curve_id)
+    else:
+        known_curve_reference = (native_discount_references or {}).get(known_currency)
+        if not known_curve_reference:
+            raise UnsupportedInputError(
+                f"selected FX-forward curve requires the {known_currency} inCcy discount curve")
+        if curve_config_root is None:
+            raise UnsupportedInputError("selected FX-forward fallback requires the source curve configuration")
+        validate_inccy_discount_reference(known_currency, known_curve_reference, curve_config_root)
+    known_curve = _required_curve(available_curves, known_curve_reference)
     calendar = _curve_calendar(_one(convention, "AdvanceCalendar"))
     if calendar is None:
         raise UnsupportedInputError("selected FX-forward convention has no advance calendar")
@@ -93,19 +104,57 @@ def _source_curve(
         raise UnsupportedInputError("selected FX-forward SpotDays cannot be negative")
     business_day = _bday(_one(convention, "Convention", optional=True) or "Following")
     end_of_month = _bool(convention, "EOM", default=False)
+    quote_nodes = segment.findall("./Quotes/Quote")
+    points = {}
+    for quote_node in quote_nodes:
+        quote_id = (quote_node.text or "").strip()
+        fields = quote_id.split("/")
+        if len(fields) == 5 and fields[:4] == ["FXFWD", "RATE", source, target]:
+            if quote_id in quote_values:
+                points[fields[-1].upper()] = quote_values[quote_id] / points_factor
 
     helpers = []
     raw_quotes = []
-    for quote_node in segment.findall("./Quotes/Quote"):
+    for quote_node in quote_nodes:
         quote_id = (quote_node.text or "").strip()
         fields = quote_id.split("/")
         if (len(fields) != 5 or fields[:4] != ["FXFWD", "RATE", source, target]
                 or quote_id not in quote_values):
             raise UnsupportedInputError(f"unsupported selected FX-forward quote {quote_id!r}")
-        tenor = _period(fields[-1])
+        quote = quote_values[quote_id]
+        tenor_text = fields[-1].upper()
+        if tenor_text in {"ON", "TN", "SN"}:
+            if fixing_days > 2:
+                # ORE excludes these short pillars when the spot lag exceeds
+                # two business days.
+                continue
+            if tenor_text == "ON":
+                start_days = 0
+                if fixing_days == 0:
+                    helper_spot = spot.value
+                elif fixing_days == 1:
+                    helper_spot = spot.value - points["ON"]
+                else:
+                    if "TN" not in points:
+                        continue
+                    helper_spot = spot.value - points["ON"] - points["TN"]
+            elif tenor_text == "TN":
+                start_days = 1
+                helper_spot = spot.value - points["TN"]
+            else:
+                start_days = fixing_days
+                helper_spot = spot.value
+            helpers.append(ql.FxSwapRateHelper(
+                ql.QuoteHandle(ql.SimpleQuote(points[tenor_text])),
+                ql.QuoteHandle(ql.SimpleQuote(helper_spot)),
+                ql.Period(1, ql.Days), start_days, calendar, business_day,
+                end_of_month, known_currency == source,
+                ql.YieldTermStructureHandle(known_curve)))
+            raw_quotes.append((quote_id, quote))
+            continue
+        tenor = _period(tenor_text)
         if tenor.length() <= 0:
             raise UnsupportedInputError(f"selected FX-forward tenor is not positive: {quote_id!r}")
-        quote = quote_values[quote_id]
         helpers.append(ql.FxSwapRateHelper(
             ql.QuoteHandle(ql.SimpleQuote(quote / points_factor)),
             ql.QuoteHandle(ql.SimpleQuote(spot.value)), tenor, fixing_days, calendar,

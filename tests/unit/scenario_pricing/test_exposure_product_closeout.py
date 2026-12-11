@@ -66,13 +66,35 @@ def test_source_ccs_paid_eur_flows_and_marks_reach_selected_csa_closeout():
     result = closeout_with_selected_csa(
         inputs, MarginEventSchedule(DATES, ()),
         CloseoutSchedule((DATES[0],), (DATES[2],)), numeraires,
-        CsaTerms(currency="EUR"),
+        CsaTerms(currency="EUR"), cashflow_mode="NonePay",
     )
 
     # Payment at D1 grows to D2 by N(D2)/N(D1)=2 on each path. The unrelated
     # ns-b source trade is excluded from both the marks and paid-flow totals.
     assert result.raw_exposure == ((22.0, 6.0),)
     assert result.gap_included_payment_ids == (( '["swap-a","coupon-1"]',),)
+
+
+def test_actual_date_closeout_uses_ore_bothpay_default_for_in_gap_payment():
+    book, values = _source_values()
+    inputs = ccs_closeout_inputs(book, values, netting_set="ns-a")
+    default, close = DATES[0], DATES[2]
+    assert any(default < day <= close for day in inputs.payments.payment_dates)
+    numeraires = NumerairePaths(
+        DATES, ((1, 2, 4), (1, 3, 6)), "ACT/365F", values.identity.path_ids,
+        values.identity)
+
+    result = closeout_with_selected_csa(
+        inputs, MarginEventSchedule(DATES, ()),
+        CloseoutSchedule((default,), (close,)), numeraires,
+        CsaTerms(currency="EUR"),
+    )
+
+    # ORE's ActualDate default is BothPay, so an in-gap coupon is recorded in
+    # the source ledger but omitted as a separate closeout adjustment.
+    assert result.cashflow_mode == "BothPay"
+    assert result.gap_included_payment_ids == ((),)
+    assert result.raw_exposure == ((40.0, 50.0),)
 
 
 def test_sticky_date_closeout_keeps_mpor_flows_in_mark_and_does_not_add_them_again():

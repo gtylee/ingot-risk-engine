@@ -13,7 +13,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
     _curve_calendar, _curve_reference, _day_counter, _frequency, _one,
-    _term_index,
+    _term_index, validate_inccy_discount_reference,
 )
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_basis import (
     _basis_quote_curve,
@@ -24,9 +24,8 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fx import (
 from ingot.errors import UnsupportedInputError
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
-from ingot.adapters.risk_inputs.ore_cross_currency_curve import (
-    ConfiguredCrossCurrencySegment, build_cross_currency_curve,
-)
+from ingot.adapters.risk_inputs.ore_cross_currency_declarations import ConfiguredCrossCurrencySegment
+from ingot.adapters.risk_inputs.ore_cross_currency_curve import build_cross_currency_curve
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import _convention
 from ingot.market_builders.fixed_float_cross_currency import (
     FixedFloatCCSQuote, bootstrap_fixed_float_ccs_curve,
@@ -39,8 +38,10 @@ def build_ccs_cross_currency_curve(
     currency: str, curve_id: str, asof: date, day_counter: ql.DayCounter,
     extrapolate: bool, available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
+    native_discount_references: Mapping[str, str] | None = None,
     fixings_file: Path | None = None,
     curve_config_file=None,
+    curve_config_root: ET.Element | None = None,
     conventions_file=None,
     cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
@@ -86,6 +87,7 @@ def build_ccs_cross_currency_curve(
                 basis_segment=basis_segment, fx_convention_id=fx_convention_id,
                 basis_convention_id=basis_convention_id,
                 selected_spots=selected_spots,
+                native_discount_references=native_discount_references or {},
                 curve_config_file=curve_config_file, conventions_file=conventions_file,
             )
     curve = None
@@ -101,6 +103,8 @@ def build_ccs_cross_currency_curve(
                 segment=segment, conventions=conventions, currency=currency, asof=asof,
                 day_counter=day_counter, extrapolate=extrapolate, quote_values=quote_values,
                 available_curves=available_curves, selected_spots=selected_spots,
+                native_discount_references=native_discount_references,
+                curve_config_root=curve_config_root,
                 cashflows=cashflows, curve_id=curve_id,
             )
             all_pillars.extend(pillars)
@@ -262,6 +266,7 @@ def _build_resettable_curve(
     fx_segment: ET.Element, basis_segment: ET.Element,
     fx_convention_id: str, basis_convention_id: str,
     selected_spots: Mapping[str, CcsFxSpot],
+    native_discount_references: Mapping[str, str],
     curve_config_file, conventions_file,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Use the shared resettable basis kernel for the source-selected roles."""
@@ -271,9 +276,24 @@ def _build_resettable_curve(
         node = _convention(conventions, tag, identifier)
         return {child.tag: (child.text or "").strip() for child in node}
 
+    fx_fields = config_fields("FX", fx_convention_id)
+    source = fx_fields.get("SourceCurrency", "").upper()
+    target = fx_fields.get("TargetCurrency", "").upper()
+    if currency.upper() not in {source, target}:
+        raise UnsupportedInputError("selected FX-forward currencies do not include its Yield currency")
+    known_currency = target if currency.upper() == source else source
+    fx_discount_id = _one(fx_segment, "DiscountCurve", optional=True)
+    root = ET.parse(curve_config_file).getroot()
+    if not fx_discount_id:
+        native_reference = native_discount_references.get(known_currency)
+        if not native_reference:
+            raise UnsupportedInputError(
+                f"selected FX-forward curve requires the {known_currency} inCcy discount curve")
+        validate_inccy_discount_reference(known_currency, native_reference, root)
+        fx_discount_id = native_reference.rsplit("/", 1)[-1]
     selected_ids = {
-        _one(fx_segment, "DiscountCurve"),
-        _one(basis_segment, "DiscountCurve"),
+        fx_discount_id,
+        _one(basis_segment, "DiscountCurve", optional=True) or "",
         _one(basis_segment, "ProjectionCurveDomestic"),
         _one(basis_segment, "ProjectionCurveForeign"),
     }
@@ -291,8 +311,6 @@ def _build_resettable_curve(
     curve_currencies = {}
     # The full configured mapping is needed to validate both sides of the FX
     # pair; roles and dependencies still supply the actual curve objects.
-    from xml.etree import ElementTree as ET
-    root = ET.parse(curve_config_file).getroot()
     for node in root.findall("./YieldCurves/YieldCurve"):
         configured_id = (node.findtext("./CurveId") or "").strip()
         configured_currency = (node.findtext("./Currency") or "").strip().upper()
@@ -302,12 +320,12 @@ def _build_resettable_curve(
     fx = ConfiguredCrossCurrencySegment(
         "FX Forward", fx_convention_id,
         tuple((item.text or "").strip() for item in fx_segment.findall("./Quotes/Quote")),
-        _one(fx_segment, "DiscountCurve"), _one(fx_segment, "SpotRate"),
+        fx_discount_id, _one(fx_segment, "SpotRate"),
     )
     basis = ConfiguredCrossCurrencySegment(
         "Cross Currency Basis Swap", basis_convention_id,
         tuple((item.text or "").strip() for item in basis_segment.findall("./Quotes/Quote")),
-        _one(basis_segment, "DiscountCurve"), _one(basis_segment, "SpotRate"),
+        _one(basis_segment, "DiscountCurve", optional=True) or "", _one(basis_segment, "SpotRate"),
         _one(basis_segment, "ProjectionCurveDomestic"),
         _one(basis_segment, "ProjectionCurveForeign"),
     )

@@ -107,7 +107,8 @@ def test_original_fra_path_values_feed_resolved_active_csa_closeout():
     result = closeout_with_selected_csa(
         inputs, MarginEventSchedule(values.dates, ()),
         CloseoutSchedule((default,), (payment,)), numeraire,
-        CsaTerms(currency="EUR", remuneration_rate=rate), initial_vm=opening_vm)
+        CsaTerms(currency="EUR", remuneration_rate=rate), initial_vm=opening_vm,
+        cashflow_mode="NonePay")
 
     selected = tuple(i for i, assigned in enumerate(inputs.assignments.netting_sets)
                      if assigned == netting_set)
