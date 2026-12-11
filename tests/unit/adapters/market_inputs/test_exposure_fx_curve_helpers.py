@@ -153,3 +153,104 @@ def test_no_fallback_currencies_do_not_resolve_an_inccy_role(tmp_path):
     assert selected_native_discount_references(
         {}, tmp_path / "absent-market.xml", set(), config_root=ET.Element("CurveConfiguration"),
     ) == {}
+
+
+def test_resettable_basis_accepts_already_built_non_helper_discount_role(tmp_path):
+    """The selected inccy discount is a handle, not a projection helper recipe."""
+    config = tmp_path / "curveconfig.xml"
+    conventions = tmp_path / "conventions.xml"
+    market = tmp_path / "market.txt"
+    config.write_text("""<CurveConfiguration><YieldCurves>
+      <YieldCurve><CurveId>foreign-native</CurveId><Currency>EUR</Currency>
+        <Segments><IborFallback><Type>Ibor Fallback</Type><IborIndex>EUR-EONIA</IborIndex>
+          <RfrIndex>EUR-ESTER</RfrIndex><RfrCurve>Yield/EUR/foreign-projection</RfrCurve>
+        </IborFallback></Segments>
+      </YieldCurve>
+      <YieldCurve><CurveId>foreign-projection</CurveId><Currency>EUR</Currency>
+        <DiscountCurve>foreign-projection</DiscountCurve><Segments><Simple><Type>Deposit</Type>
+          <Quotes><Quote>MM/RATE/EUR/ESTER/0D/1D</Quote></Quotes><Conventions>eur-on</Conventions>
+        </Simple></Segments><YieldCurveDayCounter>A365</YieldCurveDayCounter>
+        <InterpolationMethod>LogLinear</InterpolationMethod><InterpolationVariable>Discount</InterpolationVariable>
+      </YieldCurve>
+      <YieldCurve><CurveId>domestic-projection</CurveId><Currency>USD</Currency>
+        <DiscountCurve>domestic-projection</DiscountCurve><Segments><Simple><Type>Deposit</Type>
+          <Quotes><Quote>MM/RATE/USD/SOFR/0D/1D</Quote></Quotes><Conventions>usd-on</Conventions>
+        </Simple></Segments><YieldCurveDayCounter>A365</YieldCurveDayCounter>
+        <InterpolationMethod>LogLinear</InterpolationMethod><InterpolationVariable>Discount</InterpolationVariable>
+      </YieldCurve>
+      <YieldCurve><CurveId>cross-discount</CurveId><Currency>USD</Currency><Segments>
+        <CrossCurrency><Type>FX Forward</Type><Quotes>
+          <Quote>FXFWD/RATE/EUR/USD/ON</Quote><Quote>FXFWD/RATE/EUR/USD/TN</Quote>
+          <Quote>FXFWD/RATE/EUR/USD/1Y</Quote></Quotes>
+          <Conventions>pair-fx</Conventions><DiscountCurve/><SpotRate>FX/RATE/EUR/USD</SpotRate>
+        </CrossCurrency>
+        <CrossCurrency><Type>Cross Currency Basis Swap</Type><Quotes>
+          <Quote>CC_BASIS_SWAP/BASIS_SPREAD/USD/1D/EUR/1D/2Y</Quote>
+        </Quotes><Conventions>pair-ccs</Conventions><DiscountCurve/><SpotRate>FX/RATE/EUR/USD</SpotRate>
+          <ProjectionCurveDomestic>domestic-projection</ProjectionCurveDomestic>
+          <ProjectionCurveForeign>foreign-projection</ProjectionCurveForeign>
+        </CrossCurrency>
+      </Segments><YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      <InterpolationMethod>LogLinear</InterpolationMethod><InterpolationVariable>Discount</InterpolationVariable>
+      <Extrapolation>true</Extrapolation></YieldCurve>
+    </YieldCurves></CurveConfiguration>""")
+    conventions.write_text("""<Conventions>
+      <Deposit><Id>eur-on</Id><IndexBased>true</IndexBased><Index>EUR-ESTER</Index></Deposit>
+      <Deposit><Id>usd-on</Id><IndexBased>true</IndexBased><Index>USD-SOFR</Index></Deposit>
+      <FX><Id>pair-fx</Id><SourceCurrency>EUR</SourceCurrency><TargetCurrency>USD</TargetCurrency>
+        <SpotDays>2</SpotDays><AdvanceCalendar>TARGET,US</AdvanceCalendar><Convention>MF</Convention>
+        <PointsFactor>10000</PointsFactor><SpotRelative>true</SpotRelative></FX>
+      <CrossCurrencyBasis><Id>pair-ccs</Id><FlatIndex>USD-SOFR</FlatIndex><SpreadIndex>EUR-ESTER</SpreadIndex>
+        <SettlementDays>2</SettlementDays><SettlementCalendar>TARGET,US</SettlementCalendar>
+        <RollConvention>MF</RollConvention><IsResettable>true</IsResettable>
+        <FlatIndexIsResettable>true</FlatIndexIsResettable><FlatTenor>3M</FlatTenor><SpreadTenor>3M</SpreadTenor>
+      </CrossCurrencyBasis></Conventions>""")
+    market.write_text("""20250210 FXFWD/RATE/EUR/USD/ON 0.5
+20250210 FXFWD/RATE/EUR/USD/TN 0.5
+20250210 FXFWD/RATE/EUR/USD/1Y 180
+20250210 CC_BASIS_SWAP/BASIS_SPREAD/USD/1D/EUR/1D/2Y -0.0002
+""")
+    asof = date(2025, 2, 10)
+    qdate = ql.Date.from_date(asof)
+    curves = {
+        "Yield/EUR/foreign-native": ql.FlatForward(qdate, 0.023, ql.Actual365Fixed()),
+        "Yield/EUR/foreign-projection": ql.FlatForward(qdate, 0.022, ql.Actual365Fixed()),
+        "Yield/USD/domestic-projection": ql.FlatForward(qdate, 0.04, ql.Actual365Fixed()),
+    }
+    spot = CcsFxSpot("FX/EUR/USD", "EURUSD", "FX/RATE/EUR/USD", 1.03)
+    def build(native_refs, available=curves):
+        return build_selected_fx_forward_curve(
+            reference="Yield/USD/cross-discount", asof=asof, curve_config_file=config,
+            conventions_file=conventions, market_file=market, available_curves=available,
+            selected_spots={"FX/EUR/USD": spot}, native_discount_references=native_refs,
+        )
+
+    chosen = {"EUR": "Yield/EUR/foreign-native"}
+    result = build(chosen)
+    assert len(result.pillars) == 4
+    assert max(abs(p.residual) for p in result.pillars) < 1e-8
+    assert len(result.curve.dates()) == 5
+    with pytest.raises((UnsupportedInputError, ValueError), match="discount roles are inconsistent"):
+        build(chosen, {k: v for k, v in curves.items() if k != chosen["EUR"]})
+
+    # The explicit and inccy selections must yield the same curve. Selecting
+    # a different same-currency discount merely by projection identity must not.
+    alternate = build({"EUR": "Yield/EUR/foreign-projection"})
+    assert abs(alternate.curve.discount(alternate.curve.maxDate())
+               - result.curve.discount(result.curve.maxDate())) > 1e-4
+    tree = ET.parse(config)
+    for segment in tree.findall(".//YieldCurve[CurveId='cross-discount']/Segments/CrossCurrency"):
+        segment.find("DiscountCurve").text = "foreign-native"
+    tree.write(config)
+    explicit = build({})
+    assert explicit.curve.discount(explicit.curve.maxDate()) == result.curve.discount(result.curve.maxDate())
+
+    # Explicit FX discount and independently selected basis discount can differ.
+    tree.find(".//YieldCurve[CurveId='cross-discount']/Segments/CrossCurrency[Type='Cross Currency Basis Swap']/DiscountCurve").text = None
+    tree.write(config)
+    assert selected_fx_forward_known_currencies(
+        tree.getroot(), {"Yield/USD/cross-discount"}) == {"EUR"}
+    different_basis = build({"EUR": "Yield/EUR/foreign-projection"})
+    assert different_basis.curve.discount(different_basis.curve.maxDate()) != result.curve.discount(result.curve.maxDate())
+    with pytest.raises(UnsupportedInputError, match="basis curve requires the EUR inCcy discount curve"):
+        build({})

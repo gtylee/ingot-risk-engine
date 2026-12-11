@@ -126,7 +126,6 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
                  basis_fields: Mapping[str, str], fx_fields: Mapping[str, str],
                  quote_values: Mapping[str, float], curve_currencies: Mapping[str, str],
                  dependencies: Mapping[str, ql.YieldTermStructure], specs,
-                 fx_discount_curve_id: str,
                  fx_curve: ql.YieldTermStructure, day_counter: ql.DayCounter):
     source, target = _currency_pair(segment.spot_rate_id)
     if segment.spot_rate_id not in quote_values:
@@ -161,27 +160,18 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
                 or projection_id not in dependencies):
             raise UnsupportedSensitivityError(f"basis projection curve for {index_id!r} is inconsistent")
     flat_spec, spread_spec = specs[flat_curve_id], specs[spread_curve_id]
-    fixed_by_currency: dict[str, tuple[str, ql.YieldTermStructure]] = {}
-    for convention, spec in ((flat_convention, flat_spec), (spread_convention, spread_spec)):
-        discount_id = spec.discount_curve_id
-        if (not discount_id or discount_id not in dependencies
-                or curve_currencies.get(discount_id) != convention.currency):
-            raise UnsupportedSensitivityError(
-                f"basis index {convention.name!r} has no explicit same-currency discount dependency")
-        fixed_by_currency.setdefault(
-            convention.currency, (discount_id, dependencies[discount_id]))
+    # ORE selects the opposite-currency discount from the basis segment,
+    # not from either projection curve's own bootstrap recipe. It can be
+    # an IborFallback or another already-built source curve. The calibrated
+    # currency uses the trial curve, so the fixed handles are placeholders
+    # for that side and used only for the opposite side.
     other_currency = target if curve_currency == source else source
-    fx_discount_currency = curve_currencies.get(fx_discount_curve_id)
-    if (fx_discount_curve_id not in dependencies
-            or fx_discount_currency != other_currency):
+    basis_discount_id = segment.discount_curve_id
+    if (basis_discount_id not in dependencies
+            or curve_currencies.get(basis_discount_id) != other_currency):
         raise UnsupportedSensitivityError(
-            "resettable basis requires the selected FX discount curve for the other currency")
-    # Projection-index discount roles are not the resettable swap discount
-    # roles. The opposite-currency discount is explicitly selected by the FX
-    # forward segment; the curve being solved supplies the calibrated side.
-    external_discount = dependencies[fx_discount_curve_id]
-    fixed_by_currency = {source: (fx_discount_curve_id, external_discount),
-                         target: (fx_discount_curve_id, external_discount)}
+            "resettable basis requires the selected basis discount curve for the other currency")
+    external_discount = dependencies[basis_discount_id]
 
     flat_index = make_index(
         flat_id, forwarding_curve=ql.YieldTermStructureHandle(dependencies[flat_curve_id]),
@@ -239,8 +229,8 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
         calendar=basis_calendar, fx_calendar=fx_calendar, roll=roll,
         reference_coupon_tenor=spread_coupon_tenor,
         reset_coupon_tenor=flat_coupon_tenor, reference_index=spread_index,
-        reset_index=flat_index, fixed_source_discount=fixed_by_currency[source][1],
-        fixed_target_discount=fixed_by_currency[target][1], calibrate_currency=curve_currency,
+        reset_index=flat_index, fixed_source_discount=external_discount,
+        fixed_target_discount=external_discount, calibrate_currency=curve_currency,
         day_counter=day_counter,
     )
 
@@ -278,7 +268,7 @@ def build_cross_currency_curve(
         basis_curve, basis_pillars = _basis_curve(
             _date(asof), curve_currency, basis_segment, basis_fields,
             {**fx_fields, "SpotRate": fx_segment.spot_rate_id}, quote_values,
-            curve_currencies, dependencies, specs, fx_segment.discount_curve_id, fx_curve,
+            curve_currencies, dependencies, specs, fx_curve,
             _day_counter(day_counter_name))
         if extrapolate:
             basis_curve.enableExtrapolation()

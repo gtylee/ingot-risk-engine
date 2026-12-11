@@ -252,6 +252,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             retry_refs, paths, asof, curves, spots, native_discount_refs)
         curves.update(retry_curves)
         blockers.update(retry_blockers)
+        for reference in retry_curves:
+            blockers.pop(reference, None)
         hashes.update(retry_hashes)
         residuals.update(retry_residuals)
     # Include configured dependency references selected by the active role.
