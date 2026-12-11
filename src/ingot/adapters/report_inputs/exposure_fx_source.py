@@ -11,6 +11,8 @@ from ingot.market_types import BuiltMarket
 from ingot.market.ql_conventions import _bday, _source_calendar
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError, _ExposureFxOptionTerms
 from ingot.adapters.ore_trade_validation import UnsupportedTradeTerm, validate_fx_forward
+from ingot.adapters.product_inputs.ore_fx_forward import parse_fx_forward_data
+from ingot.errors import UnsupportedInputError
 from ingot.products.fx_option import FxOptionContract
 
 def _require_supported_base_currency(base_currency: str) -> None:
@@ -24,7 +26,7 @@ def _date(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
 
 def _source_pay_date(value_date: date, conventions_file: Path) -> date:
-    """Resolve the selected EUR/USD FX calendar for an already-settling trade date."""
+    """Resolve the default native physical FX payment date from its value/fixing date."""
     try:
         root = ET.parse(conventions_file).getroot()
     except (OSError, ET.ParseError) as exc:
@@ -63,9 +65,9 @@ def _source_pay_date(value_date: date, conventions_file: Path) -> date:
             or fields.get("SpotRelative", "true").casefold() not in {"true", "false"}):
         raise ExposureFxAdditionalResultsError("EUR/USD FX settlement convention is unsupported")
     ql_value = ql.Date(value_date.day, value_date.month, value_date.year)
-    # The portfolio maturity is the contractual value date; SpotDays controls
-    # market quote settlement starts and must not be added to that date again.
-    return _date(calendar.adjust(ql_value, convention))
+    # FxForward::build uses the convention's lag when no explicit payment
+    # data is supplied; explicit SettlementData is resolved separately.
+    return _date(calendar.advance(ql_value, spot_days, ql.Days, convention))
 
 def _market_fx_to_base(market: BuiltMarket, currency: str) -> float:
     try:
@@ -147,19 +149,12 @@ def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward
         counterparty = _required_text(envelope, "./CounterParty", "counterparty")
         netting_set = (envelope.findtext("./NettingSetId") or counterparty).strip()
         try:
-            value_date = date.fromisoformat(_required_text(data, "./ValueDate", "value date"))
-            trade = FXForward(
-                trade_id,
-                counterparty,
-                netting_set,
-                value_date,
-                _required_text(data, "./BoughtCurrency", "bought currency"),
-                float(_required_text(data, "./BoughtAmount", "bought amount")),
-                _required_text(data, "./SoldCurrency", "sold currency"),
-                float(_required_text(data, "./SoldAmount", "sold amount")),
+            trade = parse_fx_forward_data(
+                data, trade_id=trade_id, counterparty=counterparty, netting_set=netting_set,
+                conventions_file=request.conventions_file,
             )
-        except (TypeError, ValueError) as exc:
-            raise ExposureFxAdditionalResultsError(f"invalid source FX forward terms for {trade_id}") from exc
+        except (TypeError, ValueError, UnsupportedInputError) as exc:
+            raise ExposureFxAdditionalResultsError(f"invalid source FX forward terms for {trade_id}: {exc}") from exc
         if trade_id in source_trades:
             raise ExposureFxAdditionalResultsError(f"duplicate source FX trade id {trade_id}")
         source_trades[trade_id] = trade

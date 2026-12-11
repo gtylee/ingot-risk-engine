@@ -137,11 +137,17 @@ class AdditionalTradeResults:
                 raise ValueError(f"missing required additional result key(s): {sorted(absent)}")
             if {f"index[{fixed}]", f"spread[{fixed}]"} & set(trade):
                 raise ValueError("fixed swap leg cannot carry floating index results")
-        if self.product == "FxForward" and trade["settlement"] != "Physical":
-            raise ValueError("only physical FX forward additional results are supported")
+        if self.product == "FxForward":
+            if trade["settlement"] not in {"Physical", "Cash"}:
+                raise ValueError("unsupported FX forward settlement")
+            if trade["settlement"] == "Cash":
+                if "fixingDate" not in trade:
+                    raise ValueError("cash FX forward additional results require a fixing date")
+                if not trade["fixingDate"] <= trade["valueDate"] <= trade["payDate"]:
+                    raise ValueError("cash FX forward dates do not match settlement")
         expected_taxonomy = {
             "Swap": ("Interest Rate", "IR Swap"),
-            "FxForward": ("Foreign Exchange", "Forward"),
+            "FxForward": ("Foreign Exchange", "NDF" if trade.get("settlement") == "Cash" else "Forward"),
             "FxOption": ("Foreign Exchange", "Vanilla Option"),
         }[self.product]
         if (trade["isdaAssetClass"], trade["isdaBaseProduct"]) != expected_taxonomy:
@@ -177,10 +183,12 @@ class AdditionalTradeResults:
                     raise ValueError("reduced FX forward results require the source pay date on the valuation date")
             else:
                 cashflows = instrument["cashFlowResults"]
-                if (len(cashflows) != 2 or {flow.currency for flow in cashflows} !=
-                        {trade["soldCurrency"], trade["boughtCurrency"]}
+                expected_currencies = ({trade["soldCurrency"]} if trade["settlement"] == "Cash" else
+                                       {trade["soldCurrency"], trade["boughtCurrency"]})
+                if (len(cashflows) != 2
+                        or {flow.currency for flow in cashflows} != expected_currencies
                         or any(flow.pay_date != trade["payDate"] for flow in cashflows)):
-                    raise ValueError("physical FX cashFlowResults must contain both pay-date currencies")
+                    raise ValueError("FX cashFlowResults currencies must match the pay-date settlement")
         if self.product == "FxOption":
             if instrument:
                 cashflows = instrument["cashFlowResults"]

@@ -21,9 +21,9 @@ def populate_exposure_fx_forward_additional_results(
 ) -> ExposureFxAdditionalResultsPopulation:
     """Build report rows and base NPVs for the supported raw FX-forward subset.
 
-    The request must contain only physical EUR/USD forwards settling today or
-    later. The source-bound curve builder rejects any market snapshot other
-    than the pinned Exposure inputs. Callers can render ``population.rows``
+    The request supports physical EUR/USD forwards settling today or later
+    and future cash forwards settling in the sold currency. Callers can render
+    ``population.rows``
     with the existing parsed NPV report configuration.
     """
     if not isinstance(request, RunRequest):

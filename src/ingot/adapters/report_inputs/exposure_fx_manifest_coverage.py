@@ -102,6 +102,15 @@ def append_fx_request_coverage(
     else:
         statuses.append(_artifact("simulation", "simulation", False))
 
+    portfolio_details = analytics.get("portfolioDetails")
+    if portfolio_details is not None and portfolio_details.active:
+        statuses.append(_artifact(
+            "portfolio_details", "portfolioDetails", True,
+            (_output_file(portfolio_details, "riskFactorFileName", "riskFactors.csv"),
+             _output_file(portfolio_details, "marketObjectFileName", "marketObjects.csv")),
+            blockers=("the deterministic FX report inputs do not generate portfolio details",),
+        ))
+
     xva = analytics.get("xva")
     if xva is None or not xva.active:
         statuses.append(_artifact("xva", "xva", False))

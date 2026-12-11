@@ -20,14 +20,14 @@ def populate_fx_forward_additional_results(
     multiplier: float = 1.0,
     source_sha256: Sequence[tuple[str, str]] | None = None,
 ) -> AdditionalTradeResults:
-    """Build the supported physical FX-forward rows from existing market data.
+    """Build supported FX-forward rows from existing market data.
 
     ``evaluated`` must be the value-date result from INGOT's market compiler;
     its discount factors are cross-checked against the supplied ``BuiltMarket``.
     The source-backed output fields follow ``FxForward::build`` and
     ``DiscountingFxForwardEngine::calculate`` in pinned Engine bf423b2bf. This
-    adapter supports only the physical, default-pay-currency, no-discount-curve
-    override represented by INGOT's ``FXForward`` domain type. If payment is
+    adapter supports physical and future cash sold-currency settlement with
+    no discount-curve override. If physical payment is
     on the valuation date, callers must also provide the six validated source
     hashes so the reduced native result map can be bound to that exact event.
     """
@@ -37,7 +37,7 @@ def populate_fx_forward_additional_results(
     pay_date = evaluated.maturity
     if (evaluated.trade_id != trade.trade_id or pay_date is None or pay_date < trade.maturity
             or pay_date < market.asof or evaluated.npv_currency != trade.sold_currency):
-        raise ValueError("FX forward evaluation must match a physical trade settling today or later and sold-currency NPV")
+        raise ValueError("FX forward evaluation must match a trade settling today or later and sold-currency NPV")
 
     bought, sold = trade.bought_currency, trade.sold_currency
     spot_key = (bought, sold)  # Native builder requests forCcy + domCcy.
@@ -91,9 +91,13 @@ def populate_fx_forward_additional_results(
     for currency, curve in ((bought, bought_curve), (sold, sold_curve)):
         if curve.referenceDate().to_date() != market.asof:
             raise ValueError(f"{currency} discount curve reference date does not match the market asof")
+    cash = trade.settlement == "Cash"
+    if cash and (trade.settlement_currency != sold or trade.fixing_date is None
+                 or evaluated.cash_fixing_forward is None or pay_date <= market.asof):
+        raise ValueError("cash FX additional results require a future sold-currency settlement")
     trade_data = {
         "isdaAssetClass": "Foreign Exchange",
-        "isdaBaseProduct": "Forward",
+        "isdaBaseProduct": "NDF" if cash else "Forward",
         "isdaSubProduct": "",
         "isdaTransaction": "",
         "soldCurrency": sold,
@@ -102,8 +106,10 @@ def populate_fx_forward_additional_results(
         "boughtAmount": trade.bought_amount,
         "valueDate": trade.maturity,
         "payDate": pay_date,
-        "settlement": "Physical",
+        "settlement": trade.settlement,
     }
+    if cash:
+        trade_data["fixingDate"] = trade.fixing_date
     if pay_date == market.asof:
         # The pinned engine sets these before checking its event date. Under
         # its default QuantLib Settings, a same-day payment has occurred.
@@ -142,22 +148,32 @@ def populate_fx_forward_additional_results(
     settlement_discount = sold_far / sold_near
     if not isfinite(fair_forward) or fair_forward <= 0:
         raise ValueError("FX fair forward rate must be positive and finite")
-    current_notional, notional_currency = physical_fx_forward_notional(
-        bought, trade.bought_amount, sold, trade.sold_amount, fair_forward)
+    if cash:
+        bought_in_settlement = trade.bought_amount * evaluated.cash_fixing_forward
+        current_notional, notional_currency = trade.sold_amount, sold
+        reported_forward = 1.0 / evaluated.cash_fixing_forward
+        bought_flow_currency = sold
+    else:
+        current_notional, notional_currency = physical_fx_forward_notional(
+            bought, trade.bought_amount, sold, trade.sold_amount, fair_forward)
+        bought_in_settlement = trade.bought_amount * fair_forward
+        reported_forward = fair_forward
+        bought_flow_currency = bought
 
     instrument_results = {
-        "fairForwardRate": fair_forward,
+        "fairForwardRate": reported_forward,
         "currency[1]": sold,
         "currency[2]": bought,
         "fxSpot": float(spot),
         "discountFactor[1]": sold_far,
         "discountFactor[2]": bought_far,
         "legNPV[1]": -trade.sold_amount * settlement_discount,
-        "legNPV[2]": trade.bought_amount * fair_forward * settlement_discount,
+        "legNPV[2]": bought_in_settlement * settlement_discount,
         "currentNotional": current_notional,
         "notionalCurrency": notional_currency,
         "cashFlowResults": (
-            AdditionalCashflowResult(trade.bought_amount, bought, pay_date),
+            AdditionalCashflowResult(bought_in_settlement if cash else trade.bought_amount,
+                                     bought_flow_currency, pay_date),
             AdditionalCashflowResult(-trade.sold_amount, sold, pay_date),
         ),
     }

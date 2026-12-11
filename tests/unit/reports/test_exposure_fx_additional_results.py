@@ -560,3 +560,57 @@ def test_fx_additional_results_require_source_selected_xois_eur_curves(tmp_path)
         populate_exposure_fx_forward_additional_results(
             _request(tmp_path, trades, market_configuration="ois"),
         )
+
+
+def test_spot_lag_option_forecasts_delivery_but_discounts_expiry(tmp_path, monkeypatch):
+    """Pinned AnalyticEuropeanEngine uses the option's spot-delivery date for its forward."""
+    from types import SimpleNamespace
+    from ingot.adapters.report_inputs import exposure_fx_option
+    from ingot.market_types import BuiltMarket
+    from ingot.products.fx_option import FxOptionContract
+
+    asof, expiry = date(2025, 2, 10), date(2025, 3, 16)
+    conventions = tmp_path / "conventions.xml"
+    conventions.write_text("""<Conventions><FX><Id>EUR-USD-FX</Id>
+      <SourceCurrency>EUR</SourceCurrency><TargetCurrency>USD</TargetCurrency>
+      <SpotDays>2</SpotDays><AdvanceCalendar>TARGET,US</AdvanceCalendar>
+      <PointsFactor>10000</PointsFactor><SpotRelative>true</SpotRelative></FX></Conventions>""")
+    terms = FxOptionContract(
+        trade_id="delayed-spot-option", expiry=expiry, option_type="Call",
+        bought_currency="EUR", bought_amount=1_000_000, sold_currency="USD",
+        sold_amount=1_100_000, position=1, counterparty="cpty", netting_set="ns")
+    qdate = ql.Date.from_date(asof)
+    curves = {"EUR": ql.FlatForward(qdate, 0.02, ql.Actual365Fixed()),
+              "USD": ql.FlatForward(qdate, 0.04, ql.Actual365Fixed())}
+    raw = 1.12
+    spot_date = ql.Date(12, 2, 2025)
+    rolled = raw * curves["USD"].discount(spot_date) / curves["EUR"].discount(spot_date)
+    market = BuiltMarket(asof, "USD", curves, {}, {("EUR", "USD"): rolled}, {}, {},
+                         fx_spots_raw={("EUR", "USD"): raw})
+    tte = (expiry - asof).days / 365
+    vol = SimpleNamespace(black_vol=lambda *_: 0.1, black_variance=lambda *_: 0.01 * tte,
+                          time_from_reference=lambda *_: tte)
+    hashes = {key: "a" * 64 for key in (
+        "curveConfigFile", "conventionsFile", "marketDataFile", "portfolioFile", "oreXml", "pricingEnginesFile")}
+    assembly = SimpleNamespace(source_sha256=hashes, assert_sources_unchanged=lambda: None)
+    monkeypatch.setattr(exposure_fx_option, "_validate_source_engine", lambda _: ("a" * 64, "a" * 64))
+    monkeypatch.setattr(exposure_fx_option, "_source_fx_options", lambda _: ((terms,), "a" * 64))
+    monkeypatch.setattr(exposure_fx_option, "_resolve_selected_market",
+                        lambda *_: (assembly, market, {"EURUSD": vol}))
+    request = RunRequest(
+        ValuationContext(asof, "USD"), (), tmp_path, tmp_path, tmp_path / "market.txt",
+        None, tmp_path / "curveconfig.xml", conventions, tmp_path / "todaysmarket.xml",
+        "default", {"npv": "npv.csv"},
+    )
+    result = exposure_fx_option.populate_exposure_fx_option_additional_results(request)
+    expiry_spot = ql.Date(18, 3, 2025)
+    expected_forward = rolled * curves["EUR"].discount(expiry_spot) / curves["USD"].discount(expiry_spot)
+    expiry_discount = curves["USD"].discount(ql.Date.from_date(expiry))
+    expected = ql.BlackCalculator(ql.PlainVanillaPayoff(ql.Option.Call, 1.1),
+                                  expected_forward, (0.01 * tte) ** 0.5, expiry_discount).value()
+    assert result.evaluations[0].npv_local == pytest.approx(expected * 1_000_000)
+    fields = result.rows[0].instrument_results
+    assert fields["forward"] == pytest.approx(expected_forward)
+    assert fields["dividendDiscount"] == pytest.approx(curves["EUR"].discount(expiry_spot))
+    assert fields["riskFreeDiscount"] == pytest.approx(curves["USD"].discount(expiry_spot))
+    assert fields["discountFactor"] == pytest.approx(expiry_discount)
