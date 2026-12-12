@@ -147,13 +147,13 @@ def test_flat_forward_is_frozen_and_source_mutation_is_rejected():
     assert updated.view.discount_date(date(2020, 7, 13)) < before
 
 
-def test_piecewise_discount_curve_snapshots_bootstrap_nodes_and_detect_quote_change():
+def test_piecewise_discount_curve_snapshots_bootstrap_nodes_and_detect_quote_change(historical_curve_asof):
     quote = ql.SimpleQuote(0.025)
     helper = ql.DepositRateHelper(
         ql.QuoteHandle(quote), ql.Period("1Y"), 2, ql.TARGET(),
         ql.ModifiedFollowing, False, ql.Actual360())
     source = ql.PiecewiseLogLinearDiscount(
-        ql.Date(ASOF.day, ASOF.month, ASOF.year), [helper], ql.Actual365Fixed())
+        historical_curve_asof, [helper], ql.Actual365Fixed())
     horizon = date(2030, 2, 5)
     mapped = build_quantlib_curve_mapping(
         source, role="discount", through_date=horizon,
@@ -168,12 +168,12 @@ def test_piecewise_discount_curve_snapshots_bootstrap_nodes_and_detect_quote_cha
         mapped.assert_source_unchanged(source)
 
 
-def test_piecewise_linear_zero_mapping_reconstructs_zero_rate_interpolation():
+def test_piecewise_linear_zero_mapping_reconstructs_zero_rate_interpolation(historical_curve_asof):
     helper = ql.DepositRateHelper(
         ql.QuoteHandle(ql.SimpleQuote(0.025)), ql.Period("1Y"), 2,
         ql.TARGET(), ql.ModifiedFollowing, False, ql.Actual360())
     source = ql.PiecewiseLinearZero(
-        ql.Date(ASOF.day, ASOF.month, ASOF.year), [helper], ql.Actual365Fixed())
+        historical_curve_asof, [helper], ql.Actual365Fixed())
     mapped = build_quantlib_curve_mapping(
         source, role="projection", through_date=date(2025, 2, 5),
         source_identity="piecewise:zero", allow_extrapolation=True, jump_factors=())
