@@ -71,6 +71,33 @@ def test_native_xva_groups_multiple_sets_and_respects_independent_maturities():
     assert [float(row["ExpectedCollateral"]) for row in n2] == [70., 0., 0.]
 
 
+def test_native_report_reads_t0_only_for_nets_without_supplied_collateral(monkeypatch):
+    inputs = _inputs()
+    default = render_native_inactive_csa_xva_reports(inputs)
+    inputs = replace(inputs, expected_collateral_by_netting_set={"N1": (7., 6., 5.)})
+    values = inputs.discounted_cube.values
+    storage_type = type(values)
+    original = storage_type.__getitem__
+    reads = []
+
+    def observe(storage, index):
+        if storage is values:
+            reads.append(index)
+        return original(storage, index)
+
+    monkeypatch.setattr(storage_type, "__getitem__", observe)
+    reports = render_native_inactive_csa_xva_reports(inputs)
+
+    # Both N2 positions, once in storage order. No scan during N1 or any
+    # individual trade XVA/exposure rendering, even though those remain live.
+    assert reads == [0, 2]
+    n1 = _rows(reports["exposure_nettingset_N1.csv"])
+    assert [float(row["ExpectedCollateral"]) for row in n1] == [7., 6., 5.]
+    assert all(reports[name] == default[name] for name in default
+               if name != "exposure_nettingset_N1.csv")
+    assert all(float(row["CVA"]) > 0. for row in _rows(reports["xva.csv"]) if row["#TradeId"])
+
+
 def test_active_computed_funding_is_not_silently_zeroed():
     inputs = _inputs()
     active = ("CVA", "DVA", "FBA", "FCAexOwnSP")
