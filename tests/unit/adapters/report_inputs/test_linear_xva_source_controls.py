@@ -307,16 +307,54 @@ def test_double_cube_rejects_invalid_boolean(tmp_path):
             tmp_path, params={"useDoublePrecisionCubes": "sometimes"}))
 
 
-@pytest.mark.parametrize("name,token", [("storeSurvivalProbabilities", "Y"), ("storeFlows", "Y"),
-                                         ("storeCreditStateNPVs", "2")])
-def test_double_cube_rejects_extra_simulation_depth_or_survival(tmp_path, name, token):
+@pytest.mark.parametrize("name,token", [
+    ("storeSurvivalProbabilities", "Y"), ("storeFlows", "Y"), ("storeCreditStateNPVs", "2"),
+    ("storeExerciseValues", "Y"), ("storeSensis", "Y"), ("cubeNpvOverlay", "Y"),
+    ("allowPartialScenarios", "Y"), ("scenarioFile", "externally-supplied.csv"),
+    ("amc", "Y"), ("amcCg", "Full"),
+])
+def test_double_cube_rejects_extra_simulation_modes_before_model(tmp_path, monkeypatch, name, token):
     source = _source(tmp_path, params={"useDoublePrecisionCubes": "Y"})
     tree = ET.parse(source)
-    analytic = ET.SubElement(tree.find("Analytics"), "Analytic", type="simulation")
-    ET.SubElement(analytic, "Parameter", name=name).text = token
+    simulation = ET.SubElement(tree.find("Analytics"), "Analytic", type="simulation")
+    ET.SubElement(simulation, "Parameter", name="active").text = "Y"
+    ET.SubElement(simulation, "Parameter", name="baseCurrency").text = "GBP"
+    ET.SubElement(simulation, "Parameter", name=name).text = token
     tree.write(source)
-    with pytest.raises(UnsupportedInputError, match="useDoublePrecisionCubes"):
-        read_linear_xva_source_controls(source)
+    monkeypatch.setattr(linear, "build_exposure_linear_calibrated_run",
+                        lambda *args, **kwargs: pytest.fail("unsupported source reached model calibration"))
+    with pytest.raises(UnsupportedInputError, match=f"useDoublePrecisionCubes.*{name}"):
+        linear.build_original_exposure_linear_lgm_xva(source)
+    tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='useDoublePrecisionCubes']").text = "N"
+    tree.write(source)
+    assert not read_linear_xva_source_controls(source).double_precision_cubes
+
+
+@pytest.mark.parametrize("explicit,setup,npv,compatible", [
+    ("GBP", "USD", "USD", True), ("USD", "GBP", "GBP", False),
+    ("", "GBP", "USD", True), ("", "USD", "GBP", False),
+    ("", "", "GBP", True), ("", "", "USD", False), ("", "", "", False),
+])
+def test_double_cube_uses_native_exposure_base_precedence(tmp_path, explicit, setup, npv, compatible):
+    source = _source(tmp_path, params={"useDoublePrecisionCubes": "Y"})
+    tree = ET.parse(source)
+    setup_node = ET.SubElement(tree.getroot(), "Setup")
+    ET.SubElement(setup_node, "Parameter", name="baseCurrency").text = setup
+    analytics = tree.find("Analytics")
+    npv_node = ET.SubElement(analytics, "Analytic", type="npv")
+    ET.SubElement(npv_node, "Parameter", name="baseCurrency").text = npv
+    simulation = ET.SubElement(analytics, "Analytic", type="simulation")
+    ET.SubElement(simulation, "Parameter", name="active").text = "Y"
+    ET.SubElement(simulation, "Parameter", name="baseCurrency").text = explicit
+    ET.SubElement(simulation, "Parameter", name="storeExerciseValues").text = "N"
+    ET.SubElement(simulation, "Parameter", name="storeSensis").text = "N"
+    ET.SubElement(simulation, "Parameter", name="amcCg").text = "Disabled"
+    tree.write(source)
+    if compatible:
+        assert read_linear_xva_source_controls(source).double_precision_cubes
+    else:
+        with pytest.raises(UnsupportedInputError, match="requires simulation baseCurrency.*to match XVA baseCurrency"):
+            read_linear_xva_source_controls(source)
 
 
 def test_double_cube_cli_dispatch_cannot_fall_back_to_unrelated_analytics(tmp_path):

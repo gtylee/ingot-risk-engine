@@ -46,8 +46,17 @@ def _read_cube(source, scratch):
     return read_ore_npv_cube(source)
 
 
-def test_named_double_precision_runs_independent_native_linear_cli(original_sources, tmp_path):
+@pytest.mark.parametrize("explicit_simulation_base", [True, False])
+def test_named_double_precision_runs_independent_native_linear_cli(
+    original_sources, tmp_path, explicit_simulation_base,
+):
     candidate = _tiny_linear_book(original_sources, tmp_path / "ingot")
+    if not explicit_simulation_base:
+        entry = candidate / "Input/ore.xml"
+        tree = ET.parse(entry)
+        simulation = tree.find("./Analytics/Analytic[@type='simulation']")
+        simulation.remove(simulation.find("Parameter[@name='baseCurrency']"))
+        tree.write(entry)
     shutil.copytree(tmp_path / "ingot", tmp_path / "native")
     native = tmp_path / "native/Examples/Case"
     raw = _raw_hashes(candidate)
@@ -115,3 +124,35 @@ def test_double_precision_preserves_named_funding_semantics(original_sources, tm
     scope = next(item for item in manifest["artifacts"] if item["name"] == "simulation_scope")
     assert scope["cube_storage_precision"] == "float64"
     assert _raw_hashes(candidate) == _raw_hashes(native) == raw
+
+
+@pytest.mark.parametrize("name,value,diagnostic", [
+    ("baseCurrency", "USD", "simulation baseCurrency"),
+    ("storeExerciseValues", "Y", "storeExerciseValues"),
+    ("storeSensis", "Y", "storeSensis"),
+    ("cubeNpvOverlay", "Y", "cubeNpvOverlay"),
+])
+def test_unrepresented_double_cube_scope_cannot_publish_cube_or_xva(
+    original_sources, tmp_path, name, value, diagnostic,
+):
+    candidate = _tiny_linear_book(original_sources, tmp_path / "ingot")
+    entry = candidate / "Input/ore.xml"
+    tree = ET.parse(entry)
+    simulation = tree.find("./Analytics/Analytic[@type='simulation']")
+    control = simulation.find(f"Parameter[@name='{name}']")
+    if control is None:
+        control = ET.SubElement(simulation, "Parameter", name=name)
+    control.text = value
+    tree.write(entry)
+    raw = _raw_hashes(candidate)
+    output = _execute(candidate)
+    assert output.returncode == 255
+    message = output.stdout + output.stderr
+    assert "useDoublePrecisionCubes" in message and diagnostic in message
+    bundle = candidate / "Output"
+    manifest = json.loads((bundle / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"] and not manifest["computed_report_files"]
+    assert all(not (bundle / name).exists() for name in (
+        "cube.csv.gz", "rawcube.csv", "netcube.csv", "xva.csv",
+    ))
+    assert _raw_hashes(candidate) == raw

@@ -77,6 +77,48 @@ def requests_double_precision_xva(ore_xml: str | Path) -> bool:
     return False
 
 
+def _require_double_precision_simulation_scope(
+    root: ET.Element, xva: Mapping[str, str],
+) -> None:
+    simulations = root.findall("./Analytics/Analytic[@type='simulation']")
+    nodes = simulations[0].findall("./Parameter") if simulations else ()
+    simulation = {node.get("name"): (node.text or "").strip() for node in nodes}
+    if len(simulations) > 1 or len(nodes) != len(simulation) or None in simulation:
+        raise UnsupportedInputError("useDoublePrecisionCubes requires unambiguous simulation parameters")
+
+    # Native oreapp selects the exposure base from simulation, then Setup,
+    # then NPV. Its XVA base is a separate setting. This route prices and
+    # nets in a single base, which the source binding also checks against LGM.
+    exposure_base = simulation.get("baseCurrency")
+    for selector in ("./Setup", "./Analytics/Analytic[@type='npv']"):
+        if exposure_base:
+            break
+        values = root.findall(f"{selector}/Parameter[@name='baseCurrency']")
+        if len(values) > 1:
+            raise UnsupportedInputError("useDoublePrecisionCubes requires unambiguous inherited baseCurrency")
+        exposure_base = (values[0].text or "").strip() if values else ""
+    if ((exposure_base or _flag(simulation, "active"))
+            and exposure_base != xva["baseCurrency"]):
+        raise UnsupportedInputError(
+            "useDoublePrecisionCubes requires simulation baseCurrency "
+            f"{exposure_base or '<unset>'!r} to match XVA baseCurrency {xva['baseCurrency']!r}")
+
+    unsupported = [name for name in (
+        "storeFlows", "storeExerciseValues", "storeSensis", "storeSurvivalProbabilities",
+        "cubeNpvOverlay", "allowPartialScenarios", "amc",
+    ) if _flag(simulation, name)]
+    if simulation.get("storeCreditStateNPVs", "0") not in {"", "0"}:
+        unsupported.append("storeCreditStateNPVs")
+    if simulation.get("amcCg", "") not in {"", "Disabled"}:
+        unsupported.append("amcCg")
+    if simulation.get("scenarioFile"):
+        unsupported.append("simulation scenarioFile")
+    unsupported.extend(name for name in ("cptyCubeFile", "nettingSetCubeFile") if xva.get(name))
+    if unsupported:
+        raise UnsupportedInputError(
+            "useDoublePrecisionCubes does not support requested controls: " + ", ".join(unsupported))
+
+
 def requested_linear_adjustments(params: Mapping[str,str]) -> tuple[str,...]:
     """Resolve actual requests; names may additionally activate native fields."""
     return tuple(name.upper() for name in ("cva","dva","fva") if _flag(params,name))
@@ -150,15 +192,7 @@ def read_linear_xva_source_controls(
         raise UnsupportedInputError(
             "useDoublePrecisionCubes supports ordinary Symmetric XVA only, without allocation or sensitivity")
     if double_precision_cubes:
-        sim_nodes = root.findall("./Analytics/Analytic[@type='simulation']/Parameter")
-        simulation = {node.get("name"): (node.text or "").strip() for node in sim_nodes}
-        if (params.get("cptyCubeFile") or params.get("nettingSetCubeFile")
-                or _flag(simulation, "storeSurvivalProbabilities")
-                or _flag(simulation, "storeFlows")
-                or simulation.get("storeCreditStateNPVs", "0") not in {"", "0"}):
-            raise UnsupportedInputError(
-                "useDoublePrecisionCubes does not support counterparty survival, stored flows, "
-                "credit states or external auxiliary cubes")
+        _require_double_precision_simulation_scope(root, params)
     # Native oreapp.cpp parses these independently. Reject active mechanisms
     # whose economic/report semantics are not represented by static credit.
     unsupported=tuple(name for name in (

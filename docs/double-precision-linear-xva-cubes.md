@@ -21,9 +21,11 @@ supported local fixed, term-rate, and overnight swaps and deliverable FX
 forwards with inactive CSAs, no paired closeout, Symmetric calculation, and
 no allocation. Existing named credit and funding settings still apply,
 including the ordinary term-swap and FX-forward scope for one-sided
-funding. The flag does not enable active collateral, MPOR, CCS, nonlinear
-products, sensitivity, stored flows, credit-state cubes or counterparty
-survival cubes.
+funding. The simulation base (whether explicit or inherited) must match
+the XVA reporting base. The flag does not enable active collateral, MPOR,
+CCS, nonlinear products, sensitivity, stored flows, exercise values, credit
+states or survival cubes. NPV overlay, external or partial scenarios, and
+AMC/AMC-CG simulation are also outside this route.
 
 On the tagged synthetic mixed rates/FX holdout, the worst prior
 single-precision cell differed by EUR 0.50: the underlying repricers were
