@@ -20,6 +20,8 @@ class ExposureTradeKind(str, Enum):
     CAPFLOOR = "capfloor"
     FRA = "fra"
     EXERCISE = "exercise"
+    EQUITY_FORWARD = "equity_forward"
+    EQUITY_OPTION = "equity_option"
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +110,8 @@ def classify_exposure_trade_kind(node) -> ExposureTradeKind:
     product=node.findtext("TradeType")
     products = {
         "FxForward": ExposureTradeKind.FX_FORWARD,
+        "EquityForward": ExposureTradeKind.EQUITY_FORWARD,
+        "EquityOption": ExposureTradeKind.EQUITY_OPTION,
         "FxOption": ExposureTradeKind.FX_OPTION,
         "CapFloor": ExposureTradeKind.CAPFLOOR,
         "ForwardRateAgreement": ExposureTradeKind.FRA,

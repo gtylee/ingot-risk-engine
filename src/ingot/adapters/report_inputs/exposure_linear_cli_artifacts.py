@@ -174,7 +174,7 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         "simulation_scope", "simulation", (), status="COMPLETE", requested=False,
     ) | {"factor_order": generated.factor_order,
          "full_sobol_factor_order": generated.full_factor_order,
-         "omitted_trailing_factors": run.source.projection.omitted_factors,
+         "omitted_trailing_factors": generated.full_factor_order[len(generated.factor_order):],
          "ignored_inactive_correlations": run.source.projection.ignored_inactive_correlations,
          "excluded_expired_trades": run.excluded_expired_trades,
          "computed_adjustments": run.computed_adjustments,

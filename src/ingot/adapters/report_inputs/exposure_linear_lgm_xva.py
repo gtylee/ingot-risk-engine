@@ -28,6 +28,7 @@ from ingot.adapters.report_inputs.exposure_linear_funding import (
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     ExposureLinearCalibratedRun, build_exposure_linear_calibrated_run,
 )
+from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_capfloor import price_exposure_lgm_capfloor
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_fx import price_exposure_lgm_fx
 from ingot.adapters.report_inputs.exposure_linear_active_csa import build_linear_active_exposures
@@ -177,6 +178,7 @@ def build_original_exposure_linear_lgm_xva(
     credit_curve_overrides: Mapping[str, object] | None = None,
     credit_survival_overrides: Mapping[str, tuple[float, ...]] | None = None,
     include_closeout_marks: bool = True,
+    equity_marks: ExposureLinearPortfolioMarks | None = None,
 ) -> ExposureLinearLgmXvaRun:
     """Calibrate and price source marks, then net and integrate static credit.
 
@@ -204,13 +206,17 @@ def build_original_exposure_linear_lgm_xva(
         assembly, base=paths.measure_currency, params=params,
         active_csa=bool(active_terms), allow_sensitivity_base=allow_sensitivity_base)
     products = set(assembly.product_types)
+    if bool(products & {"EquityForward", "EquityOption"}) != (equity_marks is not None):
+        raise UnsupportedInputError("mixed equity XVA requires its own source-bound mark partition")
+    if equity_marks is not None and (active_terms or allow_sensitivity_base):
+        raise UnsupportedInputError("mixed equity source XVA supports inactive CSA and no sensitivity")
     if products == {"FxForward", "FxOption"}:
         marks = price_exposure_lgm_fx(source)
     elif products == {"CapFloor"} and not contains_overnight_capfloor(source_portfolio_root(assembly)):
         marks = price_exposure_lgm_capfloor(source)
     else:
         from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import price_exposure_heterogeneous_marks
-        marks = price_exposure_heterogeneous_marks(source)
+        marks = price_exposure_heterogeneous_marks(source, equity_marks=equity_marks)
     if (marks.identity != paths.identity or marks.model_spec_fingerprint != paths.model_spec_fingerprint
             or set(marks) != set(bindings) or any(np.any(marks[key]) for key in expired)):
         raise UnsupportedInputError("source conditional values do not cover exactly the live trades")

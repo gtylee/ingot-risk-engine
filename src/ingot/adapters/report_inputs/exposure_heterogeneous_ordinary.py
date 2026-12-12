@@ -54,10 +54,12 @@ _ORDINARY_DISPATCH={
 }
 
 
-def build_heterogeneous_ordinary_artifacts(assembly):
+def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
     """Merge complete ordinary typed rows before a single shared CSV publication."""
     selection=partition_exposure_portfolio(assembly)
-    unsupported=selection.kinds-set(_ORDINARY_DISPATCH)
+    equity_kinds = {ExposureTradeKind.EQUITY_FORWARD, ExposureTradeKind.EQUITY_OPTION}
+    supported = set(_ORDINARY_DISPATCH) | (equity_kinds if equity_reports is not None else set())
+    unsupported=selection.kinds-supported
     if unsupported:
         raise UnsupportedInputError("unsupported heterogeneous ordinary families: "+
                                     ", ".join(sorted(kind.value for kind in unsupported)))
@@ -70,10 +72,21 @@ def build_heterogeneous_ordinary_artifacts(assembly):
             raise UnsupportedInputError("ordinary report partition differs from assigned source trade identities")
         npv.extend(rows.npv);flows.extend(rows.cashflows)
         additional_results.extend(getattr(rows,"additional_results",()))
+    if equity_reports is not None:
+        equity_ids = {key for key, kind in selection.ordered if kind in equity_kinds}
+        if {row.trade_id for row in equity_reports.npv} != equity_ids:
+            raise UnsupportedInputError("ordinary equity rows differ from the assigned source partition")
+        npv.extend(equity_reports.npv)
+        flows.extend(equity_reports.cashflows)
     if len(npv)!=len(selection.trade_ids) or {row.trade_id for row in npv}!=set(selection.trade_ids):
         raise UnsupportedInputError("ordinary report must price every selected trade once")
-    keys={(row.trade_id,row.leg_no,row.cashflow_no) for row in flows}
-    if len(keys)!=len(flows) or {row.trade_id for row in flows}!=set(selection.trade_ids):
+    # Native equity option expected flow and premium share a leg/cashflow
+    # number; forward pricing emits no ordinary contractual row.
+    forward_ids = set(selection.select(ExposureTradeKind.EQUITY_FORWARD))
+    option_ids = set(selection.select(ExposureTradeKind.EQUITY_OPTION))
+    keys={(row.trade_id,row.leg_no,row.cashflow_no,
+           row.flow_type if row.trade_id in option_ids else None) for row in flows}
+    if len(keys)!=len(flows) or {row.trade_id for row in flows}!=set(selection.trade_ids)-forward_ids:
         raise UnsupportedInputError("ordinary cashflow identities differ from complete source portfolio")
     active=assembly.report_request.active_by_name
     reports,statuses={},[]

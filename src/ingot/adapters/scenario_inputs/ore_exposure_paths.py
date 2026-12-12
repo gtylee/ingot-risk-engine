@@ -175,7 +175,7 @@ def generate_ore_exposure_paths(
     run_id: str | None = None,
     equity: EquityLgmFactor | None = None,
 ) -> OreExposureGeneratedPaths:
-    """Generate full ordered ORE LGM/FX paths with domestic bank accounts."""
+    """Generate source-ordered LGM paths and domestic-measure bank accounts."""
     if market.asof != source.asof:
         raise UnsupportedInputError("scenario market asof differs from ORE Exposure input")
     count = source.model.process.samples if path_count is None else path_count

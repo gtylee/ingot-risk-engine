@@ -7,6 +7,8 @@ the integration boundaries split at every rate and FX volatility knot.
 """
 from __future__ import annotations
 
+from .cross_asset_time_segments import cross_asset_time_segments
+
 from dataclasses import dataclass
 from math import isfinite, log
 from typing import Protocol
@@ -133,15 +135,6 @@ class CrossAssetTransitionMoments:
     covariance: tuple[tuple[float, ...], ...]
 
 
-def _segments(spec: CrossAssetLgmSpec, start: float, end: float) -> tuple[float, ...]:
-    edges = {start, end}
-    for _, params in spec.rate_params:
-        edges.update(t for t in (*params.alpha_times, *params.kappa_times) if start < t < end)
-    for factor in spec.fx_factors:
-        edges.update(t for t in factor.sigma_times if start < t < end)
-    return tuple(sorted(edges))
-
-
 def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
                        *, require_fx_curves: bool, equity: EquityLgmFactor | None = None
                        ) -> CrossAssetTransitionMoments:
@@ -178,7 +171,7 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
         eq_measure_drift = 0.0
 
     nodes, weights = np.polynomial.legendre.leggauss(64)
-    edges = _segments(spec, start, end)
+    edges = cross_asset_time_segments(spec, start, end)
     for left, right in zip(edges, edges[1:]):
         midpoint, half = 0.5 * (left + right), 0.5 * (right - left)
         points, ws = midpoint + half * nodes, half * weights

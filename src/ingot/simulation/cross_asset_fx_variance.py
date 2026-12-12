@@ -1,6 +1,8 @@
 """Exact FX variance-coefficient preprocessing for a fixed LGM model."""
 from __future__ import annotations
 
+from .cross_asset_time_segments import cross_asset_time_segments
+
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING
@@ -70,7 +72,6 @@ def cross_asset_fx_variance_coefficients(
     Gauss-Legendre integration used by ``cross_asset_fx_variance``; only the
     sigma-independent integrals are computed once.
     """
-    from .cross_asset_lgm import _segments
 
     if not isfinite(expiry) or expiry <= 0:
         raise ValueError("FX variance expiry must be positive and finite")
@@ -86,7 +87,7 @@ def cross_asset_fx_variance_coefficients(
     foreign = spec.currencies.index(factor.base_currency)
     correlation = np.asarray(spec.correlation, dtype=float)
     nodes, weights = np.polynomial.legendre.leggauss(64)
-    edges = _segments(spec, 0.0, expiry)
+    edges = cross_asset_time_segments(spec, 0.0, expiry)
     constant = 0.0
     linear = np.zeros(len(factor.sigma_values), dtype=float)
     quadratic = np.zeros(len(factor.sigma_values), dtype=float)
