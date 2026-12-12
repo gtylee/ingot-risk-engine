@@ -198,3 +198,12 @@ In the independent mixed-expiry holdout, native ORE produced the same three
 NPVs and four cashflows for both names, but the index-style name left its
 sensitivity and scenario reports empty. INGOT rejects that sensitivity
 request instead of marking an incomplete calculation complete.
+
+The declared benchmark must also be the **only** applicable yield alias
+for that physical forecast curve in both selected and default configurations.
+Native scenario-market lookup takes the first mapped alias; an earlier alias
+can erase sensitivity rows while a later alias may work by accident. This
+scope rejects both, without changing ordinary-only valuations or excluding
+aliases in unused configuration sections. Supporting duplicate aliases later
+would require explicitly proving how those aliases are materialised and
+selected in the native scenario market.

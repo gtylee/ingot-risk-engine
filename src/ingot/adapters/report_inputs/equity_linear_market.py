@@ -164,6 +164,17 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
         if any(carry in selected.objects["IndexForwardingCurves"].values.values()
                for selected in selected_roles):
             raise UnsupportedInputError("equity sensitivity forecast physical curve is also mapped as an index")
+        # The same native lookup walks YieldCurve aliases by physical spec
+        # in map order. The scenario market may contain only the benchmark
+        # name, so even a currently benign second alias is outside this slice.
+        for selected in selected_roles:
+            aliases = tuple(key for key, reference in selected.objects["YieldCurves"].values.items()
+                            if reference == carry)
+            if aliases != (forecast,):
+                raise UnsupportedInputError(
+                    f"equity sensitivity requires one yield alias for the forecast physical curve "
+                    f"in configuration {selected.selected_configuration!r}: "
+                    f"expected only {forecast!r}, found {sorted(aliases)!r}")
     # The native equity curve specification names a physical forecast curve;
     # the scenario benchmark's named role must resolve to that same curve.
     if (_curve_id(carry, "Yield", currency) != forecast

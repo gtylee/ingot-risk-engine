@@ -87,6 +87,55 @@
         0,
         0,
         11
+      ],
+      "extra_yield_alias_early": [
+        3,
+        4,
+        0,
+        0,
+        11
+      ],
+      "extra_yield_alias_late": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "extra_yield_alias_ordinary_only": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "unique_selected_yield_alias": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "duplicate_selected_yield_alias": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "duplicate_default_yield_alias_shadowed": [
+        3,
+        4,
+        0,
+        0,
+        11
+      ],
+      "duplicate_unused_yield_section": [
+        3,
+        4,
+        16,
+        32,
+        13
       ]
     },
     "report_order": [
@@ -95,6 +144,7 @@
       "sensitivity.csv",
       "scenario.csv",
       "sensitivity_config.csv"
-    ]
+    ],
+    "yield_alias_edit": "Add AAA_ALIAS or ZZZ_ALIAS to the unchanged forecast physical curve. Named-role arms duplicate the original default YieldCurves into desk-yields with a Configuration id=desk; the default-shadowed arm points the named desk AAA_ALIAS to PAY-USD while its default counterpart remains on EQ-CARRY-USD."
   }
 }

@@ -1,6 +1,7 @@
 """Public raw-XML INGOT versus a frozen and optionally fresh native ORE oracle."""
 from __future__ import annotations
 
+from copy import deepcopy
 import csv
 from hashlib import sha256
 import json
@@ -264,7 +265,7 @@ def _stage_namespace(case: Path, arm: str) -> None:
         for file in ("curveconfig.xml", "marketdata.txt", "todaysmarket.xml", "simulation.xml", "sensitivity.xml"):
             path = case / "Input" / file
             path.write_text(path.read_text().replace("EQ-CARRY-USD", alias))
-    if arm == "index_alias_ordinary_only":
+    if arm.endswith("_ordinary_only"):
         source = case / "Input/ore.xml"
         tree = ET.parse(source)
         tree.find("./Analytics/Analytic[@type='sensitivity']/Parameter[@name='active']").text = "N"
@@ -275,6 +276,46 @@ def _stage_namespace(case: Path, arm: str) -> None:
         additions = ET.SubElement(root, "IndexForwardingCurves", id="default")
         ET.SubElement(additions, "Index", name="USD-SOFR").text = "Yield/USD/EQ-CARRY-USD"
         ET.ElementTree(root).write(source, encoding="unicode")
+    if "_yield_" in arm:
+        _stage_yield_aliases(case, arm)
+
+
+def _stage_yield_aliases(case: Path, arm: str) -> None:
+    """Make only source selector edits, with the economic forecast unchanged."""
+    source = case / "Input/todaysmarket.xml"
+    tree = ET.parse(source)
+    root = tree.getroot()
+    default = root.find("./YieldCurves[@id='default']")
+    forecast = "Yield/USD/EQ-CARRY-USD"
+    if arm.startswith("extra_yield_alias"):
+        alias = "ZZZ_ALIAS" if arm.endswith("_late") else "AAA_ALIAS"
+        ET.SubElement(default, "YieldCurve", name=alias).text = forecast
+    else:
+        selected = deepcopy(default)
+        selected.set("id", "desk-yields")
+        root.append(selected)
+        configuration = ET.SubElement(root, "Configuration", id="desk")
+        ET.SubElement(configuration, "YieldCurvesId").text = "desk-yields"
+        if arm != "duplicate_unused_yield_section":
+            entry = case / "Input/ore.xml"
+            run = ET.parse(entry)
+            for parameter in run.findall("./Markets/Parameter"):
+                parameter.text = "desk"
+            run.write(entry, encoding="unicode")
+        if arm in {"duplicate_selected_yield_alias", "duplicate_unused_yield_section"}:
+            ET.SubElement(selected, "YieldCurve", name="AAA_ALIAS").text = forecast
+        if arm == "duplicate_default_yield_alias_shadowed":
+            ET.SubElement(default, "YieldCurve", name="AAA_ALIAS").text = forecast
+            ET.SubElement(selected, "YieldCurve", name="AAA_ALIAS").text = "Yield/USD/PAY-USD"
+    tree.write(source, encoding="unicode")
+
+
+_YIELD_ALIAS_REQUIRED = {
+    "extra_yield_alias_early": "default",
+    "extra_yield_alias_late": "default",
+    "duplicate_selected_yield_alias": "desk",
+    "duplicate_default_yield_alias_shadowed": "default",
+}
 
 
 @pytest.mark.parametrize("arm", tuple(_NAMESPACE["native_report_rows"]))
@@ -284,8 +325,14 @@ def test_equity_forecast_namespace_preserves_ordinary_pricing_or_fails_closed(tm
     output = tmp_path / "Output"
     manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
     golden = _GOLDEN / "sol_holdout"
-    if arm in {"index_alias", "mapped_forecast_spec"}:
-        expected = ("index namespace" if arm == "index_alias" else "also mapped as an index")
+    failures = {
+        "index_alias": "index namespace",
+        "mapped_forecast_spec": "also mapped as an index",
+        **{case: f"in configuration {config!r}: expected only"
+           for case, config in _YIELD_ALIAS_REQUIRED.items()},
+    }
+    if arm in failures:
+        expected = failures[arm]
         assert result.returncode != 0 and expected in result.stdout + result.stderr
         assert manifest["complete"] is False and manifest["core_analytics_complete"] is False
         assert not any((output / report).exists() for report in _FILES)
@@ -295,7 +342,7 @@ def test_equity_forecast_namespace_preserves_ordinary_pricing_or_fails_closed(tm
     assert manifest["complete"] is True and manifest["core_analytics_complete"] is True
     for report in ("npv.csv", "flows.csv"):
         assert (output / report).read_bytes() == (golden / report).read_bytes()
-    if arm == "index_alias_ordinary_only":
+    if arm.endswith("_ordinary_only"):
         assert set(manifest["computed_report_files"]) == {"npv.csv", "flows.csv"}
         return
     if arm == "non_index_alias":
@@ -323,7 +370,9 @@ def test_fresh_native_forecast_namespace_receipt(tmp_path, arm, counts):
             assert not path.exists()
             continue
         assert len(_rows(path)) == count
-        if report in {"npv.csv", "flows.csv"} or arm == "sol_holdout":
+        if (report in {"npv.csv", "flows.csv"}
+                or arm in {"sol_holdout", "extra_yield_alias_late", "unique_selected_yield_alias",
+                           "duplicate_selected_yield_alias", "duplicate_unused_yield_section"}):
             assert path.read_bytes() == (frozen / report).read_bytes()
         elif arm == "index_alias":
             assert path.read_bytes() == (_GOLDEN / "index_namespace" / report).read_bytes()
