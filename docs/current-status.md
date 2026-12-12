@@ -1,6 +1,6 @@
 # Current capability and verification status
 
-**11 December 2026 · focused integration updates after the 10 December source compatibility wave**
+**12 December 2026 · bounded source evidence through [PR #33](https://github.com/gtylee/ingot-risk-engine/pull/33)**
 
 INGOT is a developer-stage Python pricing and risk engine. Choose the
 interface to match the calculation:
@@ -18,11 +18,10 @@ These share financial components but have different validated capability
 boundaries. The optional tensor and compressed paths do not silently replace
 the ordinary dispatcher. The eleven original ORE acceptance results below
 remain historical, economically scoped comparisons, not fresh complete
-reruns at this candidate. The previous full-suite receipt is retained at the
-end of this page. This candidate adds focused native raw-state evidence and
-affected-area unit coverage; the full local suite still needs the staged
-Native/PythonORE source corpus for its source-dependent cases, so this is not
-an eleven-example rerun.
+reruns at the current revision. The previous full-suite receipt is retained at
+the end of this page. Subsequent waves add focused native raw-state evidence
+and affected-area unit coverage. The full local suite still needs the staged
+Native/PythonORE source corpus for its source-dependent cases.
 
 ## How to read evidence
 
@@ -69,9 +68,9 @@ focused evidence for this candidate and the scope still outside it.
 | Settle an FX forward, or exchange and reverse currencies in an FX swap | Ordinary XML resolves the explicit FX index, fixing and settlement dates, and aggregates near/far legs into one trade. Scoped tests cover signed cash settlement, fixing and physical cashflow rows; no general NDF or stochastic FX-swap parity claim. |
 | Price a fixed/float cross-currency swap with a source-driven foreign discount curve | [TRY fixed/USD floating source](fixedfloatccs-native-evidence.md): native and public CLI base, +10bp coupon, +1bp calibration quote NPVs agree at print precision; 240 sampled discount factors within 4.10e-14. Other cross-currency recipes remain separately scoped. |
 | Report the core ordinary calculation even when a side report is unavailable | [CLI completion](cli-compatibility.md#interpreting-completion) distinguishes core analytics from the complete manifest. The ordinary term-swap source XVA route and fixed/float CCS route have focused integration coverage. |
-| Carry a recorded Bermudan cash settlement or value supported overnight underlying exposure | [Historical exercise](bermudan-historical-exercise-native.md) verifies the exercise record and settlement; [overnight observation rollback](bermudan-swaption.md) has a fresh native raw-cube regression for a bounded compounded-ON trade. No general physical exercise parity or historical pending-premium claim. |
+| Carry a recorded Bermudan cash settlement or value supported overnight underlying exposure | [Historical exercise](bermudan-historical-exercise-native.md) verifies the exercise record and settlement; [overnight observation rollback](bermudan-swaption.md) has a fresh native raw-cube regression for a bounded compounded-ON trade. The recorded cash/physical scope includes pending cash and surviving whole physical coupons in paired ordinary reports and premium-free cube checks. The pinned ORE build's extra outstanding-premium PV is an intentional exception. Active CSA aggregation and physical closeout are not established by these checks. |
 | Reprice selected Black cap/floor optionlets along scenarios | [Overnight cap/floor ORE parity](overnight-capfloor-ore-parity.md) checks raw XML ordinary reports and simulation separately: a EUR-EONIA cap matches 325 cube cells over 82 dates at source precision. Refining only the simulation curves moves native cube t0 from `-1.0114` to `-0.9816` while leaving report NPV at `-0.971796`. Started EONIA and alternate SONIA cases establish narrower coverage; some near-fixing path residuals and supplemental reports remain open. |
-| Price and stress an option on a volatility smile | [Normal swaption SensiSmile](market-risk-swaption-native-reconciliation.md) matches named ATM-only and strike-spread factor rows in fresh native cases through the dedicated adapter. [FX BFRR](fx-bfrr-surface-adapter.md) checks strike-aware vol and RR/BF mutations with supplied selected curves; full Products raw-curve/option parity is open. The scoped EURUSD + EUR-ESTER AMC simulation exited 139, including with one thread; ordinary pricing reports completed, so this is not stochastic BFRR path evidence. The combined MarketRisk and option-only public XML paths have separate gates. |
+| Price and stress an option on a volatility smile | [Normal swaption SensiSmile](market-risk-swaption-native-reconciliation.md) matches named ATM-only and strike-spread factor rows in fresh native cases through the dedicated adapter. [FX BFRR](fx-bfrr-surface-adapter.md) checks strike-aware vol and RR/BF mutations. The [raw Products check](../tests/integration/test_bfrr_source_role_parity.py) compares two selected discount curves and two public CLI option NPV rows; it does not claim general raw-curve/option parity. The scoped EURUSD + EUR-ESTER AMC simulation exited 139, including with one thread; ordinary pricing reports completed, so this is not stochastic BFRR path evidence. The combined MarketRisk and option-only public XML paths have separate gates. |
 | Publish classic XVA sensitivity reports | Fresh pinned native raw-only CCS testing compared 726,003 cube rows within the declared bound and produced byte-identical XVA reports. A separate two-currency reverse-payer active-XVA case retained nonzero DVA (97,297.90), 33 zero-shift and 39 par keys; FX-vol residuals were 0.25 / 0.2491. The inactive-XVA classic CVA comparison had 33 / 39 keys and residuals 0.16 / 0.1608. These are distinct bounded cases, not combined-basket parity. |
 
 The StickyDate/NoLag MPOR bridge and classic `xvaSensitivity` dispatch are
