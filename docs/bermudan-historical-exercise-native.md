@@ -110,6 +110,17 @@ date and a reported date. The latter lets the test independently reconstruct
 both floating coupons using the native next-update rates. Both grids match
 the native raw and net cubes, collateral, ordinary flows and nonzero CVA.
 
+Credit-role selection is separately checked with three otherwise identical
+native/INGOT runs: shared roles, pricing-only alternate credit, and
+simulation-only alternate credit (a 2% hazard for the counterparty). Recorded
+cash CVA is EUR 1.23 for shared and pricing-only, and EUR 2.47 for
+simulation-only; the physical coupon-and-fee case is EUR 123.93 and EUR
+247.13, respectively. In both cases NPV, signed payments, raw/net marks and
+collateral are unchanged across role selections, and INGOT matches native
+printed CVA in all three arms. The exercise XVA route therefore binds credit
+to the selected simulation role; it does not fall back to pricing credit when
+that role lacks a default-curve mapping, and fails closed instead.
+
 Active coverage does not extend to future exercise, any legal net that
 mixes settlement types or includes another product, a mixture of active
 and inactive legal nets, missing fixing observations for physical coupons,

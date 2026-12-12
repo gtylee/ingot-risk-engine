@@ -67,7 +67,7 @@ def resolve_exercise_credit(assembly, csa: ExerciseCsaSource, netting_sets,
     role = assembly.roles["simulation"].selector
     default_curves = role.objects.get("DefaultCurves")
     if default_curves is None:
-        raise ValueError("source pricing role lacks selected counterparty credit curves")
+        raise ValueError("source simulation role lacks selected counterparty credit curves")
     source = {}
     for name in ("curveConfigFile", "conventionsFile", "marketDataFile"):
         raw = assembly.source_files[name].read_bytes()

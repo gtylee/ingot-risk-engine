@@ -54,3 +54,18 @@ def test_csa_binding_rejects_duplicate_sets_and_external_path(tmp_path):
         bind_exercise_csa_source(assembly)
     with pytest.raises(ValueError, match="local CSA file"):
         bind_exercise_csa_source(_assembly(tmp_path, "../netting.xml"))
+
+
+def test_missing_simulation_credit_role_fails_closed_without_pricing_fallback(tmp_path):
+    assembly = _assembly(tmp_path)
+    pricing_credit = SimpleNamespace(objects={"DefaultCurves": object()})
+    assembly.roles = {
+        "pricing": SimpleNamespace(selector=pricing_credit),
+        "simulation": SimpleNamespace(selector=SimpleNamespace(objects={})),
+    }
+    csa = SimpleNamespace(
+        inactive_netting_sets=frozenset({"n1"}), active_netting_sets=frozenset(),
+        assert_unchanged=lambda: None,
+    )
+    with pytest.raises(ValueError, match="simulation role lacks selected counterparty credit curves"):
+        resolve_exercise_credit(assembly, csa, {"n1"}, {"n1": "cp"}, ())
