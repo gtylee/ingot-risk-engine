@@ -259,12 +259,19 @@ def build_lgm_swap_path_bindings(
 
 
 def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings, *,
-                              capture_payment=None) -> LgmSwapPathMarks:
-    """Revalue coupons, optionally capturing signed amounts at exact fixing rows."""
+                              capture_payment=None,
+                              capture_realized_backfill: bool = False) -> LgmSwapPathMarks:
+    """Revalue coupons and optionally capture signed local amounts.
+
+    By default capture uses the exact contractual fixing row. Native source
+    ActualDate consumers can opt into the realised amount at the later
+    simulation update that backfills the fixing.
+    """
     if not isinstance(bindings, LgmSwapPathBindings):
         raise TypeError("swap path pricing requires LgmSwapPathBindings; generic bond coupons omit principal")
     with bindings.market.reuse_bonds_by_row():
-        return _price_lgm_swap_path_marks(bindings, capture_payment=capture_payment)
+        return _price_lgm_swap_path_marks(bindings, capture_payment=capture_payment,
+                                          capture_realized_backfill=capture_realized_backfill)
 
 
 def _evaluate_forward(market, source):
@@ -280,7 +287,8 @@ def local_swap_coupon_amount(scale, rate, spread, gearing=1.0):
 
 def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
                                  index_periods, index_backfills, asof_fixing_treatment,
-                                 *, backfill_market=None, valuation_row=None, capture_payment=None):
+                                 *, backfill_market=None, valuation_row=None, capture_payment=None,
+                                 capture_realized_backfill: bool = False):
     sources = _backfill_sources(cashflows, index_backfills)
     # Preserve the native eager backfill evaluation order and errors.
     fixing_market = market if backfill_market is None else backfill_market
@@ -299,7 +307,12 @@ def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
                                           flow.gearing)
         if capture_payment is not None:
             fixing = flow.fixing_date
-            if dates[term.row] == (dates[0] if fixing is None else max(dates[0], fixing)):
+            event = dates[0] if fixing is None else max(dates[0], fixing)
+            if capture_realized_backfill and fixing is not None and fixing >= dates[0]:
+                key = flow.trade_id, flow.leg_no, flow.cashflow_no
+                backfill = index_backfills.get(key)
+                event = backfill.update_date if backfill is not None else None
+            if dates[term.row] == event:
                 capture_payment(flow, amount)
         yield flow, term.row, market.cashflow_mark(
             flow.currency, amount, dates[term.row], flow.pay_date)
@@ -315,7 +328,8 @@ def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
 
 
 def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings, *,
-                               capture_payment=None) -> LgmSwapPathMarks:
+                               capture_payment=None,
+                               capture_realized_backfill: bool = False) -> LgmSwapPathMarks:
     market = bindings.market
     dates = market.paths.grid.calendar_dates
     count = len(market.paths.path_ids)
@@ -324,7 +338,7 @@ def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings, *,
     contributions = _iter_term_path_contributions(
         bindings.cashflows, dates, market, bindings.observed_fixings,
         bindings.index_periods, bindings.index_backfills, bindings.asof_fixing_treatment,
-        capture_payment=capture_payment)
+        capture_payment=capture_payment, capture_realized_backfill=capture_realized_backfill)
     if bindings.overnight_coupons:
         ranks = {trade:i for i,trade in enumerate(trades)}
         def order(item):

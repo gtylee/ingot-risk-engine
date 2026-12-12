@@ -25,7 +25,7 @@ from ingot.exposure import (
 from ingot.scenario_pricing.ore_observation_exercise import ObservationExerciseMarks
 
 if TYPE_CHECKING:
-    from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_active import RecordedCashActiveCsa
+    from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_active import RecordedBermudanActiveCsa
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +74,9 @@ class ObservationExerciseExposure:
     native_wrapper_noncontractual_trades: tuple[str,...] = ()
     recorded_cash_payments: Mapping[str, tuple[tuple[str, date, float], ...]] = field(
         default_factory=lambda: MappingProxyType({}))
-    active_csa: RecordedCashActiveCsa | None = None
+    recorded_physical_payments: Mapping[str, tuple[tuple[str, date, tuple[float, ...]], ...]] = field(
+        default_factory=lambda: MappingProxyType({}))
+    active_csa: RecordedBermudanActiveCsa | None = None
     scope: str = "native_observation_physical_and_immediate_cash_exercise_and_linear_marks"
 
 

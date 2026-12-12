@@ -12,7 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.report_inputs.exposure_observation_exercise_reports import (
-    render_observation_exercise_scoped_reports, render_recorded_cash_active_csa_side_reports,
+    render_observation_exercise_scoped_reports, render_recorded_bermudan_active_csa_side_reports,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.original_cli_source import _portfolio_root
@@ -221,7 +221,7 @@ def build_observation_exercise_cli_artifacts(source: Path):
         xva_expected += tuple(name for net in run.source_netting_sets for name in (
             f"cva_sensitivity_nettingset_{net}.csv", f"colva_nettingset_{net}.csv"))
         if full_portfolio and run.active_csa is not None:
-            for name, value in render_recorded_cash_active_csa_side_reports(run.active_csa).items():
+            for name, value in render_recorded_bermudan_active_csa_side_reports(run.active_csa).items():
                 publish(name, value, configured_native=True)
         elif full_portfolio:
             try:

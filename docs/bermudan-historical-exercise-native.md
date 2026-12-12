@@ -99,10 +99,22 @@ applies the source collateral account. Because both sides pay in
 this convention, no gap settlement or premium is added to the
 ex-payment mark.
 
-This gate does not extend to active CSA on future or physical exercise,
-mixed product nets, a mixture of active and inactive legal nets, or other
-closeout conventions. The separate economic ledger test and the known
-native historical premium discrepancy still apply.
+A separate **recorded physical delivery** fixture uses the same active
+CSA and MPOR convention. The May 6–13 closeout interval crosses a fixed
+coupon, a floating coupon and a EUR 1,100 exercise fee, all paid May 10.
+The signed ledger takes the realised coupon amounts from the same pricing
+pass and requires an exact fixing row and a later fixing update before
+payment. Native ActualDate applies fixing updates on auxiliary closeout
+dates, not just default dates. Two grids test May 13 as both a closeout-only
+date and a reported date. The latter lets the test independently reconstruct
+both floating coupons using the native next-update rates. Both grids match
+the native raw and net cubes, collateral, ordinary flows and nonzero CVA.
+
+Active coverage does not extend to future exercise, any legal net that
+mixes settlement types or includes another product, a mixture of active
+and inactive legal nets, missing fixing observations for physical coupons,
+or other closeout conventions. The separate economic ledger test and
+the known native historical premium discrepancy still apply.
 
 Pricing-only XML without the
 simulation route, physical/cash mixed net closeout, mid-coupon recorded

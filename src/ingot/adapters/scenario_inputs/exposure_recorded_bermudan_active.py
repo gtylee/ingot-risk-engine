@@ -1,4 +1,4 @@
-"""Native ActualDate/BothPay NoLag replay for complete recorded cash exercise nets."""
+"""Native ActualDate/BothPay NoLag replay for complete recorded exercise nets."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -15,7 +15,7 @@ from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
 from ingot.adapters.scenario_inputs.exposure_product_closeout import _mark_cube
 from ingot.adapters.scenario_inputs.exposure_observation_exercise import ObservationExerciseExposure
 from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_closeout import (
-    recorded_cash_bermudan_closeout_inputs,
+    _recorded_bermudan_closeout_inputs, recorded_cash_bermudan_closeout_inputs,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.collateral.active_adjustments import active_collateral_increments
@@ -24,7 +24,7 @@ from ingot.exposure.kernels import numeraire_paths_from_date_path
 
 
 @dataclass(frozen=True, slots=True)
-class RecordedCashActiveCsa:
+class RecordedBermudanActiveCsa:
     default_cube: DiscountedMarkCube
     raw_closeout_cube: TradeMarkCube
     exposure_by_net: Mapping[str, OreSymmetricDefaultExposure]
@@ -32,7 +32,7 @@ class RecordedCashActiveCsa:
     collateral_increments: Mapping[str, tuple[tuple[float, ...], tuple[float, ...]]]
 
 
-def apply_recorded_cash_active_csa(
+def apply_recorded_bermudan_active_csa(
     run: ObservationExerciseExposure, *, quantile: float,
 ) -> ObservationExerciseExposure:
     """Keep the full mark grid for consumers and use only default dates for public XVA."""
@@ -53,15 +53,19 @@ def apply_recorded_cash_active_csa(
                 "fullInitialCollateralisation", "firstMporCollateralAdjustment",
                 "flipViewXVA", "exposureProfilesUseCloseOutValues", "useDoublePrecisionCubes",
                 "collateralFloor"))):
-        raise ValueError("active recorded cash exercise needs source ActualDate/NoLag/BothPay and unilateral CVA")
+        raise ValueError("active recorded Bermudan exercise needs source ActualDate/NoLag/BothPay and unilateral CVA")
     active = set(run.source_netting_sets) & run.csa_source.active_netting_sets
     if active != set(run.source_netting_sets) or active != set(run.complete_netting_sets):
-        raise ValueError("active recorded cash exercise supports complete active legal nets only")
+        raise ValueError("active recorded Bermudan exercise supports complete active legal nets only")
     for net in sorted(active):
         # This also binds the signed settlement/premium ledger. BothPay pays
         # these contractual amounts normally: the ex-payment depth-one mark
         # is sufficient, so never add them a second time to closeout exposure.
-        recorded_cash_bermudan_closeout_inputs(run, netting_set=net)
+        trade_ids = {tid for tid, ns in zip(run.assignments.trade_ids, run.assignments.netting_sets) if ns == net}
+        if trade_ids <= run.recorded_physical_payments.keys():
+            _recorded_bermudan_closeout_inputs(run, netting_set=net, physical=True)
+        else:
+            recorded_cash_bermudan_closeout_inputs(run, netting_set=net)
 
     pairs = tuple(grid.valuation_to_close_out)
     asof = assembly.asof
@@ -71,7 +75,7 @@ def apply_recorded_cash_active_csa(
     at_default = [index[day] for day in dates]
     at_closeout = [index[day] for day in future]
     if not pairs or any(default >= closeout for default, closeout in pairs):
-        raise ValueError("active recorded cash requires a positive closeout horizon on every default date")
+        raise ValueError("active recorded Bermudan requires a positive closeout horizon on every default date")
     ids = run.assignments.trade_ids
     identity = run.numeraires.identity
     nums = numeraire_paths_from_date_path(
@@ -92,7 +96,7 @@ def apply_recorded_cash_active_csa(
     for net in sorted(active):
         terms = active_terms_from_source(raw_csa, net)
         if terms.currency != default.currency or terms.remuneration_index not in indices:
-            raise ValueError("active recorded cash requires base-currency CSA with a selected remuneration index")
+            raise ValueError("active recorded Bermudan CSA requires base-currency CSA with a selected remuneration index")
         remuneration = _source_remuneration_ledger(
             market, terms, historical_fixings=history, asof=asof,
             source_hashes=tuple(sorted(run.source_sha256.items())), update_dates=dates)
@@ -110,7 +114,7 @@ def apply_recorded_cash_active_csa(
             result.exposure, terms, remuneration, nums.values)
     run.csa_source.assert_unchanged()
     return replace(
-        run, active_csa=RecordedCashActiveCsa(
+        run, active_csa=RecordedBermudanActiveCsa(
             default, raw_closeout, MappingProxyType(exposures),
             tuple(run.discount_factors[i] for i in at_default),
             MappingProxyType(collateral_increments)),

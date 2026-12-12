@@ -26,8 +26,8 @@ def _filter_rows(value: str, keep) -> str:
     return result.getvalue()
 
 
-def render_recorded_cash_active_csa_side_reports(active):
-    """Render only verified active cash CSA netting side reports."""
+def render_recorded_bermudan_active_csa_side_reports(active):
+    """Render only verified recorded Bermudan active CSA netting side reports."""
     output = {}
     for net, exposure in active.exposure_by_net.items():
         _, reports = render_active_csa_side_reports(
@@ -94,6 +94,7 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
         "omitted_incomplete_netting_sets": sorted(set(run.source_netting_sets) - complete),
         "computed_adjustments": ["CVA"] if active is None else ["CVA", "COLVA", "CollateralFloor"],
         "recorded_cash_exercise_trades": sorted(run.recorded_cash_payments),
+        "recorded_physical_payment_ledger_trades": sorted(run.recorded_physical_payments),
         "active_csa_netting_sets": sorted(active.exposure_by_net) if active else [],
         "cash_settlement_policy": ("ActualDate/NoLag/BothPay; ex-payment marks without adding gap payments"
                                    if active else "ex-payment observation marks; no intervening payment ledger"),
