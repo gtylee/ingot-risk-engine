@@ -40,6 +40,7 @@ def resolve_funding_views(
     assembly: ExposureMarketAssembly, *, params: Mapping[str, str],
     identity: ScenarioIdentity, dates: tuple[date, ...],
     market_role: Literal["shared", "simulation"] = "shared",
+    allow_one_sided: bool = False,
 ) -> tuple[ContinuousCurveView, ContinuousCurveView, ContinuousCurveView] | None:
     """Resolve source ZeroSpread curves against their selected base discount.
 
@@ -50,7 +51,8 @@ def resolve_funding_views(
     borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
     if not borrow and not lend:
         return None
-    if not borrow or not lend:
+    one_sided = bool(borrow) != bool(lend)
+    if one_sided and (not allow_one_sided or market_role != "simulation"):
         raise UnsupportedInputError("funding requires both configured lending and borrowing curves")
 
     def references(role_name: str) -> tuple[str | None, str | None, str | None]:
@@ -91,8 +93,14 @@ def resolve_funding_views(
     curves_root = ET.fromstring(assembly.source_files["curveConfigFile"].read_bytes())
     conventions = ET.fromstring(assembly.source_files["conventionsFile"].read_bytes())
     raw_market = assembly.source_files["marketDataFile"].read_bytes()
+    ois = _curve_view(available[base_ref], identity, dates, base_ref, assembly.source_sha256)
     resolved = {}
-    for name, reference in ((borrow, borrow_ref), (lend, lend_ref)):
+    for side, name, reference in (("borrow", borrow, borrow_ref), ("lend", lend, lend_ref)):
+        # The funding kernel's neutral curve is the selected base discount:
+        # identical discount ratios yield exact zero on an unconfigured side.
+        if not name:
+            resolved[side] = ois
+            continue
         parts = reference.split("/") if reference else ()
         if len(parts) != 3 or parts[0] != "Yield" or parts[1] != identity.base_currency:
             raise UnsupportedInputError(
@@ -115,19 +123,48 @@ def resolve_funding_views(
             available[base_ref], points, compounding=definition["compounding"],
             frequency=definition["frequency"])
         curve.enableExtrapolation()
-        resolved[name] = _curve_view(curve, identity, dates, reference, assembly.source_sha256)
-    ois = _curve_view(available[base_ref], identity, dates, base_ref, assembly.source_sha256)
-    return ois, resolved[borrow], resolved[lend]
+        resolved[side] = _curve_view(curve, identity, dates, reference, assembly.source_sha256)
+    return ois, resolved["borrow"], resolved["lend"]
+
+
+def require_ordinary_one_sided_funding_scope(
+    assembly: ExposureMarketAssembly, *, params: Mapping[str, str],
+    classic_sensitivity_base: bool, active_csa: bool,
+) -> bool:
+    """Validate the deliberately narrow scope for a single named funding side."""
+    borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
+    one_sided = bool(borrow) != bool(lend)
+    if one_sided:
+        if (classic_sensitivity_base or active_csa
+                or params.get("calculationType", "Symmetric") != "Symmetric"
+                or not set(assembly.product_types) <= {"Swap", "FxForward"}):
+            raise UnsupportedInputError(
+                "one-sided funding is supported only for inactive symmetric ordinary IRS/FXF")
+        from ingot.adapters.product_inputs.exposure_trade_partition import (
+            ExposureTradeKind, partition_exposure_portfolio,
+        )
+        kinds = partition_exposure_portfolio(assembly).kinds
+        if not kinds <= {ExposureTradeKind.TERM_SWAP, ExposureTradeKind.FX_FORWARD}:
+            raise UnsupportedInputError(
+                "one-sided funding is supported only for inactive symmetric ordinary IRS/FXF")
+    return one_sided
 
 
 def resolve_ordinary_linear_funding_views(
     assembly: ExposureMarketAssembly, *, params: Mapping[str, str],
     identity: ScenarioIdentity, dates: tuple[date, ...], classic_sensitivity_base: bool,
+    active_csa: bool = False,
 ) -> tuple[ContinuousCurveView, ContinuousCurveView, ContinuousCurveView] | None:
     """Open split roles only on the independently verified ordinary route."""
     role: Literal["shared", "simulation"] = "shared"
+    borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
+    one_sided = require_ordinary_one_sided_funding_scope(
+        assembly, params=params, classic_sensitivity_base=classic_sensitivity_base,
+        active_csa=active_csa)
+    if one_sided:
+        role = "simulation"
     if (not classic_sensitivity_base and params.get("calculationType", "Symmetric") == "Symmetric"
-            and params.get("fvaBorrowingCurve") and params.get("fvaLendingCurve")
+            and borrow and lend
             and set(assembly.product_types) <= {"Swap", "FxForward"}):
         from ingot.adapters.product_inputs.exposure_trade_partition import (
             ExposureTradeKind, partition_exposure_portfolio,
@@ -136,7 +173,7 @@ def resolve_ordinary_linear_funding_views(
         if kinds <= {ExposureTradeKind.TERM_SWAP, ExposureTradeKind.FX_FORWARD}:
             role = "simulation"
     return resolve_funding_views(assembly, params=params, identity=identity, dates=dates,
-                                 market_role=role)
+                                 market_role=role, allow_one_sided=one_sided)
 
 
 def funding_adjustments(*, views, identity, dates, signed_marks, numeraires,

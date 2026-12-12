@@ -23,7 +23,8 @@ from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
     require_requested_adjustments_computed,
 )
 from ingot.adapters.report_inputs.exposure_linear_funding import (
-    funding_adjustments, resolve_ordinary_linear_funding_views,
+    funding_adjustments, require_ordinary_one_sided_funding_scope,
+    resolve_ordinary_linear_funding_views,
 )
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     ExposureLinearCalibratedRun, build_exposure_linear_calibrated_run,
@@ -186,7 +187,9 @@ def build_original_exposure_linear_lgm_xva(
     It may be disabled for non-CSA sensitivity states whose consumer only
     needs ordinary CVA; active CSA inputs require those paired marks.
     """
-    read_linear_xva_source_controls(ore_xml, allow_sensitivity_base=allow_sensitivity_base)
+    initial_controls = read_linear_xva_source_controls(
+        ore_xml, allow_sensitivity_base=allow_sensitivity_base,
+        allow_one_sided_funding=True)
     if calibrated_source is None:
         source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
     else:
@@ -195,9 +198,14 @@ def build_original_exposure_linear_lgm_xva(
             raise UnsupportedInputError("supplied calibrated market belongs to another raw entrypoint")
         source = calibrated_source
     assembly = source.assembly
+    require_ordinary_one_sided_funding_scope(
+        assembly, params=initial_controls.params,
+        classic_sensitivity_base=allow_sensitivity_base,
+        active_csa="true" in initial_controls.csa_active_flags.values())
     paths = source.calibrated_run.generated_paths.scenarios
     params, bindings, expired, counterparties, csa_path, csa_digest, active_terms = _source_binding(
-        source, allow_sensitivity_base=allow_sensitivity_base)
+        source, allow_sensitivity_base=allow_sensitivity_base,
+        allow_one_sided_funding=True)
     if not isinstance(include_closeout_marks, bool):
         raise TypeError("closeout mark selection must be an explicit boolean")
     if active_terms and not include_closeout_marks:
@@ -299,7 +307,7 @@ def build_original_exposure_linear_lgm_xva(
                    "dynamic credit or migrated credit"]
     views = resolve_ordinary_linear_funding_views(
         assembly, params=params, identity=paths.identity, dates=dates,
-        classic_sensitivity_base=allow_sensitivity_base,
+        classic_sensitivity_base=allow_sensitivity_base, active_csa=bool(active_terms),
     )
     numeraires = paths.numeraires[paths.measure_currency][list(date_indices)].T
 

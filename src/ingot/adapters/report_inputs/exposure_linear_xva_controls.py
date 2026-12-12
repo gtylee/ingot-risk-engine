@@ -86,6 +86,7 @@ class LinearXvaSourceControls:
 
 def read_linear_xva_source_controls(
     ore_xml: str | Path, *, allow_sensitivity_base: bool = False,
+    allow_one_sided_funding: bool = False,
 ) -> LinearXvaSourceControls:
     """Reject unrepresented economics before model/credit computation.
 
@@ -155,7 +156,8 @@ def read_linear_xva_source_controls(
     if _flag(params,"dva") and not params.get("dvaName"):
         raise UnsupportedInputError("requested DVA requires a selected own-credit dvaName")
     borrow,lend=params.get("fvaBorrowingCurve"),params.get("fvaLendingCurve")
-    if bool(borrow)!=bool(lend) or (_flag(params,"fva") and not (borrow and lend)):
+    if ((bool(borrow) != bool(lend) and not allow_one_sided_funding)
+            or (_flag(params,"fva") and not (borrow or lend))):
         raise UnsupportedInputError("requested FVA requires both configured lending and borrowing curves")
     for item in root.findall("./Analytics/Analytic[@type='initialMargin']"):
         fields=item.findall("./Parameter[@name='active']")
