@@ -19,7 +19,7 @@ pytestmark=pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE")!="1",
 
 @pytest.mark.parametrize("control,reason",[
     ("mva","mva"),("kva","kva"),("dim","dim"),
-    ("fva","configured lending and borrowing"),("dva","selected own-credit"),
+    ("fva","requires at least one configured funding curve"),("dva","selected own-credit"),
     ("ApplyInitialMargin","ApplyInitialMargin"),("useDoublePrecisionCubes","useDoublePrecisionCubes"),
 ])
 def test_unsupported_requested_xva_control_cannot_complete_cli(original_sources,tmp_path,control,reason):

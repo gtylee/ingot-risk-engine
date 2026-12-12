@@ -14,11 +14,13 @@ from ingot.adapters.scenario_inputs.exposure_linear_calibrated import ExposureLi
 from ingot.domain import RunRequest, ValuationContext
 from ingot.errors import UnsupportedInputError
 
-def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_base: bool = False):
+def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_base: bool = False,
+                    allow_one_sided_funding: bool = False):
     assembly = source.assembly
     market = source.calibrated_run.pricing_market
     controls=read_linear_xva_source_controls(
-        assembly.entrypoint, allow_sensitivity_base=allow_sensitivity_base)
+        assembly.entrypoint, allow_sensitivity_base=allow_sensitivity_base,
+        allow_one_sided_funding=allow_one_sided_funding)
     params=controls.params
     if params["baseCurrency"]!=market.measure_currency:
         raise UnsupportedInputError("source static credit base differs from calibrated measure")
