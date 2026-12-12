@@ -22,13 +22,15 @@ from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
-from ingot.adapters.product_inputs.ore_bermudan_observation_terms import native_observation_rollback_terms
+from ingot.adapters.product_inputs.ore_bermudan_observation_terms import (
+    historical_bermudan_payments, native_observation_rollback_terms,
+)
 from ingot.adapters.product_inputs.ore_physical_exercise import (
     resolve_ore_american_exercise_trade, resolve_ore_cash_exercise_trade,
     resolve_ore_physical_exercise_trade,
 )
 from ingot.adapters.report_inputs.exposure_exercise_cashflows import (
-    exercise_coupon_rows, exercise_premium_row,
+    exercise_coupon_rows, exercise_premium_row, historical_payment_row,
 )
 from ingot.adapters.scenario_inputs.american_trade_calibration import fit_trade_american
 from ingot.adapters.scenario_inputs.trade_coterminal_calibration import fit_trade_bermudan
@@ -86,9 +88,42 @@ def _option_terms(trade, asof, resolver):
     resolve = (resolve_ore_american_exercise_trade if style == "American" else
                resolve_ore_cash_exercise_trade if trade.findtext("TradeType") == "Swaption"
                and settle in {"Cash","C"} else resolve_ore_physical_exercise_trade)
-    item = resolve(trade, asof=asof, **resolver)
-    native_observation_rollback_terms(item, calendar_resolver=_calendar)
+    history = trade.find("./SwaptionData/OptionData/ExerciseData")
+    extra = {"allow_historical": True} if history is not None and style != "American" else {}
+    item = resolve(trade, asof=asof, **resolver, **extra)
+    if item.terms.historical_exercise is None:
+        native_observation_rollback_terms(item, calendar_resolver=_calendar)
     return item
+
+
+def _price_recorded_bermudan(item, underlying, *, order, asof, discount):
+    terms = item.terms
+    currency = item.underlying.currency
+    matched = terms.historical_exercise.matched_exercise_date
+    maturity = max(asof, matched)
+    rows = ()
+    next_leg = 0
+    if terms.settlement is ExerciseSettlement.PHYSICAL:
+        next_leg = len(order)
+        rows = exercise_coupon_rows(
+            trade_id=item.trade_id, trade_type="Swaption", leg_order=order, swap=underlying,
+            payer=item.underlying.payer, position=1. if item.long else -1., asof=asof,
+            currency=currency, base_currency=currency, discount=discount, first_notice=matched,
+        )
+        maturity = max((maturity, *(row.payment_date for row in rows)))
+    npv = sum(row.present_value for row in rows)
+    for kind, pay_date, signed_amount in historical_bermudan_payments(item, calendar_resolver=_calendar):
+        maturity = max(maturity, pay_date)
+        payment = historical_payment_row(
+            trade_id=item.trade_id, trade_type="Swaption", kind=kind, leg_no=next_leg,
+            pay_date=pay_date, signed_amount=signed_amount, currency=currency,
+            asof=asof, discount=discount, position=1. if item.long else -1.,
+        )
+        rows += payment
+        if payment:
+            npv += signed_amount * payment[0].discount_factor
+        next_leg += 1
+    return maturity, npv, rows
 
 
 def _price_trade(trade, assembly, fixings):
@@ -144,6 +179,13 @@ def _price_trade(trade, assembly, fixings):
     live = build_nonstandard_swap(u,fixed,floating,payer=u.payer)
     maturity = max(flow.date().to_date() for leg in (live.fixedLeg(),live.floatingLeg()) for flow in leg)
     additional = ()
+    if item is not None and item.terms.historical_exercise is not None:
+        with _selected_fixing_history(index,index_name,fixings,asof):
+            maturity, npv, rows = _price_recorded_bermudan(
+                item, live, order=order, asof=asof, discount=discount,
+            )
+        return OreNpvReportRow(tid,kind,maturity,_maturity_time(asof,maturity),npv,currency,
+            npv,base,notional,currency,notional,net,cp), rows, additional
     with _selected_fixing_history(index,index_name,fixings,asof):
         npv = _price_swap(live,u.payer,discount,qasof) if item is None or item.callable_swap else 0.
         if item is None or item.callable_swap:

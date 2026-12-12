@@ -6,7 +6,7 @@ The exact contractual-date independent policy remains separately available.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Mapping
 from types import MappingProxyType
@@ -69,6 +69,8 @@ class ObservationExerciseExposure:
     source: ExposureLinearCalibratedRun
     csa_source: ExerciseCsaSource
     native_wrapper_noncontractual_trades: tuple[str,...] = ()
+    recorded_cash_payments: Mapping[str, tuple[tuple[str, date, float], ...]] = field(
+        default_factory=lambda: MappingProxyType({}))
     scope: str = "native_observation_physical_and_immediate_cash_exercise_and_linear_marks"
 
 

@@ -21,7 +21,8 @@ from ingot.lifecycle.exercise import ExerciseSettlement
 
 def assemble_observation_exercise_result(
     *, run, csa, quantile, marks, exercises, trade_models, flow_map, assignments,
-    options, live, all_assignments, counterparties, exclusions,
+    options, live, all_assignments, counterparties, exclusions, historical_maturities,
+    recorded_cash_payments,
 ) -> ObservationExerciseExposure:
     """Bind marks to paths, netting, credit, maturity and source lineage."""
     assembly, market = run.assembly, run.calibrated_run.pricing_market
@@ -45,7 +46,7 @@ def assemble_observation_exercise_result(
     stored = replace(discounted_cube, values=np.asarray(discounted_cube.values, dtype=np.float32))
     stored_trade_profiles = aggregate_exposures(stored, NettingAssignments(ids, ids), quantile=quantile)
     stored_net_profiles = aggregate_exposures(stored, assoc, quantile=quantile)
-    maturities = {}
+    maturities = dict(historical_maturities)
     for tid in assignments:
         if tid in live:
             maturities[tid] = max(flow.pay_date for flow in flow_map[live[tid]])
@@ -79,4 +80,5 @@ def assemble_observation_exercise_result(
         MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models),
         assoc, tuple(dict.fromkeys(all_assignments.values())), stored, MappingProxyType(stored_trade_profiles), MappingProxyType(stored_net_profiles),
         MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref, run, csa,
-        native_wrapper_noncontractual_trades=native_wrapper_noncontractual)
+        native_wrapper_noncontractual_trades=native_wrapper_noncontractual,
+        recorded_cash_payments=MappingProxyType(recorded_cash_payments))

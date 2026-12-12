@@ -64,6 +64,7 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
         "complete_netting_sets": sorted(complete),
         "omitted_incomplete_netting_sets": sorted(set(run.source_netting_sets) - complete),
         "computed_adjustments": ["CVA"],
+        "recorded_cash_exercise_trades": sorted(run.recorded_cash_payments),
         "cash_settlement_policy": "ex-payment observation marks; no intervening payment ledger",
         "native_wrapper_noncontractual_trades": run.native_wrapper_noncontractual_trades,
         "native_wrapper_exercise_counts": {

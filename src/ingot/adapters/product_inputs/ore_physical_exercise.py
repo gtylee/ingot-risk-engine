@@ -49,6 +49,7 @@ def _resolve_ore_exercise_trade(
     day_counter_resolver: Callable[[str], ql.DayCounter],
     index_resolver: Callable[[str], ql.IborIndex],
     contract_type: type[ObservationExerciseContract],
+    allow_historical: bool = False,
 ) -> ObservationExerciseContract:
     trade_id = trade.get("id", "").strip()
     netting_set = (trade.findtext("./Envelope/NettingSetId") or "").strip()
@@ -68,7 +69,27 @@ def _resolve_ore_exercise_trade(
         if len(option.findall(field)) > 1:
             raise ValueError(f"exercise option repeats {field}")
     terms = resolve_ore_exercise_terms(option, asof=asof, calendar_resolver=calendar_resolver)
-    if contract_type is AmericanObservationExerciseContract:
+    history = terms.historical_exercise
+    if history is not None:
+        if not allow_historical:
+            raise ValueError("recorded exercise is unsupported by this valuation route")
+        if (kind != "Swaption" or terms.style != ExerciseStyle.BERMUDAN
+                or history.recorded_date > asof or terms.automatic_exercise
+                or terms.mid_coupon_exercise):
+            raise ValueError("recorded exercise requires a historical whole-coupon Bermudan swaption")
+        if contract_type is PhysicalExerciseContract:
+            if (terms.settlement is not ExerciseSettlement.PHYSICAL
+                    or terms.settlement_method is not SettlementMethod.PHYSICAL_OTC
+                    or history.cash_amount is not None):
+                raise ValueError("historical physical exercise requires OTC delivery and no cash amount")
+        elif contract_type is CashObservationExerciseContract:
+            if terms.settlement is not ExerciseSettlement.CASH or history.cash_amount is None:
+                raise ValueError("historical cash exercise requires a recorded settlement amount")
+            if terms.exercise_fees:
+                raise ValueError("historical cash exercise with a separate fee is unsupported")
+        else:
+            raise ValueError("unsupported recorded exercise contract")
+    elif contract_type is AmericanObservationExerciseContract:
         if (kind != "Swaption" or terms.style != ExerciseStyle.AMERICAN or len(terms.notice_dates) != 2
                 or terms.notice_period.length or terms.notice_dates != terms.effective_exercise_dates
                 or terms.option_payment_dates != terms.notice_dates or terms.exercise_fees):
@@ -90,9 +111,9 @@ def _resolve_ore_exercise_trade(
                 or terms.option_payment_dates != terms.exercise_dates
                 or terms.mid_coupon_exercise or terms.exercise_fees):
             raise ValueError("cash delivery requires immediate exercise settlement and no broken coupons or fees")
-    if terms.automatic_exercise or terms.payoff_at_expiry:
+    if history is None and (terms.automatic_exercise or terms.payoff_at_expiry):
         raise ValueError("automatic or expiry-following exercise is unsupported")
-    if terms.notice_dates[0] <= asof:
+    if history is None and terms.notice_dates[0] <= asof:
         raise ValueError("exercise history is required for notice at or before valuation date")
     long_short = option.findtext("LongShort")
     if long_short not in {"Long", "Short"}:
@@ -124,7 +145,8 @@ def _resolve_ore_exercise_trade(
             raise ValueError("exercise premium must be finite nonnegative in underlying currency")
     else:
         paydate, signed = None, 0.0
-    if terms.settlement == ExerciseSettlement.CASH and paydate is not None and paydate > terms.exercise_dates[0]:
+    if (history is None and terms.settlement == ExerciseSettlement.CASH
+            and paydate is not None and paydate > terms.exercise_dates[0]):
         raise ValueError("premium after cash exercise settlement is unsupported")
     return contract_type(trade_id, cp, netting_set, underlying, terms,
                          long_short == "Long", kind == "CallableSwap", paydate, signed)
@@ -135,11 +157,12 @@ def resolve_ore_physical_exercise_trade(
     calendar_resolver: Callable[[str], ql.Calendar],
     day_counter_resolver: Callable[[str], ql.DayCounter],
     index_resolver: Callable[[str], ql.IborIndex],
+    allow_historical: bool = False,
 ) -> PhysicalExerciseContract:
     """Resolve only represented full-physical European/Bermudan source trades."""
     return _resolve_ore_exercise_trade(trade, asof=asof, calendar_resolver=calendar_resolver,
         day_counter_resolver=day_counter_resolver, index_resolver=index_resolver,
-        contract_type=PhysicalExerciseContract)
+        contract_type=PhysicalExerciseContract, allow_historical=allow_historical)
 
 
 def resolve_ore_cash_exercise_trade(
@@ -147,11 +170,12 @@ def resolve_ore_cash_exercise_trade(
     calendar_resolver: Callable[[str], ql.Calendar],
     day_counter_resolver: Callable[[str], ql.DayCounter],
     index_resolver: Callable[[str], ql.IborIndex],
+    allow_historical: bool = False,
 ) -> CashObservationExerciseContract:
     """Resolve represented immediate-cash European/Bermudan exercise terms."""
     return _resolve_ore_exercise_trade(trade, asof=asof, calendar_resolver=calendar_resolver,
         day_counter_resolver=day_counter_resolver, index_resolver=index_resolver,
-        contract_type=CashObservationExerciseContract)
+        contract_type=CashObservationExerciseContract, allow_historical=allow_historical)
 
 
 def resolve_ore_american_exercise_trade(

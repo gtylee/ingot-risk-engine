@@ -12,7 +12,7 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import _calendar
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.product_inputs.ore_bermudan_swaption import resolve_fixed_ibor_underlying
 from ingot.adapters.product_inputs.ore_bermudan_observation_terms import (
-    native_observation_rollback_terms,
+    historical_bermudan_payments, native_observation_rollback_terms,
 )
 from ingot.adapters.scenario_inputs.american_trade_calibration import fit_trade_american
 from ingot.adapters.product_inputs.ore_physical_exercise import (
@@ -91,22 +91,21 @@ def build_observation_exercise_exposure_from_run(
                    ("dva", "fva", "colva", "mva", "kva", "dynamicCredit"))):
         raise ValueError("observation exercise report supports only unallocated unilateral CVA")
     quantile = float(xva_params.get("quantile", "0.95"))
-    vol_surface, decay = _volatility_inputs(assembly, currency)
     fixings = load_exposure_fixings(assembly)
     resolver = dict(calendar_resolver=_calendar, day_counter_resolver=day_counter, index_resolver=make_index)
     live, options, flow_map, overnight_map, assignments, counterparties, exclusions, all_assignments = {}, {}, {}, {}, {}, {}, {}, {}
-    indices, fixing_days = {}, {}
+    indices, fixing_days, recorded = {}, {}, {}
 
-    def compile(u, key, *, payer, cutoff=None, previous=False):
+    def compile(u, key, *, payer, cutoff=None, previous=False, historical=False):
         if u.currency != currency or u.projection_index_id not in market.projection_curves:
             raise ValueError("observation exercise requires selected domestic named index curves")
         flows = compile_observation_swap_flows(u, key, payer=payer, cutoff=cutoff, retain_previous=previous)
-        if not flows or {flow.leg_no for flow in flows} != {0, 1}:
+        if not historical and (not flows or {flow.leg_no for flow in flows} != {0, 1}):
             raise ValueError("both fixed/Ibor legs must be present in residual source swap")
         indices[u.projection_index_id] = u.index
         fixing_days[(key, 1)] = int(u.index.fixingDays())
         flow_map[key] = flows
-        if isinstance(u.index, ql.OvernightIndex):
+        if flows and isinstance(u.index, ql.OvernightIndex):
             source_trade=max((node for node in root.findall("./Trade")
                               if key==node.get("id") or key.startswith(node.get("id","")+"/")),
                              key=lambda node:len(node.get("id", "")),default=None)
@@ -149,7 +148,21 @@ def build_observation_exercise_exposure_from_run(
                 resolver_fn = (resolve_ore_american_exercise_trade if american else resolve_ore_cash_exercise_trade
                     if kind == "Swaption" and settlement in {"Cash", "C"}
                     else resolve_ore_physical_exercise_trade)
-                item = resolver_fn(trade, asof=asof, **resolver)
+                kwargs = {} if american else {"allow_historical": True}
+                item = resolver_fn(trade, asof=asof, **resolver, **kwargs)
+                history = item.terms.historical_exercise
+                if history is not None:
+                    u = item.underlying
+                    if u.currency != currency or isinstance(u.index, ql.OvernightIndex):
+                        raise ValueError("recorded exercise scenario lane requires domestic fixed/Ibor legs")
+                    payments = historical_bermudan_payments(item, calendar_resolver=_calendar)
+                    settlement_key = None
+                    if item.terms.settlement is ExerciseSettlement.PHYSICAL:
+                        settlement_key = compile(u, tid, payer=u.payer if item.long else not u.payer,
+                            cutoff=history.matched_exercise_date, historical=True)
+                    recorded[tid] = (history, settlement_key, payments)
+                    assignments[tid] = ns
+                    continue
                 native_observation_rollback_terms(item, calendar_resolver=_calendar)
                 if item.terms.notice_period.unit != "D":
                     raise ValueError("native observation exercise requires explicit day-based notice lag")
@@ -172,7 +185,7 @@ def build_observation_exercise_exposure_from_run(
             live.pop(tid,None); options.pop(tid,None)
             for key in (tid, tid+"/option", *(key for key in flow_map if key.startswith(tid+"/residual/"))):
                 flow_map.pop(key,None); overnight_map.pop(key,None); fixing_days.pop((key,1),None)
-    if not options:
+    if not options and not recorded:
         raise ValueError("no supported observation exercise source trades")
     # Report identities are contract IDs; internal synthetic residual IDs
     # must be distinct from all source trade IDs.
@@ -185,9 +198,10 @@ def build_observation_exercise_exposure_from_run(
     bound = build_lgm_swap_path_bindings(all_flows, market,
         ibor_indices={key:indices[key] for key in live_indices},
         fixing_days_by_leg={key:fixing_days[key] for key in active_legs},
-        observed_fixings=fixings)
-    underlying_marks = {key:np.array(value,copy=True)
-                        for key,value in price_lgm_swap_path_marks(bound).marks.items()}
+        observed_fixings=fixings) if all_flows else None
+    underlying_marks = ({key:np.array(value,copy=True)
+                         for key,value in price_lgm_swap_path_marks(bound).marks.items()}
+                        if bound is not None else {})
     if overnight_map:
         on_ids={(coupon.trade_id,coupon.leg_no,coupon.cashflow_no)
                 for binding in overnight_map.values() for coupon in binding.coupons}
@@ -204,11 +218,27 @@ def build_observation_exercise_exposure_from_run(
         for key in overnight_map:
             underlying_marks[key]+=resolved_on[key]-old_on[key]
     exercises, marks, trade_models = {}, {}, {}
+    historical_maturities = {}
+    if options:
+        vol_surface, decay = _volatility_inputs(assembly, currency)
     count = len(market.paths.path_ids)
     for tid in assignments:
         value = np.zeros((len(dates), count), dtype=float)
         if tid in live:
             value += underlying_marks[live[tid]]
+        if tid in recorded:
+            history, settlement_key, payments = recorded[tid]
+            if settlement_key in underlying_marks:
+                value += underlying_marks[settlement_key]
+            for _, payment, signed_amount in payments:
+                for row, day in enumerate(dates):
+                    if day < payment:
+                        value[row] += market.cashflow_mark(currency, signed_amount, day, payment)
+            historical_maturities[tid] = max(
+                asof, history.matched_exercise_date,
+                *(f.pay_date for f in flow_map.get(settlement_key, ())),
+                *(payment for _, payment, _ in payments),
+            )
         if tid in options:
             item, key, residuals = options[tid]
             notices = item.terms.notice_dates
@@ -269,5 +299,6 @@ def build_observation_exercise_exposure_from_run(
         run=run, csa=csa, quantile=quantile, marks=marks, exercises=exercises,
         trade_models=trade_models, flow_map=flow_map, assignments=assignments,
         options=options, live=live, all_assignments=all_assignments,
-        counterparties=counterparties, exclusions=exclusions,
+        counterparties=counterparties, exclusions=exclusions, historical_maturities=historical_maturities,
+        recorded_cash_payments={tid: payments for tid, (_, key, payments) in recorded.items() if key is None},
     )

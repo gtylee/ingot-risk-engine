@@ -13,7 +13,7 @@ quote date, `2016-02-05`; the two source Bermudan exercise schedules move to
 `2016-02-04` through `2020-02-04`, their underlying schedules run from
 `2016-03-01` to `2026-03-01`, and both records say the first opportunity was
 exercised on `2016-02-04`. The cash trade has source `Price=125000` and a
-10-calendar-day TARGET payment rule; the physical trade has no cash price.
+10-business-day TARGET payment rule; the physical trade has no cash price.
 Only the ordinary NPV and cashflow reports are enabled. The Engine checkout is
 read-only for this procedure.
 
@@ -54,17 +54,50 @@ INGOT_ORE_EXECUTABLE=/path/to/Engine/build/apple-make-relwithdebinfo-arm64/App/o
 pytest -q tests/integration/test_bermudan_historical_exercise_native.py
 ```
 
-## Scope limit
+## INGOT source valuation and closeout
 
-This proves the native source cash-payment record and its typed lifecycle
-replay, plus native physical exercise's remaining-flow maturity. It does not
-claim a full cross-engine physical Bermudan NPV/cashflow parity. INGOT's
-generic raw report CLI rejects `Swaption` in its NPV/cashflow lane. The
-separate observation-exercise valuation route was also unavailable in this
-Mac environment: its QuantLib 1.43 Python binding rejects the lane's
-`SwaptionVolatilityMatrix` call signature; a process-local compatibility shim
-then reached an unavailable selected ORE swap-index discount curve. No
-valuation policy, exercise decision or source trade economics were changed to
-work around those environment/source-market limits. The test does not add
-expired or pending premiums, since no premium obligation was established for
-this exercised source trade.
+The newer [paired ORE XML test](../tests/integration/novel_multicurrency/test_historically_exercised_bermudan.py)
+runs both executables on unchanged copies of the same raw inputs. The quote
+date is February 5, 2016. The historical notification is February 4; the
+matched contractual exercise is February 10. The cash price of EUR 125,000
+settles on February 18 (ten TARGET business days from the notification).
+The historical physical trade excludes whole coupons starting before the
+matched exercise; its EUR 1,100 exercise fee settles on February 24 (ten
+TARGET business days from the matched exercise). Trades already paid or
+paying on the valuation date have no residual cash mark. No trade reruns
+the option exercise decision.
+
+The test compares ordinary NPV, maturity, signed settlement and surviving
+coupon rows, and the stored scenario cube with fresh native ORE where both
+implementations use the same economics. An outstanding short premium
+is an intentional exception: INGOT includes the EUR 250 premium once in
+its economics. In this pinned ORE build the historical branch adds the
+reporting leg to the swap and also prices the separate premium instrument.
+The test reproduces the resulting extra premium PV, rather than weakening
+tolerances or claiming parity for it.
+
+The public source XML test uses the observation exercise route with
+`npv`, `cashflow`, `simulation` and inactive unilateral `xva`.
+A separate typed cash-only closeout binding accepts one wholly represented
+net of recorded cash Bermudans and sends its raw ex-payment marks and signed
+payments into the existing CSA kernel. The test gives it a February 8–18
+window: two opposite settlements cancel; the prior EUR 250 receipt enters
+once with the supplied payment-to-closeout numeraire ratio. A mixture that
+would drop a physical coupon or another product's payment is rejected.
+
+This last check is an independent ledger and closeout calculation, **not**
+an end-to-end active-CSA native comparison. A fresh native ActualDate /
+NoLag / BothPay cash-only run writes both cube depths; INGOT's original
+exercise CLI still requires inactive CSAs. Pricing-only XML without the
+simulation route, physical/cash mixed net closeout, mid-coupon recorded
+exercise, historical cash fees, market sensitivity and other exercise styles
+are not covered by this slice.
+
+Run the paired check on QuantLib 1.44:
+
+```sh
+INGOT_NATIVE_ORACLE=1 \
+INGOT_PINNED_ENGINE_SOURCE=/path/to/Engine \
+INGOT_ORE_EXECUTABLE=/path/to/Engine/build/apple-make-relwithdebinfo-arm64/App/ore \
+pytest -q tests/integration/novel_multicurrency/test_historically_exercised_bermudan.py
+```

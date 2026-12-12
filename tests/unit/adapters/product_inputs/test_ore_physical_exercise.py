@@ -152,3 +152,37 @@ def test_native_bermudan_rebate_mapping_uses_source_dated_percentage_and_notice_
     assert tuple(day for day,_ in terms["rebates"])==item.terms.fee_payment_dates
     assert tuple(amount for _,amount in terms["rebates"])==(-20000.,-20000.,-10000.,-10000.,-10000.)
     assert terms["rebates"][0][0]==date(2026,4,20)
+
+
+def test_historical_cash_requires_explicit_route_and_uses_recorded_date_for_lag():
+    from ingot.adapters.product_inputs.ore_bermudan_observation_terms import historical_bermudan_payments
+    from ingot.adapters.product_inputs.ore_physical_exercise import resolve_ore_cash_exercise_trade
+
+    trade = ET.parse(FIXTURE).getroot().find("./Trade[@id='BermudanSwaptionCash']")
+    option = trade.find(".//OptionData")
+    option.find("LongShort").text = "Short"
+    option.find("ExerciseDates/ExerciseDate").text = "2016-02-10"
+    option.append(ET.fromstring("<ExerciseData><Date>2016-02-04</Date><Price>125000</Price></ExerciseData>"))
+    option.append(ET.fromstring(
+        "<PaymentData><Rules><Lag>10</Lag><Calendar>TARGET</Calendar>"
+        "<Convention>Following</Convention><RelativeTo>Exercise</RelativeTo></Rules></PaymentData>"))
+    for node, value in (("PremiumAmount", "250"), ("PremiumCurrency", "EUR"),
+                        ("PremiumPayDate", "2016-02-12")):
+        ET.SubElement(option, node).text = value
+    args = dict(asof=ASOF, calendar_resolver=lambda _: ql.TARGET(),
+                day_counter_resolver=day_counter, index_resolver=make_index)
+    with pytest.raises(ValueError, match="unsupported by this valuation route"):
+        resolve_ore_cash_exercise_trade(trade, **args)
+    item = resolve_ore_cash_exercise_trade(trade, **args, allow_historical=True)
+    assert item.terms.historical_exercise.matched_exercise_date == date(2016, 2, 10)
+    assert historical_bermudan_payments(item, calendar_resolver=lambda _: ql.TARGET()) == (
+        ("cash", date(2016, 2, 18), -125000.),
+        ("premium", date(2016, 2, 12), 250.),
+    )
+    option.find("./ExerciseData/Date").text = "2016-02-08"
+    with pytest.raises(ValueError, match="historical whole-coupon Bermudan"):
+        resolve_ore_cash_exercise_trade(trade, **args, allow_historical=True)
+    option.find("./ExerciseData/Date").text = "2016-02-04"
+    option.find("./ExerciseData").remove(option.find("./ExerciseData/Price"))
+    with pytest.raises(ValueError, match="requires a recorded settlement amount"):
+        resolve_ore_cash_exercise_trade(trade, **args, allow_historical=True)

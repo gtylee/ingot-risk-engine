@@ -70,3 +70,19 @@ def exercise_premium_row(*, trade_id, trade_type, pay_date, signed_amount,
     return (OreCashflowReportRow(trade_id, trade_type, 1, 2, pay_date, "Premium",
         report_amount, currency, None, None, None, None, None, None, None, None,
         df, pv, 1., pv, base_currency),)
+
+def historical_payment_row(*, trade_id, trade_type, kind, leg_no, pay_date,
+                           signed_amount, currency, asof, discount, position):
+    """Return the native simple cashflow row for a historical exercise payment."""
+    if pay_date <= asof or (kind == "premium" and signed_amount == 0.):
+        return ()
+    df = float(discount.discount(ql.Date.from_date(pay_date)))
+    # Pinned Swaption builds the premium with a constant -1 trade divisor
+    # for reporting. It does not change the economic sign in the NPV.
+    amount = -position * signed_amount if kind == "premium" else signed_amount
+    pv = amount * df
+    return (OreCashflowReportRow(
+        trade_id, trade_type, 1, leg_no, pay_date,
+        "Premium" if kind == "premium" else "Notional", amount, currency,
+        None, None, None, None, None, None, None, None, df, pv, 1., pv, currency,
+    ),)
