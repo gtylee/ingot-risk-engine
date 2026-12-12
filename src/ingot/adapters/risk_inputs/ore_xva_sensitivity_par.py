@@ -124,6 +124,61 @@ def _align_par_market(assembly, sensitivity, base_state, rate_specs, sensitivity
     return replace(base_state, market=aligned, base_values=values)
 
 
+def has_helper_only_cds_discount(sensitivity, base_state: OreXvaSensitivityMarketState) -> bool:
+    """Identify the helper-only route without parsing inactive par controls."""
+    return any(shift.key.kind == "SURVIVAL_PROBABILITY"
+               and shift.currency not in base_state.market.curve_grids
+               for shift in sensitivity.shifts)
+
+
+def _helper_only_cds_discounts(assembly, sensitivity, base_state, helpers):
+    """Resolve frozen CDS-only discounts from the initial pricing market.
+
+    Native classic XVA builds its par ScenarioSimMarket from the pricing
+    configuration. An unshifted spreaded discount wrapper is the untouched
+    source curve, not a new risk axis or a curve from the exposure simulation.
+    """
+    if not helpers:
+        return {}
+    path = resolve_xva_sensitivity_market_file(assembly)
+    scenario_market = ET.parse(path).getroot()
+    currencies = {helper.discount_currency for helper in helpers}
+    configured = tuple((node.text or "").strip()
+                       for node in scenario_market.findall("./Market/Currencies/Currency"))
+    for currency in sorted(currencies):
+        if configured.count(currency) != 1:
+            raise UnsupportedInputError(
+                f"XVA CDS helper discount currency {currency} is missing or duplicated "
+                "in the sensitivity market")
+    untracked = currencies - base_state.market.curve_grids.keys()
+    if not untracked:
+        return {}
+    unsupported = next((shift for shift in sensitivity.shifts
+                        if (shift.kind, shift.scheme) != ("absolute", "forward")), None)
+    if unsupported is not None:
+        raise UnsupportedInputError(
+            "classic XVA CDS helper-only par conversion requires absolute forward shifts; "
+            f"got {unsupported.kind} {unsupported.scheme} for {unsupported.key.qualifier}")
+    if not sensitivity.use_spreaded_term_structures:
+        raise UnsupportedInputError(
+            "XVA CDS helper-only discount requires configured spreaded term structures")
+    pricing = assembly.roles["pricing"].selector.objects["DiscountingCurves"].values
+    discounts = {}
+    for currency in sorted(untracked):
+        reference = pricing.get(currency)
+        if not reference:
+            raise UnsupportedInputError(
+                f"XVA CDS helper discount currency {currency} has no selected pricing curve")
+        discounts[currency] = _source_curve(assembly, reference)
+    # Validate the actual native helper market grids without introducing any
+    # extra shifts. A spreaded zero-offset wrapper leaves the source intact.
+    source = replace(base_state.market.market, discount_curves=discounts, forwarding_curves={})
+    build_ore_sensitivity_market(
+        path, source, curve_coupon_mode=_coupon_policy(assembly.entrypoint, "useAtParCouponsCurves"),
+        required_index_names=())
+    return discounts
+
+
 def _grid_dates(grid):
     return tuple(date(d.year(), d.month(), d.dayOfMonth())
                  for d in grid.dates)
@@ -191,9 +246,10 @@ def build_xva_par_jacobian_diagnostic(assembly, sensitivity, base_state: OreXvaS
                         if s.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE"})
     rate_specs = resolve_par_instruments(sensitivity_path, source_conventions, rate_shifts, {},
                                          base_currency=base_currency)
-    base_state = _align_par_market(assembly, sensitivity, base_state, rate_specs, sensitivity_path)
     cds_helpers, credit_shifts, credit_pillars = credit_helpers(
         assembly, sensitivity, sensitivity_path)
+    base_state = _align_par_market(assembly, sensitivity, base_state, rate_specs, sensitivity_path)
+    helper_only_discounts = _helper_only_cds_discounts(assembly, sensitivity, base_state, cds_helpers)
     base_state, credit_inputs = aligned_credit_inputs(
         assembly, base_state, credit_shifts, credit_pillars)
     shifts = tuple(rate_shifts) + tuple(credit_shifts)
@@ -216,6 +272,8 @@ def build_xva_par_jacobian_diagnostic(assembly, sensitivity, base_state: OreXvaS
         for helper, shift in zip(cds_helpers, credit_shifts, strict=True):
             curve = curves[shift.key.qualifier]
             discount = market.discount_curves.get(helper.discount_currency)
+            if discount is None:
+                discount = helper_only_discounts.get(helper.discount_currency)
             if discount is None:
                 raise UnsupportedInputError("XVA CDS helper discount curve is unresolved")
             credit_values.append(_fair_spread(helper, assembly.asof, discount, curve,

@@ -39,6 +39,10 @@ def credit_helpers(assembly, sensitivity, sensitivity_path):
         par = entry.find("ParConversion")
         if par is None:
             raise UnsupportedInputError("XVA credit par conversion is missing")
+        discount_nodes = par.findall("DiscountCurve")
+        if (len(discount_nodes) > 1 or any(
+                node.attrib or len(node) or (node.text or "").strip() for node in discount_nodes)):
+            raise UnsupportedInputError("explicit index discount for a classic XVA CDS helper is unsupported")
         instruments = tuple(x.strip() for x in (par.findtext("Instruments") or "").split(","))
         if instruments != ("CDS",) * len(group):
             raise UnsupportedInputError("XVA credit par conversion requires one CDS helper per pillar")
