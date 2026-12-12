@@ -98,15 +98,19 @@ when nested sensitivity is enabled. Missing role mappings remain unsupported
 and are reported explicitly.
 
 For ordinary `Symmetric` XVA on local term swaps and deliverable FX forwards,
-with inactive or supported active cash CSA, the two named funding
+with inactive or supported active cash CSA, configured named funding
 `YieldCurves` and their OIS benchmark come from the initial **simulation**
 market. A missing name falls back to the `YieldCurvesId` selected by the
 literal `default` configuration, not to the pricing market or automatically
 to the `<YieldCurves id="default">` section. Named funding curves can be
 funding-only; neither trade pricing nor model calibration has to use them.
-Both names must resolve to supported base-currency ZeroSpread curves built
-on the selected base discount curve. Missing or wrong-currency names block
-publication of a complete XVA report. Funding through an IBOR or overnight
+Each configured name must resolve to a supported base-currency ZeroSpread
+curve built on the selected base discount curve. Missing or wrong-currency
+names block publication of a complete XVA report. On the inactive
+`Symmetric` ordinary term-IRS and deliverable-FXF route, either funding name
+may be omitted; its internal view uses the base discount curve. When `fva=Y`,
+at least one funding name is required. Both names remain required for active
+CSA and other routes. Funding through an IBOR or overnight
 index's forwarding curve is not supported. ORE tries that interpretation
 before named-curve lookup, including for custom indices, so INGOT rejects
 names that overlap a selected index forwarding alias or have two or three

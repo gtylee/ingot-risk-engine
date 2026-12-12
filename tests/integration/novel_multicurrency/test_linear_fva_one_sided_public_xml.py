@@ -139,7 +139,9 @@ def test_one_sided_fva_guards_invalid_or_incomplete_requests(original_sources, t
     assert result.returncode == 255
     message = result.stdout + result.stderr
     if side is None:
-        assert "requested FVA requires both configured lending and borrowing curves" in message
+        assert ("requested FVA requires at least one configured funding curve "
+                "(both lending and borrowing names are required outside inactive "
+                "Symmetric ordinary IRS/FXF)" in message)
     else:
         assert "selected funding curve 'MISSING_FUNDING_NAME'" in message
     manifest = json.loads((case / "Output/ingot_original_report_manifest.json").read_text())

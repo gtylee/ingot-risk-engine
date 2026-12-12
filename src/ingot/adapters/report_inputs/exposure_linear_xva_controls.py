@@ -158,7 +158,12 @@ def read_linear_xva_source_controls(
     borrow,lend=params.get("fvaBorrowingCurve"),params.get("fvaLendingCurve")
     if ((bool(borrow) != bool(lend) and not allow_one_sided_funding)
             or (_flag(params,"fva") and not (borrow or lend))):
-        raise UnsupportedInputError("requested FVA requires both configured lending and borrowing curves")
+        message = ("requested FVA requires at least one configured funding curve "
+                   "(both lending and borrowing names are required outside inactive "
+                   "Symmetric ordinary IRS/FXF)"
+                   if allow_one_sided_funding and not (borrow or lend)
+                   else "requested FVA requires both configured lending and borrowing curves")
+        raise UnsupportedInputError(message)
     for item in root.findall("./Analytics/Analytic[@type='initialMargin']"):
         fields=item.findall("./Parameter[@name='active']")
         if len(fields)!=1 or _flag({"initialMargin":fields[0].text or ""},"initialMargin"):
