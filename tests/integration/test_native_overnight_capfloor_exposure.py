@@ -32,7 +32,7 @@ def _configure_raw_tree(examples: Path, *, variant: str = "base") -> None:
     currency, index, calendar = ("GBP", "GBP-SONIA", "UK") if variant == "sonia" else (
         "EUR", "EUR-EONIA", "TARGET")
     option = "Floor" if variant == "sonia" else "Cap"
-    option_strike = "0.005" if variant in {"sloped", "started", "sonia"} else "0.025"
+    option_strike = "0.005" if variant in {"sloped", "started", "sonia", "named_roles"} else "0.025"
 
     portfolio_path = exposure / "portfolio_capfloor.xml"
     tree = ET.parse(portfolio_path)
@@ -59,6 +59,15 @@ def _configure_raw_tree(examples: Path, *, variant: str = "base") -> None:
     floating.find("./IsInArrears").text = "true"
     floating.find("./FixingDays").text = "0"
     data = trade.find("CapFloorData")
+    if variant == "named_roles":
+        data.find("LongShort").text = "Long"
+        ore_config = exposure / "ore_capfloor.xml"
+        configured = ET.parse(ore_config)
+        # Native libor pricing config discounts EUR on EUR6M but still
+        # projects EUR-EONIA using EUR1D. Use it for both contexts.
+        for role in ("pricing", "simulation"):
+            configured.getroot().find(f"./Markets/Parameter[@name='{role}']").text = "libor"
+        configured.write(ore_config, encoding="utf-8", xml_declaration=True)
     data.find("Caps").remove(data.find("./Caps/Cap"))
     ET.SubElement(data.find(f"{option}s"), option).text = option_strike
     tree.write(portfolio_path, encoding="utf-8", xml_declaration=True)
@@ -116,6 +125,12 @@ def _configure_raw_tree(examples: Path, *, variant: str = "base") -> None:
         ET.SubElement(product, "Engine").text = "BlackOvernightIndexedCouponPricer"
         parameters = ET.SubElement(product, "EngineParameters")
         ET.SubElement(parameters, "Parameter", name="SensitivityTemplate").text = "IR_Analytical"
+    if variant == "named_roles":
+        product = ET.SubElement(engines, "Product", type="CapFloor_as_Swap")
+        ET.SubElement(product, "Model").text = "DiscountedCashflows"
+        ET.SubElement(product, "ModelParameters")
+        ET.SubElement(product, "Engine").text = "DiscountingSwapEngine"
+        ET.SubElement(product, "EngineParameters")
     tree.write(engine_path, encoding="utf-8", xml_declaration=True)
 
     market_data = inputs / "market_20160205.txt"
@@ -291,16 +306,24 @@ def test_native_overnight_report_and_cube_use_different_t0_curve_grids(tmp_path)
 def test_native_overnight_optionlet_public_xml_scoped_parity(tmp_path, variant):
     native, candidate = _run_and_compare_cli(*_stage_and_run_native(tmp_path, variant=variant))
     pairs = list(_cube_pairs(native, candidate))
-    assert pairs[0][1] == pairs[0][2]
+    # Full published paths: exercise fixing-date forecasts and their
+    # subsequent release, not just t0 or rows before anything has fixed.
+    for row, left, right in pairs:
+        assert left == right, (variant, row["Date"], row["Sample"])
     if variant == "started":
         first = _report_rows(candidate, "flows.csv")[0]
         assert first["AccrualStartDate"] < "2016-02-05" < first["fixingDate"]
         assert float(first["PresentValue"]) != 0.
     elif variant == "sonia":
         assert _report_rows(candidate, "flows.csv")[0]["EffectiveFloorVolatility"] != "#N/A"
-    else:
-        # Before the first accrual end the whole book still uses projected
-        # optionlets. These marks are sensitive to the moving volatility clock.
-        projected = [(left, right) for row, left, right in pairs if row["Date"] < "2016-08-08"]
-        assert len(projected) == 9
-        assert all(left == right for left, right in projected)
+
+def test_native_overnight_long_cap_with_named_discount_and_projection_roles(tmp_path):
+    native, candidate = _run_and_compare_cli(
+        *_stage_and_run_native(tmp_path, variant="named_roles"))
+    pairs = list(_cube_pairs(native, candidate))
+    assert all(left == right for _, left, right in pairs)
+    cube_initial = pairs[0][2]
+    assert cube_initial > 0
+    ordinary = float(_report_rows(candidate, "npv.csv")[0]["NPV"])
+    assert ordinary > 0 and ordinary != cube_initial
+    assert any(float(row["CVA"]) > 0 for row in _report_rows(candidate, "xva.csv"))

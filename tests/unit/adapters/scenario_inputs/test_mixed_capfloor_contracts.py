@@ -292,11 +292,15 @@ def _overnight_optionlet_path_fixture(volatility=.15, index_name="USD-SOFR",
     return marks,dates,fixings,weights,scenario_rates,queried,geometry,optionlet,market,resolver,index
 
 
-def test_compounded_overnight_cap_has_intrinsic_full_fixing_and_zero_paid_mark():
+def test_compounded_overnight_cap_is_intrinsic_on_last_fixing_and_zero_after_payment():
     marks,dates,fixings,weights,rates,queried,geometry,*_=_overnight_optionlet_path_fixture(0.)
     assert np.all(marks[-1]==0.)
     assert np.all(marks[2]>0.)
-    compounded=np.prod([1.+rates*w for w in weights],axis=0)
+    # ORE has zero optionlet variance on the last fixing date, but the
+    # fixing itself is still a forecast from the valuation-date curve.
+    known_growth = np.prod([1. + rates * weight for weight in weights[:-1]], axis=0)
+    same_day_forecast_growth = np.exp(rates * weights[-1])
+    compounded = known_growth * same_day_forecast_growth
     rate=(compounded-1.)/geometry.rate_accrual
     expected=1_000_000.*geometry.accrual*np.maximum(rate-.01,0.)
     np.testing.assert_allclose(marks[2],expected,rtol=0,atol=1.e-8)
