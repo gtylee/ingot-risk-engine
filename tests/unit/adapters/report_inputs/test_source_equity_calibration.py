@@ -105,3 +105,26 @@ def test_dormant_declarations_do_not_become_lazy_market_objects(tmp_path):
     ET.SubElement(run.find("Setup"), "Parameter", name="lazyMarketBuilding").text = "N"
     demanded = equity_report_demand(assembly, run, sim)
     assert demanded.requested and not demanded.selected and "eager" in demanded.blockers[0]
+
+
+def test_equity_dividend_cannot_duplicate_a_native_yield_report_id(tmp_path):
+    market = tmp_path / "todaysmarket.xml"
+    market.write_text("""<TodaysMarket>
+        <DiscountingCurves id="default">
+          <DiscountingCurve currency="CAD">Yield/CAD/PHYSICAL_CURVE</DiscountingCurve>
+        </DiscountingCurves>
+        <EquityCurves id="default">
+          <EquityCurve name="ACTIVE">Equity/CAD/PHYSICAL_CURVE</EquityCurve>
+          <EquityCurve name="OTHER">Equity/CAD/DIFFERENT</EquityCurve>
+        </EquityCurves>
+        </TodaysMarket>""")
+    sim = ET.fromstring("""<Simulation><CrossAssetModel/><Market><Equities>
+        <Names><Name>ACTIVE</Name><Name>OTHER</Name></Names>
+        </Equities></Market></Simulation>""")
+    role = resolve_pricing_configuration(market, "default")
+    assembly = SimpleNamespace(source_files={"marketConfigFile": market},
+        product_types=("Swap",), roles={"simulation": SimpleNamespace(selector=role)},
+        report_request=SimpleNamespace(active_by_name={"xva": object()}))
+    report = equity_report_demand(assembly, ET.fromstring("<ORE/>"), sim)
+    assert [item.name for item in report.selected] == ["OTHER"]
+    assert report.blockers == ("ACTIVE: equity dividend shares a native yieldCurve report identity",)

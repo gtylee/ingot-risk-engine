@@ -119,6 +119,13 @@ def equity_report_demand(assembly, run: ET.Element, simulation: ET.Element) -> E
         return EquityReportDemand(blockers=("equity scenario market selection is unavailable",))
     eq_cal = model_role.selector if model_role is not None else default
     sim = scenario_role.selector
+    # Native uses the same yieldCurve wire family and deduplicates short
+    # IDs across discount, yield, dividend and index objects.
+    nominal_report_ids = {
+        ref.rsplit("/", 1)[-1]
+        for title in ("DiscountingCurves", "YieldCurves", "IndexForwardingCurves")
+        for ref in default.objects[title].values.values()
+    }
     selected, blockers = [], []
     for name in sorted(names):
         try:
@@ -126,6 +133,8 @@ def equity_report_demand(assembly, run: ET.Element, simulation: ET.Element) -> E
             if name in scenario_names | scenario_vol:
                 eq_roles.append((sim, "scenario market"))
             dividend = _physical(default, "EquityCurves", name, "Equity")
+            if dividend.rsplit("/", 1)[-1] in nominal_report_ids:
+                raise ValueError(f"{name}: equity dividend shares a native yieldCurve report identity")
             for role, label in eq_roles:
                 if _physical(role, "EquityCurves", name, "Equity") != dividend:
                     raise ValueError(f"{name}: {label} physical equity differs from the default report binding")
