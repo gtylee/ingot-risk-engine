@@ -12,6 +12,7 @@ import numpy as np
 
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.adapters.report_inputs.exposure_xva_credit_roles import require_shared_sensitivity_credit
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.cva_sensitivity import calculate_cva_spread_sensitivity
@@ -167,6 +168,8 @@ def build_source_cva_sensitivity_reports(
             raise UnsupportedInputError("each CVA sensitivity netting set must select one counterparty")
     if set(counterparty_by_net) != set(nets):
         raise UnsupportedInputError("CVA sensitivity source lacks a unique netting counterparty")
+    require_shared_sensitivity_credit(
+        assembly, counterparty_by_net.values(), analytic="cvaSensi")
     selected_csa = {}
     for node in netting_root.findall("./NettingSet"):
         net = (node.findtext("./NettingSetId") or "").strip()

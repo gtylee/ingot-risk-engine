@@ -1,0 +1,378 @@
+"""Independent pinned ORE controls for the static linear XVA market roles."""
+from copy import deepcopy
+import csv
+import gzip
+from io import BytesIO
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from .cases import PIN, SOURCE, original_sources, _stage, _swap, _execute, _raw_hashes
+
+pytestmark = pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
+                                reason="fresh native ORE comparison is opt-in")
+
+
+def _configure_alternate_credit(case, *, configuration="libor", obligor="CPTY_B",
+                                alternate_configuration="libor_alternate_credit",
+                                market_file="market_20160205.txt"):
+    """Clone a configuration with a separate 2% counterparty hazard."""
+    shared = case.parent / "Input"
+    market_path = shared / "todaysmarket.xml"
+    market = ET.parse(market_path)
+    root = market.getroot()
+    config = deepcopy(root.find(f"Configuration[@id='{configuration}']"))
+    config.set("id", alternate_configuration)
+    ET.SubElement(config, "DefaultCurvesId").text = "alternate_credit"
+    root.insert(0, config)
+    defaults = deepcopy(root.find("DefaultCurves[@id='default']"))
+    defaults.set("id", "alternate_credit")
+    defaults.find(f"DefaultCurve[@name='{obligor}']").text = f"Default/USD/{obligor}_ALT"
+    root.append(defaults)
+    market.write(market_path, encoding="utf-8", xml_declaration=True)
+
+    curve_path = shared / "curveconfig.xml"
+    curves = ET.parse(curve_path)
+    default_curves = curves.getroot().find("DefaultCurves")
+    curve = deepcopy(default_curves.find("DefaultCurve[CurveId='CPTY_A_SR_USD']"))
+    curve.find("CurveId").text = f"{obligor}_ALT"
+    recovery = curve.find("RecoveryRate")
+    recovery.text = recovery.text.replace("/CPTY_A/", f"/{obligor}_ALT/")
+    quotes = [f"20160205 {recovery.text} 0.4"]
+    for quote in curve.findall("Quotes/Quote"):
+        quote.text = quote.text.replace("/CPTY_A/", f"/{obligor}_ALT/")
+        quotes.append(f"20160205 {quote.text} 0.02")
+    default_curves.append(curve)
+    curves.write(curve_path, encoding="utf-8", xml_declaration=True)
+    with (shared / market_file).open("a") as stream:
+        stream.write("\n" + "\n".join(quotes) + "\n")
+
+
+def _role_case(source, destination, *, pricing, simulation, alternate_credit=False):
+    template = ET.parse(source / "MarketRisk/Input/portfolio_parsensi.xml").getroot().find(
+        "Trade[@id='SWAP_EUR']")
+    swap = _swap(template, "Role-Swap", "CPTY_B", "EUR", 10_000, 0.025,
+                 "20160209", "20210209", pay_fixed=False)
+    case = _stage(source, destination, "swap", (swap,),
+                  analytics=("npv", "cashflow", "simulation", "xva"), seed=42)
+    sim_path = case / "Input/simulation.xml"
+    sim = ET.parse(sim_path)
+    sim.getroot().find("./Parameters/Samples").text = "4"
+    sim.write(sim_path, encoding="utf-8", xml_declaration=True)
+    entry = case / "Input/ore.xml"
+    ore = ET.parse(entry)
+    root = ore.getroot()
+    for name, selection in (("pricing", pricing), ("simulation", simulation)):
+        root.find(f"./Markets/Parameter[@name='{name}']").text = selection
+    npv = root.find("./Analytics/Analytic[@type='npv']")
+    for name in ("additionalResults", "additionalResultsReportPrecision"):
+        node = npv.find(f"Parameter[@name='{name}']")
+        if node is not None:
+            npv.remove(node)
+    ore.write(entry, encoding="utf-8", xml_declaration=True)
+    if alternate_credit:
+        _configure_alternate_credit(case)
+    return case
+
+
+def _pair(source, destination, **roles):
+    native = _role_case(source, destination / "native", **roles)
+    candidate = _role_case(source, destination / "candidate", **roles)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    assert not (candidate / "Output").exists()
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    assert not (candidate / "Output").exists()
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
+    manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["core_analytics_complete"]
+    assert manifest["capability"] == "exposure_linear_lgm_original"
+    return native / "Output", candidate / "Output", hashes
+
+
+def _rows(output, report):
+    with (output / report).open() as stream:
+        return list(csv.DictReader(stream))
+
+
+def _sparse_data(path):
+    raw = path.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return [row for row in raw.decode().splitlines() if row and not row.startswith("#")]
+
+
+def _numeraires(output):
+    return {(int(day), int(sample)): float(value)
+            for day, sample, key, value in csv.reader(_sparse_data(output / "scenariodata.csv.gz"))
+            if key == "4"}
+
+
+def _assert_parity(native, candidate):
+    for report in ("npv.csv", "xva.csv", "rawcube.csv",
+                   "exposure_nettingset_CPTY_B.csv", "exposure_trade_Role-Swap.csv"):
+        assert (native / report).read_bytes() == (candidate / report).read_bytes(), report
+    assert len(_rows(native, "rawcube.csv")) == 325
+    sparse = _sparse_data(native / "cube.csv.gz")
+    assert len(sparse) == 81
+    assert sparse == _sparse_data(candidate / "cube.csv.gz")
+    native_nums, candidate_nums = (_numeraires(output) for output in (native, candidate))
+    assert native_nums.keys() == candidate_nums.keys()
+    assert len(native_nums) == 324
+    for key, value in native_nums.items():
+        assert candidate_nums[key] == pytest.approx(value, rel=0., abs=5.e-11)
+    flows = _rows(native, "flows.csv")
+    other = _rows(candidate, "flows.csv")
+    assert len(flows) == len(other) == 15
+    for left, right in zip(flows, other, strict=True):
+        assert left.keys() == right.keys()
+        for name, value in left.items():
+            if value == right[name]:
+                continue
+            assert name in {"Amount", "Coupon", "Accrual", "AccruedAmount", "fixingValue",
+                            "Notional", "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
+                            "PresentValue(Base)"}, (name, value, right[name])
+            assert float(right[name]) == pytest.approx(float(value), rel=0., abs=2.e-10), name
+
+
+def _assert_only_entrypoint_changed(baseline, current):
+    assert baseline.keys() == current.keys()
+    assert {name for name in current if current[name] != baseline[name]} == {
+        "Examples/Case/Input/ore.xml"}
+
+
+def _cva(output):
+    return float(_rows(output, "xva.csv")[0]["CVA"])
+
+
+def test_native_static_xva_simulation_credit_role(original_sources, tmp_path):
+    results = {}
+    for arm, pricing, simulation in (
+        ("shared", "libor", "libor"),
+        ("simulation", "libor", "libor_alternate_credit"),
+        ("pricing", "libor_alternate_credit", "libor"),
+    ):
+        results[arm] = _pair(original_sources, tmp_path / arm, pricing=pricing,
+                             simulation=simulation, alternate_credit=True)
+        _assert_parity(*results[arm][:2])
+    for arm in ("simulation", "pricing"):
+        _assert_only_entrypoint_changed(results["shared"][2], results[arm][2])
+    for owner in (0, 1):
+        shared, simulation, pricing = (results[arm][owner]
+                                       for arm in ("shared", "simulation", "pricing"))
+        for report in ("npv.csv", "flows.csv", "rawcube.csv",
+                       "exposure_nettingset_CPTY_B.csv", "exposure_trade_Role-Swap.csv"):
+            assert (shared / report).read_bytes() == (simulation / report).read_bytes()
+            assert (shared / report).read_bytes() == (pricing / report).read_bytes()
+        assert _cva(simulation) > _cva(shared) > 0
+        assert _cva(pricing) == _cva(shared)
+
+
+@pytest.mark.parametrize("pricing,simulation", (
+    ("libor", "xois_eur"),
+    ("xois_eur", "libor"),
+), ids=("libor-pricing", "xois-pricing-held-out"))
+def test_native_static_xva_split_discount_roles(original_sources, tmp_path, pricing, simulation):
+    results = {}
+    for arm, config in (("shared", pricing), ("split", simulation)):
+        results[arm] = _pair(original_sources, tmp_path / arm, pricing=pricing, simulation=config)
+        _assert_parity(*results[arm][:2])
+    _assert_only_entrypoint_changed(results["shared"][2], results["split"][2])
+    for owner in (0, 1):
+        shared, split = (results[arm][owner] for arm in ("shared", "split"))
+        for report in ("npv.csv", "flows.csv"):
+            assert (shared / report).read_bytes() == (split / report).read_bytes()
+        assert _rows(shared, "rawcube.csv")[0]["Value"] != _rows(split, "rawcube.csv")[0]["Value"]
+        assert _cva(shared) > 0 and _cva(split) > 0 and _cva(shared) != _cva(split)
+
+
+def test_split_discount_named_funding_is_explicitly_unsupported_in_xml(original_sources, tmp_path):
+    case = _role_case(original_sources, tmp_path, pricing="libor", simulation="xois_eur")
+    entry = case / "Input/ore.xml"
+    ore = ET.parse(entry)
+    xva = ore.getroot().find("./Analytics/Analytic[@type='xva']")
+    ET.SubElement(xva, "Parameter", name="fvaBorrowingCurve").text = "BANK_EUR_BORROW"
+    ET.SubElement(xva, "Parameter", name="fvaLendingCurve").text = "BANK_EUR_LEND"
+    ore.write(entry, encoding="utf-8", xml_declaration=True)
+    hashes = _raw_hashes(case)
+    result = _execute(case)
+    assert result.returncode == 255
+    assert ("split pricing/simulation EUR base discount curves "
+            "(Yield/EUR/EUR6M vs Yield/EUR/EUR1D) are unsupported for funding"
+            in result.stdout + result.stderr)
+    output = case / "Output"
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"]
+    assert not (output / "xva.csv").exists()
+    assert _raw_hashes(case) == hashes
+
+
+@pytest.fixture(scope="module")
+def classic_xva_sources(original_sources):
+    raw = subprocess.check_output(["git", "-C", str(SOURCE), "archive", PIN,
+                                   "Examples/XvaRisk/Input"])
+    with tarfile.open(fileobj=BytesIO(raw), mode="r:") as archive:
+        archive.extractall(original_sources.parent, filter="data")
+    return original_sources
+
+
+def _classic_case(source, destination, *, ordinary, sensitivity, split):
+    """A two-credit-bucket classic request on the original two-swap fixture."""
+    examples = destination / "Examples"
+    case = examples / "Case"
+    shutil.copytree(source / "Input", examples / "Input")
+    shutil.copytree(source / "XvaRisk/Input", case / "Input")
+    _configure_alternate_credit(case, configuration="xois_eur", obligor="CPTY_A",
+                                alternate_configuration="xois_alternate_credit",
+                                market_file="market_20160205_flat.txt")
+    tree = ET.parse(case / "Input/ore_sensi_classic.xml")
+    root = tree.getroot()
+    root.find("./Setup/Parameter[@name='outputPath']").text = "Output"
+    ET.SubElement(root.find("Setup"), "Parameter", name="continueOnError").text = "false"
+    if split:
+        root.find("./Markets/Parameter[@name='simulation']").text = "xois_alternate_credit"
+    xva = root.find("./Analytics/Analytic[@type='xva']")
+    xva.find("Parameter[@name='active']").text = "Y" if ordinary else "N"
+    xva.find("Parameter[@name='calculationType']").text = "Symmetric"
+    sensi = root.find("./Analytics/Analytic[@type='xvaSensitivity']")
+    for name, value in (("active", "Y" if sensitivity else "N"),
+                        ("parSensitivity", "N"), ("outputJacobi", "N")):
+        sensi.find(f"Parameter[@name='{name}']").text = value
+    tree.write(case / "Input/ore.xml", encoding="utf-8", xml_declaration=True)
+    sim_path = case / "Input/simulation_xva.xml"
+    sim = ET.parse(sim_path)
+    params = sim.getroot().find("./Parameters")
+    params.find("Samples").text = "4"
+    for name in ("CloseOutLag", "MporMode"):
+        params.remove(params.find(name))
+    sim.write(sim_path, encoding="utf-8", xml_declaration=True)
+    risk_path = case / "Input/sensitivity.xml"
+    risk = ET.parse(risk_path)
+    risk_root = risk.getroot()
+    for node in list(risk_root):
+        if node.tag not in {"CreditCurves", "ComputeGamma", "UseSpreadedTermStructures"}:
+            risk_root.remove(node)
+    credits = risk_root.find("CreditCurves")
+    for node in list(credits):
+        if node.get("name") != "CPTY_A":
+            credits.remove(node)
+    risk.write(risk_path, encoding="utf-8", xml_declaration=True)
+    return case
+
+
+@pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
+def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ordinary):
+    report = "xva_zero_sensitivity_cva.csv"
+    for split in (False, True):
+        arm = tmp_path / ("split" if split else "shared")
+        settings = dict(ordinary=ordinary, sensitivity=True, split=split)
+        native = _classic_case(classic_xva_sources, arm / "native", **settings)
+        candidate = _classic_case(classic_xva_sources, arm / "candidate", **settings)
+        hashes = _raw_hashes(native)
+        assert hashes == _raw_hashes(candidate)
+        expected = _execute(native, native=True)
+        assert expected.returncode == 0, expected.stdout + expected.stderr
+        native_rows = _rows(native / "Output", report)
+        assert len(native_rows) == 6
+        assert all(float(row["Base XVA"]) > 0 and float(row["Delta"]) != 0
+                   for row in native_rows)
+        actual = _execute(candidate)
+        assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
+        if split:
+            assert actual.returncode == 255
+            assert ("xvaSensitivity requires shared credit curve mappings for CPTY_A; "
+                    "different or missing role references are unsupported "
+                    "(pricing=Default/USD/CPTY_A_SR_USD, simulation=Default/USD/CPTY_A_ALT)"
+                    in actual.stdout + actual.stderr)
+            assert not (candidate / "Output" / report).exists()
+            assert not (candidate / "Output/xva.csv").exists()
+            manifest = candidate / "Output/ingot_original_report_manifest.json"
+            if manifest.exists():
+                assert not json.loads(manifest.read_text())["core_analytics_complete"]
+        else:
+            assert actual.returncode == 0, actual.stdout + actual.stderr
+            # Native writes trade-major rows; INGOT writes factor-major rows.
+            # Compare all keyed fields, with no numerical tolerance.
+            def keyed(rows):
+                return {(row["#NettingSetId"], row["TradeId"], row["Factor_1"]): row
+                        for row in rows}
+            actual_rows = _rows(candidate / "Output", report)
+            assert len(actual_rows) == len(native_rows)
+            assert keyed(actual_rows) == keyed(native_rows)
+            manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
+            assert manifest["core_analytics_complete"]
+
+
+def test_classic_fixture_ordinary_split_credit_still_complete(classic_xva_sources, tmp_path):
+    settings = dict(ordinary=True, sensitivity=False, split=True)
+    native = _classic_case(classic_xva_sources, tmp_path / "native", **settings)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate", **settings)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    for case, native_oracle in ((native, True), (candidate, False)):
+        result = _execute(case, native=native_oracle)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
+    assert (candidate / "Output/xva.csv").read_bytes() == (native / "Output/xva.csv").read_bytes()
+    assert _cva(candidate / "Output") > 0
+
+
+@pytest.mark.parametrize("pricing,simulation", (
+    ("libor", "libor"),
+    ("libor_alternate_credit", "libor"),
+    ("libor", "libor_alternate_credit"),
+    ("libor_alternate_credit", "libor_alternate_credit"),
+), ids=("shared", "pricing-only", "simulation-only", "default-mismatch"))
+def test_nested_cva_sensitivity_credit_roles_fail_closed(original_sources, tmp_path, pricing, simulation):
+    cases = {}
+    for owner in ("native", "candidate"):
+        case = _role_case(original_sources, tmp_path / owner, pricing=pricing,
+                          simulation=simulation, alternate_credit=True)
+        entry = case / "Input/ore.xml"
+        tree = ET.parse(entry)
+        xva = tree.getroot().find("./Analytics/Analytic[@type='xva']")
+        for name, value in (("cvaSensi", "Y"), ("cvaSensiGrid", "1Y,3Y,5Y"),
+                            ("cvaSensiShiftSize", "0.0001")):
+            ET.SubElement(xva, "Parameter", name=name).text = value
+        tree.write(entry, encoding="utf-8", xml_declaration=True)
+        cases[owner] = case
+    native, candidate = cases["native"], cases["candidate"]
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    report = "cva_sensitivity_nettingset_CPTY_B.csv"
+    rows = _rows(native / "Output", report)
+    assert len(rows) == 3
+    assert all(float(row["CvaHazardRateSensitivity"]) > 0
+               and float(row["CvaSpreadSensitivity"]) > 0 for row in rows)
+    actual = _execute(candidate)
+    assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
+    assert (candidate / "Output/xva.csv").read_bytes() == (native / "Output/xva.csv").read_bytes()
+    manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
+    if pricing == simulation == "libor":
+        assert actual.returncode == 0, actual.stdout + actual.stderr
+        assert manifest["core_analytics_complete"]
+        assert (candidate / "Output" / report).read_bytes() == (native / "Output" / report).read_bytes()
+    else:
+        assert actual.returncode == 255
+        assert "Original request remains incomplete" in actual.stdout + actual.stderr
+        side = next(item for item in manifest["artifacts"] if item["name"] == "cva_sensitivity")
+        assert side["requested"] and side["status"] == "UNSUPPORTED"
+        assert len(side["blockers"]) == 1
+        pricing_ref = "Default/USD/CPTY_A_SR_USD" if pricing == "libor" else "Default/USD/CPTY_B_ALT"
+        simulation_ref = "Default/USD/CPTY_A_SR_USD" if simulation == "libor" else "Default/USD/CPTY_B_ALT"
+        assert side["blockers"] == [
+            "cvaSensi requires shared credit curve mappings for CPTY_B; "
+            "different or missing role references are unsupported "
+            f"(pricing={pricing_ref}, simulation={simulation_ref}, default=Default/USD/CPTY_A_SR_USD)"]
+        assert not manifest["core_analytics_complete"]
+        assert not (candidate / "Output" / report).exists()

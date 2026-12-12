@@ -207,3 +207,69 @@ def test_active_linear_zero_mpor_and_default_cube_modes(tmp_path, mode):
     assembly, controls = _active_source(tmp_path, mpor="0W", params={"calculationType": mode})
     terms = select_linear_active_terms(assembly, controls, {"NS": "CPTY"})
     assert terms["NS"].margin_period_days == 0
+
+
+def _split_discount_assembly(*, simulation_reference="Yield/GBP/SONIA",
+                             available=True, classic_active=False):
+    from types import SimpleNamespace
+    import QuantLib as ql
+    from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
+
+    def role(name, reference):
+        values = {"GBP": reference} if reference else {}
+        mapping = ResolvedObjectMapping("DiscountingCurves", name, values,
+                                        {currency: name for currency in values})
+        return SimpleNamespace(selector=ResolvedMarketRole(
+            name, name, name, {"DiscountingCurves": mapping}))
+
+    asof = ql.Date(12, 12, 2026)
+    pricing_curve = ql.FlatForward(asof, 0.04, ql.Actual365Fixed())
+    simulation_curve = ql.FlatForward(asof, 0.03, ql.Actual365Fixed())
+    curves = {"Yield/GBP/GBP6M": pricing_curve}
+    if available and simulation_reference:
+        curves[simulation_reference] = simulation_curve
+    return SimpleNamespace(
+        roles={"pricing": role("pricing", "Yield/GBP/GBP6M"),
+               "simulation": role("simulation", simulation_reference)},
+        available_curves=curves, ccs_calibration_market=None,
+        report_request=SimpleNamespace(active_by_name={"xvaSensitivity": True} if classic_active else {}),
+    )
+
+
+def test_split_discount_uses_selected_simulation_curve():
+    assembly = _split_discount_assembly()
+    reference, curve = linear._resolve_xva_report_discount(
+        assembly, base="GBP", params={"cva": "Y"},
+        active_csa=False, allow_sensitivity_base=False)
+    assert reference == "Yield/GBP/SONIA"
+    assert curve is assembly.available_curves[reference]
+
+
+@pytest.mark.parametrize("params,active_csa,sensitivity_base,classic_active,reason", (
+    ({"fvaBorrowingCurve": "BORROW", "fvaLendingCurve": "LEND"}, False, False, False, "funding"),
+    ({"fva": "Y"}, False, False, False, "funding"),
+    ({}, True, False, False, "active CSA"),
+    ({}, False, True, False, "XVA sensitivity"),
+    ({}, False, False, True, "XVA sensitivity"),
+    ({"cvaSensi": "Y"}, False, False, False, "XVA sensitivity"),
+))
+def test_split_discount_unsupported_combinations_are_explicit(
+    params, active_csa, sensitivity_base, classic_active, reason,
+):
+    assembly = _split_discount_assembly(classic_active=classic_active)
+    with pytest.raises(UnsupportedInputError, match=rf"split pricing/simulation GBP.*unsupported for {reason}"):
+        linear._resolve_xva_report_discount(
+            assembly, base="GBP", params={"cva": "Y", **params},
+            active_csa=active_csa, allow_sensitivity_base=sensitivity_base)
+
+
+@pytest.mark.parametrize("reference,available,reason", (
+    ("", True, "simulation role has no GBP base discount curve"),
+    ("Yield/GBP/SONIA", False, "simulation GBP base discount curve unavailable"),
+))
+def test_split_discount_missing_simulation_curve_is_explicit(reference, available, reason):
+    assembly = _split_discount_assembly(simulation_reference=reference, available=available)
+    with pytest.raises(UnsupportedInputError, match=reason):
+        linear._resolve_xva_report_discount(
+            assembly, base="GBP", params={"cva": "Y"},
+            active_csa=False, allow_sensitivity_base=False)
