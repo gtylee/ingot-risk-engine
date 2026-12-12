@@ -7,26 +7,26 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.errors import UnsupportedInputError
 
 
-def require_shared_sensitivity_credit(
+def require_sensitivity_credit_mappings(
     assembly: ExposureMarketAssembly, obligors: Iterable[str], *,
-    analytic: Literal["xvaSensitivity", "cvaSensi"],
+    market_roles: tuple[Literal["pricing", "simulation"], ...],
 ) -> None:
-    """Require each selected sensitivity credit role to map every obligor.
+    """Require the classic XVA sensitivity consumers' mappings, not equality.
 
-    Classic XVA sensitivity uses simulation-market credit curves for its
-    exposure base and factor shocks. Nested CVA sensitivity uses a separate
-    default-market hazard mapping. Different references across pricing and
-    simulation roles are supported when each required mapping is resolved.
+    Reuse the selectors already resolved from this source, including their
+    per-key TodayMarket fallbacks. Mapping presence does not prove a par
+    sensitivity can be built on split roles. Nested cvaSensi resolves its
+    own default-market hazard rather than using this guard.
     """
-    selectors = {name: assembly.roles[name].selector for name in ("pricing", "simulation")}
+    mappings = {name: assembly.roles[name].selector.objects.get("DefaultCurves")
+                for name in market_roles}
     for obligor in sorted(set(obligors)):
         references = {}
-        for name, selector in selectors.items():
-            mapping = selector.objects.get("DefaultCurves")
+        for name, mapping in mappings.items():
             references[name] = mapping.values.get(obligor) if mapping is not None else None
         if any(not reference for reference in references.values()):
             detail = ", ".join(f"{name}={reference or 'unmapped'}"
                                for name, reference in references.items())
             raise UnsupportedInputError(
-                f"{analytic} requires resolved credit curve mappings for {obligor}; "
+                f"xvaSensitivity requires resolved credit curve mappings for {obligor}; "
                 f"a required role reference is missing ({detail})")

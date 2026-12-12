@@ -270,7 +270,7 @@ def build_active_csa_mpor_source_run(
     )
     credit_names = (counterparty, own_obligor) if params.get("dva", "N") == "Y" else (counterparty,)
     survival, recoveries, references, credit_digest = build_selected_ccs_credit(
-        assembly, credit_names, stored.dates,
+        assembly, credit_names, stored.dates, market_role="pricing",
     )
     cp_ref = references[counterparty]
     own_ref = references.get(own_obligor)

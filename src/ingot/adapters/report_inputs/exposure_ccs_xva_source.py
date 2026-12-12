@@ -173,9 +173,9 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
 
 def build_selected_ccs_credit(
     assembly, names: tuple[str, ...], dates: tuple[date, ...],
-    *, market_role: Literal["pricing", "simulation"] = "pricing",
+    *, market_role: Literal["pricing", "simulation"],
 ):
-    """Sample the specified market role's default curves on the scenario dates."""
+    """Sample explicitly selected credit without falling across analytic roles."""
     role = assembly.roles[market_role].selector
     mappings = role.objects.get("DefaultCurves")
     if mappings is None:

@@ -514,6 +514,54 @@ def test_nested_cva_sensitivity_credit_roles_fail_closed(original_sources, tmp_p
     assert (candidate / "Output" / report).read_bytes() == (native / "Output" / report).read_bytes()
 
 
+def test_nested_cva_default_decoy_changes_only_sensitivity_and_alias_is_inert(original_sources, tmp_path):
+    main = "libor_alternate_credit"
+    alias = "libor_same_credit_alias"
+    report = "cva_sensitivity_nettingset_CPTY_B.csv"
+    outputs = {}
+    for arm in ("shared", "alias", "default-decoy"):
+        receipts = {}
+        for engine in ("native", "candidate"):
+            case = _role_case(original_sources, tmp_path / arm / engine, pricing=main,
+                              simulation=alias if arm == "alias" else main, alternate_credit=True)
+            entry = case / "Input/ore.xml"
+            tree = ET.parse(entry)
+            xva = tree.getroot().find("./Analytics/Analytic[@type='xva']")
+            for name, value in (("cvaSensi", "Y"), ("cvaSensiGrid", "1Y,3Y,5Y"),
+                                ("cvaSensiShiftSize", "0.0001")):
+                ET.SubElement(xva, "Parameter", name=name).text = value
+            tree.write(entry, encoding="utf-8", xml_declaration=True)
+            market_path = case.parent / "Input/todaysmarket.xml"
+            market = ET.parse(market_path)
+            root = market.getroot()
+            if arm == "alias":
+                config = deepcopy(root.find(f"Configuration[@id='{main}']"))
+                config.set("id", alias)
+                config.find("DefaultCurvesId").text = "alias_credit"
+                root.insert(0, config)
+                section = ET.SubElement(root, "DefaultCurves", id="alias_credit")
+                # Same credit object via a different configuration and source section.
+                ET.SubElement(section, "DefaultCurve", name="CPTY_B").text = "Default/USD/CPTY_B_ALT"
+            elif arm == "default-decoy":
+                mapping = root.find("DefaultCurves[@id='default']/DefaultCurve[@name='CPTY_B']")
+                assert mapping.text == "Default/USD/CPTY_A_SR_USD"
+                mapping.text = "Default/USD/CPTY_B_ALT"
+            market.write(market_path, encoding="utf-8", xml_declaration=True)
+            receipts[engine] = _raw_hashes(case)
+            result = _execute(case, native=engine == "native")
+            assert result.returncode == 0, result.stdout + result.stderr
+            where = case / "Output"
+            outputs[arm, engine] = tuple((where / filename).read_bytes()
+                                         for filename in ("xva.csv", "rawcube.csv", report))
+        assert receipts["native"] == receipts["candidate"]
+        assert outputs[arm, "native"] == outputs[arm, "candidate"]
+    common, aliased, default_decoy = (outputs[arm, "candidate"]
+                                       for arm in ("shared", "alias", "default-decoy"))
+    assert aliased == common
+    assert default_decoy[:2] == common[:2]
+    assert default_decoy[2] != common[2]
+
+
 @pytest.mark.parametrize("intervention", ("default_hazard", "simulation_recovery", "simulation_discount"))
 def test_native_nested_cva_market_role_interventions(original_sources, tmp_path, intervention):
     cases = {}

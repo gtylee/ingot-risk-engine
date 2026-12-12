@@ -295,7 +295,7 @@ def test_native_sticky_nonepay_nolag_has_paired_closeout_depth(original_sources,
     dates_for_credit=valuation_dates
     obligors=tuple(sorted(set(counterparty_by_net.values())))
     survival,recovery,references,credit_digest=build_selected_ccs_credit(
-        candidate.assembly,obligors,dates_for_credit)
+        candidate.assembly, obligors, dates_for_credit, market_role="pricing")
     credits={net:CreditInputs(dates_for_credit,survival[references[cp]],
         (1.,)*len(dates_for_credit),recovery[references[cp]],0.,identity.day_counter,
         credit_digest) for net,cp in counterparty_by_net.items()}

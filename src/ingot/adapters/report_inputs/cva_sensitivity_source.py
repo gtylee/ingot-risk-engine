@@ -51,6 +51,8 @@ def _daily_grid(asof: date, final_date: date) -> tuple[tuple[str, date], ...]:
 
 def _credit_survival_functions(assembly, counterparties: Mapping[str, str], final_date: date):
     """Build default-market hazard curves on a dense axis for nested CVA sensitivity."""
+    # Native PostProcess uses an unconfigured defaultCurve() lookup here. The
+    # generic configuration resolver must not inherit an analytic role's selector.
     default_role = resolve_pricing_configuration(
         assembly.source_files["marketConfigFile"], "default")
     curve_config = assembly.source_files["curveConfigFile"].read_bytes()
@@ -65,11 +67,13 @@ def _credit_survival_functions(assembly, counterparties: Mapping[str, str], fina
     if mapping is None:
         raise UnsupportedInputError("selected default role has no default-curve mappings")
     selected = {}
+    references = {}
     day_counters = {}
     for counterparty in sorted(set(counterparties.values())):
         reference = mapping.values.get(counterparty)
         if not reference:
             raise UnsupportedInputError(f"selected default role omits counterparty {counterparty}")
+        references[counterparty] = reference
         parts = reference.split("/")
         if len(parts) != 3 or parts[0] != "Default":
             raise UnsupportedInputError("selected default-curve reference is malformed")
@@ -105,8 +109,7 @@ def _credit_survival_functions(assembly, counterparties: Mapping[str, str], fina
             return exp(float(np.interp(time, _times, _logs)))
 
         axis[reference] = (clock, survival)
-    return {counterparty: axis[mapping.values[counterparty]]
-            for counterparty in set(counterparties.values())}
+    return {counterparty: axis[references[counterparty]] for counterparty in set(counterparties.values())}
 
 
 def build_source_cva_sensitivity_reports(

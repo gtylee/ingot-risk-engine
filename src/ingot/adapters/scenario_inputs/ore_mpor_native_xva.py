@@ -71,7 +71,8 @@ def render_mpor_native_xva(run, cubes, stored, assignments, portfolio, assembly,
             raise UnsupportedInputError('scoped MPOR source credit resolver requires matching netting and obligor IDs')
     own=params.get('dvaName','')
     names=tuple(sorted(set(counterparty.values()) | ({own} if own else set())))
-    survival,recovery,refs,digest=build_selected_ccs_credit(assembly,names,dates)
+    survival,recovery,refs,digest=build_selected_ccs_credit(
+        assembly, names, dates, market_role="pricing")
     funding_views=resolve_funding_views(assembly,params=params,identity=identity,dates=dates)
     role=assembly.roles['pricing'].selector
     discount_ref=role.objects['DiscountingCurves'].values[stored.currency]
