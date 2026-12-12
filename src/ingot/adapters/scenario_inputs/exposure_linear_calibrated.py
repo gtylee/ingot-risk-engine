@@ -47,6 +47,7 @@ class ExposureLinearCalibratedRun:
 def build_exposure_linear_calibrated_run(
     ore_xml: str | Path, *, path_count: int | None = None,
     assembly_override: ExposureMarketAssembly | None = None,
+    ordinary_ore_exercise_policy: bool = False,
 ) -> ExposureLinearCalibratedRun:
     """Resolve source IR/FX baskets, fit and generate the unmodified grid.
 
@@ -102,9 +103,16 @@ def build_exposure_linear_calibrated_run(
                               swaption_surfaces=swaption_surfaces,
                               fx_vol_surfaces=fx_vol_surfaces, fx_spots=fx_spots)
     assembly = replace(assembly, ccs_calibration_market=calibration)
+    # Apply the native helper's numerical policy only on the verified
+    # ordinary swap/forward tape. Other source consumers retain their fit.
+    ore_bootstrap_tolerance = (
+        projection.model.cross_asset.bootstrap_tolerance
+        if ordinary_ore_exercise_policy and set(assembly.product_types) <= {"Swap", "FxForward"}
+        else None
+    )
     ir_inputs = build_exposure_ccs_ir_calibration_inputs(
         market=calibration, role=assembly.roles["lgmcalibration"].selector,
-        source_files=files,
+        source_files=files, ore_bootstrap_tolerance=ore_bootstrap_tolerance,
     )
     ir_results = {factor: fit_exposure_ccs_ir_basket(basket)
                   for factor, basket in ir_inputs.baskets.items()}

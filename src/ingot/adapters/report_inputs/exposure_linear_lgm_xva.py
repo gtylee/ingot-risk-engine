@@ -152,7 +152,13 @@ def build_original_exposure_linear_lgm_xva(
         ore_xml, allow_sensitivity_base=allow_sensitivity_base,
         allow_one_sided_funding=True)
     if calibrated_source is None:
-        source = build_exposure_linear_calibrated_run(ore_xml, path_count=path_count)
+        source = build_exposure_linear_calibrated_run(
+            ore_xml, path_count=path_count,
+            ordinary_ore_exercise_policy=(
+                not allow_sensitivity_base and equity_marks is None
+                and "true" not in initial_controls.csa_active_flags.values()
+            ),
+        )
     else:
         if (not isinstance(calibrated_source, ExposureLinearCalibratedRun)
                 or calibrated_source.assembly.entrypoint.resolve() != Path(ore_xml).resolve()):
