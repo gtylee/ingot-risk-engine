@@ -46,6 +46,15 @@ _CUSTOM = _adjust().replace("<Calendar name='TARGET'>", "<Calendar name='New'><B
     (_BUSINESS, "2016-02-06 as business day"),
     (_CUSTOM, "BaseCalendar"),
     (_adjust(name="NeverACalendar"), "unsupported calendar"),
+    (_adjust(name="target"), "unsupported calendar adjustment calendar 'target'"),
+    (_adjust(name="Target"), "unsupported calendar adjustment calendar 'Target'"),
+    (_adjust(name="TARGET "), "unsupported calendar adjustment calendar 'TARGET '"),
+    (_adjust(name="USSET"), "unsupported calendar adjustment calendar 'USSET'"),
+    (_adjust(name="JAPAN"), "unsupported calendar adjustment calendar 'JAPAN'"),
+    (_adjust(name="WEEKENDSONLY"), "unsupported calendar adjustment calendar 'WEEKENDSONLY'"),
+    (_adjust(name="AED"), "unsupported calendar adjustment calendar 'AED'"),
+    (_adjust(name="target", holidays="<Date>2016-02-06</Date>"),
+     "unsupported calendar adjustment calendar 'target'"),
     (_adjust(name="TARGET,USD"), "unsupported calendar"),
     (_adjust(holidays="<Date>20160206</Date>"), "YYYY-MM-DD"),
     (_adjust(business="<Date>2016-02-30</Date>"), "day is out of range"),
@@ -71,6 +80,13 @@ def test_unrepresented_calendar_does_not_dispatch_financial_builder(tmp_path, mo
 
 @pytest.mark.parametrize(("data", "configured"), [
     (None, False), ("<CalendarAdjustments/>", True), (_INERT, True),
+    (_INERT.replace("'TARGET'", "'EUR'"), True),
+    (_INERT.replace("'TARGET'", "'TGT'"), True),
+    (_adjust(name="Japan", holidays="<Date>2016-02-06</Date>"), True),
+    (_adjust(name="UK settlement", holidays="<Date>2016-02-06</Date>"), True),
+    (_adjust(name="New Zealand (Wellington)", holidays="<Date>2016-02-06</Date>"), True),
+    (_adjust(name="WeekendsOnly", holidays="<Date>2016-02-06</Date>"), True),
+    (_adjust(name="NullCalendar", business="<Date>2016-02-06</Date>"), True),
 ])
 def test_absent_empty_and_inert_files_allow_the_same_prepared_reports(tmp_path, monkeypatch, data, configured):
     source = _case(tmp_path, data, configured=configured)
@@ -146,8 +162,8 @@ def test_actual_process_grid_read_uses_immutable_preflight_bytes_after_aba(tmp_p
     calendar = source.with_name("adjustments.xml")
     with exposure_calendar_preflight(source, "exposure_linear_lgm_original"):
         calendar.write_text(_HOLIDAY, encoding="utf-8")
-        _, raw = read_calendar_adjustments(calendar, ("TARGET",), entrypoint=source)
-        assert raw == _INERT.encode()
+        adjustments, raw = read_calendar_adjustments(calendar, ("TARGET",), entrypoint=source)
+        assert adjustments == () and raw == _INERT.encode()
         calendar.write_text(_INERT, encoding="utf-8")
     # Outside the guarded transaction the historical standalone model code
     # continues to bind and read its own source.
@@ -195,3 +211,28 @@ def test_parallel_request_bindings_are_separate_and_reset(tmp_path):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(check, (0, 1)))
+
+
+def test_exact_aliases_are_not_reparsed_as_standalone_uppercase(tmp_path):
+    from ingot.adapters.exposure_calendar_guard import exposure_calendar_preflight
+    from ingot.adapters.scenario_inputs.ore_exposure_calendar import read_calendar_adjustments
+
+    data = _adjust(name="GBP", holidays="<Date>2016-02-06</Date>").replace(
+        "</CalendarAdjustments>",
+        "<Calendar name='GBp'><AdditionalHolidays/><AdditionalBusinessDays>"
+        "<Date>2016-02-08</Date></AdditionalBusinessDays></Calendar></CalendarAdjustments>",
+    )
+    source = _case(tmp_path, data)
+    calendar = source.with_name("adjustments.xml")
+    with exposure_calendar_preflight(source, "exposure_linear_lgm_original"):
+        values, raw = read_calendar_adjustments(calendar, ("GBP",), entrypoint=source)
+        assert values == () and raw == data.encode()
+
+
+def test_deterministic_adjustment_parser_retains_its_existing_name_handling(tmp_path):
+    from ingot.adapters.ore_calendar_adjustments import read_calendar_adjustments
+
+    source = _case(tmp_path, _INERT.replace("'TARGET'", "' target '"))
+    assert read_calendar_adjustments(source.with_name("adjustments.xml")) == (
+        ("target", ("2016-02-06",), ("2016-02-08",)),
+    )

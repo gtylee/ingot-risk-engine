@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import date
 from threading import RLock
-from typing import Iterator
+from typing import Callable, Iterator
 
 import QuantLib as ql
 
@@ -14,7 +14,10 @@ CalendarAdjustment = tuple[str, tuple[str, ...], tuple[str, ...]]
 _ADJUSTMENT_LOCK = RLock()
 
 
-def require_inert_calendar_adjustments(adjustments: tuple[CalendarAdjustment, ...]) -> None:
+def require_inert_calendar_adjustments(
+    adjustments: tuple[CalendarAdjustment, ...],
+    *, calendar_resolver: Callable[[str], ql.Calendar | None] = resolve_calendar,
+) -> None:
     """Prove primitive changes are no-ops without applying them.
 
     A shared calendar with any existing override is not a pristine baseline.
@@ -25,7 +28,7 @@ def require_inert_calendar_adjustments(adjustments: tuple[CalendarAdjustment, ..
         for name, holidays, business_days in adjustments:
             if not (holidays or business_days):
                 continue
-            calendar = resolve_calendar(name)
+            calendar = calendar_resolver(name)
             try:
                 if calendar is None or calendar.addedHolidays() or calendar.removedHolidays():
                     raise ValueError(f"calendarAdjustment cannot prove pristine calendar {name!r}")

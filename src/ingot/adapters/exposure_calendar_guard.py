@@ -12,6 +12,7 @@ from ingot.adapters.ore_calendar_adjustments import parse_calendar_adjustments
 from ingot.adapters.ore_exposure_source import _parameter
 from ingot.adapters.source_binding import BoundSourceFile, bind_source_file
 from ingot.conventions.calendar_adjustments import require_inert_calendar_adjustments
+from ingot.conventions.ore_calendar_aliases import resolve_exact_ore_primitive_calendar
 from ingot.errors import UnsupportedInputError
 
 
@@ -54,7 +55,12 @@ def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
     calendar_path = case_root / selection / value
     try:
         calendar = bind_source_file(calendar_path, "Exposure calendarAdjustment")
-        require_inert_calendar_adjustments(parse_calendar_adjustments(calendar.contents, strict_iso_dates=True))
+        adjustments = parse_calendar_adjustments(
+            calendar.contents, strict_iso_dates=True, exact_native_names=True,
+        )
+        require_inert_calendar_adjustments(
+            adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar,
+        )
     except (ET.ParseError, ValueError, TypeError, OSError) as exc:
         raise UnsupportedInputError(f"Exposure calendarAdjustment preflight: {exc}") from exc
     return ExposureCalendarPreflight(entry, calendar_path, calendar)
@@ -80,14 +86,16 @@ def exposure_calendar_preflight(source: Path, capability: str) -> Iterator[None]
         _BOUND.reset(token)
 
 
-def exposure_calendar_bytes(path: Path | None, *, entrypoint: Path | None = None) -> bytes | None:
-    """Use the proved file bytes for the selected run, not a second mutable read."""
+def exposure_calendar_source(
+    path: Path | None, *, entrypoint: Path | None = None,
+) -> tuple[bytes | None, bool]:
+    """Return raw source and whether this transaction proved it inert."""
     proof = _BOUND.get()
     if proof is None or entrypoint is None or entrypoint.resolve() != proof.entrypoint.path:
-        return None if path is None else path.read_bytes()
+        return (None if path is None else path.read_bytes()), False
     selected = proof.calendar
     if path is None and selected is None:
-        return None
+        return None, True
     if path is None or selected is None or path.resolve() != selected.path:
         raise UnsupportedInputError("Exposure calendarAdjustment path differs from preflight")
-    return selected.contents
+    return selected.contents, True

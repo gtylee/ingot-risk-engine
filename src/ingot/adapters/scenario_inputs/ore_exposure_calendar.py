@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
-from ingot.adapters.exposure_calendar_guard import exposure_calendar_bytes
+from ingot.adapters.exposure_calendar_guard import exposure_calendar_source
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.calendars import resolve_calendar, calendar_tokens
 
@@ -87,9 +87,11 @@ def resolve_process_calendar(tokens: tuple[str, ...], asof: date, grid_input, ad
 
 def read_calendar_adjustments(path: Path | None, tokens: tuple[str, ...], *,
                               entrypoint: Path | None = None):
-    raw = exposure_calendar_bytes(path, entrypoint=entrypoint)
-    if raw is None:
-        return (), None
+    raw, inert = exposure_calendar_source(path, entrypoint=entrypoint)
+    if raw is None or inert:
+        # Preserve source provenance without reparsing exact native aliases
+        # through the standalone model's normalized adjustment grammar.
+        return (), raw
     root = ET.fromstring(raw)
     if root.tag != "CalendarAdjustments":
         raise UnsupportedInputError("calendar adjustment source must use CalendarAdjustments root")
