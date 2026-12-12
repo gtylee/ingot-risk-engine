@@ -14,6 +14,9 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
     render_original_exposure_linear_lgm_reports,
 )
 from ingot.adapters.report_inputs.cva_sensitivity_source import build_source_cva_sensitivity_reports
+from ingot.adapters.scenario_inputs.exposure_linear_fx_scope import (
+    ordinary_fx_forward_option_scope,
+)
 from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_paired_raw_cube
 from ingot.reports.ore_cube import stream_ore_net_cube_with_collateral
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
@@ -99,7 +102,12 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         net = None
     else:
         raw, net = stream_ore_cube_reports(
-            run.discounted_cube, run.assignments, double_precision=run.double_precision_cubes)
+            run.discounted_cube, run.assignments, double_precision=run.double_precision_cubes,
+            native_ties=(
+                not run.double_precision_cubes
+                and not run.active_exposure_by_netting_set
+                and ordinary_fx_forward_option_scope(assembly, run.source.projection.model.process)
+            ))
     publish("raw_npv_cube", "xva", {raw_name: raw}, requested=xva_requested)
     if run.paired_closeout_raw_cube is not None:
         artifacts[-1].update({
