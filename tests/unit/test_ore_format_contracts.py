@@ -1,6 +1,10 @@
+import csv
 from datetime import date
+from io import StringIO
+from math import nextafter
 
 import pytest
+import QuantLib as ql
 
 from ingot.reports.exposure import ExposureRow, NET_FIELDS, TRADE_FIELDS, render_netting_exposure, render_trade_exposure
 from ingot.reports.xva import TRADE_ABSENT, XVA_FIELDS, XvaRow, render_xva
@@ -28,6 +32,35 @@ def test_trade_and_net_exposure_signs_t0_and_currency() -> None:
     with pytest.raises(ValueError, match="nonnegative"):
         render_trade_exposure(ASOF, MATURITY, "EUR", rows[:-1] +
                               (ExposureRow("T1", MATURITY, 1.0, "EUR", dict(trade1, ENE=-4.0)),))
+
+
+@pytest.mark.parametrize("value,expected", (
+    (-0.0, "0"), (0.125, "0"), (nextafter(.5, 0.), "0"), (.5, "1"),
+    (nextafter(.5, 1.), "1"), (1.5, "2"), (nextafter(2.5, 2.), "2"),
+    (2.5, "3"), (nextafter(2.5, 3.), "3"), (3.875, "4"),
+    (1826694.5, "1826695"),
+))
+def test_ore_trade_pfe_uses_pinned_native_whole_number_rounding(value, expected):
+    metrics = dict.fromkeys(TRADE_FIELDS, 0.0)
+    metrics.update(PFE=value, EPE=2.5, AllocatedENE=-2.5)
+    rows = (ExposureRow("T2", ASOF, 0.0, "EUR", metrics),
+            ExposureRow("T1", ASOF, 0.0, "EUR", metrics))
+    text = render_trade_exposure(ASOF, MATURITY, "EUR", rows)
+    records = list(csv.DictReader(StringIO(text)))
+    assert [row["#TradeId"] for row in records] == ["T2", "T1"]
+    assert [row["PFE"] for row in records] == [expected] * 2
+    assert expected == f"{ql.ClosestRounding(0)(value):.0f}"
+    assert records[0]["EPE"] == "2" and records[0]["AllocatedENE"] == "-2"
+    assert metrics["PFE"] == value
+
+
+def test_only_trade_pfe_rounding_changes_and_negative_pfe_stays_invalid():
+    net = dict.fromkeys(NET_FIELDS, 0.0) | {"PFE": 2.5}
+    text = render_netting_exposure(ASOF, MATURITY, "EUR", (ExposureRow("N1", ASOF, 0.0, "EUR", net),))
+    assert next(csv.DictReader(StringIO(text)))["PFE"] == "2.50"
+    negative = dict.fromkeys(TRADE_FIELDS, 0.0) | {"PFE": -.5}
+    with pytest.raises(ValueError, match="PFE must be nonnegative"):
+        render_trade_exposure(ASOF, MATURITY, "EUR", (ExposureRow("T1", ASOF, 0.0, "EUR", negative),))
 
 
 def test_xva_net_and_trade_absence_signed_funding_and_exact_columns() -> None:
