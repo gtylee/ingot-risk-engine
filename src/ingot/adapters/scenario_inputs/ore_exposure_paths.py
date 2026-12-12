@@ -1,7 +1,7 @@
 """Generate ORE-ordered scenario paths from explicit Exposure market inputs."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import replace
 from datetime import date
 from hashlib import sha256
 from math import isfinite, log
@@ -14,87 +14,17 @@ from ingot.adapters.scenario_inputs.ore_exposure_curve_identity import (
     exposure_curve_fingerprints,
 )
 from ingot.errors import UnsupportedInputError
-from ingot.ore_definitions import CloseOutGrid
 from ingot.ore_definitions._grid import _day_counter
 from ingot.scenario_identity import ScenarioIdentity
+from ingot.simulation.cross_asset_equity import EquityLgmFactor
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
 from ingot.simulation.lgm import LGM1F, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths, _grid_fingerprint
 
-from .ore_exposure_model import FxSpotBinding, OreExposureModelSource
+from .ore_exposure_model import OreExposureModelSource
+from .ore_exposure_generated_paths import OreExposureGeneratedPaths
 from .ore_exposure_scenario_market import OreExposureScenarioMarket
-
-
-@dataclass(frozen=True, slots=True)
-class OreExposureGeneratedPaths:
-    """Shared paths plus ORE factor, market-role and numeraire identities."""
-
-    scenarios: ScenarioPaths
-    factor_order: tuple[str, ...]
-    stream_algorithm: str
-    stream_seed: int
-    source_sha256: tuple[tuple[str, str], ...]
-    market_references: tuple[str, ...]
-    model_discount_references: tuple[tuple[str, str], ...]
-    scenario_discount_references: tuple[tuple[str, str], ...]
-    forward_references: tuple[tuple[str, str], ...]
-    fx_spot_bindings: tuple[FxSpotBinding, ...]
-    market_role_configurations: tuple[tuple[str, str], ...]
-    full_factor_order: tuple[str, ...] | None = None
-    closeout_grid: CloseOutGrid | None = None
-
-    def __post_init__(self) -> None:
-        full = self.factor_order if self.full_factor_order is None else tuple(self.full_factor_order)
-        if full[:len(self.factor_order)] != self.factor_order or len(set(full)) != len(full):
-            raise ValueError("full native factor order requires the retained factor prefix")
-        object.__setattr__(self, "full_factor_order", full)
-        if self.closeout_grid is not None:
-            expected_dates = (self.scenarios.identity.clock_reference_date, *tuple(
-                day for day in self.closeout_grid.dates
-                if day > self.scenarios.identity.clock_reference_date))
-            if self.scenarios.grid.calendar_dates != expected_dates:
-                raise ValueError("generated ORE paths do not cover their source closeout grid")
-        currencies = tuple(self.scenarios.rate_states)
-        pairs = tuple(self.scenarios.fx_spots)
-        expected = tuple(f"IR:{currency}" for currency in currencies)
-        fx_order = tuple(f"FX:{pair.replace('/', '')}" for pair in pairs)
-        if (self.factor_order != expected + fx_order
-                or not self.stream_algorithm or isinstance(self.stream_seed, bool)
-                or self.stream_seed < 0):
-            raise ValueError("generated paths differ from the resolved ORE factor or Sobol identity")
-        if (tuple(currency for currency, _ in self.model_discount_references) != currencies
-                or tuple(currency for currency, _ in self.scenario_discount_references) != currencies
-                or tuple(binding.model_pair for binding in self.fx_spot_bindings) != pairs
-                or not self.forward_references
-                or any(not key or not reference for key, reference in (
-                    *self.model_discount_references, *self.scenario_discount_references,
-                    *self.forward_references))):
-            raise ValueError("generated paths lack ordered selected ORE curve or FX bindings")
-        roles = dict(self.market_role_configurations)
-        if (len(roles) != len(self.market_role_configurations)
-                or not {"lgmcalibration", "fxcalibration", "simulation"}.issubset(roles)
-                or any(not value for value in roles.values())):
-            raise ValueError("generated paths lack selected ORE market role identities")
-        expected_refs = {
-            reference for _, reference in (
-                *self.model_discount_references, *self.scenario_discount_references,
-                *self.forward_references,
-            )
-        } | {binding.source_reference for binding in self.fx_spot_bindings}
-        if set(self.market_references) != expected_refs or len(self.market_references) != len(expected_refs):
-            raise ValueError("generated path market references differ from the resolved bindings")
-        hashes = tuple(self.source_sha256)
-        if (not hashes or len({key for key, _ in hashes}) != len(hashes)
-                or any(len(value) != 64 or any(c not in "0123456789abcdef" for c in value)
-                       for _, value in hashes)):
-            raise ValueError("generated paths require unique source SHA-256 identities")
-        object.__setattr__(self, "factor_order", tuple(self.factor_order))
-        object.__setattr__(self, "source_sha256", hashes)
-        object.__setattr__(self, "market_references", tuple(self.market_references))
-        for name in ("model_discount_references", "scenario_discount_references",
-                     "forward_references", "fx_spot_bindings", "market_role_configurations"):
-            object.__setattr__(self, name, tuple(getattr(self, name)))
 
 
 class _GridCurveView:
@@ -243,6 +173,7 @@ def generate_ore_exposure_paths(
     *,
     path_count: int | None = None,
     run_id: str | None = None,
+    equity: EquityLgmFactor | None = None,
 ) -> OreExposureGeneratedPaths:
     """Generate full ordered ORE LGM/FX paths with domestic bank accounts."""
     if market.asof != source.asof:
@@ -277,10 +208,16 @@ def generate_ore_exposure_paths(
         tuple((currency, curve_views[currency]) for currency in cross.currencies),
         source.fx_factors, cross.correlation, cross.measure, source.grid.model_clock,
     )
+    stream = source.stream
+    if equity is not None:
+        full_order = (*stream.factor_order, equity.factor_key)
+        if stream.full_factor_order != full_order or source.closeout_grid is not None:
+            raise UnsupportedInputError("fixed equity simulation differs from the source order or uses closeout")
+        stream = replace(stream, factor_order=full_order)
     factor_paths = simulate_cross_asset_paths(
-        spec, source.grid, source.stream, count,
+        spec, source.grid, stream, count,
         initial_rate_states={currency: 0.0 for currency in cross.currencies},
-        initial_fx_spots=fx_spots,
+        initial_fx_spots=fx_spots, equity=equity,
     )
     rates = {currency: factor_paths.rate(currency) for currency in cross.currencies}
     fx = {factor.pair: np.exp(factor_paths.fx_log_spot(factor.pair))
@@ -322,6 +259,11 @@ def generate_ore_exposure_paths(
     )
     if source.stream.full_factor_order != source.stream.factor_order:
         content += (source.stream.full_factor_order,)
+    if equity is not None:
+        fingerprints = tuple(curve_fingerprint(curve, source.grid.calendar_dates, source.grid.model_times)
+                             for curve in (equity.forecast_curve, equity.dividend_curve))
+        content += (equity.factor_key, equity.currency, equity.spot, equity.sigma,
+                    equity.correlation, fingerprints)
     model_spec_fingerprint = sha256(repr(content).encode("utf-8")).hexdigest()
     if run_id is not None and not run_id.strip():
         raise ValueError("scenario run_id must be nonempty")
@@ -353,7 +295,7 @@ def generate_ore_exposure_paths(
         tuple(sorted((role, resolved.selected_configuration)
                      for role, resolved in source.market_roles.items())),
         source.stream.full_factor_order,
-        source.closeout_grid,
+        source.closeout_grid, factor_paths.equity_log_spots,
     )
 
 

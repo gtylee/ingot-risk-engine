@@ -7,6 +7,7 @@ from typing import Mapping
 
 import numpy as np
 
+from .cross_asset_equity import EquityLgmFactor
 from .cross_asset_lgm import CrossAssetLgmSpec, cross_asset_transition
 from .grid import SimulationGrid
 from .lgm import LGM1F
@@ -126,21 +127,25 @@ class CrossAssetPaths:
     path_ids: tuple[int, ...]
     stream_algorithm: str
     stream_seed: int
+    equity_log_spots: tuple[tuple[str, np.ndarray], ...] = ()
 
     def __post_init__(self) -> None:
         n_dates, n_paths = len(self.grid.model_times), len(self.path_ids)
         rates = tuple(code for code, _ in self.rate_states)
         fx_pairs = tuple(pair for pair, _ in self.fx_log_spots)
-        expected_factors = tuple(f"IR:{code}" for code in rates) + tuple(
-            f"FX:{pair}" for pair in fx_pairs)
+        equities = tuple(name for name, _ in self.equity_log_spots)
+        expected_factors = (tuple(f"IR:{code}" for code in rates)
+                            + tuple(f"FX:{pair}" for pair in fx_pairs)
+                            + tuple(f"EQ:{name}" for name in equities))
         if (not self.measure or not self.factor_order
                 or self.factor_order != expected_factors
+                or len(equities) > 1 or any(not name for name in equities)
                 or len(rates) != len(set(rates)) or len(fx_pairs) != len(set(fx_pairs))
                 or not self.path_ids or len(self.path_ids) != len(set(self.path_ids))
                 or not self.stream_algorithm or isinstance(self.stream_seed, bool)
                 or not isinstance(self.stream_seed, int) or self.stream_seed < 0):
             raise ValueError("invalid ordered cross-asset path identity")
-        for field in ("rate_states", "fx_log_spots"):
+        for field in ("rate_states", "fx_log_spots", "equity_log_spots"):
             normalized = []
             for key, source in getattr(self, field):
                 values = np.array(source, dtype=float, copy=True)
@@ -171,14 +176,16 @@ def simulate_cross_asset_paths(
     *,
     initial_rate_states: Mapping[str, float],
     initial_fx_spots: Mapping[str, float],
+    equity: EquityLgmFactor | None = None,
 ) -> CrossAssetPaths:
     """Simulate ordered LGM states and FX log spots from explicit initial data."""
     if (isinstance(path_count, bool) or not isinstance(path_count, int)
             or path_count <= 0 or path_count > len(stream.path_ids)):
         raise ValueError("path count must be a positive prefix of the resolved stream")
+    factor_order = spec.factor_order if equity is None else (*spec.factor_order, equity.factor_key)
     if (grid.model_clock != spec.process_clock
             or tuple(stream.model_times) != tuple(grid.model_times)
-            or tuple(stream.factor_order) != spec.factor_order
+            or tuple(stream.factor_order) != factor_order
             or len(grid.model_times) < 2):
         raise ValueError("cross-asset model, grid, and random stream identity differ")
     raw_rates = tuple(initial_rate_states.items())
@@ -199,9 +206,13 @@ def simulate_cross_asset_paths(
     fx_states = {pair: np.full((n_dates, path_count), log(fx_initial[pair]), dtype=float)
                  for pair in expected_fx}
     models = {currency: LGM1F(params) for currency, params in spec.rate_params}
+    if equity is not None:
+        equity.require_model(spec, grid.model_times[-1])
+        eq_states = np.full((n_dates, path_count), log(equity.spot), dtype=float)
+        eq_model = models[equity.currency]
     draws = stream.draws(path_count=path_count)
     for step, (start, end) in enumerate(zip(grid.model_times, grid.model_times[1:])):
-        moments = cross_asset_transition(spec, start, end)
+        moments = cross_asset_transition(spec, start, end, equity=equity)
         covariance = np.asarray(moments.covariance, dtype=float)
         factor = _ore_exact_covariance_factor(covariance)
         innovations = factor @ draws[step, :factor.shape[1], :]
@@ -218,11 +229,16 @@ def simulate_cross_asset_paths(
                 + domestic_change * states[quote][step]
                 - foreign_change * states[base][step] + innovations[row])
 
+        if equity is not None:
+            eq_states[step + 1] = (eq_states[step] + moments.mean[-1] + innovations[-1]
+                                    + (eq_model.H(end) - eq_model.H(start)) * states[equity.currency][step])
+
     path_ids = tuple(stream.path_ids[:path_count])
-    return CrossAssetPaths(grid, spec.measure, spec.factor_order,
+    return CrossAssetPaths(grid, spec.measure, factor_order,
         tuple((currency, states[currency]) for currency in spec.currencies),
         tuple((factor.pair, fx_states[factor.pair]) for factor in spec.fx_factors),
-        path_ids, stream.algorithm, stream.seed)
+        path_ids, stream.algorithm, stream.seed,
+        equity_log_spots=((equity.name, eq_states),) if equity is not None else ())
 
 
 __all__ = ["CrossAssetPaths", "simulate_cross_asset_paths"]

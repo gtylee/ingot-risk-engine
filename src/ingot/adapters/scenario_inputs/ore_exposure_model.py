@@ -37,6 +37,7 @@ from ingot.simulation.sobol_bridge import SobolBridgeStream
 from .ore_exposure_calendar import (
     parse_source_date, read_calendar_adjustments, resolve_process_calendar,
 )
+from .ore_exposure_model_roles import _resolve_refs, _yield_reference
 from .ore_exposure_model_config import (
     CalibrationInputDescriptor, fixed_fx_parameters, fixed_lgm_parameters,
     fx_calibration_descriptor, lgm_calibration_descriptor,
@@ -143,44 +144,13 @@ def _active_simulation_file(root: ET.Element, input_dir: Path) -> Path:
     return _configured_path(input_dir, active[0]["simulationConfigFile"])
 
 
-def _yield_reference(value: str, label: str, currency: str | None = None) -> str:
-    pieces = value.split("/") if isinstance(value, str) else ()
-    if (len(pieces) != 3 or pieces[0] != "Yield" or not pieces[1]
-            or not pieces[2] or any(piece != piece.strip() for piece in pieces)):
-        raise UnsupportedInputError(f"{label} must resolve to Yield/CURRENCY/CurveId")
-    result_currency = pieces[1].upper()
-    if currency is not None and result_currency != currency.upper():
-        raise UnsupportedInputError(f"{label} currency differs from selected source role")
-    return value
-
-
-def _resolve_refs(model, roles):
-    currencies = model.cross_asset.currencies
-    ir_role = roles.get("lgmcalibration")
-    simulation_role = roles.get("simulation")
-    if ir_role is None or simulation_role is None or roles.get("fxcalibration") is None:
-        raise UnsupportedInputError("ORE must select lgmcalibration, fxcalibration and simulation markets")
-    model_discounts = []
-    scenario_discounts = []
-    for currency in currencies:
-        ir_ref = ir_role.objects["DiscountingCurves"].values.get(currency)
-        sim_ref = simulation_role.objects["DiscountingCurves"].values.get(currency)
-        if ir_ref is None or sim_ref is None:
-            raise UnsupportedInputError(f"selected ORE roles lack discounting for {currency}")
-        model_discounts.append((currency, _yield_reference(ir_ref, "LGM calibration discount", currency)))
-        scenario_discounts.append((currency, _yield_reference(sim_ref, "simulation discount", currency)))
-
-    # Index identities are declared by Simulation/Market/Indices. Their role
-    # and full Yield reference are retained for downstream product lanes.
-    return tuple(model_discounts), tuple(scenario_discounts)
-
-
 def load_ore_exposure_model(
     ore_xml: str | Path, *,
     calibrated_rate_params: Mapping[str, LGMParams] | None = None,
     calibrated_fx_factors: Mapping[str, FxLgmFactor] | None = None,
     calibration_source_sha256: Mapping[str, str] | None = None,
     rates_fx_marginal: bool = False,
+    fixed_equity: bool = False,
 ) -> OreExposureModelSource:
     """Resolve ORE model inputs, optionally binding validated active calibrations."""
     candidate = Path(ore_xml)
@@ -213,10 +183,17 @@ def load_ore_exposure_model(
     except ExposureSourceError as exc:
         raise UnsupportedInputError(str(exc)) from exc
     unsupported = classify_unsupported_factor_families(raw_simulation)
-    if unsupported and not rates_fx_marginal:
+    if unsupported and not (rates_fx_marginal or fixed_equity):
         raise UnsupportedInputError(
             "ORE cross-asset input declares unsupported factor families: " + ", ".join(unsupported))
-    marginal = resolve_rates_fx_marginal(raw_simulation) if rates_fx_marginal else None
+    if fixed_equity:
+        from ingot.adapters.model_inputs.ore_fixed_equity_extension import resolve_fixed_equity_extension
+
+        if rates_fx_marginal or calibrated_rate_params or calibrated_fx_factors:
+            raise UnsupportedInputError("fixed equity requires its own native model binding")
+        marginal = resolve_fixed_equity_extension(raw_simulation).projection
+    else:
+        marginal = resolve_rates_fx_marginal(raw_simulation) if rates_fx_marginal else None
     parsed = marginal.model if marginal is not None else parse_ore_simulation_model(raw_simulation)
     cross = parsed.cross_asset
     if cross.measure != "LGM" or cross.discretization != "Exact" or parsed.process.scenario != "Simple":
