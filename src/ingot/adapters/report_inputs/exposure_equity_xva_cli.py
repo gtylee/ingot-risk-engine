@@ -1,6 +1,7 @@
 """Ordinary XML publication for the fixed joint equity, rates and FX slice."""
 from __future__ import annotations
 
+from ingot.adapters.original_cli_source import equity_xva_analytics
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.report_inputs.exposure_equity_ordinary import price_exposure_equity_ordinary
 from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_ordinary_artifacts
@@ -19,8 +20,7 @@ def _controls(entrypoint, assembly):
     controls = read_linear_xva_source_controls(entrypoint)
     params = controls.params
     active = assembly.report_request.active_by_name
-    if (not {"npv", "simulation", "xva"} <= active.keys()
-            or set(active) - {"npv", "cashflow", "simulation", "xva"}
+    if (not equity_xva_analytics(active)
             or params.get("calculationType", "Symmetric") != "Symmetric"
             or params.get("allocationMethod", "None") != "None"
             or requested_linear_adjustments(params) != ("CVA",)

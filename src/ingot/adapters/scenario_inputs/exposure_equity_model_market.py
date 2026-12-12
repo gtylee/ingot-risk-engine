@@ -10,8 +10,8 @@ from ingot.adapters.model_inputs.ore_fixed_equity_extension import resolve_fixed
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.product_inputs.exposure_trade_partition import (
-    ExposureTradeKind, partition_exposure_portfolio, require_exposure_engine,
-    source_portfolio_root,
+    partition_exposure_portfolio, require_exposure_engine, source_portfolio_root,
+    supports_equity_xva_partition,
 )
 from ingot.adapters.report_inputs.equity_linear_market import read_equity_linear_market
 from ingot.adapters.report_inputs.equity_linear_source import (
@@ -30,9 +30,6 @@ from ingot.errors import UnsupportedInputError
 from ingot.market.native_recipes import _ql_curve
 from ingot.scenario_identity import canonical_day_counter
 from ingot.simulation.cross_asset_equity import EquityLgmFactor
-
-
-EQUITY_KINDS = frozenset({ExposureTradeKind.EQUITY_FORWARD, ExposureTradeKind.EQUITY_OPTION})
 
 
 def _equity_market(assembly, model):
@@ -98,8 +95,7 @@ def _scenario_equity_configuration(raw, equity):
 def build_fixed_equity_exposure_source(entrypoint, assembly):
     """Read the unchanged source, build one joint path book and its named equity curves."""
     selection = partition_exposure_portfolio(assembly)
-    if (not selection.kinds & EQUITY_KINDS
-            or selection.kinds - EQUITY_KINDS - {ExposureTradeKind.FIXED_SWAP, ExposureTradeKind.FX_FORWARD}):
+    if not supports_equity_xva_partition(selection.kinds):
         raise UnsupportedInputError("mixed equity XVA supports European equity options, forwards and fixed/fixed swaps")
     load_exposure_fixings(assembly)
     raw = assembly.source_files["simulationFile"].read_bytes()

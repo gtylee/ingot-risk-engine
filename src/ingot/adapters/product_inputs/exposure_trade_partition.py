@@ -1,6 +1,7 @@
 """Source-order product partitions for one calibrated Exposure portfolio."""
 from __future__ import annotations
 
+from collections.abc import Set
 from dataclasses import dataclass
 from enum import Enum
 from hashlib import sha256
@@ -22,6 +23,13 @@ class ExposureTradeKind(str, Enum):
     EXERCISE = "exercise"
     EQUITY_FORWARD = "equity_forward"
     EQUITY_OPTION = "equity_option"
+
+
+def supports_equity_xva_partition(kinds: Set[ExposureTradeKind]) -> bool:
+    """The fixed-equity route owns only equity, fixed/fixed and FX forwards."""
+    equity = {ExposureTradeKind.EQUITY_FORWARD, ExposureTradeKind.EQUITY_OPTION}
+    return bool(kinds & equity) and kinds <= equity | {
+        ExposureTradeKind.FIXED_SWAP, ExposureTradeKind.FX_FORWARD}
 
 
 @dataclass(frozen=True, slots=True)

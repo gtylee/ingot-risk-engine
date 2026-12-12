@@ -1,6 +1,7 @@
 """Shared original run source inspection for capability-based reports."""
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -71,6 +72,26 @@ def configured_curvebuilding_scope(source: Path, root: ET.Element,
         market_file = input_dir / parameters["marketConfigFile"]
         return bool(_inflation_mappings(market_file.read_bytes(), request.configuration))
     except (OSError, ValueError, KeyError):
+        return False
+
+
+def equity_xva_analytics(analytics: Collection[str]) -> bool:
+    required = {"npv", "simulation", "xva"}
+    return required <= set(analytics) <= required | {"cashflow"}
+
+
+def equity_mixed_xva_candidate(source: Path, root: ET.Element, analytics: Collection[str]) -> bool:
+    """Match the typed family boundary before advertising an equity XVA route."""
+    if not equity_xva_analytics(analytics):
+        return False
+    from ingot.adapters.product_inputs.exposure_trade_partition import (
+        classify_exposure_trade_kind, supports_equity_xva_partition,
+    )
+    try:
+        portfolio = _portfolio_root(source, root)
+        return portfolio is not None and supports_equity_xva_partition({
+            classify_exposure_trade_kind(trade) for trade in portfolio.findall("./Trade")})
+    except (OSError, ET.ParseError, ValueError):
         return False
 
 
