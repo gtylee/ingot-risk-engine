@@ -140,3 +140,30 @@ def test_native_report_rejects_incompatible_credit_or_maturities():
         replace(inputs, trade_maturities={})
     with pytest.raises(ValueError, match="unsupported or duplicated"):
         replace(inputs, active_adjustments=("CVA", "XVA"))
+
+
+def test_double_exposure_and_credit_publication_preserve_unrounded_profiles():
+    original = _inputs()
+    old = original.discounted_cube
+    from ingot.exposure.kernels import compute_cva_dva
+    from ingot.reports.exposure import native_float_exposure_profile
+
+    values = old.values.array.copy()
+    # One path chosen so mean EPE and PFE are different non-binary32
+    # endpoints; reporting CVA cents diverge under an accidental recast.
+    values[1, 0, 1] = 10_000_000.52
+    cube = replace(old, values=values)
+    net_profiles = aggregate_exposures(cube, original.assignments)
+    trade_profiles = aggregate_exposures(cube, NettingAssignments(cube.trade_ids, cube.trade_ids))
+    result = render_native_inactive_csa_xva_reports(replace(
+        original, discounted_cube=cube, profiles_by_netting_set=net_profiles,
+        profiles_by_trade=trade_profiles, double_precision=True))
+    expected = compute_cva_dva(net_profiles["N1"], original.credit_by_netting_set["N1"])
+    narrowed = compute_cva_dva(
+        native_float_exposure_profile(net_profiles["N1"]), original.credit_by_netting_set["N1"])
+    assert _rows(result["xva.csv"])[0]["CVA"] == f"{expected.cva:.2f}"
+    assert f"{expected.cva:.2f}" != f"{narrowed.cva:.2f}"
+    with pytest.raises(ValueError, match="selected cube precision"):
+        replace(original, discounted_cube=cube)
+    with pytest.raises(ValueError, match="selected cube precision"):
+        replace(original, double_precision=True, allocation_method="Marginal")

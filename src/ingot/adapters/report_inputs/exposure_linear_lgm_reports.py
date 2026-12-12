@@ -42,6 +42,7 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
         allocation_method=allocation_method,
         active_exposure_by_netting_set=run.active_exposure_by_netting_set,
         marginal_allocation_limit=allocation_limit,
+        double_precision=run.double_precision_cubes,
     )
     return render_native_inactive_csa_xva_reports(native_inputs)
 

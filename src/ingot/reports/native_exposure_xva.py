@@ -70,6 +70,7 @@ class NativeInactiveCsaXvaReportInputs:
     allocated_exposures_by_trade: Mapping[str, tuple[tuple[float, ...], tuple[float, ...]]] = field(default_factory=dict)
     active_exposure_by_netting_set: Mapping[str, object] = field(default_factory=dict)
     marginal_allocation_limit: float = 100000.0
+    double_precision: bool = False
 
     def __post_init__(self):
         cube = self.discounted_cube
@@ -78,9 +79,14 @@ class NativeInactiveCsaXvaReportInputs:
                 or cube.trade_ids != self.assignments.trade_ids):
             raise ValueError("native XVA requires stored trade cube and matching netting assignments")
         marks = cube.values.array
-        if (any(not np.array_equal(trade, trade.astype(np.float32)) for trade in marks)
+        if (type(self.double_precision) is not bool
+                or (self.double_precision and (
+                    marks.dtype != np.float64 or self.active_exposure_by_netting_set
+                    or self.expected_collateral_by_netting_set or self.allocation_method != "None"))
+                or (not self.double_precision and any(
+                    not np.array_equal(trade, trade.astype(np.float32)) for trade in marks))
                 or not np.all(marks[:, :, 0] == marks[:, :1, 0])):
-            raise ValueError("native XVA requires stored float32 cube with path-independent t0")
+            raise ValueError("native XVA requires selected cube precision and path-independent t0")
         sets = set(self.assignments.netting_sets)
         trades = set(cube.trade_ids)
         for label, expected, profiles, maturities in (
@@ -199,7 +205,7 @@ def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInp
             contract_maturity=maturity, key=key, netting=netting,
             expected_collateral=expected,
         )
-        published = native_float_exposure_profile(profile)
+        published = profile if inputs.double_precision else native_float_exposure_profile(profile)
         rendered_rows = tuple(replace(
             row, values=dict(row.values, EPE=published.epe[i], ENE=published.ene[i],
                              **({} if netting else {

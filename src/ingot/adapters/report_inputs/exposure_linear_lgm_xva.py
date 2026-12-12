@@ -13,14 +13,13 @@ import QuantLib as ql
 
 from ingot.adapters.product_inputs.exposure_capfloor_terms import contains_overnight_capfloor
 from ingot.adapters.product_inputs.exposure_trade_partition import source_portfolio_root
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.report_inputs.exposure_linear_xva_credit_scenarios import (
     apply_xva_credit_survival_overrides,
 )
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
     FUNDING_FIELDS, read_linear_xva_source_controls, requested_linear_adjustments,
-    require_requested_adjustments_computed,
+    require_requested_adjustments_computed, use_double_precision_cubes,
 )
 from ingot.adapters.report_inputs.exposure_linear_funding import (
     funding_adjustments, require_ordinary_one_sided_funding_scope,
@@ -33,7 +32,9 @@ from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLi
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_capfloor import price_exposure_lgm_capfloor
 from ingot.adapters.scenario_inputs.exposure_linear_lgm_fx import price_exposure_lgm_fx
 from ingot.adapters.report_inputs.exposure_linear_active_csa import build_linear_active_exposures
-from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import _source_binding
+from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import (
+    _resolve_xva_report_discount, _source_binding,
+)
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.errors import UnsupportedInputError
 from ingot.exposure import (
@@ -70,6 +71,7 @@ class ExposureLinearLgmXvaRun:
     active_exposure_by_netting_set: Mapping[str, OreSymmetricDefaultExposure] = field(default_factory=dict)
     active_collateral_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     paired_closeout_raw_cube: TradeMarkCube | None = None
+    double_precision_cubes: bool = False
 
     def __post_init__(self):
         require_requested_adjustments_computed(self.requested_adjustments,self.computed_adjustments)
@@ -131,46 +133,6 @@ class ExposureLinearLgmXvaRun:
         })
 
 
-
-
-def _resolve_xva_report_discount(
-    assembly: ExposureMarketAssembly, *, base: str, params: Mapping[str, str],
-    active_csa: bool, allow_sensitivity_base: bool,
-) -> tuple[str, ql.YieldTermStructure]:
-    """Resolve the initial-market discount used for ordinary XVA report factors."""
-    references = {}
-    for name in ("pricing", "simulation"):
-        mapping = assembly.roles[name].selector.objects.get("DiscountingCurves")
-        reference = mapping.values.get(base) if mapping is not None else None
-        if not reference:
-            raise UnsupportedInputError(f"selected {name} role has no {base} base discount curve")
-        references[name] = reference
-    if references["pricing"] != references["simulation"]:
-        unsupported = []
-        if active_csa:
-            unsupported.append("active CSA")
-        if ("FVA" in requested_linear_adjustments(params)
-                or params.get("fvaBorrowingCurve") or params.get("fvaLendingCurve")):
-            unsupported.append("funding")
-        if allow_sensitivity_base or "xvaSensitivity" in assembly.report_request.active_by_name:
-            unsupported.append("XVA sensitivity")
-        if unsupported:
-            raise UnsupportedInputError(
-                f"split pricing/simulation {base} base discount curves "
-                f"({references['pricing']} vs {references['simulation']}) are unsupported for "
-                + ", ".join(unsupported))
-    # Native PostProcess uses simulation; classic sensitivity uses pricing.
-    name = "pricing" if allow_sensitivity_base else "simulation"
-    reference = references[name]
-    curve = assembly.available_curves.get(reference)
-    if curve is None and assembly.ccs_calibration_market is not None:
-        curve = assembly.ccs_calibration_market.curve_objects.get(reference)
-    if curve is None:
-        raise UnsupportedInputError(
-            f"configured {name} {base} base discount curve unavailable: {reference}")
-    return reference, curve
-
-
 def build_original_exposure_linear_lgm_xva(
     ore_xml: str | Path, *, path_count: int | None = None,
     allow_sensitivity_base: bool = False,
@@ -205,6 +167,9 @@ def build_original_exposure_linear_lgm_xva(
     params, bindings, expired, counterparties, csa_path, csa_digest, active_terms = _source_binding(
         source, allow_sensitivity_base=allow_sensitivity_base,
         allow_one_sided_funding=True)
+    double_precision = use_double_precision_cubes(params)
+    if double_precision and (credit_curve_overrides is not None or credit_survival_overrides is not None):
+        raise UnsupportedInputError("useDoublePrecisionCubes does not support sensitivity credit overrides")
     if not isinstance(include_closeout_marks, bool):
         raise TypeError("closeout mark selection must be an explicit boolean")
     if active_terms and not include_closeout_marks:
@@ -246,7 +211,8 @@ def build_original_exposure_linear_lgm_xva(
         clock_id=paths.grid.model_clock, identity=paths.identity,
     )
     deflated = deflate_marks(raw_cube, numeraire_cube)
-    stored = replace(deflated, values=np.asarray(deflated.values, dtype=np.float32))
+    stored = (deflated if double_precision
+              else replace(deflated, values=np.asarray(deflated.values, dtype=np.float32)))
     paired_closeout_raw_cube=None
     if params.get("calculationType") == "NoLag" and include_closeout_marks:
         from ingot.adapters.report_inputs.exposure_linear_closeout_cube import (
@@ -347,4 +313,5 @@ def build_original_exposure_linear_lgm_xva(
         net_xva, trade_xva, net_funding, trade_funding, assignments, credit_by_net,
         {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
         tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest,
-        active_exposures, active_collateral_adjustments,paired_closeout_raw_cube)
+        active_exposures, active_collateral_adjustments, paired_closeout_raw_cube,
+        double_precision_cubes=double_precision)

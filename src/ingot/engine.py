@@ -109,6 +109,16 @@ def dispatch_ore_capability(
     capability with invalid parameters returns ``INVALID_SUPPORTED`` and must
     fail closed instead of falling through to another engine path.
     """
+    from ingot.adapters.report_inputs.exposure_linear_xva_controls import requests_double_precision_xva
+
+    try:
+        double_cubes = requests_double_precision_xva(ore_xml)
+    except ValueError as exc:
+        return EngineCapabilityDispatch("xva_cube_precision", EngineCapabilityStatus.INVALID_SUPPORTED,
+                                        error=str(exc))
+    if double_cubes and scenario_backend != "numpy":
+        return EngineCapabilityDispatch("xva_cube_precision", EngineCapabilityStatus.INVALID_SUPPORTED,
+            error="useDoublePrecisionCubes is supported only by the ordinary NumPy linear LGM XVA route")
     if scenario_backend != "numpy":
         # Opt-in route is capability-guarded before preparing any reports.
         # Ordinary NumPy routing is unchanged, including legacy diagnostics.
@@ -136,7 +146,7 @@ def dispatch_ore_capability(
 
     capability = "minimal_setup_joint_eur_gbp_diagnostic"
     base = _entrypoint_working_directory(ore_xml, working_directory)
-    if minimal_setup_profile_matches(ore_xml, working_directory=base):
+    if not double_cubes and minimal_setup_profile_matches(ore_xml, working_directory=base):
         try:
             request: MinimalSetupRequest = resolve_minimal_setup_request(
                 ore_xml, working_directory=base)
@@ -152,7 +162,7 @@ def dispatch_ore_capability(
         discount_ratio_analytics_error, discount_ratio_profile_matches,
     )
     ratio_capability = "curvebuilding_discount_ratio"
-    if discount_ratio_profile_matches(Path(ore_xml)):
+    if not double_cubes and discount_ratio_profile_matches(Path(ore_xml)):
         analytics_error = discount_ratio_analytics_error(Path(ore_xml))
         if analytics_error:
             return EngineCapabilityDispatch(
@@ -176,6 +186,9 @@ def dispatch_ore_capability(
         build_original_cli_reports, select_original_cli_capability,
     )
     original_capability = select_original_cli_capability(Path(ore_xml))
+    if double_cubes and original_capability != "exposure_linear_lgm_original":
+        return EngineCapabilityDispatch("xva_cube_precision", EngineCapabilityStatus.INVALID_SUPPORTED,
+            error="useDoublePrecisionCubes is supported only by the ordinary linear LGM XVA route")
     if original_capability is not None:
         from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 

@@ -85,7 +85,8 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
     try:
         cube, scenario = stream_lgm_simulation_artifacts(
             generated, run.source.calibrated_run.pricing_market, run.discounted_cube,
-            assembly, process=run.source.projection.model.process)
+            assembly, process=run.source.projection.model.process,
+            double_precision=run.double_precision_cubes)
     except (ValueError, RuntimeError, ArithmeticError) as exc:
         block("simulation", "simulation", (cube_name, scenario_name), str(exc))
     else:
@@ -97,7 +98,8 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
             run.discounted_cube, run.paired_closeout_raw_cube, run.assignments)
         net = None
     else:
-        raw, net = stream_ore_cube_reports(run.discounted_cube, run.assignments)
+        raw, net = stream_ore_cube_reports(
+            run.discounted_cube, run.assignments, double_precision=run.double_precision_cubes)
     publish("raw_npv_cube", "xva", {raw_name: raw}, requested=xva_requested)
     if run.paired_closeout_raw_cube is not None:
         artifacts[-1].update({
@@ -180,6 +182,7 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
          "computed_adjustments": run.computed_adjustments,
          "requested_adjustments": run.requested_adjustments,
          "source_sha256": dict(run.source_sha256)} |
+         ({"cube_storage_precision": "float64"} if run.double_precision_cubes else {}) |
          ({"active_csa_diagnostic_netting_sets": tuple(sorted(run.active_exposure_by_netting_set))}
           if run.active_exposure_by_netting_set else {}))
     assembly.assert_sources_unchanged()
