@@ -19,11 +19,11 @@ binary32 source-cube behavior.
 The option is bounded to the ordinary NumPy linear LGM route for already
 supported local fixed, term-rate, and overnight swaps and deliverable FX
 forwards with inactive CSAs, no paired closeout, Symmetric calculation, and
-no allocation. Existing supported named credit and funding settings still
-apply. Requests outside this route, including active collateral, MPOR,
-CCS, nonlinear products, sensitivity, stored flows, and credit-state or
-counterparty survival cubes,
-are not enabled by the flag.
+no allocation. Existing named credit and funding settings still apply,
+including the ordinary term-swap and FX-forward scope for one-sided
+funding. The flag does not enable active collateral, MPOR, CCS, nonlinear
+products, sensitivity, stored flows, credit-state cubes or counterparty
+survival cubes.
 
 On the tagged synthetic mixed rates/FX holdout, the worst prior
 single-precision cell differed by EUR 0.50: the underlying repricers were

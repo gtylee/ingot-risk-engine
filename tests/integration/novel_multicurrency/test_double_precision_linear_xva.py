@@ -12,6 +12,7 @@ import pytest
 
 from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
 from .cases import _execute, _matching_cells, _named, _raw_hashes, _stage, _treasury, original_sources
+from .test_linear_fva_one_sided_public_xml import BORROW, LEND, _case, _net_rows
 
 pytestmark = pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
                                 reason="independent native ORE CLI comparison is opt-in")
@@ -89,3 +90,28 @@ def test_double_precision_does_not_enable_active_csa(original_sources, tmp_path)
     assert "useDoublePrecisionCubes" in output.stdout+output.stderr
     assert "inactive CSA" in output.stdout+output.stderr
     assert not (candidate/"Output/cube.csv.gz").exists()
+
+
+@pytest.mark.parametrize(("side", "fva"), [
+    ("borrow", True), ("borrow", False), ("lend", True), ("lend", False), ("both", True),
+])
+def test_double_precision_preserves_named_funding_semantics(original_sources, tmp_path, side, fva):
+    candidate = _case(original_sources, tmp_path/"ingot", side=side, fva=fva)
+    _set_double(candidate/"Input/ore.xml")
+    raw = _raw_hashes(candidate)
+    shutil.copytree(tmp_path/"ingot", tmp_path/"native")
+    native = tmp_path/"native/Examples/Case"
+    a, b = _execute(candidate), _execute(native, native=True)
+    assert a.returncode == b.returncode == 0, a.stdout+a.stderr+b.stdout+b.stderr
+    expected, actual = _net_rows(native), _net_rows(candidate)
+    assert len(expected) == len(actual) == 2
+    assert (native/"Output/xva.csv").read_bytes() == (candidate/"Output/xva.csv").read_bytes()
+    for label, fields in (("borrow", BORROW), ("lend", LEND)):
+        nonzero = any(float(row[field]) != 0 for row in actual for field in fields)
+        assert nonzero == (side in {label, "both"})
+        if not nonzero:
+            assert all(row[field] == "0.00" for row in actual for field in fields)
+    manifest = json.loads((candidate/"Output/ingot_original_report_manifest.json").read_text())
+    scope = next(item for item in manifest["artifacts"] if item["name"] == "simulation_scope")
+    assert scope["cube_storage_precision"] == "float64"
+    assert _raw_hashes(candidate) == _raw_hashes(native) == raw
