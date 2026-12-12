@@ -268,6 +268,35 @@ def _classic_case(source, destination, *, ordinary, sensitivity, split):
     return case
 
 
+def _set_classic_recovery(case, curve_id, recovery):
+    """Mutate only one selected credit-curve recovery quote."""
+    shared = case.parent / "Input"
+    config_path = shared / "curveconfig.xml"
+    config = ET.parse(config_path)
+    curve = config.getroot().find(
+        f"./DefaultCurves/DefaultCurve[CurveId='{curve_id}']")
+    assert curve is not None
+    quote = curve.findtext("RecoveryRate")
+    assert quote
+    config.write(config_path, encoding="utf-8", xml_declaration=True)
+    market_path = shared / "market_20160205_flat.txt"
+    rows = market_path.read_text().splitlines()
+    matched = [i for i, row in enumerate(rows) if quote in row]
+    assert len(matched) == 1
+    index = matched[0]
+    rows[index] = rows[index].rsplit(" ", 1)[0] + f" {recovery:.1f}"
+    market_path.write_text("\n".join(rows) + "\n")
+
+
+def _set_classic_par_sensitivity(case, enabled=True):
+    path = case / "Input/ore.xml"
+    tree = ET.parse(path)
+    analytic = tree.getroot().find("./Analytics/Analytic[@type='xvaSensitivity']")
+    assert analytic is not None
+    analytic.find("Parameter[@name='parSensitivity']").text = "Y" if enabled else "N"
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
 @pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
 def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ordinary):
     report = "xva_zero_sensitivity_cva.csv"
@@ -286,29 +315,112 @@ def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ord
                    for row in native_rows)
         actual = _execute(candidate)
         assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
-        if split:
-            assert actual.returncode == 255
-            assert ("xvaSensitivity requires shared credit curve mappings for CPTY_A; "
-                    "different or missing role references are unsupported "
-                    "(pricing=Default/USD/CPTY_A_SR_USD, simulation=Default/USD/CPTY_A_ALT)"
-                    in actual.stdout + actual.stderr)
-            assert not (candidate / "Output" / report).exists()
-            assert not (candidate / "Output/xva.csv").exists()
-            manifest = candidate / "Output/ingot_original_report_manifest.json"
-            if manifest.exists():
-                assert not json.loads(manifest.read_text())["core_analytics_complete"]
-        else:
-            assert actual.returncode == 0, actual.stdout + actual.stderr
-            # Native writes trade-major rows; INGOT writes factor-major rows.
-            # Compare all keyed fields, with no numerical tolerance.
-            def keyed(rows):
-                return {(row["#NettingSetId"], row["TradeId"], row["Factor_1"]): row
-                        for row in rows}
-            actual_rows = _rows(candidate / "Output", report)
-            assert len(actual_rows) == len(native_rows)
-            assert keyed(actual_rows) == keyed(native_rows)
-            manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
-            assert manifest["core_analytics_complete"]
+        assert actual.returncode == 0, actual.stdout + actual.stderr
+        # Native writes trade-major rows; INGOT writes factor-major rows.
+        # Compare all keyed fields, with no numerical tolerance.
+        def keyed(rows):
+            return {(row["#NettingSetId"], row["TradeId"], row["Factor_1"]): row
+                    for row in rows}
+        actual_rows = _rows(candidate / "Output", report)
+        assert len(actual_rows) == len(native_rows)
+        assert keyed(actual_rows) == keyed(native_rows)
+        manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
+        assert manifest["core_analytics_complete"]
+
+
+@pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
+def test_classic_split_relative_credit_bump_uses_pricing_hazard(
+    classic_xva_sources, tmp_path, ordinary,
+):
+    cases = {}
+    for owner in ("native", "candidate"):
+        case = _classic_case(classic_xva_sources, tmp_path / owner, ordinary=ordinary,
+                             sensitivity=True, split=True)
+        path = case / "Input/sensitivity.xml"
+        tree = ET.parse(path)
+        credit = tree.getroot().find("./CreditCurves/CreditCurve[@name='CPTY_A']")
+        credit.find("ShiftType").text = "Relative"
+        credit.find("ShiftSize").text = "0.01"
+        tree.write(path, encoding="utf-8", xml_declaration=True)
+        cases[owner] = case
+    native, candidate = cases["native"], cases["candidate"]
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    assert _execute(native, native=True).returncode == 0
+    result = _execute(candidate)
+    assert result.returncode == 0, result.stdout + result.stderr
+    native_rows = _rows(native / "Output", "xva_zero_sensitivity_cva.csv")
+    candidate_rows = _rows(candidate / "Output", "xva_zero_sensitivity_cva.csv")
+
+    def keyed(rows):
+        return {(row["#NettingSetId"], row["TradeId"], row["Factor_1"]): row
+                for row in rows}
+
+    assert keyed(candidate_rows) == keyed(native_rows)
+    net_rows = [row for row in native_rows if not row["TradeId"]]
+    assert {(row["ShiftSize_1"], row["Delta"]) for row in net_rows} == {
+        ("0.000100", "-23.86"), ("0.000100", "364.20")}
+
+
+@pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
+def test_classic_split_credit_par_conversion_fails_closed(
+    classic_xva_sources, tmp_path, ordinary,
+):
+    native = _classic_case(classic_xva_sources, tmp_path / "native", ordinary=ordinary,
+                           sensitivity=True, split=True)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate", ordinary=ordinary,
+                               sensitivity=True, split=True)
+    for case in (native, candidate):
+        _set_classic_par_sensitivity(case)
+        _set_classic_recovery(case, "CPTY_A_ALT", 0.2)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    native_rows = _rows(native / "Output", "xva_par_sensitivity_cva.csv")
+    net_rows = [row for row in native_rows if not row["TradeId"]]
+    assert {(row["Base XVA"], row["Delta"]) for row in net_rows} == {
+        ("107888.9536", "-45.6476"), ("107888.9536", "810.1731")}
+    actual = _execute(candidate)
+    assert actual.returncode == 255
+    assert "classic XVA par conversion requires matching pricing and simulation credit references" in (
+        actual.stdout + actual.stderr)
+    assert not (candidate / "Output/xva_par_sensitivity_cva.csv").exists()
+    if ordinary:
+        native_xva = native / "Output/XVA_xva_0.csv"
+        candidate_xva = candidate / "Output/xva.csv"
+        if candidate_xva.exists():
+            native_ordinary = _rows(native_xva.parent, native_xva.name)
+            candidate_ordinary = _rows(candidate_xva.parent, candidate_xva.name)
+            native_net = next(row for row in native_ordinary if not row["#TradeId"])
+            candidate_net = next(row for row in candidate_ordinary if not row["#TradeId"])
+            assert candidate_net["CVA"] == native_net["CVA"]
+
+
+def test_native_classic_par_recovery_role_interventions(classic_xva_sources, tmp_path):
+    observed = {}
+    for intervention, default_recovery, alternate_recovery, expected_base, expected_deltas in (
+        ("pricing_recovery", 0.2, 0.4, "80916.7152", ("-25.6768", "455.7224")),
+        ("simulation_recovery", 0.4, 0.2, "107888.9536", ("-45.6476", "810.1731")),
+    ):
+        case = _classic_case(classic_xva_sources, tmp_path / intervention, ordinary=True,
+                             sensitivity=True, split=True)
+        _set_classic_par_sensitivity(case)
+        _set_classic_recovery(case, "CPTY_A_SR_USD", default_recovery)
+        _set_classic_recovery(case, "CPTY_A_ALT", alternate_recovery)
+        result = _execute(case, native=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        xva = _rows(case / "Output", "XVA_xva_0.csv")
+        cva = next(row["CVA"] for row in xva if not row["#TradeId"])
+        rows = _rows(case / "Output", "xva_par_sensitivity_cva.csv")
+        net = [row for row in rows if not row["TradeId"]]
+        assert float(cva) == round(float(expected_base), 2)
+        assert tuple(row["Delta"] for row in net) == expected_deltas
+        observed[intervention] = (cva, tuple(row["Delta"] for row in net))
+    assert observed["pricing_recovery"][0] == "80916.72"
+    assert observed["simulation_recovery"][0] == "107888.95"
+
+
 
 
 def test_classic_fixture_ordinary_split_credit_still_complete(classic_xva_sources, tmp_path):
@@ -323,6 +435,45 @@ def test_classic_fixture_ordinary_split_credit_still_complete(classic_xva_source
     assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
     assert (candidate / "Output/xva.csv").read_bytes() == (native / "Output/xva.csv").read_bytes()
     assert _cva(candidate / "Output") > 0
+
+
+def test_classic_sensitivity_missing_simulation_credit_mapping_fails_closed(
+    classic_xva_sources, tmp_path,
+):
+    case = _classic_case(classic_xva_sources, tmp_path / "missing", ordinary=True,
+                         sensitivity=True, split=True)
+    market_path = case.parent / "Input/todaysmarket.xml"
+    market = ET.parse(market_path)
+    alternate = market.getroot().find("DefaultCurves[@id='alternate_credit']/DefaultCurve[@name='CPTY_A']")
+    default = market.getroot().find("DefaultCurves[@id='default']/DefaultCurve[@name='CPTY_A']")
+    assert alternate is not None and alternate.text == "Default/USD/CPTY_A_ALT"
+    assert default is not None
+    market.getroot().find("DefaultCurves[@id='alternate_credit']").remove(alternate)
+    market.getroot().find("DefaultCurves[@id='default']").remove(default)
+    market.write(market_path, encoding="utf-8", xml_declaration=True)
+    result = _execute(case)
+    assert result.returncode == 255
+    assert "xvaSensitivity requires resolved credit curve mappings for CPTY_A" in (
+        result.stdout + result.stderr)
+    assert "simulation=unmapped" in (result.stdout + result.stderr)
+    assert not (case / "Output/xva_zero_sensitivity_cva.csv").exists()
+
+
+def test_native_classic_split_sensitivity_base_matches_ordinary_xva(classic_xva_sources, tmp_path):
+    settings = dict(ordinary=True, split=True)
+    sensitivity = _classic_case(classic_xva_sources, tmp_path / "sensitivity",
+                                sensitivity=True, **settings)
+    ordinary = _classic_case(classic_xva_sources, tmp_path / "ordinary",
+                             sensitivity=False, **settings)
+    for case in (sensitivity, ordinary):
+        result = _execute(case, native=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+    rows = _rows(sensitivity / "Output", "xva_zero_sensitivity_cva.csv")
+    ordinary_rows = _rows(ordinary / "Output", "xva.csv")
+    assert len(rows) == 6 and len(ordinary_rows) >= 1
+    sensitivity_bases = {float(row["Base XVA"]) for row in rows if not row["TradeId"]}
+    ordinary_cva = float(next(row["CVA"] for row in ordinary_rows if row["NettingSetId"] == "CPTY_A"))
+    assert sensitivity_bases == {ordinary_cva} == {80916.72}
 
 
 @pytest.mark.parametrize("pricing,simulation", (

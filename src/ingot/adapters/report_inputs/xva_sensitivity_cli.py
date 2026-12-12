@@ -15,9 +15,16 @@ from ingot.adapters.report_inputs.exposure_linear_xva_sensitivity_base import (
 from ingot.adapters.report_inputs.xva_sensitivity_report import (
     aligned_volatility_keys, report_shift_size,
 )
-from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import _source_binding
+from ingot.adapters.report_inputs.xva_sensitivity_credit_valuation import (
+    base_valuation as _base_valuation,
+    counterparty_survival_valuation as _counterparty_survival_valuation,
+)
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
+from ingot.adapters.risk_inputs.ore_xva_sensitivity_credit_roles import (
+    require_classic_xva_par_credit_roles,
+    size_relative_credit_shifts_from_pricing_market,
+)
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
     apply_xva_offset_scenario_to_assembly, build_xva_offset_scenario_state,
     build_xva_sensitivity_market,
@@ -32,10 +39,7 @@ from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     build_exposure_linear_calibrated_run,
 )
 from ingot.errors import UnsupportedInputError
-from ingot.exposure import compute_cva_dva
-from ingot.market_risk.xva_sensitivity import (
-    XvaEntity, XvaScenarioValuation, reprice_xva_sensitivities,
-)
+from ingot.market_risk.xva_sensitivity import XvaEntity, reprice_xva_sensitivities
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 from ingot.risk_factors import RiskFactorKey
 
@@ -94,56 +98,6 @@ def _jacobian_rows(labels, jacobian, inverse, threshold):
     return jacobi_rows, inverse_rows
 
 
-def _base_valuation(run, draws_id: str) -> XvaScenarioValuation:
-    values = {}
-    for net, result in run.adjustments_by_netting_set.items():
-        values[XvaEntity(net)] = {"CVA": result.cva, "DVA": result.dva}
-    for trade, result in run.adjustments_by_trade.items():
-        net = run.assignments.netting_sets[run.assignments.trade_ids.index(trade)]
-        values[XvaEntity(net, trade)] = {"CVA": result.cva, "DVA": result.dva}
-    paths = run.raw_cube.path_ids
-    valuation_id = sha256(repr((run.source.assembly.entrypoint, run.raw_cube.identity,
-                                tuple((str(k), tuple(sorted(v.items())))
-                                      for k, v in values.items()))).encode()).hexdigest()
-    return XvaScenarioValuation(valuation_id, draws_id, paths, run.raw_cube.currency, values)
-
-
-def _counterparty_survival_valuation(run, survival_overrides, draws_id: str):
-    """Reintegrate static CVA/DVA over immutable profiles for CP-only shocks."""
-    if run.active_exposure_by_netting_set:
-        return None
-    assembly = run.source.assembly
-    params, _bindings, _expired, counterparties, _path, _digest, active_terms = _source_binding(
-        run.source, allow_sensitivity_base=True)
-    if active_terms or params.get("dynamicCredit", "N") != "N":
-        return None
-    own = params.get("dvaName", "")
-    obligors = tuple(sorted({*counterparties.values(), *([own] if own else [])}))
-    _base, _recovery, references, _credit_digest = build_selected_ccs_credit(
-        assembly, obligors, run.raw_cube.dates)
-    values = {}
-    for net, profile in run.profiles_by_netting_set.items():
-        old_credit = run.credit_by_netting_set[net]
-        reference = references[counterparties[net]]
-        survival = survival_overrides.get(reference, old_credit.counterparty_survival)
-        credit = replace(old_credit, counterparty_survival=survival)
-        result = compute_cva_dva(profile, credit)
-        values[XvaEntity(net)] = {"CVA": result.cva, "DVA": result.dva}
-    for trade, profile in run.profiles_by_trade.items():
-        net = run.assignments.netting_sets[run.assignments.trade_ids.index(trade)]
-        result = compute_cva_dva(profile, replace(
-                run.credit_by_netting_set[net],
-                counterparty_survival=survival_overrides.get(
-                    references[counterparties[net]],
-                    run.credit_by_netting_set[net].counterparty_survival)))
-        values[XvaEntity(net, trade)] = {"CVA": result.cva, "DVA": result.dva}
-    valuation_id = sha256(repr((run.raw_cube.identity, tuple(sorted(survival_overrides.items())),
-                                tuple((str(key), tuple(sorted(row.items())))
-                                      for key, row in values.items()))).encode()).hexdigest()
-    return XvaScenarioValuation(valuation_id, draws_id, run.raw_cube.path_ids,
-                                run.raw_cube.currency, values)
-
-
 def build_classic_xva_sensitivity_cli_reports(
     ore_xml: str | Path, *, calibrated_source=None, base_xva=None,
 ) -> tuple[dict[str, str], tuple[dict[str, object], ...]]:
@@ -162,6 +116,14 @@ def build_classic_xva_sensitivity_cli_reports(
     sensitivity = resolve_xva_sensitivity(
         definitions, assembly, base_currency=assembly.report_request.base_currency or "")
     market = build_xva_sensitivity_market(assembly, sensitivity)
+    sensitivity = replace(sensitivity, shifts=size_relative_credit_shifts_from_pricing_market(
+        assembly, sensitivity, market))
+    par_requested = request.parameter("parSensitivity", "N").strip().casefold() in {
+        "y", "yes", "true", "1"}
+    jacobian_requested = request.parameter("outputJacobi", "N").strip().casefold() in {
+        "y", "yes", "true", "1"}
+    if par_requested or jacobian_requested:
+        require_classic_xva_par_credit_roles(assembly, sensitivity)
     aligned_vol_keys = aligned_volatility_keys(assembly, sensitivity)
     base_xva = base_xva or build_classic_xva_sensitivity_base(
         entrypoint, calibrated_source=calibrated)
@@ -282,8 +244,6 @@ def build_classic_xva_sensitivity_cli_reports(
                   "output_files": ("xva_zero_sensitivity_scenarios.csv",),
                   "row_count": len(scenario_rows), "blockers": (),
                   "scope": "one base and configured one-factor states"})
-    par_requested = request.parameter("parSensitivity", "N").strip().casefold() in {
-        "y", "yes", "true", "1"}
     if par_requested or request.parameter("outputJacobi", "N").strip().casefold() in {
             "y", "yes", "true", "1"}:
         diagnostic = build_xva_par_jacobian_diagnostic(
