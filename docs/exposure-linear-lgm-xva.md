@@ -78,6 +78,15 @@ configuration, and deflation uses the scenario numeraire once. Split
 base-currency discount references remain unsupported for active CSA, named
 funding and the XVA sensitivity workflows.
 
+The classic `xvaSensitivity` path (combined or standalone) requires the
+selected counterparty and named own-credit references to agree across pricing
+and simulation. Its shared base cannot represent two different credit
+contexts. Nested `cvaSensi` also requires the selected counterparty
+reference to match ORE's default-market hazard mapping. Unresolved or
+different references block the sensitivity request with the role references
+in the error (or the artifact manifest for partial report publication).
+Ordinary static credit remains supported when the named roles differ.
+
 A four-path EUR fixed-receiver term-swap native control (pinned Engine
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`) changes only the selected
 counterparty mapping from a flat 1% hazard to 2%, holding recovery at 40%.
