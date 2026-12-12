@@ -31,7 +31,7 @@ from ingot.numerical.cross_asset_path_aad import PreparedCrossAssetModelPaths
 from ingot.numerical.lgm_aad_graph import complete_lgm_graph
 from ingot.scenario_pricing.lgm_fx import iter_lgm_fx_forward_marks
 from ingot.scenario_pricing.lgm_swap_paths import LgmSwapPathBindings,iter_swap_path_contributions
-from ingot.simulation.cross_asset_lgm import _segments
+from ingot.simulation.cross_asset_time_segments import cross_asset_time_segments
 from ingot.simulation.sobol_bridge import SobolBridgeStream
 
 
@@ -103,7 +103,7 @@ class PreparedCrossAssetModelXva:
         # Account separately for the transition/geometry graph independent of
         # path count and the date/factor/trade/net slab arrays and coupon graph.
         dimension=len(spec.factor_order)
-        segments=sum(len(_segments(spec,a,b))-1 for a,b in zip(grid.model_times,grid.model_times[1:]))
+        segments=sum(len(cross_asset_time_segments(spec,a,b))-1 for a,b in zip(grid.model_times,grid.model_times[1:]))
         static=8*(64*segments*(20*dimension**2+20*len(spec.currencies)**2+10*dimension)
                    +80*len(geometry)+64*len(dates)*dimension)
         per_path=8*(20*dimension*len(dates)+18*len(geometry)+12*contributions

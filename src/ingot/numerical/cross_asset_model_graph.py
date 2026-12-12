@@ -14,7 +14,8 @@ from math import isfinite, log
 import numpy as np
 
 from ingot.numerical.backend import NumericalBackend
-from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec, _segments
+from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
+from ingot.simulation.cross_asset_time_segments import cross_asset_time_segments
 from ingot.simulation.cross_asset_paths import _ore_exact_covariance_factor
 
 
@@ -156,7 +157,7 @@ class CrossAssetModelGraph:
         int_h_rate_sigma = zero.expand(n_rates,n_fx)
         int_sigma2 = zero.expand(n_fx)
         nodes, weights = np.polynomial.legendre.leggauss(64)
-        edges = _segments(spec,start,end)
+        edges = cross_asset_time_segments(spec,start,end)
         for left,right in zip(edges,edges[1:]):
             midpoint,half = .5*(left+right),.5*(right-left)
             points,ws = midpoint+half*nodes,half*weights
