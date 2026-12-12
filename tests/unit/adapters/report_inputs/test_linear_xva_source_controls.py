@@ -245,13 +245,21 @@ def test_split_discount_uses_selected_simulation_curve():
     assert curve is assembly.available_curves[reference]
 
 
+def test_nested_cva_sensitivity_split_discount_uses_selected_simulation_curve():
+    assembly = _split_discount_assembly()
+    reference, curve = linear._resolve_xva_report_discount(
+        assembly, base="GBP", params={"cva": "Y", "cvaSensi": "Y"},
+        active_csa=False, allow_sensitivity_base=False)
+    assert reference == "Yield/GBP/SONIA"
+    assert curve is assembly.available_curves[reference]
+
+
 @pytest.mark.parametrize("params,active_csa,sensitivity_base,classic_active,reason", (
     ({"fvaBorrowingCurve": "BORROW", "fvaLendingCurve": "LEND"}, False, False, False, "funding"),
     ({"fva": "Y"}, False, False, False, "funding"),
     ({}, True, False, False, "active CSA"),
     ({}, False, True, False, "XVA sensitivity"),
     ({}, False, False, True, "XVA sensitivity"),
-    ({"cvaSensi": "Y"}, False, False, False, "XVA sensitivity"),
 ))
 def test_split_discount_unsupported_combinations_are_explicit(
     params, active_csa, sensitivity_base, classic_active, reason,

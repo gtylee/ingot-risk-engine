@@ -70,22 +70,26 @@ Both the requested and actually computed adjustment sets remain explicit.
 Ordinary static XVA selects default curves and recovery quotes from the
 configured simulation market, even when the pricing market maps the same
 counterparty to a different curve. The classic XVA sensitivity base retains
-its separate pricing-market selection. Ordinary inactive-CSA static XVA
+its pricing-market credit and discount selection. Ordinary inactive-CSA static XVA
 also uses the initial simulation-market discount curve for Basel exposure
 report factors when the pricing and simulation base-currency discount
 references differ. Ordinary NPV and cashflows continue using the pricing
 configuration, and deflation uses the scenario numeraire once. Split
 base-currency discount references remain unsupported for active CSA, named
-funding and the XVA sensitivity workflows.
+funding and classic `xvaSensitivity`. Nested `cvaSensi` uses the selected
+simulation-market discount curve.
 
-The classic `xvaSensitivity` path (combined or standalone) requires the
-selected counterparty and named own-credit references to agree across pricing
-and simulation. Its shared base cannot represent two different credit
-contexts. Nested `cvaSensi` also requires the selected counterparty
-reference to match ORE's default-market hazard mapping. Unresolved or
-different references block the sensitivity request with the role references
-in the error (or the artifact manifest for partial report publication).
-Ordinary static credit remains supported when the named roles differ.
+Combined and standalone classic `xvaSensitivity` require selected
+counterparty and named own-credit references to agree across pricing and
+simulation. Their base uses the pricing-market mapping, so split credit
+references remain unsupported by that implementation. Nested `cvaSensi`
+has distinct market roles. It selects the counterparty hazard mapping from
+the default market configuration and uses simulation-market recovery and
+discounting. Each required mapping must resolve, while the role references
+may differ. Native one-factor interventions of default hazard, simulation
+recovery and simulation discounting match this selection; ordinary
+`xva.csv` is unchanged when nested sensitivity is enabled. Missing role
+mappings remain unsupported and are reported explicitly.
 
 A four-path EUR fixed-receiver term-swap native control (pinned Engine
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`) changes only the selected

@@ -12,7 +12,7 @@ import numpy as np
 
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-from ingot.adapters.report_inputs.exposure_xva_credit_roles import require_shared_sensitivity_credit
+from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.cva_sensitivity import calculate_cva_spread_sensitivity
@@ -50,8 +50,9 @@ def _daily_grid(asof: date, final_date: date) -> tuple[tuple[str, date], ...]:
 
 
 def _credit_survival_functions(assembly, counterparties: Mapping[str, str], final_date: date):
-    """Build selected source curves once on a dense dated axis for interpolation."""
-    pricing_role = assembly.roles["pricing"].selector
+    """Build default-market hazard curves on a dense axis for nested CVA sensitivity."""
+    default_role = resolve_pricing_configuration(
+        assembly.source_files["marketConfigFile"], "default")
     curve_config = assembly.source_files["curveConfigFile"].read_bytes()
     conventions = assembly.source_files["conventionsFile"].read_bytes()
     market_data = assembly.source_files["marketDataFile"].read_bytes()
@@ -60,15 +61,15 @@ def _credit_survival_functions(assembly, counterparties: Mapping[str, str], fina
         (node.findtext("CurveId") or "").strip(): node
         for node in root.findall("./DefaultCurves/DefaultCurve")
     }
-    mapping = pricing_role.objects.get("DefaultCurves")
+    mapping = default_role.objects.get("DefaultCurves")
     if mapping is None:
-        raise UnsupportedInputError("selected pricing role has no default-curve mappings")
+        raise UnsupportedInputError("selected default role has no default-curve mappings")
     selected = {}
     day_counters = {}
     for counterparty in sorted(set(counterparties.values())):
         reference = mapping.values.get(counterparty)
         if not reference:
-            raise UnsupportedInputError(f"selected pricing role omits counterparty {counterparty}")
+            raise UnsupportedInputError(f"selected default role omits counterparty {counterparty}")
         parts = reference.split("/")
         if len(parts) != 3 or parts[0] != "Default":
             raise UnsupportedInputError("selected default-curve reference is malformed")
@@ -84,7 +85,7 @@ def _credit_survival_functions(assembly, counterparties: Mapping[str, str], fina
     grid = _daily_grid(assembly.asof, final_date)
     series, blockers, _ = build_credit_series(
         tuple(selected.values()), curve_config=curve_config, conventions=conventions,
-        market_data=market_data, pricing_role=pricing_role,
+        market_data=market_data, pricing_role=default_role,
         yields=assembly.available_curves, asof=assembly.asof, grid=grid,
     )
     if blockers or set(series) != set(selected):
@@ -168,8 +169,6 @@ def build_source_cva_sensitivity_reports(
             raise UnsupportedInputError("each CVA sensitivity netting set must select one counterparty")
     if set(counterparty_by_net) != set(nets):
         raise UnsupportedInputError("CVA sensitivity source lacks a unique netting counterparty")
-    require_shared_sensitivity_credit(
-        assembly, counterparty_by_net.values(), analytic="cvaSensi")
     selected_csa = {}
     for node in netting_root.findall("./NettingSet"):
         net = (node.findtext("./NettingSetId") or "").strip()
