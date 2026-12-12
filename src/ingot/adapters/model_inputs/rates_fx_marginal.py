@@ -6,6 +6,8 @@ from hashlib import sha256
 from math import isfinite
 from xml.etree import ElementTree as ET
 
+import QuantLib as ql
+
 from .cross_asset import OreSimulationModelInput, parse_ore_simulation_model
 
 
@@ -37,7 +39,19 @@ def resolve_rates_fx_marginal(raw: bytes) -> RatesFxMarginal:
     active process factors only, so dormant credit template references do not
     add dimensions. Unknown references still fail closed.
     """
-    root = ET.fromstring(raw)
+    marginal, _ = _project_rates_fx(ET.fromstring(raw), sha256(raw).hexdigest())
+    return marginal
+
+
+def _project_rates_fx(
+    root: ET.Element, source_sha256: str, *, fixed_equity_name: str | None = None,
+) -> tuple[RatesFxMarginal, tuple[tuple[float, ...], ...] | None]:
+    """Project the IR/FX prefix, optionally validating one complete fixed EQ axis.
+
+    The dedicated equity parser supplies the independently resolved component.
+    This is not an option on the rates/FX-only public resolver: it must never
+    silently marginalize an active correlated equity.
+    """
     model = root.find("./CrossAssetModel")
     if model is None:
         raise ValueError("cross-asset model is required for marginal resolution")
@@ -81,6 +95,9 @@ def resolve_rates_fx_marginal(raw: bytes) -> RatesFxMarginal:
             raise ValueError(f"active {group_name} declaration has no resolved model")
         extras.extend(f"{prefix}:{name}" for name in names)
 
+    if fixed_equity_name is not None and extras != [f"EQ:{fixed_equity_name}"]:
+        raise ValueError("fixed equity extension requires exactly one trailing equity factor")
+
     ccys = tuple((node.text or "").strip().upper()
                  for node in model.findall("./Currencies/Currency"))
     domestic = (model.findtext("./DomesticCcy") or "").strip().upper()
@@ -91,30 +108,55 @@ def resolve_rates_fx_marginal(raw: bytes) -> RatesFxMarginal:
     pairs = set()
     ignored = []
     corr = model.find("InstantaneousCorrelations")
+    removed = []
+    matrix = None
+    if fixed_equity_name is not None:
+        offsets = {factor: i for i, factor in enumerate(full)}
+        matrix = ql.Matrix(len(full), len(full), 0.0)
+        for i in range(len(full)):
+            matrix[i][i] = 1.0
     if corr is not None:
         for node in tuple(corr):
             first, second = node.get("factor1", ""), node.get("factor2", "")
             pair = frozenset((first, second))
-            value = float((node.text or "").strip())
+            source_value = (node.text or "").strip()
+            value = float(source_value)
             if (node.tag != "Correlation" or not first or not second
                     or first == second or pair in pairs or not isfinite(value)
-                    or abs(value) > 1):
+                    or abs(value) > 1 or (matrix is not None and (
+                        len(node) or node.attrib.keys() != {"factor1", "factor2"}
+                        or "_" in source_value or not source_value.isascii()))):
                 raise ValueError("invalid mixed-model correlation")
             pairs.add(pair)
             if first not in active or second not in active:
+                if matrix is not None:
+                    raise ValueError("fixed equity correlation references an unknown or unoriented factor")
                 missing = {first, second} - active
                 if credit_models is None or any(
                         not token.startswith("CR:") or len(token) <= 3 for token in missing):
                     raise ValueError("unknown non-credit correlation factor")
                 ignored.append((first, second))
-                corr.remove(node)
+                removed.append(node)
             elif first in extras or second in extras:
-                # Cross-asset trailing correlations do not affect the leading
-                # Cholesky block, but reject these until full-matrix PSD/source
-                # salvage validation for those parameters is implemented.
-                if value != 0:
+                if matrix is None and value != 0:
                     raise ValueError("nonzero trailing-factor correlations are not supported")
-                corr.remove(node)
+                removed.append(node)
+            if matrix is not None:
+                i, j = offsets[first], offsets[second]
+                matrix[i][j] = matrix[j][i] = value
+
+    full_correlation = None
+    if matrix is not None:
+        # Use native CrossAssetModel::checkCorrelationMatrix's Schur check,
+        # without salvaging, on the original factor order before projection.
+        decomposition = ql.SymmetricSchurDecomposition(matrix)
+        if min(decomposition.eigenvalues()) < 0:
+            raise ValueError("full fixed equity correlation matrix is not positive semidefinite")
+        full_correlation = tuple(tuple(float(matrix[i][j]) for j in range(len(full)))
+                                 for i in range(len(full)))
+    if corr is not None:
+        for node in removed:
+            corr.remove(node)
     for name in ("Equities", "EquityModels", "Commodities", "CommodityModels",
                  "CreditNames", "CreditModels", "InflationIndices", "InflationIndexModels",
                  "CreditStates"):
@@ -136,7 +178,7 @@ def resolve_rates_fx_marginal(raw: bytes) -> RatesFxMarginal:
         raise ValueError("marginal factors differ from source IR/FX order")
     # The model parameters are selected from this original source, not a
     # modified file: retain both the original and projected serialization hash.
-    digest = sha256(raw).hexdigest()
-    result_model = replace(projected, source_sha256=digest,
-        cross_asset=replace(projected.cross_asset, source_sha256=digest))
-    return RatesFxMarginal(result_model, full, tuple(ignored), projected.source_sha256)
+    result_model = replace(projected, source_sha256=source_sha256,
+        cross_asset=replace(projected.cross_asset, source_sha256=source_sha256))
+    marginal = RatesFxMarginal(result_model, full, tuple(ignored), projected.source_sha256)
+    return marginal, full_correlation

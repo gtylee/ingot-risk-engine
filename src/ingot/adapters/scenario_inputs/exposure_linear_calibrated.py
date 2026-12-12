@@ -28,7 +28,7 @@ from ingot.errors import UnsupportedInputError
 
 @dataclass(frozen=True, slots=True)
 class ExposureLinearCalibratedRun:
-    """Source-bound first-nine-or-more-factor marginal, not full mixed-asset state."""
+    """Source-bound LGM path set, with the rates/FX model projection receipt."""
 
     assembly: ExposureMarketAssembly
     projection: RatesFxMarginal

@@ -7,12 +7,16 @@ the integration boundaries split at every rate and FX volatility knot.
 """
 from __future__ import annotations
 
+from .cross_asset_time_segments import cross_asset_time_segments
+
 from dataclasses import dataclass
 from math import isfinite, log
 from typing import Protocol
 
 import numpy as np
 
+from .cross_asset_equity import EquityLgmFactor
+from .cross_asset_fx_variance import FxVarianceCoefficients, cross_asset_fx_variance_coefficients
 from .gaussian_integrals import psd_factor
 from .lgm import LGM1F, LGMParams
 from .lgm_coordinates import effective_alpha
@@ -131,64 +135,21 @@ class CrossAssetTransitionMoments:
     covariance: tuple[tuple[float, ...], ...]
 
 
-@dataclass(frozen=True, slots=True)
-class FxVarianceCoefficients:
-    """Fixed rate/correlation terms for the FX variance's exact sigma quadratic.
-
-    ``constant + 2 * sum(linear[i] * sigma[i]) +
-    sum(quadratic[i] * sigma[i]**2)`` preserves every rate/FX correlation
-    term in the ordered cross-asset diffusion. Coefficients are local to one
-    immutable model specification and expiry.
-    """
-
-    constant: float
-    linear: tuple[float, ...]
-    quadratic: tuple[float, ...]
-
-    def __post_init__(self) -> None:
-        linear = tuple(float(value) for value in self.linear)
-        quadratic = tuple(float(value) for value in self.quadratic)
-        if (not isfinite(self.constant) or self.constant < -1e-12
-                or len(linear) != len(quadratic)
-                or not linear or not all(isfinite(value) for value in (*linear, *quadratic))
-                or any(value < 0 for value in quadratic)):
-            raise ValueError("invalid cross-asset FX variance coefficients")
-        object.__setattr__(self, "linear", linear)
-        object.__setattr__(self, "quadratic", quadratic)
-
-    def evaluate(self, sigma_values: tuple[float, ...]) -> float:
-        sigmas = tuple(float(value) for value in sigma_values)
-        if (len(sigmas) != len(self.linear)
-                or not all(isfinite(value) and value >= 0 for value in sigmas)):
-            raise ValueError("FX sigma values differ from the precomputed variance buckets")
-        variance = self.constant + sum(
-            2.0 * coefficient * sigma + quadratic * sigma * sigma
-            for coefficient, quadratic, sigma in zip(
-                self.linear, self.quadratic, sigmas, strict=True)
-        )
-        if not isfinite(variance) or variance < -1e-12:
-            raise ArithmeticError("cross-asset FX variance is invalid")
-        return max(variance, 0.0)
-
-
-def _segments(spec: CrossAssetLgmSpec, start: float, end: float) -> tuple[float, ...]:
-    edges = {start, end}
-    for _, params in spec.rate_params:
-        edges.update(t for t in (*params.alpha_times, *params.kappa_times) if start < t < end)
-    for factor in spec.fx_factors:
-        edges.update(t for t in factor.sigma_times if start < t < end)
-    return tuple(sorted(edges))
-
-
 def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
-                       *, require_fx_curves: bool) -> CrossAssetTransitionMoments:
+                       *, require_fx_curves: bool, equity: EquityLgmFactor | None = None
+                       ) -> CrossAssetTransitionMoments:
     if not isfinite(start) or not isfinite(end) or start < 0 or start >= end:
         raise ValueError("cross-asset transition times must be finite and increasing")
     params = tuple(value for _, value in spec.rate_params)
     curves = tuple(value for _, value in spec.rate_curves)
     models = tuple(LGM1F(value) for value in params)
     n_rates, n_fx = len(params), len(spec.fx_factors)
-    dim, corr = n_rates + n_fx, np.asarray(spec.correlation, dtype=float)
+    factor_order = spec.factor_order
+    if equity is not None:
+        equity.require_model(spec, end)
+        factor_order += (equity.factor_key,)
+    dim = len(factor_order)
+    corr = np.asarray(spec.correlation if equity is None else equity.correlation, dtype=float)
     if curves:
         for curve in curves:
             if end > curve.horizon:
@@ -205,9 +166,12 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
     int_rate_sigma = np.zeros((n_rates, n_fx), dtype=float)
     int_h_rate_sigma = np.zeros((n_rates, n_fx), dtype=float)
     int_sigma2 = np.zeros(n_fx, dtype=float)
+    if equity is not None:
+        eq_currency = spec.currencies.index(equity.currency)
+        eq_measure_drift = 0.0
 
     nodes, weights = np.polynomial.legendre.leggauss(64)
-    edges = _segments(spec, start, end)
+    edges = cross_asset_time_segments(spec, start, end)
     for left, right in zip(edges, edges[1:]):
         midpoint, half = 0.5 * (left + right), 0.5 * (right - left)
         points, ws = midpoint + half * nodes, half * weights
@@ -225,6 +189,13 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
             diffusion[:, row, 0] = (models[0].H(end) - h[0]) * alpha[0]
             diffusion[:, row, foreign] = -(models[foreign].H(end) - h[foreign]) * alpha[foreign]
             diffusion[:, row, n_rates + j] = sigma[j]
+        if equity is not None:
+            diffusion[:, -1, eq_currency] = (models[eq_currency].H(end) - h[eq_currency]) * alpha[eq_currency]
+            diffusion[:, -1, -1] = equity.sigma
+            eq_measure_drift += corr[0, -1] * float(np.dot(ws, h[0])) * alpha[0] * equity.sigma
+            if eq_currency:
+                fx = eq_currency - 1
+                eq_measure_drift -= corr[n_rates + fx, -1] * sigma[fx] * equity.sigma * (right - left)
         q_rows = np.einsum("nij,jk,nlk->nil", diffusion, corr, diffusion)
         covariance += np.einsum("n,nij->ij", ws, q_rows)
 
@@ -288,16 +259,30 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
         # ORE fx_expectation_1 weights the domestic IR/FX correlation by H_0.
         mean += rho_dx * int_h_rate_sigma[0, j]
         means[n_rates + j] = mean
+    if equity is not None:
+        i = eq_currency
+        end_h, start_h = models[i].H(end), models[i].H(start)
+        forecast, dividend = equity.forecast_curve, equity.dividend_curve
+        carry = log(dividend.discount(end) / dividend.discount(start)
+                    * forecast.discount(start) / forecast.discount(end))
+        mean = carry - 0.5 * equity.sigma**2 * (end - start) + eq_measure_drift
+        mean += 0.5 * (end_h**2 * models[i].zeta(end) - start_h**2 * models[i].zeta(start) - int_h2[i])
+        if i:
+            row = n_rates + i - 1
+            mean += end_h * means[i] + int_h2[i] - corr[0, i] * int_h_pair[0, i]
+            mean += corr[i, row] * int_h_rate_sigma[i, i - 1]
+        means[-1] = mean
     if not np.isfinite(means).all():
         raise ArithmeticError("cross-asset conditional mean is nonfinite")
-    return CrossAssetTransitionMoments(start, end, spec.factor_order,
+    return CrossAssetTransitionMoments(start, end, factor_order,
         tuple(map(float, means)), tuple(map(tuple, covariance)))
 
 
 def cross_asset_transition(spec: CrossAssetLgmSpec, start: float,
-                           end: float) -> CrossAssetTransitionMoments:
-    """Return conditional LGM states and oriented FX log-spot increments."""
-    return _transition_kernel(spec, start, end, require_fx_curves=True)
+                           end: float, *, equity: EquityLgmFactor | None = None
+                           ) -> CrossAssetTransitionMoments:
+    """Return conditional LGM moments for IR, FX and an optional final equity."""
+    return _transition_kernel(spec, start, end, require_fx_curves=True, equity=equity)
 
 
 def cross_asset_fx_variance(spec: CrossAssetLgmSpec, expiry: float,
@@ -312,73 +297,6 @@ def cross_asset_fx_variance(spec: CrossAssetLgmSpec, expiry: float,
     if not isfinite(value) or value < -1e-12:
         raise ArithmeticError("cross-asset FX variance is invalid")
     return max(value, 0.0)
-
-
-def cross_asset_fx_variance_coefficients(
-    spec: CrossAssetLgmSpec,
-    expiry: float,
-    fx_index: int = 0,
-) -> FxVarianceCoefficients:
-    """Precompute the quadrature terms that do not depend on FX sigma values.
-
-    On each interval split by rate alpha/kappa knots and FX sigma knots, the
-    ordered FX diffusion is ``(alpha_d*(H_d(T)-H_d(t)),
-    -alpha_f*(H_f(T)-H_f(t)), sigma_j)``. Applying the configured correlation
-    matrix gives one fixed rate-rate integral, one linear coefficient for
-    each sigma bucket (including both IR/FX cross-correlations), and the
-    bucket's sigma-squared interval width. This is the same 64-point
-    Gauss-Legendre integration used by ``cross_asset_fx_variance``; only the
-    sigma-independent integrals are computed once.
-    """
-    if not isfinite(expiry) or expiry <= 0:
-        raise ValueError("FX variance expiry must be positive and finite")
-    if isinstance(fx_index, bool) or not isinstance(fx_index, int):
-        raise ValueError("FX factor index must be an integer in configured FX order")
-    if fx_index < 0 or fx_index >= len(spec.fx_factors):
-        raise ValueError("FX factor index is outside configured FX order")
-
-    params = tuple(value for _, value in spec.rate_params)
-    models = tuple(LGM1F(value) for value in params)
-    n_rates = len(params)
-    factor = spec.fx_factors[fx_index]
-    foreign = spec.currencies.index(factor.base_currency)
-    correlation = np.asarray(spec.correlation, dtype=float)
-    nodes, weights = np.polynomial.legendre.leggauss(64)
-    edges = _segments(spec, 0.0, expiry)
-    constant = 0.0
-    linear = np.zeros(len(factor.sigma_values), dtype=float)
-    quadratic = np.zeros(len(factor.sigma_values), dtype=float)
-    domestic_end = models[0].H(expiry)
-    foreign_end = models[foreign].H(expiry)
-    rho_df = correlation[0, foreign]
-    rho_dx = correlation[0, n_rates + fx_index]
-    rho_fx = correlation[foreign, n_rates + fx_index]
-
-    for left, right in zip(edges, edges[1:]):
-        midpoint, half = 0.5 * (left + right), 0.5 * (right - left)
-        points = midpoint + half * nodes
-        quadrature_weights = half * weights
-        alpha_dom = effective_alpha(params[0], midpoint)
-        alpha_for = effective_alpha(params[foreign], midpoint)
-        domestic_loading = alpha_dom * np.asarray(
-            [domestic_end - models[0].H(float(point)) for point in points])
-        foreign_loading = -alpha_for * np.asarray(
-            [foreign_end - models[foreign].H(float(point)) for point in points])
-        rate_variance = (
-            domestic_loading * domestic_loading
-            + foreign_loading * foreign_loading
-            + 2.0 * rho_df * domestic_loading * foreign_loading
-        )
-        bucket = int(np.searchsorted(factor.sigma_times, midpoint, side="right"))
-        constant += float(np.dot(quadrature_weights, rate_variance))
-        linear[bucket] += float(np.dot(
-            quadrature_weights,
-            rho_dx * domestic_loading + rho_fx * foreign_loading,
-        ))
-        quadratic[bucket] += float(np.sum(quadrature_weights))
-
-    return FxVarianceCoefficients(
-        constant, tuple(map(float, linear)), tuple(map(float, quadratic)))
 
 
 __all__ = [

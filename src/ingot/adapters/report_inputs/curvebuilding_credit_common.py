@@ -18,7 +18,7 @@ def read_credit_quotes(raw: bytes, required: set[str], asof: date) -> dict[str, 
             continue
         if len(parts) != 3:
             raise ValueError(f"malformed market quote {parts[1]}")
-        if parts[0] != asof.strftime("%Y%m%d"):
+        if parts[0] not in {asof.strftime("%Y%m%d"), asof.isoformat()}:
             continue
         try:
             value = float(parts[2])

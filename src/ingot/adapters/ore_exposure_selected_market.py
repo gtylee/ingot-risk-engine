@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_curve
 from ingot.adapters.market_inputs.exposure_ccs_curve_closure import (
     _build_curve_closure, _validate_selected_curve_roles,
 )
@@ -154,6 +155,17 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     # bounded source recipe. Keep its dependency identities together if selected.
     # The generic role closure handles other currencies and configurations.
     existing, evidence = {}, {}
+    if {"EquityForward", "EquityOption"} & requirements.kinds:
+        # The first mixed-equity route proves explicit direct-zero discount
+        # inputs. Reuse the same selected ORE builder as ordinary equity.
+        role = roles["pricing"]
+        mapping = role.objects["DiscountingCurves"]
+        for currency in sorted(requirements.currencies):
+            direct = build_selected_direct_zero_curve(
+                asof=asof, market_role=role, object_section="DiscountingCurves",
+                market_key=currency, curve_config_file=paths["curveConfigFile"],
+                conventions_file=paths["conventionsFile"], market_file=paths["marketDataFile"])
+            existing[mapping.values[currency]] = direct.result.curve
     # Compounded tenor-basis projection curves declare their pay, receive and
     # discount dependencies in the selected recipe. Build those dependencies
     # with the ordinary helper path, then pass the selected objects to the

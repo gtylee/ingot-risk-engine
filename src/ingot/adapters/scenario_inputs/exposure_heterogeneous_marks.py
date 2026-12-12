@@ -70,15 +70,24 @@ _DISPATCH = {
 }
 
 
-def price_exposure_heterogeneous_marks(run) -> ExposureLinearPortfolioMarks:
+def price_exposure_heterogeneous_marks(
+    run, *, equity_marks: ExposureLinearPortfolioMarks | None = None,
+) -> ExposureLinearPortfolioMarks:
     """Produce complete supported active marks; never drop unsupported trades."""
     selection = partition_exposure_portfolio(run.assembly)
-    unsupported = selection.kinds-set(_DISPATCH)
+    equity_kinds = {ExposureTradeKind.EQUITY_FORWARD, ExposureTradeKind.EQUITY_OPTION}
+    dispatch_keys = set(_DISPATCH) | (equity_kinds if equity_marks is not None else set())
+    unsupported = selection.kinds-dispatch_keys
+    if equity_marks is not None and set(equity_marks) != {
+            key for key, kind in selection.ordered if kind in equity_kinds}:
+        raise UnsupportedInputError("equity marks differ from their assigned source trade partition")
     if unsupported:
         raise UnsupportedInputError("unsupported heterogeneous mark families: "+
                                     ", ".join(sorted(kind.value for kind in unsupported)))
     partitions = tuple(pricer(run, selection.select(kind))
         for kind,pricer in _DISPATCH.items() if kind in selection.kinds)
+    if equity_marks is not None:
+        partitions += (equity_marks,)
     return merge_exposure_partition_marks(run,selection.trade_ids,partitions)
 
 

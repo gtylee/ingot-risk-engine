@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio, _active_analytics,
-    configured_curvebuilding_scope, generic_linear_exposure_candidate,
+    configured_curvebuilding_scope, equity_mixed_xva_candidate, generic_linear_exposure_candidate,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete
@@ -102,7 +102,10 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         return "curvebuilding_fixed_float_ccs"
     if configured_curvebuilding_scope(source, root, analytics, product_kinds):
         return "curvebuilding_scoped_reports"
-    if product_kinds and product_kinds <= {"equityoption", "equityforward"}:
+    equity = {"equityoption", "equityforward"}
+    if product_kinds & equity and equity_mixed_xva_candidate(source, root, analytics):
+        return "equity_mixed_xva"
+    if product_kinds and product_kinds <= equity:
         return "equity_linear_deterministic"
     if "sensitivity" in analytics:
         return "market_risk_sensitivity"
@@ -360,7 +363,10 @@ def build_original_cli_reports(
     )
     from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
 
+    from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
+
     builders = {
+        "equity_mixed_xva": lambda path: build_equity_xva_bundle(path, _bundle),
         "equity_linear_deterministic": lambda path: build_equity_linear_bundle(path, _bundle),
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,

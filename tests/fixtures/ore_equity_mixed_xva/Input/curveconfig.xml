@@ -1,0 +1,162 @@
+<?xml version='1.0' encoding='utf-8'?>
+<CurveConfiguration>
+  <YieldCurves>
+    <YieldCurve>
+      <CurveId>PAY-USD</CurveId>
+      <CurveDescription>Synthetic continuous zero rates, log-linear discounts</CurveDescription>
+      <Currency>USD</Currency>
+      <DiscountCurve />
+      <Segments>
+        <Direct>
+          <Type>Zero</Type>
+          <Quotes>
+            <Quote>ZERO/RATE/USD/PAY-USD/A365/1M</Quote>
+            <Quote>ZERO/RATE/USD/PAY-USD/A365/6M</Quote>
+            <Quote>ZERO/RATE/USD/PAY-USD/A365/1Y</Quote>
+            <Quote>ZERO/RATE/USD/PAY-USD/A365/2Y</Quote>
+          </Quotes>
+          <Conventions>ZERO-NO-LAG</Conventions>
+        </Direct>
+      </Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      <Extrapolation>true</Extrapolation>
+    </YieldCurve>
+    <YieldCurve>
+      <CurveId>EQ-CARRY-USD</CurveId>
+      <CurveDescription>Synthetic continuous zero rates, log-linear discounts</CurveDescription>
+      <Currency>USD</Currency>
+      <DiscountCurve />
+      <Segments>
+        <Direct>
+          <Type>Zero</Type>
+          <Quotes>
+            <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/1M</Quote>
+            <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/6M</Quote>
+            <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/1Y</Quote>
+            <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/2Y</Quote>
+          </Quotes>
+          <Conventions>ZERO-NO-LAG</Conventions>
+        </Direct>
+      </Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      <Extrapolation>true</Extrapolation>
+    </YieldCurve>
+    <YieldCurve>
+      <CurveId>PAY-EUR</CurveId>
+      <CurveDescription>Synthetic continuous zero rates, log-linear discounts</CurveDescription>
+      <Currency>EUR</Currency>
+      <DiscountCurve />
+      <Segments>
+        <Direct>
+          <Type>Zero</Type>
+          <Quotes>
+            <Quote>ZERO/RATE/EUR/PAY-EUR/A365/1M</Quote>
+            <Quote>ZERO/RATE/EUR/PAY-EUR/A365/6M</Quote>
+            <Quote>ZERO/RATE/EUR/PAY-EUR/A365/1Y</Quote>
+            <Quote>ZERO/RATE/EUR/PAY-EUR/A365/2Y</Quote>
+          </Quotes>
+          <Conventions>ZERO-NO-LAG</Conventions>
+        </Direct>
+      </Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      <Extrapolation>true</Extrapolation>
+    </YieldCurve>
+  </YieldCurves>
+  <EquityCurves>
+    <EquityCurve>
+      <CurveId>ACME</CurveId>
+      <CurveDescription>Synthetic US equity cash-and-carry</CurveDescription>
+      <Currency>USD</Currency>
+      <Calendar>NullCalendar</Calendar>
+      <ForecastingCurve>EQ-CARRY-USD</ForecastingCurve>
+      <Type>DividendYield</Type>
+      <SpotQuote>EQUITY/PRICE/ACME/USD</SpotQuote>
+      <Quotes>
+        <Quote>EQUITY_DIVIDEND/RATE/ACME/USD/1Y</Quote>
+      </Quotes>
+      <DayCounter>A365</DayCounter>
+      <DividendInterpolation>
+        <InterpolationVariable>Zero</InterpolationVariable>
+        <InterpolationMethod>Linear</InterpolationMethod>
+      </DividendInterpolation>
+      <Extrapolation>true</Extrapolation>
+    </EquityCurve>
+  </EquityCurves>
+  <EquityVolatilities>
+    <EquityVolatility>
+      <CurveId>ACME</CurveId>
+      <CurveDescription>Synthetic flat ATM implied equity volatility</CurveDescription>
+      <Currency>USD</Currency>
+      <Dimension>ATM</Dimension>
+      <Expiries>6M</Expiries>
+      <Calendar>NullCalendar</Calendar>
+      <DayCounter>A365</DayCounter>
+    </EquityVolatility>
+  </EquityVolatilities>
+  <FXVolatilities>
+    <FXVolatility>
+      <CurveId>EURUSD</CurveId>
+      <CurveDescription>Synthetic constant FX implied vol</CurveDescription>
+      <Dimension>ATM</Dimension>
+      <Expiries>1Y</Expiries>
+      <FXSpotID>FX/EUR/USD</FXSpotID>
+      <FXForeignCurveID>Yield/USD/PAY-USD</FXForeignCurveID>
+      <FXDomesticCurveID>Yield/EUR/PAY-EUR</FXDomesticCurveID>
+      <Calendar>NullCalendar</Calendar>
+      <DayCounter>A365</DayCounter>
+    </FXVolatility>
+  </FXVolatilities>
+  <DefaultCurves>
+    <DefaultCurve>
+      <CurveId>SYNTH-HAZARD</CurveId>
+      <CurveDescription>Synthetic flat credit hazard</CurveDescription>
+      <Currency>EUR</Currency>
+      <Type>HazardRate</Type>
+      <DiscountCurve />
+      <DayCounter>A365</DayCounter>
+      <RecoveryRate>RECOVERY_RATE/RATE/CP-SYNTH/SR/EUR</RecoveryRate>
+      <Quotes>
+        <Quote>HAZARD_RATE/RATE/CP-SYNTH/SR/EUR/0Y</Quote>
+        <Quote>HAZARD_RATE/RATE/CP-SYNTH/SR/EUR/1Y</Quote>
+        <Quote>HAZARD_RATE/RATE/CP-SYNTH/SR/EUR/2Y</Quote>
+      </Quotes>
+      <Conventions>CDS-STANDARD-CONVENTIONS</Conventions>
+    </DefaultCurve>
+  </DefaultCurves>
+  <SwaptionVolatilities>
+    <SwaptionVolatility>
+      <CurveId>EUR-SWVOL</CurveId>
+      <CurveDescription>Synthetic inactive LGM builder prerequisites</CurveDescription>
+      <Dimension>ATM</Dimension>
+      <VolatilityType>Normal</VolatilityType>
+      <Extrapolation>Flat</Extrapolation>
+      <DayCounter>A365</DayCounter>
+      <Calendar>NullCalendar</Calendar>
+      <BusinessDayConvention>Following</BusinessDayConvention>
+      <OptionTenors>1Y</OptionTenors>
+      <SwapTenors>1Y</SwapTenors>
+      <ShortSwapIndexBase>EUR-CMS-1Y</ShortSwapIndexBase>
+      <SwapIndexBase>EUR-CMS-1Y</SwapIndexBase>
+    </SwaptionVolatility>
+    <SwaptionVolatility>
+      <CurveId>USD-SWVOL</CurveId>
+      <CurveDescription>Synthetic inactive LGM builder prerequisites</CurveDescription>
+      <Dimension>ATM</Dimension>
+      <VolatilityType>Normal</VolatilityType>
+      <Extrapolation>Flat</Extrapolation>
+      <DayCounter>A365</DayCounter>
+      <Calendar>NullCalendar</Calendar>
+      <BusinessDayConvention>Following</BusinessDayConvention>
+      <OptionTenors>1Y</OptionTenors>
+      <SwapTenors>1Y</SwapTenors>
+      <ShortSwapIndexBase>USD-CMS-1Y</ShortSwapIndexBase>
+      <SwapIndexBase>USD-CMS-1Y</SwapIndexBase>
+    </SwaptionVolatility>
+  </SwaptionVolatilities>
+</CurveConfiguration>

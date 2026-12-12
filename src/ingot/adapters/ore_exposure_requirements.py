@@ -10,7 +10,7 @@ from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 
 SUPPORTED_MARKET_PRODUCTS = frozenset({
     "Swap", "ForwardRateAgreement", "FxForward", "FxOption", "CapFloor",
-    "Swaption", "CallableSwap",
+    "Swaption", "CallableSwap", "EquityForward", "EquityOption",
 })
 
 

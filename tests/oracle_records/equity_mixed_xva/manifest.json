@@ -1,0 +1,102 @@
+{
+  "source": "Synthetic raw ORE XML; self-contained. Engine native first, no INGOT calculation in record generation.",
+  "oracle_engine_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "oracle_executable_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "case_command": "Run pinned ore Input/ore.xml from case root. Minus overlays only Input/simulation.xml.",
+  "inputs": {
+    "Input/conventions.xml": "d904e50fffdfc67bdff7af7e2ab54e919a2b1c1fbf721550a4add6ea43c32b6d",
+    "Input/curveconfig.xml": "46a001aa49b80ffa1da7549f312c81eec24c83f22cd0ac04f225f53c01861103",
+    "Input/fixings.txt": "2e56386fe8ddd23d8c2801aafae3094bfeda56df272980d6dde0ac493b80c6e3",
+    "Input/marketdata.txt": "f26a5c8820a1e0c61b55d890005bc813718a1cd0549b6446bee5a910b066a87c",
+    "Input/netting.xml": "056ce3f1aaeba8dedffbca57e9bb62f4bf567b92696e53f52cb8d3ede9e860bf",
+    "Input/ore.xml": "61ddea4ad3581ac299c6ce8095eb49836c27fdef0cf428d75c0226d51ee9f6dd",
+    "Input/portfolio.xml": "2e3929849c60332befc7d883652eeb47d8cea15cbccaf7faef85f49a1dcf0ea3",
+    "Input/pricingengine.xml": "9bf7d8f21b879bd36824456ddfa34c3a5ca8e712c84fbe0527928afe7abdff65",
+    "Input/simulation.xml": "53b604265eee4ecafda24d7234ec8689825db9af880a004a5b7a7efd3c29132f",
+    "Input/todaysmarket.xml": "aafa63b7544815a2de73030d451e5f8c89d7f20c5ec0b93b86efebae25177a2a",
+    "minus/simulation.xml": "291acf87d6384d5ea94c342d0f7101ef8be69e13ab5e4d289dc640cecd2cb15c"
+  },
+  "raw_report_sha256": {
+    "plus/npv.csv": "3c449b2f363af8cc0091b8266bc1a4f42f9028b70a79948249c842920f4f7182",
+    "plus/flows.csv": "1e2a3c8fc672e2498fcf5e082e753d49a75999f5070738cc83e815cfc7a78841",
+    "plus/xva.csv": "683e6d230e7e218d2e3f04d1253c20d2cfb1dc4d08ba87afe86319faf795e9d4",
+    "plus/exposure_nettingset_NET-SYNTH.csv": "ea3a7818549bcc9efd5cb6ef46464669dc2fc39995515e04371b682d2ffadb09",
+    "plus/modelscenarios.csv": "ed3233b667a7de65b8b75b9bf159c746b3871ff6c1014be0cb6db0a66acc6b9d",
+    "plus/rawcube.csv": "a9eeec1d6474573f6df849e6a8123384580f2e523655d54da4cfd3307a74033c",
+    "plus/netcube.csv": "e710bc15d683c30cd1c3bc807e6a3b8b47aa7cd448ccb41c8ccff5e328bf2452",
+    "minus/npv.csv": "3c449b2f363af8cc0091b8266bc1a4f42f9028b70a79948249c842920f4f7182",
+    "minus/flows.csv": "1e2a3c8fc672e2498fcf5e082e753d49a75999f5070738cc83e815cfc7a78841",
+    "minus/xva.csv": "90d9079c74df7bfe9bd1c8842907e989d01fe12bcf67e8651323ca8f6023ef95",
+    "minus/exposure_nettingset_NET-SYNTH.csv": "ffa1dadabaeacfa8ae04dce675e725c9fffea8965342299a37672f56d310169e",
+    "minus/modelscenarios.csv": "2eeb960c5e3cf3cd3ece0971e846609741dccebf536afb349d00c9c12e407879",
+    "minus/rawcube.csv": "c632012facc6a3efac56bfc5affa707ecba5568cea5440fb768146371792f804",
+    "minus/netcube.csv": "c3766e581c74760e639123e2b2977e5da51fae9ee5bbef5168918b556d68c94d"
+  },
+  "record_sha256": {
+    "minus/exposure_nettingset_NET-SYNTH.csv": "ffa1dadabaeacfa8ae04dce675e725c9fffea8965342299a37672f56d310169e",
+    "minus/flows.csv": "1e2a3c8fc672e2498fcf5e082e753d49a75999f5070738cc83e815cfc7a78841",
+    "minus/modelscenarios.csv.gz": "cc1877abf52c7afb7cc0c8997cc0fad3e742ab8effab8fe1893e949f09941921",
+    "minus/netcube.csv.gz": "7f954385e015bfca6625ebf925fc7c6ce8bad9cf1a6b433807f1cc83cb44f901",
+    "minus/npv.csv": "3c449b2f363af8cc0091b8266bc1a4f42f9028b70a79948249c842920f4f7182",
+    "minus/rawcube.csv.gz": "73903f6b43639ddccefe1683c9250d461af86f50401502ef2708615b22def427",
+    "minus/xva.csv": "90d9079c74df7bfe9bd1c8842907e989d01fe12bcf67e8651323ca8f6023ef95",
+    "plus/exposure_nettingset_NET-SYNTH.csv": "ea3a7818549bcc9efd5cb6ef46464669dc2fc39995515e04371b682d2ffadb09",
+    "plus/flows.csv": "1e2a3c8fc672e2498fcf5e082e753d49a75999f5070738cc83e815cfc7a78841",
+    "plus/modelscenarios.csv.gz": "29550c5a13e6ab5b14536dba1f898e0bfe808a5bb792d829f213f34ae03e1662",
+    "plus/netcube.csv.gz": "cd2d04b1cd252090801de7fe654291e67143823103b69dceb291157b0cf30f79",
+    "plus/npv.csv": "3c449b2f363af8cc0091b8266bc1a4f42f9028b70a79948249c842920f4f7182",
+    "plus/rawcube.csv.gz": "c96f2ec91d64211b5854b832cd23adfd6ea5c570e00f0971b21c70b47d8518ac",
+    "plus/xva.csv": "683e6d230e7e218d2e3f04d1253c20d2cfb1dc4d08ba87afe86319faf795e9d4"
+  },
+  "reports": {
+    "npv.csv": "npv.csv",
+    "flows.csv": "flows.csv",
+    "xva.csv": "xva.csv",
+    "exposure_nettingset_NET-SYNTH.csv": "exposure_nettingset_NET-SYNTH.csv",
+    "modelscenarios.csv": "modelscenarios.csv.gz",
+    "rawcube.csv": "rawcube.csv.gz",
+    "netcube.csv": "netcube.csv.gz"
+  },
+  "grid": {
+    "future_dates": 12,
+    "paths": 64,
+    "trades": 4,
+    "t0_rows": 4,
+    "reporting_currency": "EUR",
+    "clock": "Actual/365 (Fixed)",
+    "stream": "SobolBrownianBridge/Steps/JoeKuoD7/42"
+  },
+  "assertions": {
+    "local_and_base_npv_rows": 4,
+    "signed_cashflow_rows": 8,
+    "scenario_rows": 768,
+    "net_exposure_rows_including_t0": 13,
+    "xva_rows": 5,
+    "percentile": 0.95,
+    "forecast_role": "distinct USD named yield",
+    "credit_hazard": 0.06,
+    "plus_rho": 0.55,
+    "minus_rho": -0.55,
+    "equity_volatility": 0.23,
+    "eur_per_usd_fx_volatility": 0.12,
+    "plus_net_cva_eur": 43.93,
+    "minus_net_cva_eur": 43.59,
+    "first_path_ratio": "ln(S_plus/S_minus) = -(rho_plus-rho_minus) * fx_sigma * equity_sigma * Actual365(asof,date)"
+  },
+  "absolute_tolerances": {
+    "base_and_local_npv": 1.1e-06,
+    "signed_cashflow_amount": 5.1e-05,
+    "cashflow_discount_and_pv": 5.1e-09,
+    "scenario_state_at_native_csv_precision": 1.1e-08,
+    "first_path_quanto_log_ratio": 1.5e-10,
+    "deflated_raw_cube_float32_eur": 0.001,
+    "xva_and_exposure_published_eur": 0.00501
+  },
+  "notes": [
+    "A fixed/fixed single-currency swap provides stochastic rate exposure without historical IBOR fixings.",
+    "The 1Y ATM swaption inputs and swap indices are native prerequisites even for inactive rate calibration.",
+    "The main and flip runs have identical NPV and cashflow bytes. No calibration fitting, active CSA, FVA or production claim.",
+    "Model spot and discount state decimals are from native scenariodump; record compression is lossless of fresh raw bytes.",
+    "The Raw cube is native deflated by the scenario numeraire. Net cube reporting uses the native aggregate, not a second set of market paths."
+  ]
+}

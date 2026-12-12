@@ -85,13 +85,17 @@ def _index_namespace(name: str) -> bool:
     return len(parts) in {2, 3} and re.fullmatch(r"[A-Za-z]{3}", parts[0]) is not None
 
 
-def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
+def read_equity_linear_market(source: EquityLinearSource, *, dynamics: bool = False) -> EquityLinearMarket:
     files = source.files
     name, currency, asof = source.name, source.currency, source.asof
     roles = resolve_market_roles(source.root, files["marketConfigFile"].path)
     role_names = ("pricing", "sensitivity") if "sensitivity" in files else ("pricing",)
     if "simulation" in roles and "sensitivity" in files:
         role_names += ("simulation",)
+    if dynamics:
+        role_names += ("simulation", "eqcalibration")
+    state_roles = dynamics or "sensitivity" in files
+    state_scope = "equity XVA" if dynamics else "equity sensitivity"
     role = roles["pricing"]
     config = ET.fromstring(files["curveConfigFile"].contents)
     if config.tag != "CurveConfiguration":
@@ -102,19 +106,19 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
                        "EquityVolatility", currency)
     # Native scenario dividend lookup goes through MarketImpl::yieldCurve,
     # so the simulated equity name itself must not enter the index namespace.
-    if "sensitivity" in files and _index_namespace(name):
+    if state_roles and _index_namespace(name):
         raise UnsupportedInputError(
-            f"equity sensitivity underlying {name!r} is in the ORE index namespace")
+            f"{state_scope} underlying {name!r} is in the ORE index namespace")
     # Native scenario construction queries the equity configuration by the
     # simulated name, not its selected physical ID; a miss silently changes carry.
-    if "sensitivity" in files and equity_id != name:
+    if state_roles and equity_id != name:
         raise UnsupportedInputError(
-            f"equity sensitivity requires the equity configuration ID to equal its underlying "
+            f"{state_scope} requires the equity configuration ID to equal its underlying "
             f"name ({equity_id!r} != {name!r})")
     # Native Today's Market uses the vol configuration ID as the underlying
     # equity lookup key. Besides option pricing this affects active vol report
     # axes even on forward-only sensitivity runs.
-    if vol_id != name and ("sensitivity" in files or
+    if vol_id != name and (state_roles or
                            any(trade.trade_type == "EquityOption" for trade in source.trades)):
         raise UnsupportedInputError(
             f"equity option pricing or sensitivity requires the volatility configuration ID "
@@ -168,7 +172,7 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
                for key in roles[role_name].objects["IndexForwardingCurves"].values)
            for role_name in role_names):
         raise UnsupportedInputError("equity benchmark has an ambiguous index forwarding alias")
-    if "sensitivity" in files:
+    if state_roles:
         # MarketImpl::yieldCurve tries index parsing even for an unmapped
         # benchmark name; the ordinary equity builder uses the physical ID.
         if _index_namespace(forecast):
@@ -182,7 +186,7 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
         # physical spec ID first, including in the native default config.
         if any(carry in selected.objects["IndexForwardingCurves"].values.values()
                for selected in selected_roles):
-            raise UnsupportedInputError("equity sensitivity forecast physical curve is also mapped as an index")
+            raise UnsupportedInputError(f"{state_scope} forecast physical curve is also mapped as an index")
         # The same native lookup walks YieldCurve aliases by physical spec
         # in map order. The scenario market may contain only the benchmark
         # name, so even a currently benign second alias is outside this slice.
@@ -191,7 +195,7 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
                             if reference == carry)
             if aliases != (forecast,):
                 raise UnsupportedInputError(
-                    f"equity sensitivity requires one yield alias for the forecast physical curve "
+                    f"{state_scope} requires one yield alias for the forecast physical curve "
                     f"in configuration {selected.selected_configuration!r}: "
                     f"expected only {forecast!r}, found {sorted(aliases)!r}")
     # The native equity curve specification names a physical forecast curve;
@@ -216,6 +220,7 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
             raise UnsupportedInputError("equity direct-zero curves must use A365 Fixed")
         return DatedCurve(raw_curve.curve_id, currency,
                           ((asof, 1.0), *zip(result.pillar_dates, result.discount_factors, strict=True)),
+                          extrapolate=dynamics and result.curve.allowsExtrapolation(),
                           provenance=source.provenance)
 
     pay = build("DiscountingCurves", currency)
