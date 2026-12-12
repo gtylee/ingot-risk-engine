@@ -378,8 +378,13 @@ def build_original_cli_reports(
         "curvebuilding_fixed_float_ccs": lambda path: build_fixed_float_ccs_reports(path, _bundle),
     }
     from ingot.adapters.exposure_calendar_guard import exposure_calendar_preflight
+    from ingot.adapters.report_inputs import (
+        source_calibration_publication as cal, source_loader_snapshots as loader,
+    )
 
-    def failed(exc) -> OriginalCliReportBundle:
+    linear = capability == "exposure_linear_lgm_original"
+
+    def failed(exc):
         root = ET.parse(source).getroot()
         return OriginalCliReportBundle(
             capability, source, sha256(source.read_bytes()).hexdigest(),
@@ -388,15 +393,14 @@ def build_original_cli_reports(
             (), str(exc),
         )
 
-    def prepare() -> OriginalCliReportBundle:
+    def prepare():
         if scenario_backend == "numpy":
             bundle = builders[capability](source)
         elif scenario_backend == "torch-cpu" and capability == "exposure_ccs_original":
             bundle = _build_ccs(source, scenario_backend=scenario_backend)
         else:
             raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
-        if capability.startswith("exposure_") and capability != "exposure_linear_lgm_original":
-            from ingot.adapters.report_inputs import source_calibration_publication as cal
+        if capability.startswith("exposure_") and not linear:
             return cal.attach_source_calibration_reports(bundle)
         return bundle
 
@@ -406,11 +410,7 @@ def build_original_cli_reports(
                 bundle = prepare()
             except Exception as exc:
                 bundle = failed(exc)
-            if capability == "exposure_linear_lgm_original":
-                from ingot.adapters.report_inputs.source_loader_snapshots import attach_source_loader_snapshots
-
-                bundle = attach_source_loader_snapshots(bundle)
-            return bundle
+            return loader.attach_source_loader_snapshots(bundle) if linear else bundle
     except Exception as exc:
         return failed(exc)
 
