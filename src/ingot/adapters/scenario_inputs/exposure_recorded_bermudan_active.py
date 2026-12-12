@@ -16,6 +16,7 @@ from ingot.adapters.scenario_inputs.exposure_product_closeout import _mark_cube
 from ingot.adapters.scenario_inputs.exposure_observation_exercise import ObservationExerciseExposure
 from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_closeout import (
     _recorded_bermudan_closeout_inputs, recorded_cash_bermudan_closeout_inputs,
+    recorded_mixed_bermudan_closeout_inputs,
 )
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.collateral.active_adjustments import active_collateral_increments
@@ -62,10 +63,14 @@ def apply_recorded_bermudan_active_csa(
         # these contractual amounts normally: the ex-payment depth-one mark
         # is sufficient, so never add them a second time to closeout exposure.
         trade_ids = {tid for tid, ns in zip(run.assignments.trade_ids, run.assignments.netting_sets) if ns == net}
-        if trade_ids <= run.recorded_physical_payments.keys():
+        cash_ids = run.recorded_cash_payments.keys()
+        physical_ids = run.recorded_physical_payments.keys()
+        if trade_ids <= physical_ids:
             _recorded_bermudan_closeout_inputs(run, netting_set=net, physical=True)
-        else:
+        elif trade_ids <= cash_ids:
             recorded_cash_bermudan_closeout_inputs(run, netting_set=net)
+        else:
+            recorded_mixed_bermudan_closeout_inputs(run, netting_set=net)
 
     pairs = tuple(grid.valuation_to_close_out)
     asof = assembly.asof
