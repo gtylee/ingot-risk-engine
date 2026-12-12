@@ -24,7 +24,7 @@ _INVARIANTS = ("npv.csv", "flows.csv", "rawcube.csv", "netcube.csv", "cube.csv.g
 
 
 def _stage_funding(source, destination, *, active=False, bump=None, omit_simulation_lend=False,
-                   invalid_alias=None, ccs=None):
+                   invalid_alias=None, ccs=None, index_lend_alias=None):
     kind, trades = "fra", _treasury(source)
     if ccs == "only":
         kind, trades = "ccs", _funding(source)
@@ -38,7 +38,8 @@ def _stage_funding(source, destination, *, active=False, bump=None, omit_simulat
     _set(ore, "Markets/Parameter[@name='simulation']", "funding-simulation")
     xva = ore.find("./Analytics/Analytic[@type='xva']")
     for key, value in (("dva", "Y"), ("dvaName", "BANK"), ("fva", "Y"),
-                       ("fvaBorrowingCurve", _ALIASES["borrow"]), ("fvaLendingCurve", _ALIASES["lend"])):
+                       ("fvaBorrowingCurve", _ALIASES["borrow"]),
+                       ("fvaLendingCurve", index_lend_alias or _ALIASES["lend"])):
         node = xva.find(f"Parameter[@name='{key}']")
         if node is None:
             node = ET.SubElement(xva, "Parameter", name=key)
@@ -91,6 +92,8 @@ def _stage_funding(source, destination, *, active=False, bump=None, omit_simulat
             source_id = f"FUND_{role.upper()}_{direction.upper()}"
             ccy = "USD" if direction == "lend" and role == "fallback" and invalid_alias == "currency" else "EUR"
             named.text = f"Yield/{ccy}/{source_id}"
+            if index_lend_alias and direction == "lend" and role != "decoy":
+                named.set("name", index_lend_alias)
             curve = deepcopy(yields.find(f"./YieldCurve[CurveId='{alias}']"))
             _set(curve, "CurveId", source_id)
             for quote in curve.findall("Segments/ZeroSpread/Quotes/Quote"):
@@ -217,3 +220,25 @@ def test_ccs_with_split_funding_is_still_unsupported(original_sources, tmp_path,
     assert not manifest["core_analytics_complete"]
     assert not (case / "Output/xva.csv").exists()
     assert _raw_hashes(case) == hashes
+
+
+@pytest.mark.parametrize("alias,native_lending", (("EUR-EONIA", "0.00"), ("EUR-EURIBOR365-3M", "#N/A")))
+def test_index_aliases_are_not_genuine_named_funding_curves(original_sources, tmp_path, alias, native_lending):
+    candidate = _stage_funding(original_sources, tmp_path / "ingot", index_lend_alias=alias)
+    shutil.copytree(tmp_path / "ingot", tmp_path / "native")
+    native = tmp_path / "native/Examples/Case"
+    hashes = _raw_hashes(candidate)
+    assert hashes == _raw_hashes(native)
+    expected, actual = _execute(native, native=True), _execute(candidate)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    # Native ignores both named YieldCurves recipes. EUR-EONIA resolves to
+    # the OIS benchmark, while EUR-EURIBOR365-3M has no forwarding mapping.
+    rows = _xva(native)
+    assert len(rows) == 8
+    assert all(row["FBA"] == native_lending for (trade, _), row in rows.items() if not trade)
+    assert actual.returncode == 255
+    manifest = _manifest(candidate)
+    assert f"funding alias {alias!r} overlaps ORE's index namespace" in manifest["error"]
+    assert not manifest["core_analytics_complete"]
+    assert not (candidate / "Output/xva.csv").exists()
+    assert hashes == _raw_hashes(candidate) == _raw_hashes(native)

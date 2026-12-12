@@ -106,7 +106,13 @@ to the `<YieldCurves id="default">` section. Named funding curves can be
 funding-only; neither trade pricing nor model calibration has to use them.
 Both names must resolve to supported base-currency ZeroSpread curves built
 on the selected base discount curve. Missing or wrong-currency names block
-publication of a complete XVA report.
+publication of a complete XVA report. Funding through an IBOR or overnight
+index's forwarding curve is not supported. ORE tries that interpretation
+before named-curve lookup, including for custom indices, so INGOT rejects
+names that overlap a selected index forwarding alias or have two or three
+hyphen-separated tokens. That is a conservative compatibility boundary,
+not an XML validity rule. Use a distinct alias such as `BANK_FUNDING_LEND`
+for a genuine `YieldCurves` entry.
 
 Fresh paired native ORE tests moved borrowing and lending quotes separately
 on a five-trade, three-netting-set book with 16 paths. All six funding fields

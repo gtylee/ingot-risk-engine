@@ -60,14 +60,28 @@ def resolve_funding_views(
         return discounts.get(identity.base_currency), yields.get(borrow), yields.get(lend)
 
     if market_role == "shared":
+        role_names = ("pricing", "simulation")
         selected = references("pricing")
         if selected != references("simulation"):
             raise UnsupportedInputError(
                 "split pricing/simulation funding bindings are unsupported for this XVA route")
     elif market_role == "simulation":
+        role_names = ("simulation",)
         selected = references("simulation")
     else:
         raise ValueError(f"unknown funding market role: {market_role!r}")
+    for name in (borrow, lend):
+        # ORE's MarketImpl tries parseIborIndex before using the named yield
+        # curve. The native parser accepts only two or three hyphen-separated
+        # tokens, including indices declared with configurable currency codes.
+        # Reserve that grammar rather than guessing from our smaller registry.
+        if len(name.split("-")) in (2, 3) or any(
+            name in assembly.roles[role].selector.objects["IndexForwardingCurves"].values
+            for role in role_names
+        ):
+            raise UnsupportedInputError(
+                f"funding alias {name!r} overlaps ORE's index namespace; "
+                "use a distinct named YieldCurves alias instead")
     base_ref, borrow_ref, lend_ref = selected
     calibration = (assembly.ccs_calibration_market.curve_objects
                    if assembly.ccs_calibration_market is not None else {})

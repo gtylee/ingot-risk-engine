@@ -56,15 +56,15 @@ def funding_source(tmp_path):
         source_files={"curveConfigFile": curves, "conventionsFile": conventions, "marketDataFile": quotes},
         source_sha256={},
     )
-    params = {"fvaBorrowingCurve": "BORROW", "fvaLendingCurve": "LEND"}
+    params = {"fvaBorrowingCurve": "BORROW"}
     identity = ScenarioIdentity("funding-role", "CAD", "CAD", "LGM", asof, "A365", (1,))
 
-    def resolve(*, role="shared", pricing="pricing"):
+    def resolve(*, role="shared", pricing="pricing", lender="LEND"):
         entry.find("./Markets/Parameter[@name='pricing']").text = pricing
         assembly.roles = {key: SimpleNamespace(selector=selector)
                           for key, selector in resolve_market_roles(entry, market).items()}
-        return resolve_funding_views(assembly, params=params, identity=identity,
-                                     dates=(asof, end), market_role=role)
+        return resolve_funding_views(assembly, params={**params, "fvaLendingCurve": lender},
+                                     identity=identity, dates=(asof, end), market_role=role)
 
     return resolve, market
 
@@ -101,3 +101,25 @@ def test_missing_or_wrong_simulation_and_default_alias_never_uses_pricing(fundin
     tree.write(market)
     with pytest.raises(UnsupportedInputError, match="selected funding curve 'LEND'.*unavailable"):
         resolve(role="simulation")
+
+
+def test_exact_forwarding_alias_is_refused_even_outside_native_index_grammar(funding_source):
+    resolve, market = funding_source
+    tree = ET.parse(market)
+    indices = ET.SubElement(tree.getroot(), "IndexForwardingCurves", id="default")
+    ET.SubElement(indices, "Index", name="LEND").text = "Yield/CAD/CAD_OIS"
+    tree.write(market)
+    with pytest.raises(UnsupportedInputError, match="funding alias 'LEND' overlaps ORE's index namespace"):
+        resolve(role="simulation")
+
+
+@pytest.mark.parametrize("alias", ("BANK_FUNDING_CAD", "CAD-FUNDING-5Y-LEND"))
+def test_demonstrably_non_index_alias_keeps_the_genuine_funding_curve(funding_source, alias):
+    resolve, market = funding_source
+    original = resolve(role="simulation")[2]
+    tree = ET.parse(market)
+    selected = tree.find("./YieldCurves[@id='fallback']/YieldCurve")
+    selected.set("name", alias)
+    tree.write(market)
+    selected_curve = resolve(role="simulation", lender=alias)[2]
+    assert selected_curve.interpolation_knots == original.interpolation_knots
