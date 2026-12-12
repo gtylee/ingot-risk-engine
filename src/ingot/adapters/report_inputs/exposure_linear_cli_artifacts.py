@@ -101,13 +101,14 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
             run.discounted_cube, run.paired_closeout_raw_cube, run.assignments)
         net = None
     else:
+        native_fx_wire = (
+            not run.double_precision_cubes
+            and not run.active_exposure_by_netting_set
+            and ordinary_fx_forward_option_scope(assembly, run.source.projection.model.process)
+        )
         raw, net = stream_ore_cube_reports(
             run.discounted_cube, run.assignments, double_precision=run.double_precision_cubes,
-            native_ties=(
-                not run.double_precision_cubes
-                and not run.active_exposure_by_netting_set
-                and ordinary_fx_forward_option_scope(assembly, run.source.projection.model.process)
-            ))
+            native_ties=native_fx_wire, canonical_display_zero=native_fx_wire)
     publish("raw_npv_cube", "xva", {raw_name: raw}, requested=xva_requested)
     if run.paired_closeout_raw_cube is not None:
         artifacts[-1].update({

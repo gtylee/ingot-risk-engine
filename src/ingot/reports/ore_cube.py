@@ -43,7 +43,7 @@ def _quoted_prefix(identifier: str, label: str) -> str:
 
 
 def _ore_fixed_mark(value):
-    # Boost's fixed writer rounds exact half units away from zero. Float32
+    # Native fixed CSV uses QuantLib Closest, with half units away from zero. Float32
     # values in the ordinary magnitude range can be scaled exactly in float64.
     value = float(value)
     scaled = abs(value) * 10_000
@@ -52,6 +52,12 @@ def _ore_fixed_mark(value):
         integer, fraction = divmod(whole + 1, 10_000)
         return f"{'-' if value < 0 else ''}{integer}.{fraction:04d}"
     return f"{value:.4f}"
+
+
+def _ore_fixed_mark_positive_zero(value):
+    mark = _ore_fixed_mark(value)
+    # CSVFileReport canonicalizes a rounded zero, not the stored mark.
+    return "0.0000" if mark == "-0.0000" else mark
 
 
 def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None, format_mark=None):
@@ -79,9 +85,11 @@ def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None,
 
 def stream_ore_cube_reports(cube: DiscountedMarkCube,
                             assignments: NettingAssignments, *, future_depth_by_id=None, native_ties=False,
-                            double_precision: bool = False,
+                            double_precision: bool = False, canonical_display_zero: bool = False,
                             ) -> tuple[ReportChunks, ReportChunks]:
     """Capture native rawcube/netcube values and stream the existing CSV rows."""
+    if canonical_display_zero and (not native_ties or double_precision):
+        raise ValueError("canonical display zero requires native fixed binary32 cube rendering")
     values = _stored_matrix(cube, double_precision=double_precision)
     if assignments.trade_ids != cube.trade_ids:
         raise ValueError("cube netting assignments differ from stored trade identities")
@@ -97,13 +105,13 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
     net_values = np.frombuffer(net_values.tobytes(), dtype=dtype).reshape(net_values.shape)
     ids, labels = cube.trade_ids, assignments.netting_sets
     dates, paths = tuple(day.isoformat() for day in cube.dates), cube.path_ids
+    format_mark = (_ore_fixed_mark_positive_zero if canonical_display_zero
+                   else _ore_fixed_mark if native_ties else None)
     return (
         ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths,
-            future_depth_by_id=future_depth_by_id,
-            format_mark=_ore_fixed_mark if native_ties else None))),
+            future_depth_by_id=future_depth_by_id, format_mark=format_mark))),
         ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets), net_values, dates, paths,
-            future_depth_by_id=future_depth_by_id,
-            format_mark=_ore_fixed_mark if native_ties else None))),
+            future_depth_by_id=future_depth_by_id, format_mark=format_mark))),
     )
 
 

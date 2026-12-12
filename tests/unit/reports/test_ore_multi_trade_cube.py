@@ -206,3 +206,34 @@ def test_double_sparse_cube_roundtrip_and_net_report_never_narrow(tmp_path):
     assert net_rows[1]["Value"] != f"{float(np.float32(a)+np.float32(b)):.4f}"
     with pytest.raises(ValueError, match="stored float32"):
         stream_ore_cube_reports(cube, assignments)
+
+
+def test_native_wire_text_canonicalizes_only_displayed_zero():
+    from ingot.reports.ore_cube import stream_ore_cube_reports
+
+    below = np.nextafter(np.float32(0.00005), np.float32(0))
+    above = np.nextafter(np.float32(0.00005), np.float32(0.001))
+    cube = _cube((((-0.0, -below, -0.03125), (-0.0, -above, 0.03125)),
+                  ((-below, -above, 0.0), (-below, -below, 0.0))))
+    assignments = NettingAssignments(cube.trade_ids, ("z-net", "a-net"))
+    stored = cube.values.array.tobytes()
+    packed = render_ore_serialized_cube(cube, scenario_generator_xml="<Simulation/>")
+
+    def read(chunks):
+        report = b"".join(chunks.iter_bytes()).decode()
+        return list(csv.DictReader(StringIO(report)))
+
+    legacy = tuple(map(read, stream_ore_cube_reports(cube, assignments, native_ties=True)))
+    wire = tuple(map(read, stream_ore_cube_reports(
+        cube, assignments, native_ties=True, canonical_display_zero=True)))
+    assert len(wire[0]) == len(legacy[0]) and len(wire[1]) == len(legacy[1])
+    for old, new in zip(legacy, wire, strict=True):
+        assert any(row["Value"] == "-0.0000" for row in old)
+        assert new == [dict(row, Value=("0.0000" if row["Value"] == "-0.0000"
+                                       else row["Value"])) for row in old]
+    assert {"0.0000", "-0.0001", "-0.0313", "0.0313"} <= {
+        row["Value"] for row in wire[0]}
+    assert cube.values.array.tobytes() == stored
+    assert render_ore_serialized_cube(cube, scenario_generator_xml="<Simulation/>") == packed
+    with pytest.raises(ValueError, match="native fixed binary32"):
+        stream_ore_cube_reports(cube, assignments, canonical_display_zero=True)
