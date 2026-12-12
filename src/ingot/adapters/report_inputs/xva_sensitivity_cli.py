@@ -30,7 +30,7 @@ from ingot.adapters.risk_inputs.ore_xva_sensitivity_market import (
     build_xva_sensitivity_market,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_par import (
-    build_xva_par_jacobian_diagnostic,
+    build_xva_par_jacobian_diagnostic, has_helper_only_cds_discount,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_scenarios import (
     apply_xva_volatility_scenario_to_assembly, build_xva_credit_scenario_survival,
@@ -122,6 +122,10 @@ def build_classic_xva_sensitivity_cli_reports(
         "y", "yes", "true", "1"}
     jacobian_requested = request.parameter("outputJacobi", "N").strip().casefold() in {
         "y", "yes", "true", "1"}
+    if jacobian_requested and not par_requested and has_helper_only_cds_discount(sensitivity, market):
+        # Native only uses outputJacobi inside enabled par conversion. Keep
+        # legacy report publication unchanged outside the new helper route.
+        jacobian_requested = False
     if par_requested or jacobian_requested:
         require_classic_xva_par_credit_roles(assembly, sensitivity)
     aligned_vol_keys = aligned_volatility_keys(assembly, sensitivity)
@@ -244,8 +248,7 @@ def build_classic_xva_sensitivity_cli_reports(
                   "output_files": ("xva_zero_sensitivity_scenarios.csv",),
                   "row_count": len(scenario_rows), "blockers": (),
                   "scope": "one base and configured one-factor states"})
-    if par_requested or request.parameter("outputJacobi", "N").strip().casefold() in {
-            "y", "yes", "true", "1"}:
+    if par_requested or jacobian_requested:
         diagnostic = build_xva_par_jacobian_diagnostic(
             assembly, sensitivity, market, fine_dates=fine_dates,
             base_currency=result.reporting_currency)
@@ -310,8 +313,7 @@ def build_classic_xva_sensitivity_cli_reports(
                           "row_count": len(component_rows), "blockers": (),
                           "scope": f"source-helper par Jacobian conversion for {name} plus unconverted spot and volatility factors"}
                          for name, component_rows in par_rows_by_component.items())
-        if request.parameter("outputJacobi", "N").strip().casefold() in {
-                "y", "yes", "true", "1"}:
+        if jacobian_requested:
             names = {shift.key: _factor_name(shift).rsplit("/", 1)[0]
                      for shift in sensitivity.shifts}
             labels = [names[key] for key in rates_keys]

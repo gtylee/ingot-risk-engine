@@ -39,9 +39,10 @@ def source(tmp_path):
     state = SimpleNamespace(market=SimpleNamespace(curve_grids={}, market=market))
     helper = SimpleNamespace(discount_currency="CAD")
 
-    def resolve():
+    def resolve(*shifts, tracked=False):
+        state.market.curve_grids = {"CAD": object()} if tracked else {}
         return _helper_only_cds_discounts(
-            assembly, SimpleNamespace(use_spreaded_term_structures=True), state, (helper,))
+            assembly, SimpleNamespace(use_spreaded_term_structures=True, shifts=shifts), state, (helper,))
 
     return resolve, assembly, price_curve, sim
 
@@ -65,3 +66,18 @@ def test_helper_only_discount_never_falls_back_to_an_unrelated_object(source, mi
         reason = "no configured grid for discount curve 'CAD'"
     with pytest.raises((ValueError, UnsupportedInputError), match=reason):
         resolve()
+
+
+@pytest.mark.parametrize("kind,scheme", (("relative", "forward"), ("absolute", "backward"),
+                                          ("absolute", "central")))
+def test_helper_only_par_discount_does_not_enable_unproven_shift_modes(source, kind, scheme):
+    resolve, *_ = source
+    shift = SimpleNamespace(kind=kind, scheme=scheme, key=SimpleNamespace(qualifier="TestCredit"))
+    with pytest.raises(UnsupportedInputError, match=rf"requires absolute forward shifts; got {kind} {scheme}"):
+        resolve(shift)
+
+
+def test_existing_tracked_discount_route_is_outside_the_new_shift_guard(source):
+    resolve, *_ = source
+    shift = SimpleNamespace(kind="relative", scheme="backward", key=SimpleNamespace(qualifier="Tracked"))
+    assert resolve(shift, tracked=True) == {}

@@ -229,3 +229,89 @@ def test_cds_helper_par_resolution_does_not_change_other_requests(classic_xva_so
     else:
         assert not (candidate / "Output" / _ZERO).exists()
         assert (native / "Output/xva.csv").read_bytes() == (candidate / "Output/xva.csv").read_bytes()
+
+
+@pytest.mark.parametrize("kind,scheme", (("Relative", "Forward"), ("Absolute", "Backward"),
+                                          ("Absolute", "Central")))
+def test_unproven_helper_only_par_shifts_fail_closed_but_zero_runs(
+        classic_xva_sources, tmp_path, kind, scheme):
+    candidate = _stage_helper_case(classic_xva_sources, tmp_path / "ingot")
+    sensitivity = candidate / "Input/sensitivity.xml"
+    tree = ET.parse(sensitivity)
+    definition = tree.find("./CreditCurves/CreditCurve")
+    _set(definition, "ShiftType", kind)
+    _set(definition, "ShiftScheme", scheme)
+    if kind == "Relative":
+        _set(definition, "ShiftSize", "0.01")
+    tree.write(sensitivity)
+    shutil.copytree(tmp_path / "ingot", tmp_path / "native")
+    shutil.copytree(tmp_path / "ingot", tmp_path / "zero-only")
+    native = tmp_path / "native/Examples/Case"
+    zero_only = tmp_path / "zero-only/Examples/Case"
+    _set_classic_par_sensitivity(zero_only, enabled=False)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    result = _execute(native, native=True)
+    native_zero = _keyed(native, _ZERO)
+    assert len(native_zero) == 6
+    if scheme == "Backward":
+        assert not (native / "Output" / _PAR).exists()
+        assert "Failed to run analytics XVA_SENSITIVITY" in result.stdout + result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        native_par = _keyed(native, _PAR)
+        assert len(native_par) == 6
+        assert {row["ShiftSize_1"] for row in native_par.values()} == {"0.000100"}
+        if kind == "Relative":
+            net_deltas = {row["Delta"] for row in native_par.values() if not row["TradeId"]}
+            assert net_deltas == {"-23.2881", "429.7191"}
+
+    result = _execute(candidate)
+    assert result.returncode == 255
+    reason = f"requires absolute forward shifts; got {kind.lower()} {scheme.lower()}"
+    assert reason in result.stdout + result.stderr
+    assert not _manifest(candidate)["core_analytics_complete"]
+    assert not (candidate / "Output" / _PAR).exists()
+    assert hashes == _raw_hashes(candidate) == _raw_hashes(native)
+
+    result = _execute(zero_only)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _manifest(zero_only)["complete"]
+    assert not (zero_only / "Output" / _PAR).exists()
+    candidate_zero = _keyed(zero_only, _ZERO)
+    assert candidate_zero.keys() == native_zero.keys()
+    for key, row in native_zero.items():
+        # Native's pre-existing Central gamma column can be populated even
+        # with ComputeGamma=N. Only the helper-only par boundary changes.
+        columns = row.keys() - {"Gamma"} if scheme == "Central" else row.keys()
+        assert {field: candidate_zero[key][field] for field in columns} == {
+            field: row[field] for field in columns}
+
+
+@pytest.mark.parametrize("invalid_helper", (False, True))
+def test_jacobi_without_enabled_par_ignores_cds_helper_controls_like_native(
+        classic_xva_sources, tmp_path, invalid_helper):
+    candidate = _stage_helper_case(classic_xva_sources, tmp_path / "ingot", par=False)
+    entry = candidate / "Input/ore.xml"
+    tree = ET.parse(entry)
+    _set(tree, "./Analytics/Analytic[@type='xvaSensitivity']/Parameter[@name='outputJacobi']", "Y")
+    tree.write(entry)
+    if invalid_helper:
+        sensitivity = candidate / "Input/sensitivity.xml"
+        definition = ET.parse(sensitivity)
+        par = definition.find("./CreditCurves/CreditCurve/ParConversion")
+        ET.SubElement(par, "DiscountCurve").text = "UNCONFIGURED-INDEX"
+        definition.write(sensitivity)
+    shutil.copytree(tmp_path / "ingot", tmp_path / "native")
+    native = tmp_path / "native/Examples/Case"
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    a, b = _execute(native, native=True), _execute(candidate)
+    assert a.returncode == b.returncode == 0, a.stdout + a.stderr + b.stdout + b.stderr
+    assert _manifest(candidate)["complete"]
+    for case in (native, candidate):
+        assert not list((case / "Output").glob("xva_par_sensitivity_*.csv"))
+        assert not list((case / "Output").glob("*jacobi*.csv"))
+    assert not any("jacobian" in item["name"] for item in _manifest(candidate)["artifacts"])
+    assert _keyed(candidate, _ZERO) == _keyed(native, _ZERO)
+    assert hashes == _raw_hashes(native) == _raw_hashes(candidate)

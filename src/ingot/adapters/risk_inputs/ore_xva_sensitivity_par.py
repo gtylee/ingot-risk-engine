@@ -124,6 +124,13 @@ def _align_par_market(assembly, sensitivity, base_state, rate_specs, sensitivity
     return replace(base_state, market=aligned, base_values=values)
 
 
+def has_helper_only_cds_discount(sensitivity, base_state: OreXvaSensitivityMarketState) -> bool:
+    """Identify the helper-only route without parsing inactive par controls."""
+    return any(shift.key.kind == "SURVIVAL_PROBABILITY"
+               and shift.currency not in base_state.market.curve_grids
+               for shift in sensitivity.shifts)
+
+
 def _helper_only_cds_discounts(assembly, sensitivity, base_state, helpers):
     """Resolve frozen CDS-only discounts from the initial pricing market.
 
@@ -146,6 +153,12 @@ def _helper_only_cds_discounts(assembly, sensitivity, base_state, helpers):
     untracked = currencies - base_state.market.curve_grids.keys()
     if not untracked:
         return {}
+    unsupported = next((shift for shift in sensitivity.shifts
+                        if (shift.kind, shift.scheme) != ("absolute", "forward")), None)
+    if unsupported is not None:
+        raise UnsupportedInputError(
+            "classic XVA CDS helper-only par conversion requires absolute forward shifts; "
+            f"got {unsupported.kind} {unsupported.scheme} for {unsupported.key.qualifier}")
     if not sensitivity.use_spreaded_term_structures:
         raise UnsupportedInputError(
             "XVA CDS helper-only discount requires configured spreaded term structures")

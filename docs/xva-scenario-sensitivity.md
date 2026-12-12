@@ -47,6 +47,11 @@ unchanged. Rebinding only simulation discount moves zero-space CVA but does
 not move the helper rates. An independent GBP-denominated helper and shared
 GBP hazard case checks the same behavior without USD helper assumptions.
 
+Helper-only par conversion supports absolute forward shifts only. Relative,
+backward and central requests fail closed for par, without changing existing
+zero-only requests. On this route, `outputJacobi=Y` alone does not enable par
+conversion or publish a matrix, matching native ORE.
+
 A missing helper curve or grid fails closed. Split-credit par conversion,
 explicit named index discounting for CDS helpers, and non-spreaded
 helper-only discounts remain outside this scope. The native scenario par-rate
