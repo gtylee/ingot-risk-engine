@@ -207,3 +207,11 @@ scope rejects both, without changing ordinary-only valuations or excluding
 aliases in unused configuration sections. Supporting duplicate aliases later
 would require explicitly proving how those aliases are materialised and
 selected in the native scenario market.
+
+For sensitivity, the equity curve configuration ID must match the simulated
+underlying name. Otherwise native ORE can use the payment curve for carry,
+with the wrong scenario base despite correct ordinary NPV. The volatility
+configuration ID must also match the underlying for option pricing or an
+active sensitivity run: native ORE uses that ID to find the equity itself,
+so an independent alias can drop every option or omit configured volatility
+factors. Ordinary-only forward pricing does not use the volatility ID.

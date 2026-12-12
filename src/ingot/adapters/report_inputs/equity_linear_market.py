@@ -100,6 +100,20 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
                           "Equity", currency)
     vol_id = _curve_id(_mapping(roles, "EquityVolatilities", name, required_roles=role_names),
                        "EquityVolatility", currency)
+    # Native scenario construction queries the equity configuration by the
+    # simulated name, not its selected physical ID; a miss silently changes carry.
+    if "sensitivity" in files and equity_id != name:
+        raise UnsupportedInputError(
+            f"equity sensitivity requires the equity configuration ID to equal its underlying "
+            f"name ({equity_id!r} != {name!r})")
+    # Native Today's Market uses the vol configuration ID as the underlying
+    # equity lookup key. Besides option pricing this affects active vol report
+    # axes even on forward-only sensitivity runs.
+    if vol_id != name and ("sensitivity" in files or
+                           any(trade.trade_type == "EquityOption" for trade in source.trades)):
+        raise UnsupportedInputError(
+            f"equity option pricing or sensitivity requires the volatility configuration ID "
+            f"to equal its underlying name ({vol_id!r} != {name!r})")
     eq = _selected_config(config, "EquityCurves", "EquityCurve", equity_id)
     vol = _selected_config(config, "EquityVolatilities", "EquityVolatility", vol_id)
     _fields(eq, {"CurveId", "Currency", "Calendar", "ForecastingCurve", "Type",

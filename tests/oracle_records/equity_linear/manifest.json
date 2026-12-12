@@ -146,5 +146,54 @@
       "sensitivity_config.csv"
     ],
     "yield_alias_edit": "Add AAA_ALIAS or ZZZ_ALIAS to the unchanged forecast physical curve. Named-role arms duplicate the original default YieldCurves into desk-yields with a Configuration id=desk; the default-shadowed arm points the named desk AAA_ALIAS to PAY-USD while its default counterpart remains on EQ-CARRY-USD."
+  },
+  "equity_object_identity_replay": {
+    "raw_overlay": "sol_holdout",
+    "equity_config_id_edit": "Rename equity physical ID and its spot/dividend quote IDs to ACME-CURVE while leaving the equity market and simulation name ACME.",
+    "volatility_config_id_edit": "Rename physical ATM volatility configuration and its raw quote ID to ACME-VOL while leaving the quoted equity and market name ACME.",
+    "native_report_rows": {
+      "equity_config_id": [
+        3,
+        4,
+        13,
+        26,
+        13
+      ],
+      "equity_config_id_ordinary": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "volatility_config_id": [
+        1,
+        0,
+        4,
+        8,
+        11
+      ],
+      "volatility_config_id_ordinary": [
+        1,
+        0,
+        null,
+        null,
+        null
+      ],
+      "volatility_config_id_forward_only": [
+        1,
+        0,
+        4,
+        8,
+        11
+      ],
+      "volatility_config_id_forward_ordinary": [
+        1,
+        0,
+        null,
+        null,
+        null
+      ]
+    }
   }
 }

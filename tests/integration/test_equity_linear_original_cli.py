@@ -9,15 +9,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 from xml.etree import ElementTree as ET
 
 import pytest
 
-
-_ROOT = Path(__file__).resolve().parents[2]
-_INPUT = _ROOT / "tests/fixtures/ore_equity_linear"
-_GOLDEN = _ROOT / "tests/oracle_records/equity_linear"
+from tests.fixtures.equity_linear_replay import (
+    GOLDEN as _GOLDEN, INPUT as _INPUT, run_ingot_equity_case as _ingot, stage_equity_case,
+)
 _MANIFEST = json.loads((_GOLDEN / "manifest.json").read_text())
 _FILES = {
     "npv.csv": (("#TradeId",), 3),
@@ -33,21 +31,7 @@ def _sha(path: Path) -> str:
 
 
 def _stage(case: Path, *, holdout: bool = False) -> None:
-    shutil.copytree(_INPUT / "Input", case / "Input")
-    if holdout:
-        for file in (_INPUT / "holdout").iterdir():
-            shutil.copyfile(file, case / "Input" / file.name)
-    assert not (case / "Output").exists()
-    assert not (case / "ExpectedOutput").exists()
-
-
-def _ingot(case: Path):
-    # Test a fresh process on raw inputs only, not the in-process bundle builder.
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(_ROOT / "src")
-    return subprocess.run(
-        [sys.executable, "-m", "ingot", "Input/ore.xml"], cwd=case, env=env,
-        capture_output=True, text=True, check=False, timeout=30)
+    stage_equity_case(case, overlay="holdout" if holdout else None)
 
 
 def _rows(path: Path) -> list[dict[str, str]]:
@@ -257,9 +241,7 @@ _SOL_ROW_COUNTS = {"flows.csv": 4, "sensitivity.csv": 16, "scenario.csv": 32}
 
 
 def _stage_namespace(case: Path, arm: str) -> None:
-    _stage(case)
-    for overlay in (_INPUT / "sol_holdout").iterdir():
-        shutil.copyfile(overlay, case / "Input" / overlay.name)
+    stage_equity_case(case, overlay="sol_holdout")
     if arm in {"non_index_alias", "index_alias", "index_alias_ordinary_only"}:
         alias = _NAMESPACE["non_index_alias" if arm == "non_index_alias" else "index_alias"]
         for file in ("curveconfig.xml", "marketdata.txt", "todaysmarket.xml", "simulation.xml", "sensitivity.xml"):
