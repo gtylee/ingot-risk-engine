@@ -159,8 +159,7 @@ def _resolve_xva_report_discount(
                 f"split pricing/simulation {base} base discount curves "
                 f"({references['pricing']} vs {references['simulation']}) are unsupported for "
                 + ", ".join(unsupported))
-    # Native ordinary PostProcess selects the simulation market. Preserve
-    # the existing pricing-market context for the classic sensitivity base.
+    # Native PostProcess uses simulation; classic sensitivity uses pricing.
     name = "pricing" if allow_sensitivity_base else "simulation"
     reference = references[name]
     curve = assembly.available_curves.get(reference)
@@ -262,9 +261,7 @@ def build_original_exposure_linear_lgm_xva(
     trade_profiles = aggregate_exposures(
         stored, NettingAssignments(ids, ids), quantile=quantile)
     own = params.get("dvaName", "")
-    # Native StaticCreditXvaCalculator is passed dvaName by PostProcess even
-    # when the report's dva flag is N. Explicit name triggers own credit;
-    # without a name, native has no own credit loss.
+    # Native PostProcess passes dvaName even when dva=N; only a name enables own credit.
     obligors = tuple(sorted({*counterparties.values(), *([own] if own else [])}))
     # Ordinary and classic sensitivity XVA use simulation-market credit.
     survival, recovery, references, credit_digest = build_selected_ccs_credit(
