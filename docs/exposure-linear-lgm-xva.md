@@ -69,8 +69,9 @@ and funding names even when the corresponding FRA analytic flags are N.
 Both the requested and actually computed adjustment sets remain explicit.
 Ordinary static XVA selects default curves and recovery quotes from the
 configured simulation market, even when the pricing market maps the same
-counterparty to a different curve. The classic XVA sensitivity base retains
-its pricing-market credit and discount selection. Ordinary inactive-CSA static XVA
+counterparty to a different curve. The classic XVA sensitivity valuation uses
+simulation-market credit and pricing-market discounting; relative credit bump
+sizes are based on the pricing-market hazard. Ordinary inactive-CSA static XVA
 also uses the initial simulation-market discount curve for Basel exposure
 report factors when the pricing and simulation base-currency discount
 references differ. Ordinary NPV and cashflows continue using the pricing
@@ -79,17 +80,22 @@ base-currency discount references remain unsupported for active CSA, named
 funding and classic `xvaSensitivity`. Nested `cvaSensi` uses the selected
 simulation-market discount curve.
 
-Combined and standalone classic `xvaSensitivity` require selected
-counterparty and named own-credit references to agree across pricing and
-simulation. Their base uses the pricing-market mapping, so split credit
-references remain unsupported by that implementation. Nested `cvaSensi`
-has distinct market roles. It selects the counterparty hazard mapping from
-the default market configuration and uses simulation-market recovery and
-discounting. Each required mapping must resolve, while the role references
-may differ. Native one-factor interventions of default hazard, simulation
-recovery and simulation discounting match this selection; ordinary
-`xva.csv` is unchanged when nested sensitivity is enabled. Missing role
-mappings remain unsupported and are reported explicitly.
+Combined and standalone classic `xvaSensitivity` use simulation-market
+counterparty credit for XVA valuation and pricing-market hazard to size a
+relative credit bump, matching native ORE's separate valuation and shift
+contexts. Non-par sensitivity supports distinct pricing and simulation credit
+references. Par conversion and Jacobian output still require those
+references to agree: their helper conversion is rejected for split credit
+references until its separate pricing-helper and simulation-valuation roles
+are implemented and verified; matching references remain subject to the
+configured helper's supported source inputs. Nested `cvaSensi` has different market roles.
+It selects the counterparty hazard mapping from the default market
+configuration and uses simulation-market recovery and discounting. Each
+required mapping must resolve, while the role references may differ. Native
+one-factor interventions of default hazard, simulation recovery and
+simulation discounting match this selection; ordinary `xva.csv` is unchanged
+when nested sensitivity is enabled. Missing role mappings remain unsupported
+and are reported explicitly.
 
 A four-path EUR fixed-receiver term-swap native control (pinned Engine
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`) changes only the selected

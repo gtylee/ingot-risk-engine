@@ -1,7 +1,7 @@
 """Build the coarse ORE XVA sensitivity market and its source factor values."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from math import isfinite, log
 from types import MappingProxyType
@@ -161,7 +161,7 @@ def _credit_base_values(assembly, shifts):
     all_dates = tuple(sorted({assembly.asof, *(day for items in day_by_name.values()
                                                 for day in items.values())}))
     survival, recovery, references, _digest = build_selected_ccs_credit(
-        assembly, tuple(sorted(by_name)), all_dates)
+        assembly, tuple(sorted(by_name)), all_dates, market_role="simulation")
     config_root = ET.fromstring(assembly.source_files["curveConfigFile"].read_bytes())
     base = {}
     curves_by_name = {}

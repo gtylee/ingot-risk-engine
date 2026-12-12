@@ -150,7 +150,8 @@ def build_xva_credit_scenario_survival(assembly, sensitivity, base_state, factor
         return {}
     names = tuple(sorted({shift.key.qualifier for shift in sensitivity.shifts
                           if shift.key.kind == "SURVIVAL_PROBABILITY"}))
-    base, _recovery, references, _digest = build_selected_ccs_credit(assembly, names, dates)
+    base, _recovery, references, _digest = build_selected_ccs_credit(
+        assembly, names, dates, market_role="simulation")
     config = ET.fromstring(assembly.source_files["curveConfigFile"].read_bytes())
     qasof = _qdate(assembly.asof)
     result = {}
