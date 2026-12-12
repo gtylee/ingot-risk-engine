@@ -12,7 +12,7 @@ from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
-from ingot.exposure.kernels import DiscountedMarkCube
+from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube
 from ingot.conventions.indices import make_index
 from ingot.ore_definitions._grid import _calendar, _calendar_name_from_ore_tokens, _day_counter
 from ingot.reports.minimal_setup_simulation import (
@@ -23,7 +23,7 @@ from ingot.reports.ore_cube import stream_ore_serialized_cube
 from ingot.scenario_identity import canonical_day_counter
 
 
-def _generator_xml(raw: bytes, process) -> str:
+def _generator_xml(raw: bytes, process, *, paired: bool = False) -> str:
     aliases = _calendar_name_from_ore_tokens(process.calendar)
     if aliases is None:
         raise ValueError("unresolved source process calendar")
@@ -36,12 +36,14 @@ def _generator_xml(raw: bytes, process) -> str:
         raise ValueError("source simulation parameters are missing")
     if (source_parameters.findtext("storeFlows", "N").strip().upper() != "N"
             or source_parameters.findtext("storeCreditStateNPVs", "0").strip() != "0"):
-        raise ValueError("depth-one scenario publication requires no stored flows or credit states")
+        raise ValueError("scenario publication requires no stored flows or credit states")
+    lag = source_parameters.findtext("CloseOutLag")
     for key, value in (
         ("Calendar", calendar), ("DayCounter", _day_counter(process.day_counter).name()),
         ("Grid", process.grid), ("Sequence", process.sequence), ("Seed", str(process.seed)),
         ("Samples", str(process.samples)), ("Ordering", process.ordering),
         ("DirectionIntegers", process.direction_integers),
+        *((("CloseOutLag", lag.strip()),) if paired and lag else ()),
         ("MporMode", source_parameters.findtext("MporMode", "ActualDate").strip()),
     ):
         ET.SubElement(parameters, key).text = value
@@ -103,9 +105,9 @@ def stream_lgm_simulation_artifacts(
     market: LgmScenarioMarket,
     cube: DiscountedMarkCube,
     assembly: ExposureMarketAssembly,
-    *, process=None,
+    *, process=None, closeout_raw_cube: TradeMarkCube | None = None,
 ) -> tuple[ReportChunks, ReportChunks]:
-    """Bind source-selected LGM paths and serialize their native depth-one cube.
+    """Bind source-selected LGM paths and serialize their native scenario cube.
 
     A source-validated marginal supplies its resolved process metadata, since
     the strict ordinary model parser rejects active trailing asset factors.
@@ -131,16 +133,18 @@ def stream_lgm_simulation_artifacts(
             or process.seed != generated.stream_seed
             or canonical_day_counter(process.day_counter) != paths.grid.model_clock):
         raise ValueError("source LGM simulation reports require source dates and complete samples")
-    cube_report = stream_ore_serialized_cube(cube, scenario_generator_xml=_generator_xml(raw, process))
+    cube_report = stream_ore_serialized_cube(
+        cube, scenario_generator_xml=_generator_xml(raw, process, paired=closeout_raw_cube is not None),
+        closeout_raw_cube=closeout_raw_cube)
     aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw, cube_dates))
     return gzip_report(cube_report, compresslevel=1), aggregation
 
 
 def render_lgm_simulation_artifacts(
     generated: OreExposureGeneratedPaths, market: LgmScenarioMarket,
-    cube: DiscountedMarkCube, assembly: ExposureMarketAssembly, *, process=None,
+    cube: DiscountedMarkCube, assembly: ExposureMarketAssembly, *, process=None, closeout_raw_cube: TradeMarkCube | None = None,
 ) -> tuple[bytes, bytes]:
     """Materialize source-bound reports for in-memory consumers."""
     stream, aggregation = stream_lgm_simulation_artifacts(
-        generated, market, cube, assembly, process=process)
+        generated, market, cube, assembly, process=process, closeout_raw_cube=closeout_raw_cube)
     return b"".join(stream.iter_bytes()), b"".join(aggregation.iter_bytes())

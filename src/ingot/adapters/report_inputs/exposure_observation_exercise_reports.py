@@ -11,7 +11,10 @@ from ingot.adapters.scenario_inputs.exposure_observation_exercise import Observa
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
-from ingot.reports.ore_cube import render_ore_cube_reports
+from ingot.reports.active_csa_side import render_active_csa_side_reports
+from ingot.reports.ore_cube import (
+    render_ore_cube_reports, stream_ore_paired_raw_cube, stream_ore_net_cube_with_collateral,
+)
 
 
 def _filter_rows(value: str, keep) -> str:
@@ -21,6 +24,17 @@ def _filter_rows(value: str, keep) -> str:
     writer.writerow(next(source))
     writer.writerows(row for row in source if keep(row))
     return result.getvalue()
+
+
+def render_recorded_cash_active_csa_side_reports(active):
+    """Render only verified active cash CSA netting side reports."""
+    output = {}
+    for net, exposure in active.exposure_by_net.items():
+        _, reports = render_active_csa_side_reports(
+            net, active.default_cube.dates, exposure.expected_collateral[1:],
+            *active.collateral_increments[net])
+        output.update(reports)
+    return output
 
 
 def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure) -> Mapping[str, str]:
@@ -37,10 +51,19 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
         net: max(run.maturity_by_trade[tid] for tid, name in trade_to_net.items() if name == net)
         for net in set(trade_to_net.values())}
     complete = set(run.complete_netting_sets)
+    active = run.active_csa
+    cube = run.stored_discounted_cube if active is None else active.default_cube
+    discount_factors = run.discount_factors if active is None else active.discount_factors
     native = render_native_inactive_csa_xva_reports(NativeInactiveCsaXvaReportInputs(
-        run.stored_discounted_cube, run.assignments, run.profiles_by_netting_set,
+        cube, run.assignments, run.profiles_by_netting_set,
         run.profiles_by_trade, net_maturities, run.maturity_by_trade,
-        run.discount_factors, run.discount_reference, run.credit_by_netting_set))
+        discount_factors, run.discount_reference, run.credit_by_netting_set,
+        active_adjustments=("CVA",) if active is None else ("CVA", "COLVA", "CollateralFloor"),
+        computed_adjustments_by_netting_set={} if active is None else {
+            net: {"COLVA": sum(colva), "CollateralFloor": sum(floor)}
+            for net, (colva, floor) in active.collateral_increments.items()},
+        expected_collateral_by_netting_set={} if active is None else {
+            net: ex.expected_collateral for net, ex in active.exposure_by_net.items()}))
     output = {
         name.removesuffix(".csv") + "_observation_scoped.csv": value
         for name, value in native.items()
@@ -50,7 +73,13 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
     }
     output["xva_observation_scoped.csv"] = _filter_rows(
         native["xva.csv"], lambda row: row[0] or row[1] in complete)
-    raw, net = render_ore_cube_reports(run.stored_discounted_cube, run.assignments)
+    if active is None:
+        raw, net = render_ore_cube_reports(cube, run.assignments)
+    else:
+        paired = stream_ore_paired_raw_cube(cube, active.raw_closeout_cube, run.assignments, native_ties=True)
+        raw = b"".join(paired.iter_bytes()).decode("utf-8")
+        net = b"".join(stream_ore_net_cube_with_collateral(
+            cube, run.assignments, active.exposure_by_net, native_ties=True).iter_bytes()).decode("utf-8")
     output["rawcube_observation_scoped.csv"] = raw
     output["netcube_observation_scoped.csv"] = _filter_rows(net, lambda row: row[0] in complete)
     output["observation_exercise_coverage.json"] = json.dumps({
@@ -63,9 +92,11 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
         "excluded_trades": dict(run.excluded),
         "complete_netting_sets": sorted(complete),
         "omitted_incomplete_netting_sets": sorted(set(run.source_netting_sets) - complete),
-        "computed_adjustments": ["CVA"],
+        "computed_adjustments": ["CVA"] if active is None else ["CVA", "COLVA", "CollateralFloor"],
         "recorded_cash_exercise_trades": sorted(run.recorded_cash_payments),
-        "cash_settlement_policy": "ex-payment observation marks; no intervening payment ledger",
+        "active_csa_netting_sets": sorted(active.exposure_by_net) if active else [],
+        "cash_settlement_policy": ("ActualDate/NoLag/BothPay; ex-payment marks without adding gap payments"
+                                   if active else "ex-payment observation marks; no intervening payment ledger"),
         "native_wrapper_noncontractual_trades": run.native_wrapper_noncontractual_trades,
         "native_wrapper_exercise_counts": {
             tid: {"by_notice": {

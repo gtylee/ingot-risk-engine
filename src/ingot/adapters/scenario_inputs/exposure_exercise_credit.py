@@ -1,4 +1,4 @@
-"""Source-bound inactive CSA and unilateral exercise-credit data."""
+"""Source-bound CSA and unilateral exercise-credit data."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,6 +15,8 @@ class ExerciseCsaSource:
     path: Path
     sha256: str
     inactive_netting_sets: frozenset[str]
+
+    active_netting_sets: frozenset[str] = frozenset()
 
     def assert_unchanged(self) -> None:
         if (self.path.is_symlink() or not self.path.is_file()
@@ -50,15 +52,15 @@ def bind_exercise_csa_source(assembly) -> ExerciseCsaSource:
         seen.add(name)
         if flag == "false":
             inactive.add(name)
-    return ExerciseCsaSource(path, sha256(csa_raw).hexdigest(), frozenset(inactive))
+    return ExerciseCsaSource(path, sha256(csa_raw).hexdigest(), frozenset(inactive), frozenset(seen - inactive))
 
 
 def resolve_exercise_credit(assembly, csa: ExerciseCsaSource, netting_sets,
                             counterparties, dates):
     """Resolve each selected credit curve from the same assembly source bytes."""
     csa.assert_unchanged()
-    if not set(netting_sets) <= csa.inactive_netting_sets:
-        raise ValueError("source exercise CVA slice requires explicitly inactive CSAs")
+    if not set(netting_sets) <= (csa.inactive_netting_sets | csa.active_netting_sets):
+        raise ValueError("source exercise CVA slice requires explicit CSA definitions")
     role = assembly.roles["pricing"].selector
     default_curves = role.objects.get("DefaultCurves")
     if default_curves is None:

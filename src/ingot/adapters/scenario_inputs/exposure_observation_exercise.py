@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 from types import MappingProxyType
 from xml.etree import ElementTree as ET
 
@@ -23,6 +23,9 @@ from ingot.exposure import (
     NettingAssignments, NumerairePaths, XvaResult,
 )
 from ingot.scenario_pricing.ore_observation_exercise import ObservationExerciseMarks
+
+if TYPE_CHECKING:
+    from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_active import RecordedCashActiveCsa
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +74,7 @@ class ObservationExerciseExposure:
     native_wrapper_noncontractual_trades: tuple[str,...] = ()
     recorded_cash_payments: Mapping[str, tuple[tuple[str, date, float], ...]] = field(
         default_factory=lambda: MappingProxyType({}))
+    active_csa: RecordedCashActiveCsa | None = None
     scope: str = "native_observation_physical_and_immediate_cash_exercise_and_linear_marks"
 
 

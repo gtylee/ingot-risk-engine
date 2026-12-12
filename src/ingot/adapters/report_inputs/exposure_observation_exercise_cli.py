@@ -12,7 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.report_inputs.exposure_observation_exercise_reports import (
-    render_observation_exercise_scoped_reports,
+    render_observation_exercise_scoped_reports, render_recorded_cash_active_csa_side_reports,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.original_cli_source import _portfolio_root
@@ -220,7 +220,10 @@ def build_observation_exercise_cli_artifacts(source: Path):
         xva_expected += tuple(f"exposure_nettingset_{net}.csv" for net in run.source_netting_sets)
         xva_expected += tuple(name for net in run.source_netting_sets for name in (
             f"cva_sensitivity_nettingset_{net}.csv", f"colva_nettingset_{net}.csv"))
-        if full_portfolio:
+        if full_portfolio and run.active_csa is not None:
+            for name, value in render_recorded_cash_active_csa_side_reports(run.active_csa).items():
+                publish(name, value, configured_native=True)
+        elif full_portfolio:
             try:
                 side = build_source_inactive_csa_side_reports(
                     run.source.assembly, netting_sets=complete_nets, dates=run.dates,
@@ -242,7 +245,8 @@ def build_observation_exercise_cli_artifacts(source: Path):
             included_trades=tuple(sorted(run.assignments.trade_ids)), excluded_trades=excluded,
             complete_netting_sets=complete_nets, omitted_incomplete_netting_sets=incomplete_nets,
             path_count=len(run.numeraires.path_ids), observation_count=len(run.dates),
-            computed_adjustments=("CVA",), strict_parity_claim=False),
+            computed_adjustments=(("CVA",) if run.active_csa is None else ("CVA", "COLVA", "CollateralFloor")),
+            strict_parity_claim=False),
     ]
     if full_portfolio:
         # The same conditional source run owns the full curve/FX simulation
@@ -253,8 +257,10 @@ def build_observation_exercise_cli_artifacts(source: Path):
         projection = run.source.projection
         try:
             cube_data, scenario_data = render_lgm_simulation_artifacts(
-                generated, calibrated.pricing_market, run.stored_discounted_cube,
-                run.source.assembly, process=projection.model.process)
+                generated, calibrated.pricing_market,
+                run.stored_discounted_cube if run.active_csa is None else run.active_csa.default_cube,
+                run.source.assembly, process=projection.model.process,
+                closeout_raw_cube=None if run.active_csa is None else run.active_csa.raw_closeout_cube)
         except (ValueError, RuntimeError, ArithmeticError, KeyError) as exc:
             artifacts.append(_artifact("simulation", "simulation", "UNSUPPORTED",
                 unavailable=(cube, scenario), blockers=(str(exc),), coverage_file=_COVERAGE))

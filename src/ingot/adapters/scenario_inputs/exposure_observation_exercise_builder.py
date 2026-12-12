@@ -83,6 +83,10 @@ def build_observation_exercise_exposure_from_run(
         if not set(trade_ids) <= set(source_ids):
             raise ValueError("exercise partition contains IDs outside the source portfolio")
         selected_ids = set(trade_ids)
+        if any((node.get("id", "").strip() in selected_ids
+                and node.findtext("./Envelope/NettingSetId") in csa.active_netting_sets)
+               for node in root.findall("./Trade")):
+            raise ValueError("active exercise CSA requires the complete source portfolio, not a selected partition")
     xva_params = assembly.report_request.active_by_name["xva"].parameters
     if (xva_params.get("baseCurrency") != currency
             or xva_params.get("allocationMethod", "None") != "None"
