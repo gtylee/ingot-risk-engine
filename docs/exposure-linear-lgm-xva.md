@@ -97,6 +97,33 @@ simulation discounting match this selection; ordinary `xva.csv` is unchanged
 when nested sensitivity is enabled. Missing role mappings remain unsupported
 and are reported explicitly.
 
+For ordinary `Symmetric` XVA on local term swaps and deliverable FX forwards,
+with inactive or supported active cash CSA, the two named funding
+`YieldCurves` and their OIS benchmark come from the initial **simulation**
+market. A missing name falls back to the `YieldCurvesId` selected by the
+literal `default` configuration, not to the pricing market or automatically
+to the `<YieldCurves id="default">` section. Named funding curves can be
+funding-only; neither trade pricing nor model calibration has to use them.
+Both names must resolve to supported base-currency ZeroSpread curves built
+on the selected base discount curve. Missing or wrong-currency names block
+publication of a complete XVA report. Funding through an IBOR or overnight
+index's forwarding curve is not supported. ORE tries that interpretation
+before named-curve lookup, including for custom indices, so INGOT rejects
+names that overlap a selected index forwarding alias or have two or three
+hyphen-separated tokens. That is a conservative compatibility boundary,
+not an XML validity rule. Use a distinct alias such as `BANK_FUNDING_LEND`
+for a genuine `YieldCurves` entry.
+
+Fresh paired native ORE tests moved borrowing and lending quotes separately
+on a five-trade, three-netting-set book with 16 paths. All six funding fields
+and CVA/DVA matched at reporting precision on every trade and netting row,
+with or without the active cash CSA. Pricing-only and decoy-default quotes
+had no effect. Funding-only changes left NPV, cashflows, the simulation
+cube, scenario data, and the raw and net cubes unchanged within each engine.
+CCS and legacy predecessor routes, other products or MPOR modes, and
+classic XVA sensitivity still require shared pricing/simulation funding
+references; split roles are not established for those routes.
+
 A four-path EUR fixed-receiver term-swap native control (pinned Engine
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`) changes only the selected
 counterparty mapping from a flat 1% hazard to 2%, holding recovery at 40%.
