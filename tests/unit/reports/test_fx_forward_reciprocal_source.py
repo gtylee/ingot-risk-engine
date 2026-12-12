@@ -89,6 +89,7 @@ def test_same_day_already_paid_has_original_native_event_schema(tmp_path):
 
 @pytest.mark.parametrize("kwargs,match", [
     ({"reverse_days": 2}, "same Following convention"),
+    ({"spot_days": 2}, "requires zero SpotDays in both source directions"),
     ({"maturity": ASOF, "spot_days": 2}, "reached but unpaid"),
     ({"maturity": date(2020, 2, 7)}, "requires a regular value date"),
     ({"payment_date": date(2021, 3, 10)}, "without a payment override"),
@@ -105,3 +106,10 @@ def test_preexisting_direct_only_behavior_remains_without_source_binding(tmp_pat
     request, market = _source(tmp_path)
     with pytest.raises(ExposureFxAdditionalResultsError, match="proven reciprocal"):
         _evaluations(request, market)
+
+
+def test_shared_lag_guard_does_not_change_the_direct_route(tmp_path):
+    request, market = _source(tmp_path, spot_days=2)
+    direct = replace(request, portfolio=(request.portfolio[0],))
+    (evaluation,) = _evaluations(direct, market)
+    assert evaluation.maturity == date(2021, 3, 9)

@@ -56,7 +56,8 @@ accrual. The exact original path grid is not augmented by product dates.
 
 The ordinary inactive-CSA FX forward/option XML route also accepts the
 reverse physical forward orientation of its selected pair when both
-directions share the same source settlement convention. Bought and sold
+directions share the same Following settlement convention with zero `SpotDays`.
+A common positive settlement lag is not supported for the reverse route. Bought and sold
 cashflows retain their contractual signs; local NPV is in the sold currency
 and the existing market quote is viewed reciprocally where necessary. This
 does not add inverse market quote loading, reverse cash-settled forwards or

@@ -152,6 +152,11 @@ def _reverse_delivery_date(
     if trade.maturity == request.context.asof and payment != trade.maturity:
         raise ExposureFxAdditionalResultsError(
             "reverse physical FX forward with a value date reached but unpaid balance is unsupported")
+    # The verified reverse route does not model FX scenario settlement carry
+    # between a value date and delivery. A shared lag is not sufficient.
+    if direct.spot_days != 0 or reverse.spot_days != 0:
+        raise ExposureFxAdditionalResultsError(
+            "reverse physical FX forward requires zero SpotDays in both source directions")
     return payment
 
 
