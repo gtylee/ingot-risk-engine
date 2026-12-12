@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date
-from math import isfinite
+from math import isfinite, modf
 from typing import Mapping, Sequence
 
 import QuantLib as ql
@@ -57,8 +57,15 @@ def _render(asof: date, maturity: date, reporting_currency: str, rows: Sequence[
         values = []
         for field in fields:
             value = number(row.values[field], field, nonnegative=field not in {"ExpectedCollateral", "AllocatedEPE", "AllocatedENE"})
-            precision = 2 if key_column == "NettingSet" or field.startswith("TimeWeighted") else 0
-            values.append(format_number(value, precision))
+            if key_column == "TradeId" and field == "PFE":
+                # ORE's CSVFileReport applies QuantLib ClosestRounding at
+                # precision zero. Split at the integer to avoid pre-rounding
+                # a float just below the midpoint (as value + 0.5 can do).
+                fraction, whole = modf(value)
+                values.append(str(int(whole) + (fraction >= 0.5)))
+            else:
+                precision = 2 if key_column == "NettingSet" or field.startswith("TimeWeighted") else 0
+                values.append(format_number(value, precision))
         output.append((key, row.date.isoformat(), format_number(time, 6), *values))
     for key, group in grouped.items():
         if group[0].date != asof or any(b.date <= a.date or b.time <= a.time for a, b in zip(group, group[1:])):
