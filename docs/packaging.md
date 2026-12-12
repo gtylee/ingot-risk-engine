@@ -6,7 +6,7 @@
   AAD dependency environments.
 - Made installed distribution metadata the CLI version source.
 - Added clean wheel and sdist install checks and a small pricing example to
-  the package workflow.
+  the package workflow (see current coverage below).
 
 `pyproject.toml` is the single version source. The CLI reads the installed
 distribution metadata, so `ingot --version` reports the version from the
@@ -30,17 +30,61 @@ uv sync --locked --extra test --extra notebook
 uv sync --locked --extra test --extra aad
 ```
 
-Do not run an unlocked sync in CI. `uv lock --check` verifies metadata matches
-the committed lock without updating it.
+`uv lock --check` verifies that project metadata matches the committed
+lock without updating it. The focused Package smoke regression runs under
+`uv sync --locked`; the existing broad CI shards still test an editable
+install with resolver-selected dependencies. A successful lock check alone
+does not say those shards ran with locked versions.
+
+### CPU Torch with an installed wheel
+
+The base wheel does not require or import Torch. The optional `aad` extra
+declares `torch>=2.7` for calculations using the Torch AAD backend. The
+repository's `tool.uv.sources` chooses the CPU index for **project sync**;
+a built wheel records the dependency and extra, not the resolver's index
+configuration or exact locked version. An ordinary downstream `[aad]` install
+does not guarantee a CPU-only Torch build.
+
+For a local INGOT wheel on Linux, install the compatible CPU Torch wheel
+first and then request INGOT's AAD extra in the same clean environment:
+
+```sh
+python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.7'
+python -m pip install 'dist/ingot-0.2.0-py3-none-any.whl[aad]'
+python -m pip check
+python -c 'import torch; assert torch.version.cuda is None; print(torch.__version__)'
+```
+
+Use the actual artifact filename and a Torch build supported on the target
+platform. This downstream recipe selects CPU Torch but is not a reproduction
+of `uv.lock`. For a locked artifact smoke from the source checkout, sync its
+dependencies and put the wheel into that environment without re-resolving:
+
+```sh
+UV_PROJECT_ENVIRONMENT=/tmp/ingot-aad-smoke uv sync --locked --python 3.12 --no-install-project --extra aad
+uv pip install --python /tmp/ingot-aad-smoke/bin/python --no-deps dist/ingot-0.2.0-py3-none-any.whl
+uv pip check --python /tmp/ingot-aad-smoke/bin/python
+```
 
 ## Release gate
 
-The Package smoke workflow runs a bounded artifact check on relevant pull
-requests and the complete matrix on manual dispatch and weekly schedule. It
-builds wheel and sdist artifacts from one checked-out commit for Python 3.11
-and 3.12, installs each artifact in a clean environment outside the checkout,
-checks that installed metadata and `ingot --version` agree, and runs the
-small pricing example. The default install must not import or install Torch.
+Package smoke runs on pull requests that touch the shipped source,
+package metadata/lock, source manifest, README, relevant smoke examples or
+the historical curve tests. It also runs on manual dispatch and weekly schedule:
+
+- **Locked regression (Python 3.12):** syncs the committed test dependencies
+  and runs the two historical curve fixture modules in separate processes,
+  starting with an unrelated QuantLib evaluation date and verifying it is
+  restored.
+- **Built wheel and sdist (Python 3.11 and 3.12):** installs each artifact
+  with the minimum supported QuantLib 1.44, checks that installed metadata
+  and `ingot --version` agree, and runs pricing, XVA and NumPy-only AAD
+  examples outside the checkout. The default install must not install or
+  import Torch. This is a minimum-QuantLib artifact check, not the locked job.
+- **Installed CPU Torch AAD (manual and weekly only):** checks the wheel with
+  locked CPU Torch dependencies, verifies ordinary imports remain lazy, and
+  runs the Torch AAD example outside the checkout. This avoids repeating the
+  broad optional AAD suite on every pull request.
 
 Before a release, run the full test and notebook checks with the locked
 environments, then run Package smoke. For a release candidate, record the
