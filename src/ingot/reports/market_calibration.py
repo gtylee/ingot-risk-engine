@@ -99,10 +99,10 @@ class YieldCalibration:
         object.__setattr__(self, "forward_index", forward_index)
 
 
-def render_yield_calibration_report(curves: tuple[YieldCalibration, ...], *,
-                                    required_curve_ids: tuple[str, ...],
-                                    precision: int = 8) -> str:
-    """Render source writer order, requiring the full requested curve manifest."""
+def yield_calibration_rows(curves: tuple[YieldCalibration, ...], *,
+                           required_curve_ids: tuple[str, ...],
+                           precision: int = 8) -> tuple[tuple[str, ...], ...]:
+    """Native ordered wire rows, requiring the requested curve identities."""
     if isinstance(precision, bool) or not isinstance(precision, int) or not 0 <= precision <= 15:
         raise ValueError("calibration precision must be an integer from 0 to 15")
     ids = tuple(required_curve_ids)
@@ -145,4 +145,12 @@ def render_yield_calibration_report(curves: tuple[YieldCalibration, ...], *,
                 add(curve.curve_id, "mdQuote", key, helper.label, "double", helper.market_quote)
                 add(curve.curve_id, "calibrationError", key, helper.label,
                     "double", helper.calibration_error)
-    return csv_report(MARKET_CALIBRATION_COLUMNS, rows)
+    return tuple(rows)
+
+
+def render_yield_calibration_report(curves: tuple[YieldCalibration, ...], *,
+                                    required_curve_ids: tuple[str, ...],
+                                    precision: int = 8) -> str:
+    """Render source writer order, requiring the full requested curve manifest."""
+    rows = yield_calibration_rows(curves, required_curve_ids=required_curve_ids, precision=precision)
+    return csv_report(MARKET_CALIBRATION_COLUMNS, list(rows))

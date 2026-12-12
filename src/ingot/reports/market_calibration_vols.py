@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from ingot.reports.market_calibration import MARKET_CALIBRATION_COLUMNS
 from ingot.reports.schema import csv_report, name
 
 
@@ -14,7 +15,7 @@ CalibrationRowType = Literal["string", "bool"]
 class VolatilityCalibrationObject:
     """Static metadata emitted by ORE, with source quote evidence attached."""
 
-    market_object_type: Literal["fxVol", "irVol"]
+    market_object_type: Literal["fxVol", "eqVol", "irVol"]
     market_object_id: str
     source_quote_ids: tuple[str, ...]
     source_quote_values: tuple[float, ...]
@@ -22,7 +23,7 @@ class VolatilityCalibrationObject:
     fields: tuple[tuple[str, CalibrationRowType, str | bool], ...]
 
     def __post_init__(self) -> None:
-        if self.market_object_type not in {"fxVol", "irVol"}:
+        if self.market_object_type not in {"fxVol", "eqVol", "irVol"}:
             raise ValueError("unsupported volatility calibration object type")
         name(self.market_object_id, "market object ID")
         quote_ids, quote_values = tuple(self.source_quote_ids), tuple(self.source_quote_values)
@@ -45,11 +46,11 @@ class VolatilityCalibrationObject:
             if kind == "bool" and type(value) is not bool:
                 raise ValueError("volatility report boolean is invalid")
             seen.add(key)
-        expected_fx = ("dayCounter", "calendar", "atmType", "deltaType",
+        expected_fx_equity = ("dayCounter", "calendar", "atmType", "deltaType",
                        "longTermAtmType", "longTermDeltaType", "switchTenor",
                        "riskReversalInFavorOf", "butterflyStyle", "isArbitrageFree")
         expected_ir = ("dayCounter", "calendar", "isArbitrageFree", "volatilityType")
-        expected = expected_fx if self.market_object_type == "fxVol" else expected_ir
+        expected = expected_ir if self.market_object_type == "irVol" else expected_fx_equity
         if tuple(key for key, _, _ in fields) != expected:
             raise ValueError("volatility metadata does not match native static row manifest")
         object.__setattr__(self, "source_quote_ids", quote_ids)
@@ -66,7 +67,8 @@ def render_volatility_calibration_rows(
 ) -> str:
     """Render native static rows in ORE FX-then-IR object map order."""
     objects = tuple(objects)
-    if (any(not isinstance(obj, VolatilityCalibrationObject) for obj in objects)
+    if (any(not isinstance(obj, VolatilityCalibrationObject)
+            or obj.market_object_type == "eqVol" for obj in objects)
             or {o.market_object_id for o in objects if o.market_object_type == "fxVol"} != set(required_fx_ids)
             or {o.market_object_id for o in objects if o.market_object_type == "irVol"} != set(required_ir_ids)
             or len({o.market_object_id for o in objects}) != len(objects)):
@@ -75,11 +77,20 @@ def render_volatility_calibration_rows(
                      key=lambda o: o.market_object_id)
     ordered += sorted((o for o in objects if o.market_object_type == "irVol"),
                       key=lambda o: o.market_object_id)
+    return csv_report(MARKET_CALIBRATION_COLUMNS, list(volatility_calibration_rows(tuple(ordered))))
+
+
+def volatility_calibration_rows(
+    objects: tuple[VolatilityCalibrationObject, ...],
+) -> tuple[tuple[str, ...], ...]:
+    """Serialize typed no-grid data in the caller's verified native order."""
+    ids = tuple((obj.market_object_type, obj.market_object_id) for obj in objects)
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate volatility calibration identities")
     rows = []
-    for obj in ordered:
+    for obj in objects:
         for result_id, kind, value in obj.fields:
             rendered = ("true" if value else "false") if kind == "bool" else str(value)
             rows.append((obj.market_object_type, obj.market_object_id, result_id,
                          "", "", "", kind, rendered))
-    return csv_report(("MarketObjectType", "MarketObjectId", "ResultId", "ResultKey1",
-                       "ResultKey2", "ResultKey3", "ResultType", "ResultValue"), rows)
+    return tuple(rows)
