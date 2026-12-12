@@ -184,12 +184,15 @@ def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInp
                     tuple(float(value) for value in negative[local]))
 
     def rows_and_xva(key, net, profile, maturity, *, netting):
-        # Native raw netting report retains the initial net mark as t0 expected
-        # collateral; all future collateral is zero for the inactive CSA route.
-        t0 = sum(float(cube.values[i][0][0])
-                 for i, value in enumerate(assignments.netting_sets) if value == net)
-        expected = inputs.expected_collateral_by_netting_set.get(
-            net, (t0, *((0.0,) * (len(dates) - 1)))) if netting else None
+        expected = None
+        if netting:
+            expected = inputs.expected_collateral_by_netting_set.get(net)
+            if expected is None:
+                # The native inactive-CSA net row retains its initial net mark
+                # as expected collateral. Trade rows never consume this sum.
+                t0 = sum(float(cube.values[i][0][0])
+                         for i, value in enumerate(assignments.netting_sets) if value == net)
+                expected = (t0, *((0.0,) * (len(dates) - 1)))
         rows, basel = rows_from_deflated_profile(
             profile, discount_factors=inputs.discount_factors,
             discount_reference=inputs.discount_reference,
