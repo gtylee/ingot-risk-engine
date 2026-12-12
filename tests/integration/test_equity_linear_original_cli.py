@@ -136,6 +136,10 @@ def test_ordinary_raw_equity_cli_matches_pinned_engine(tmp_path, holdout):
      "unsupported pricing engine"),
     ("portfolio.xml", "<Settlement>Cash</Settlement>", "<Settlement>Physical</Settlement>",
      "cash settlement"),
+    ("portfolio.xml", "<Style>European</Style>", "<Style>european</Style>",
+     "requires native European style"),
+    ("sensitivity.xml", "<ShiftScheme>Forward", "<ShiftScheme>forward",
+     "requires native forward absolute spelling"),
     ("portfolio.xml", "<StrikeCurrency>USD</StrikeCurrency>", "<StrikeCurrency>GBP</StrikeCurrency>",
      "same-currency strike"),
     ("portfolio.xml", "<PayDate>2025-03-04</PayDate>", "<PayDate>2025-03-05</PayDate>",
@@ -163,6 +167,16 @@ def test_outside_equity_scope_fails_before_any_economic_report(tmp_path, file, b
     assert result.returncode != 0
     assert message in result.stdout + result.stderr
     assert not any((tmp_path / "Output" / name).exists() for name in _FILES)
+
+
+def test_equity_curve_bucket_labels_use_native_period_spelling(tmp_path):
+    _stage(tmp_path)
+    for file in ("simulation.xml", "sensitivity.xml"):
+        path = tmp_path / "Input" / file
+        path.write_text(path.read_text().replace(">1M,6M,1Y,2Y<", ">01M,06M,01Y,02Y<"))
+    result = _ingot(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    _compare_reports(tmp_path / "Output", _GOLDEN)
 
 
 def test_base_pricing_does_not_require_sensitivity_files(tmp_path):

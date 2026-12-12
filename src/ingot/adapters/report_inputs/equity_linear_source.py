@@ -98,6 +98,12 @@ def _portfolio(root: ET.Element, asof: date, currency: str) -> tuple[EquityLinea
             choices = {"LongShort", "OptionType", "Style", "Settlement"}
             _fields(spec, choices | {"ExerciseDates"}, {"Premiums"})
             _text_fields(spec, choices)
+            if spec.findtext("Style") != "European":
+                raise UnsupportedInputError("equity requires native European style")
+            if spec.findtext("OptionType") not in {"Call", "Put"}:
+                raise UnsupportedInputError("equity requires native Call or Put option type")
+            if spec.findtext("Settlement") != "Cash":
+                raise UnsupportedInputError("equity option pricing requires cash settlement")
             exercise = spec.find("ExerciseDates")
             _fields(exercise, {"ExerciseDate"})
             _text_fields(exercise, {"ExerciseDate"})

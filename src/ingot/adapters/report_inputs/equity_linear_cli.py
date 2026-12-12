@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from ingot.adapters.report_inputs.equity_linear_market import (
-    EquityLinearMarket, read_equity_linear_market, read_equity_linear_risk,
-)
+from ingot.adapters.report_inputs.equity_linear_market import EquityLinearMarket, read_equity_linear_market
+from ingot.adapters.report_inputs.equity_linear_risk import read_equity_linear_risk
 from ingot.adapters.report_inputs.equity_linear_source import EquityLinearTrade, read_equity_linear_source
 from ingot.conventions.daycounts import year_fraction
 from ingot.domain.equity_forward import EquityForwardContract
