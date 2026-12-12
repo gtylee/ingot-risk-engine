@@ -166,7 +166,7 @@ def test_loader_empty_dividend_is_only_emitted_for_proved_empty_selection(source
     {"marketDataLoaderInput": "recorded.bin"},
     {"marketDataLoaderOutput": "recorded.bin"},
     {"allFixings": "N"}, {"eomInflationFixings": "Y"},
-    {"useMarketDataFixings": "Y"}, {"entireMarket": "bad"},
+    {"useMarketDataFixings": "Y"}, {"entireMarket": "bad"}, {"implyTodaysFixings": "yes"},
 ])
 def test_unrepresented_loader_policy_has_no_fake_inventory(source, controls):
     _change(source, controls)
@@ -262,3 +262,64 @@ def test_invalid_common_todays_market_suppresses_all_three_snapshots(source, mis
     assert not snapshots
     assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
     assert len(set(blocked.values())) == 1
+
+
+@pytest.mark.parametrize("setting", ["marketDataFile", "fixingDataFile", "dividendDataFile", "curveConfigFile"])
+def test_named_missing_common_loader_inputs_abort_all_snapshots(source, setting):
+    _change(source, {setting: "missing-file"})
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not snapshots
+    assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+    assert all("regular raw file" in error for error in blocked.values())
+
+
+@pytest.mark.parametrize("curve_xml", ["<CurveConfiguration>", "<SomethingElse/>",
+    "<CurveConfiguration><FXSpots><FXSpot/></FXSpots></CurveConfiguration>"])
+def test_malformed_common_curve_document_aborts_all_snapshots(source, curve_xml):
+    (source.parent / "curves.xml").write_text(curve_xml)
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not snapshots
+    assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+
+
+@pytest.mark.parametrize(("raw_file", "row"), [
+    ("quotes.txt", "2024-02-01 FX/RATE/GBP/USD invalid"),
+    ("fix.txt", "2024-02-01 FUTURE-FIXING invalid"),
+    ("fix.txt", "2024-02-01,FUTURE-FIXING,7.25,"),
+    ("dividends.txt", "2024-01-30 unselected-equity invalid"),
+    ("dividends.txt", "2024-01-30 unselected-equity .25 unreadable-date"),
+    ("dividends.txt", "2024-01-30 unselected-equity .25 2024-02-03 bad-announcement-date"),
+])
+def test_structurally_bad_records_are_fatal_even_outside_eligibility(source, raw_file, row):
+    with (source.parent / raw_file).open("a") as f:
+        f.write(f"{row}\n")
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not snapshots
+    assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+    assert all(raw_file in error for error in blocked.values())
+
+
+def test_omitted_csv_sources_genuinely_have_empty_inventories(source):
+    _change(source, {"marketDataFile": "", "fixingDataFile": "", "dividendDataFile": ""})
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not blocked
+    assert set(snapshots) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+    assert all(row.rows == 0 and row.text.startswith("#") for row in snapshots.values())
+
+
+def test_loading_does_not_treat_valid_but_ineligible_rows_as_fatal(source):
+    with (source.parent / "quotes.txt").open("a") as f:
+        f.write("2024-02-01 INVALID/DATUM/FAMILY 7.25\n")
+        f.write("2024-02-01 FX/RATE/GBP/USD NaN\n")
+    with (source.parent / "fix.txt").open("a") as f:
+        f.write("2024-02-01 FUTURE-FIXING 5.25suffix\n")
+        f.write("2024-01-31 LOADER-FIXING 7.25suffix\n")
+    with (source.parent / "dividends.txt").open("a") as f:
+        f.write("2024-02-10,day-name,7.25,\n")
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not blocked
+    assert "FUTURE-FIXING" not in snapshots["fixings.csv"].text
+    assert "2024-01-31,LOADER-FIXING,7.2500000000\n" in snapshots["fixings.csv"].text
+    assert "2024-02-10,day-name,7.2500000000,2024-02-10\n" in snapshots["dividends.csv"].text
+    assert "INVALID" not in snapshots["marketdata.csv"].text
+    assert "NaN" not in snapshots["marketdata.csv"].text

@@ -139,12 +139,27 @@ def read_loader_market_mappings(root: ET.Element) -> LoaderMarketMappings:
     return LoaderMarketMappings(specs, frozenset(equity_names))
 
 
+def require_loader_curve_document(curve_config: ET.Element) -> None:
+    """Validate the common document, before lazily interpreting quote recipes."""
+    if curve_config.tag != "CurveConfiguration":
+        raise ValueError("loader requires ordinary CurveConfiguration XML")
+    # CurveConfigurations::getNode reads the required CurveId eagerly;
+    # recipe-specific interpretation is deferred until native demand.
+    for section, child in (*_CONFIG_SECTION.values(), ("FXSpots", "FXSpot")):
+        group = curve_config.find(section)
+        if group is not None:
+            for node in group.findall(child):
+                identifier = node.find("CurveId")
+                if identifier is None:
+                    raise ValueError(f"loader curve definition in {section} lacks CurveId")
+
+
 def build_loader_quote_selectors(
     mappings: LoaderMarketMappings, curve_config: ET.Element,
 ) -> frozenset[str]:
     """Native minimalCurveConfig quote closure, including dormant market roles."""
-    if curve_config.tag != "CurveConfiguration" or curve_config.attrib:
-        raise ValueError("loader requires ordinary CurveConfiguration XML")
+    if curve_config.attrib:
+        raise ValueError("unrepresented ORE loader CurveConfiguration attributes")
     inventory: dict[tuple[str, str], ET.Element] = {}
     families = {section: (family, tag) for family, (section, tag) in _CONFIG_SECTION.items()}
     for node in curve_config:

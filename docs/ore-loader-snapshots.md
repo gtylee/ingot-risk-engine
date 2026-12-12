@@ -37,9 +37,14 @@ source files and dividend reference-data aliases are not covered. The snapshots
 do not broaden support for any pricing, calendar, currency, valuation or
 calibration input.
 
-A missing or malformed common Today's Market configuration prevents all three
-snapshots, as it does in native ORE. A valid common market can still establish
-the other two inventories when a particular quote recipe is unrepresented.
+All three snapshots depend on successful common loader initialization. Missing
+or malformed market or curve configuration, a configured but unreadable
+source file, or a structurally invalid raw CSV record can abort the loader
+before it emits any snapshot. This includes invalid numeric fields or dividend
+dates on records that would not otherwise be selected. An omitted market,
+fixing or dividend filename instead means an empty source list. Once the
+shared source is valid, an unrepresented quote recipe need not prevent the
+two independent fixing and dividend inventories.
 
 A successfully exported loader file does not complete a financial calculation.
 Conversely, an unavailable implicit native snapshot can keep the overall

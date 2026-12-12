@@ -7,10 +7,10 @@ import re
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.market_inputs.ore_loader_csv_snapshots import (
-    read_dividend_snapshot, read_fixing_snapshot, read_market_snapshot, source_day,
+    read_dividend_snapshot, read_fixing_snapshot, read_market_snapshot, read_raw_loader_rows, source_day,
 )
 from ingot.adapters.market_inputs.ore_loader_market_demand import (
-    build_loader_quote_selectors, read_loader_market_mappings,
+    build_loader_quote_selectors, read_loader_market_mappings, require_loader_curve_document,
 )
 from ingot.adapters.ore_equity_source_xml import source_boolean
 from ingot.adapters.original_cli_source import _case_root
@@ -63,6 +63,16 @@ def _inputs(
     return tuple(bind_source_file(input_dir / name, f"loader {key}") for name in names)
 
 
+def _loader_boolean(value: str, field: str) -> bool:
+    # OREApp's loader uses the stand-alone parseBool map, not arbitrary
+    # case-folded aliases (e.g. "YES" is valid but "yes" aborts).
+    if value in {"Y", "YES", "TRUE", "True", "true", "1"}:
+        return True
+    if value in {"N", "NO", "FALSE", "False", "false", "0"}:
+        return False
+    raise ValueError(f"unrepresented ORE loader boolean {field}: {value!r}")
+
+
 def _scope(run: ET.Element, setup: dict[str, str]) -> None:
     if any(setup.get(key, "") for key in ("marketDataLoaderInput", "marketDataLoaderOutput")):
         raise ValueError("binary ORE market data loader is unrepresented")
@@ -71,10 +81,10 @@ def _scope(run: ET.Element, setup: dict[str, str]) -> None:
     for key, default in (("allFixings", True), ("eomInflationFixings", False), ("useMarketDataFixings", False)):
         if key in setup and source_boolean(setup[key], key) != default:
             raise ValueError(f"unrepresented loader policy {key}")
-    if "entireMarket" in setup:
+    if setup.get("entireMarket"):
         # The stand-alone CSV loader filters the as-of quote inventory in
         # either retrieval or reporting; the rendered file has the same scope.
-        source_boolean(setup["entireMarket"], "entireMarket")
+        _loader_boolean(setup["entireMarket"], "entireMarket")
     active = read_ore_report_request(run).active_by_name
     if not _REQUIRED <= active.keys() <= _ANALYTICS:
         raise ValueError("loader snapshots require bounded ordinary PRICING and XVA analytics")
@@ -97,43 +107,49 @@ def read_source_loader_snapshots(
         _scope(run, setup)
         asof = source_day(setup.get("asofDate", ""))
         input_path = _case_root(source.path) / setup.get("inputPath", "Input")
-        # A missing/malformed common TodayMarket prevents native loader
-        # initialization, even though the raw fixing dates alone are readable.
+        # ORE initializes the common config and all configured CSV files
+        # before any snapshot is written. An absent optional filename is an
+        # empty source list; a named missing file (or structurally bad row)
+        # aborts the whole loader, even if the row could never be selected.
         (market,) = _inputs(input_path, setup, "marketConfigFile", singleton=True, required=True)
+        (curves,) = _inputs(input_path, setup, "curveConfigFile", singleton=True, required=True)
         mappings = read_loader_market_mappings(ET.fromstring(market.contents))
+        curve_config = ET.fromstring(curves.contents)
+        require_loader_curve_document(curve_config)
+        quote_sources = _inputs(input_path, setup, "marketDataFile")
+        fixing_sources = _inputs(input_path, setup, "fixingDataFile")
+        dividend_sources = _inputs(input_path, setup, "dividendDataFile")
+        imply_today = _loader_boolean(setup.get("implyTodaysFixings") or "N", "implyTodaysFixings")
+        raw_cutoff = setup.get("fixingCutoff")  # Separate from runtime fixingCutOffDate.
+        cutoff = source_day(raw_cutoff) if raw_cutoff else None
+        quotes = read_raw_loader_rows(quote_sources)
+        fixings = read_raw_loader_rows(fixing_sources)
+        dividends = read_raw_loader_rows(dividend_sources, dividends=True)
     except _ERRORS as exc:
         return {}, dict.fromkeys(_NAMES, str(exc))
 
+    sources = (source, market, curves, *quote_sources, *fixing_sources, *dividend_sources)
     snapshots: dict[str, LoaderSnapshot] = {}
     blocked: dict[str, str] = {}
     try:
-        fix = _inputs(input_path, setup, "fixingDataFile")
-        cutoff = setup.get("fixingCutoff")  # Separate from ORE runtime fixingCutOffDate.
-        rows = read_fixing_snapshot(
-            fix, asof=asof, imply_today=source_boolean(setup.get("implyTodaysFixings", "N"), "implyTodaysFixings"),
-            cutoff=source_day(cutoff) if cutoff else None)
-        snapshots[FIXINGS_FILENAME] = LoaderSnapshot(
-            FIXINGS_FILENAME, render_fixings(rows), len(rows), (source, market, *fix))
+        rows = read_fixing_snapshot(fixings, asof=asof, imply_today=imply_today, cutoff=cutoff)
+        snapshots[FIXINGS_FILENAME] = LoaderSnapshot(FIXINGS_FILENAME, render_fixings(rows), len(rows), sources)
     except _ERRORS as exc:
         blocked[FIXINGS_FILENAME] = str(exc)
 
     try:
-        (curves,) = _inputs(input_path, setup, "curveConfigFile", singleton=True, required=True)
-        quotes = _inputs(input_path, setup, "marketDataFile", required=True)
-        selectors = build_loader_quote_selectors(mappings, ET.fromstring(curves.contents))
+        selectors = build_loader_quote_selectors(mappings, curve_config)
         rows = read_market_snapshot(quotes, asof=asof, selectors=selectors)
         snapshots[MARKET_DATA_FILENAME] = LoaderSnapshot(
-            MARKET_DATA_FILENAME, render_market_data(rows), len(rows), (source, market, curves, *quotes))
+            MARKET_DATA_FILENAME, render_market_data(rows), len(rows), sources)
     except _ERRORS as exc:
         blocked[MARKET_DATA_FILENAME] = str(exc)
 
     try:
-        dividends = _inputs(input_path, setup, "dividendDataFile")
         if dividends and setup.get("referenceDataFile") and mappings.default_equity_names:
             raise ValueError("loader dividends require unaliased default equity names; reference data unrepresented")
         events = read_dividend_snapshot(dividends, selected_names=mappings.default_equity_names)
-        snapshots[DIVIDENDS_FILENAME] = LoaderSnapshot(
-            DIVIDENDS_FILENAME, render_dividends(events), len(events), (source, market, *dividends))
+        snapshots[DIVIDENDS_FILENAME] = LoaderSnapshot(DIVIDENDS_FILENAME, render_dividends(events), len(events), sources)
     except _ERRORS as exc:
         blocked[DIVIDENDS_FILENAME] = str(exc)
     return snapshots, blocked

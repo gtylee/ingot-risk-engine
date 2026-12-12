@@ -1,15 +1,31 @@
 """Bounded, ordered raw CSVLoader records independent of economic pricing."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
-from math import isfinite
+from math import isinf
 import re
+from sys import float_info
 
 from ingot.adapters.market_inputs.ore_loader_quote_keys import canonical_quote_name, quote_selector
 from ingot.adapters.market_inputs.ore_market_csv import _date, _tokens
 from ingot.adapters.source_binding import BoundSourceFile
 from ingot.conventions.ore_fx_dominance import dominant_fx_unit_currency
 from ingot.reports.ore_loader_snapshots import LoaderDatum, LoaderDividend
+
+
+_DECIMAL_PREFIX = re.compile(
+    r"[+-]?(?:inf(?:inity)?|nan(?:\([a-z0-9_]*\))?|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RawLoaderRow:
+    date: date
+    name: str
+    value: float
+    dividend_payment_date: date | None = None
 
 
 def source_day(raw: str) -> date:
@@ -21,7 +37,33 @@ def source_day(raw: str) -> date:
     return result
 
 
-def _records(sources: tuple[BoundSourceFile, ...], *, dividends: bool = False):
+def _source_real(raw: str) -> float:
+    # Native parseReal uses std::stod without requiring that the entire
+    # token be consumed. A decimal prefix is a valid structural record.
+    # Unsupported hex literals must not be misread as a decimal zero.
+    if raw.lstrip("+-").casefold().startswith("0x"):
+        raise ValueError("hexadecimal loader real is unrepresented")
+    match = _DECIMAL_PREFIX.match(raw)
+    if match is None:
+        raise ValueError("invalid loader real")
+    token = match[0]
+    content = token.casefold().lstrip("+-")
+    if content.startswith("nan"):
+        return float("nan")
+    value = float(token)
+    if content.startswith("inf"):
+        return value
+    mantissa = content.split("e", maxsplit=1)[0]
+    if isinf(value) or (abs(value) < float_info.min and any(x in "123456789" for x in mantissa)):
+        raise ValueError("loader real is out of range or unrepresented")
+    return value
+
+
+def read_raw_loader_rows(
+    sources: tuple[BoundSourceFile, ...], *, dividends: bool = False,
+) -> tuple[RawLoaderRow, ...]:
+    """Parse native structural fields before any eligibility or datum selection."""
+    rows = []
     for source in sources:
         try:
             lines = source.contents.decode("utf-8").splitlines()
@@ -31,23 +73,31 @@ def _records(sources: tuple[BoundSourceFile, ...], *, dividends: bool = False):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            fields = _tokens(line)
+            fields = _tokens(line, keep_edge_fields=True)
             if len(fields) not in ({3, 4, 5} if dividends else {3}):
                 raise ValueError(f"unrepresented loader columns in {source.path.name!r}:{number}")
             raw_date, key, raw_value, *detail = fields
             try:
                 when = source_day(raw_date)
-                value = float(raw_value)
-                if (not isfinite(value) or "_" in raw_value or not key.isascii()
-                        or not key.isprintable() or '"' in key):
-                    raise ValueError("invalid finite number or ASCII loader name")
+                value = _source_real(raw_value)
+                payment = None
+                if dividends:
+                    payment = source_day(detail[0]) if detail and detail[0] else when
+                    if len(detail) == 2 and detail[1]:
+                        source_day(detail[1])  # Native parses announcement even though it isn't exported.
             except (ValueError, OverflowError) as exc:
-                raise ValueError(f"invalid loader row in {source.path.name!r}:{number}") from exc
-            yield when, key, value, detail
+                raise ValueError(f"invalid loader row in {source.path.name!r}:{number}: {exc}") from exc
+            rows.append(RawLoaderRow(when, key, value, payment))
+    return tuple(rows)
+
+
+def _require_display_name(name: str) -> None:
+    if not name or not name.isascii() or not name.isprintable() or '"' in name:
+        raise ValueError(f"unrepresented selected loader identifier {name!r}")
 
 
 def read_market_snapshot(
-    sources: tuple[BoundSourceFile, ...], *, asof: date, selectors: frozenset[str],
+    records: tuple[RawLoaderRow, ...], *, asof: date, selectors: frozenset[str],
 ) -> tuple[LoaderDatum, ...]:
     names = frozenset(quote_selector(selector) for selector in selectors)
     wildcard = tuple(re.compile(re.escape(name).replace(r"\*", ".*"))
@@ -59,10 +109,10 @@ def read_market_snapshot(
         return key in literal or any(pattern.fullmatch(key) for pattern in wildcard)
 
     values: dict[str, float] = {}
-    for when, raw_name, value, _ in _records(sources):
-        if when != asof:
+    for row in records:
+        if row.date != asof:
             continue
-        key = canonical_quote_name(raw_name)
+        key = canonical_quote_name(row.name)
         matches = selected(key)
         if key.startswith("FX/RATE/"):
             parts = key.split("/")
@@ -78,31 +128,34 @@ def read_market_snapshot(
                     if dominant_fx_unit_currency(unit, counter) != unit:
                         continue
                     del values[inverse]
-                values.setdefault(key, value)
+                values.setdefault(key, row.value)
         elif matches:
             quote_selector(key)
-            values.setdefault(key, value)
+            values.setdefault(key, row.value)
     return tuple(LoaderDatum(asof, key, value) for key, value in sorted(values.items()) if selected(key))
 
 
 def read_fixing_snapshot(
-    sources: tuple[BoundSourceFile, ...], *, asof: date, imply_today: bool, cutoff: date | None,
+    records: tuple[RawLoaderRow, ...], *, asof: date, imply_today: bool, cutoff: date | None,
 ) -> tuple[LoaderDatum, ...]:
     values: dict[tuple[str, date], float] = {}
-    for when, key, value, _ in _records(sources):
+    for row in records:
+        when = row.date
         if when < asof or (when == asof and not imply_today) or (cutoff is not None and when <= cutoff):
-            values.setdefault((key, when), value)
+            _require_display_name(row.name)
+            values.setdefault((row.name, when), row.value)
     return tuple(LoaderDatum(when, key, value) for (key, when), value in sorted(values.items()))
 
 
 def read_dividend_snapshot(
-    sources: tuple[BoundSourceFile, ...], *, selected_names: frozenset[str],
+    records: tuple[RawLoaderRow, ...], *, selected_names: frozenset[str],
 ) -> tuple[LoaderDividend, ...]:
     values: dict[tuple[str, date], LoaderDividend] = {}
-    for ex_date, key, amount, detail in _records(sources, dividends=True):
-        pay_date = source_day(detail[0]) if detail else ex_date
-        if len(detail) == 2:
-            source_day(detail[1])  # Input validity only; not exported or an as-of filter.
-        if key in selected_names:
-            values.setdefault((key, ex_date), LoaderDividend(ex_date, key, amount, pay_date))
+    for row in records:
+        if row.name in selected_names:
+            _require_display_name(row.name)
+            if row.dividend_payment_date is None:
+                raise ValueError("loader dividend lacks its parsed payment date")
+            values.setdefault((row.name, row.date), LoaderDividend(
+                row.date, row.name, row.value, row.dividend_payment_date))
     return tuple(values[key] for key in sorted(values))

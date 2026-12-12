@@ -18,9 +18,11 @@ class OREQuoteDuplicate:
     skipped_value: float
 
 
-def _tokens(line: str) -> tuple[str, ...]:
-    # boost::split(..., is_any_of(",;\t "), token_compress_on)
-    return tuple(value for value in re.split(r"[,;\t ]+", line.strip()) if value)
+def _tokens(line: str, *, keep_edge_fields: bool = False) -> tuple[str, ...]:
+    # boost::split(..., is_any_of(",;\t "), token_compress_on) keeps the
+    # empty field at either edge; the selected pricing reader does not.
+    fields = tuple(re.split(r"[,;\t ]+", line.strip()))
+    return fields if keep_edge_fields else tuple(value for value in fields if value)
 
 
 def _date(value: str) -> date:
