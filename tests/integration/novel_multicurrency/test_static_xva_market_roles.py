@@ -358,21 +358,108 @@ def test_nested_cva_sensitivity_credit_roles_fail_closed(original_sources, tmp_p
     assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
     assert (candidate / "Output/xva.csv").read_bytes() == (native / "Output/xva.csv").read_bytes()
     manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
-    if pricing == simulation == "libor":
-        assert actual.returncode == 0, actual.stdout + actual.stderr
-        assert manifest["core_analytics_complete"]
-        assert (candidate / "Output" / report).read_bytes() == (native / "Output" / report).read_bytes()
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    assert manifest["core_analytics_complete"]
+    assert (candidate / "Output" / report).read_bytes() == (native / "Output" / report).read_bytes()
+
+
+@pytest.mark.parametrize("intervention", ("default_hazard", "simulation_recovery", "simulation_discount"))
+def test_native_nested_cva_market_role_interventions(original_sources, tmp_path, intervention):
+    cases = {}
+    for owner in ("sensitivity", "ordinary"):
+        for engine in ("native", "candidate"):
+            case = _role_case(original_sources, tmp_path / intervention / owner / engine,
+                              pricing="libor", simulation="libor", alternate_credit=True)
+            entry = case / "Input/ore.xml"
+            tree = ET.parse(entry)
+            xva = tree.getroot().find("./Analytics/Analytic[@type='xva']")
+            if owner == "sensitivity":
+                for name, value in (("cvaSensi", "Y"), ("cvaSensiGrid", "1Y,3Y,5Y"),
+                                    ("cvaSensiShiftSize", "0.0001")):
+                    ET.SubElement(xva, "Parameter", name=name).text = value
+            cases[(owner, engine)] = (case, tree)
+    if intervention == "default_hazard":
+        for case, _ in cases.values():
+            market_path = case.parent / "Input/todaysmarket.xml"
+            market = ET.parse(market_path)
+            mapping = market.getroot().find("DefaultCurves[@id='default']/DefaultCurve[@name='CPTY_B']")
+            assert mapping.text == "Default/USD/CPTY_A_SR_USD"
+            mapping.text = "Default/USD/CPTY_B_ALT"
+            market.write(market_path, encoding="utf-8", xml_declaration=True)
+    elif intervention == "simulation_recovery":
+        for case, _ in cases.values():
+            data = case.parent / "Input/market_20160205.txt"
+            raw = data.read_text()
+            old = "20160205 RECOVERY_RATE/RATE/CPTY_A/SR/USD 0.4"
+            assert raw.count(old) == 2
+            data.write_text(raw.replace(old, "20160205 RECOVERY_RATE/RATE/CPTY_A/SR/USD 0.2"))
     else:
-        assert actual.returncode == 255
-        assert "Original request remains incomplete" in actual.stdout + actual.stderr
-        side = next(item for item in manifest["artifacts"] if item["name"] == "cva_sensitivity")
-        assert side["requested"] and side["status"] == "UNSUPPORTED"
-        assert len(side["blockers"]) == 1
-        pricing_ref = "Default/USD/CPTY_A_SR_USD" if pricing == "libor" else "Default/USD/CPTY_B_ALT"
-        simulation_ref = "Default/USD/CPTY_A_SR_USD" if simulation == "libor" else "Default/USD/CPTY_B_ALT"
-        assert side["blockers"] == [
-            "cvaSensi requires shared credit curve mappings for CPTY_B; "
-            "different or missing role references are unsupported "
-            f"(pricing={pricing_ref}, simulation={simulation_ref}, default=Default/USD/CPTY_A_SR_USD)"]
-        assert not manifest["core_analytics_complete"]
-        assert not (candidate / "Output" / report).exists()
+        for case, tree in cases.values():
+            market_path = case.parent / "Input/todaysmarket.xml"
+            market = ET.parse(market_path)
+            root = market.getroot()
+            config = deepcopy(root.find("Configuration[@id='libor']"))
+            config.set("id", "libor_sensi_discount")
+            config.find("DiscountingCurvesId").text = "xois_eur"
+            root.insert(0, config)
+            market.write(market_path, encoding="utf-8", xml_declaration=True)
+            sim = tree.getroot().find("./Markets/Parameter[@name='simulation']")
+            assert sim.text == "libor"
+            sim.text = "libor_sensi_discount"
+    for case, tree in cases.values():
+        tree.write(case / "Input/ore.xml", encoding="utf-8", xml_declaration=True)
+    outputs = {}
+    hashes = {}
+    for owner in ("sensitivity", "ordinary"):
+        for engine in ("native", "candidate"):
+            case, tree = cases[(owner, engine)]
+            tree.write(case / "Input/ore.xml", encoding="utf-8", xml_declaration=True)
+            outputs[(owner, engine)] = case / "Output"
+            hashes[(owner, engine)] = _raw_hashes(case)
+        assert hashes[(owner, "native")] == hashes[(owner, "candidate")]
+        for engine in ("native", "candidate"):
+            case, _ = cases[(owner, engine)]
+            result = _execute(case, native=engine == "native")
+            assert result.returncode == 0, result.stdout + result.stderr
+        assert (outputs[(owner, "native")] / "xva.csv").read_bytes() == (
+            outputs[(owner, "candidate")] / "xva.csv").read_bytes()
+    for engine in ("native", "candidate"):
+        assert (outputs[("sensitivity", engine)] / "xva.csv").read_bytes() == (
+            outputs[("ordinary", engine)] / "xva.csv").read_bytes()
+    native_sensi = (outputs[("sensitivity", "native")] /
+                    "cva_sensitivity_nettingset_CPTY_B.csv").read_bytes()
+    candidate_sensi = (outputs[("sensitivity", "candidate")] /
+                       "cva_sensitivity_nettingset_CPTY_B.csv").read_bytes()
+    assert native_sensi == candidate_sensi
+    sensi = _rows(outputs[("sensitivity", "native")],
+                  "cva_sensitivity_nettingset_CPTY_B.csv")
+    assert len(sensi) == 3
+
+
+def test_nested_cva_missing_default_mapping_preserves_ordinary_xva(original_sources, tmp_path):
+    case = _role_case(original_sources, tmp_path / "missing-default",
+                      pricing="libor_alternate_credit",
+                      simulation="libor_alternate_credit", alternate_credit=True)
+    entry = case / "Input/ore.xml"
+    tree = ET.parse(entry)
+    xva = tree.getroot().find("./Analytics/Analytic[@type='xva']")
+    for name, value in (("cvaSensi", "Y"), ("cvaSensiGrid", "1Y,3Y,5Y"),
+                        ("cvaSensiShiftSize", "0.0001")):
+        ET.SubElement(xva, "Parameter", name=name).text = value
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+    market_path = case.parent / "Input/todaysmarket.xml"
+    market = ET.parse(market_path)
+    default = market.getroot().find("DefaultCurves[@id='default']/DefaultCurve[@name='CPTY_B']")
+    assert default is not None and default.text == "Default/USD/CPTY_A_SR_USD"
+    market.getroot().find("DefaultCurves[@id='default']").remove(default)
+    market.write(market_path, encoding="utf-8", xml_declaration=True)
+    result = _execute(case)
+    assert result.returncode == 255
+    output = case / "Output"
+    assert (output / "xva.csv").is_file()
+    assert _cva(output) > 0
+    assert not (output / "cva_sensitivity_nettingset_CPTY_B.csv").exists()
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"]
+    side = next(item for item in manifest["artifacts"] if item["name"] == "cva_sensitivity")
+    assert side["requested"] and side["status"] == "UNSUPPORTED"

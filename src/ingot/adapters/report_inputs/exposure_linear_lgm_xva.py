@@ -150,8 +150,7 @@ def _resolve_xva_report_discount(
         if ("FVA" in requested_linear_adjustments(params)
                 or params.get("fvaBorrowingCurve") or params.get("fvaLendingCurve")):
             unsupported.append("funding")
-        if (allow_sensitivity_base or "xvaSensitivity" in assembly.report_request.active_by_name
-                or params.get("cvaSensi", "N").strip().casefold() in {"y", "yes", "true", "1"}):
+        if allow_sensitivity_base or "xvaSensitivity" in assembly.report_request.active_by_name:
             unsupported.append("XVA sensitivity")
         if unsupported:
             raise UnsupportedInputError(
