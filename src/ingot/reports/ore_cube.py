@@ -37,12 +37,25 @@ def _quoted_prefix(identifier: str, label: str) -> str:
         return buffer.getvalue()[:-1] + ","
 
 
-def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None):
+def _ore_fixed_mark(value):
+    # Boost's fixed writer rounds exact half units away from zero. Float32
+    # values in the ordinary magnitude range can be scaled exactly in float64.
+    value = float(value)
+    scaled = abs(value) * 10_000
+    whole = int(scaled)
+    if scaled - whole == .5:
+        integer, fraction = divmod(whole + 1, 10_000)
+        return f"{'-' if value < 0 else ''}{integer}.{fraction:04d}"
+    return f"{value:.4f}"
+
+
+def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None, format_mark=None):
     yield "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value\n"
     prefixes = tuple(_quoted_prefix(identifier, label)
                      for identifier, label in zip(ids, labels, strict=True))
     for i, prefix in enumerate(prefixes):
-        yield f"{prefix}0,{dates[0]},0,0,{matrix[i, 0, 0]:.4f}\n"
+        value = matrix[i, 0, 0]
+        yield f"{prefix}0,{dates[0]},0,0,{format_mark(value) if format_mark else f'{value:.4f}'}\n"
     # The sample axis is already validated contiguous. Preformat invariant
     # suffixes once per path, not once per trade/date. Each row conversion
     # allocates at most one bounded block of Python float scalars.
@@ -55,11 +68,12 @@ def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None)
                 stop = min(start + _PATH_ROW_BLOCK, len(paths))
                 block = matrix[i, start:stop, d].tolist()
                 for suffix, value in zip(suffixes[start:stop], block, strict=True):
-                    yield f"{dated_prefix}{suffix.replace(',0,', f',{depth},')}{value:.4f}\n"
+                    mark = format_mark(value) if format_mark else f"{value:.4f}"
+                    yield f"{dated_prefix}{suffix.replace(',0,', f',{depth},')}{mark}\n"
 
 
 def stream_ore_cube_reports(cube: DiscountedMarkCube,
-                            assignments: NettingAssignments, *, future_depth_by_id=None
+                            assignments: NettingAssignments, *, future_depth_by_id=None, native_ties=False
                             ) -> tuple[ReportChunks, ReportChunks]:
     """Capture native rawcube/netcube values and stream the existing CSV rows."""
     values = _stored_matrix(cube)
@@ -78,27 +92,36 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
     dates, paths = tuple(day.isoformat() for day in cube.dates), cube.path_ids
     return (
         ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths,
-            future_depth_by_id=future_depth_by_id))),
+            future_depth_by_id=future_depth_by_id,
+            format_mark=_ore_fixed_mark if native_ties else None))),
         ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets), net_values, dates, paths,
-            future_depth_by_id=future_depth_by_id))),
+            future_depth_by_id=future_depth_by_id,
+            format_mark=_ore_fixed_mark if native_ties else None))),
     )
 
 
-def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
-                               closeout_raw_cube,
-                               assignments: NettingAssignments) -> ReportChunks:
-    """Stream default depth-zero and raw StickyDate depth-one trade marks."""
-    values=_stored_matrix(cube)
+def _paired_raw_marks(cube, closeout_raw_cube):
     if (not isinstance(closeout_raw_cube,TradeMarkCube)
             or closeout_raw_cube.trade_ids!=cube.trade_ids
             or closeout_raw_cube.dates!=cube.dates
             or closeout_raw_cube.path_ids!=cube.path_ids
-            or closeout_raw_cube.identity!=cube.identity
-            or assignments.trade_ids!=cube.trade_ids):
+            or closeout_raw_cube.identity!=cube.identity):
         raise ValueError("paired raw cube inputs must share exact source trade/date/path axes")
     closeout=closeout_raw_cube.marks.array
     if not np.array_equal(closeout[:,:,1:],closeout[:,:,1:].astype(np.float32)):
         raise ValueError("paired closeout raw marks must retain native float32 storage values")
+    return closeout
+
+
+def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
+                               closeout_raw_cube,
+                               assignments: NettingAssignments, *, native_ties=False) -> ReportChunks:
+    """Stream default depth-zero and raw depth-one trade marks."""
+    values=_stored_matrix(cube)
+    if assignments.trade_ids != cube.trade_ids:
+        raise ValueError("paired raw cube assignments must match source trades")
+    format_mark = _ore_fixed_mark if native_ties else None
+    closeout = _paired_raw_marks(cube, closeout_raw_cube)
     ids,labels=cube.trade_ids,assignments.netting_sets
     dates=tuple(day.isoformat() for day in cube.dates)
     paths=cube.path_ids
@@ -108,21 +131,28 @@ def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
     def lines():
         yield "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value\n"
         for i,prefix in enumerate(prefixes):
-            yield f"{prefix}0,{dates[0]},0,0,{values[i,0,0]:.4f}\n"
+            value = values[i, 0, 0]
+            mark = format_mark(value) if format_mark else f"{value:.4f}"
+            yield f"{prefix}0,{dates[0]},0,0,{mark}\n"
         for i,prefix in enumerate(prefixes):
             for d,day in enumerate(dates[1:],1):
                 dated_prefix=f"{prefix}{d},{day},"
                 for start in range(0,len(paths),_PATH_ROW_BLOCK):
                     stop=min(start+_PATH_ROW_BLOCK,len(paths))
                     for path in range(start,stop):
-                        yield f"{dated_prefix}{path+1},0,{values[i,path,d]:.4f}\n"
-                        yield f"{dated_prefix}{path+1},1,{closeout[i,path,d]:.4f}\n"
+                        default_mark, closeout_mark = values[i, path, d], closeout[i, path, d]
+                        if format_mark:
+                            default_mark, closeout_mark = format_mark(default_mark), format_mark(closeout_mark)
+                        else:
+                            default_mark, closeout_mark = f"{default_mark:.4f}", f"{closeout_mark:.4f}"
+                        yield f"{dated_prefix}{path+1},0,{default_mark}\n"
+                        yield f"{dated_prefix}{path+1},1,{closeout_mark}\n"
     return ReportChunks(lambda:text_chunks(lines()))
 
 
 def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
                                        assignments: NettingAssignments,
-                                       active_exposures, *, closeout_depth=False) -> ReportChunks:
+                                       active_exposures, *, closeout_depth=False, native_ties=False) -> ReportChunks:
     """Stream ORE's netted cube, substituting computed active-CSA exposure.
 
     The native netted cube contains the post-VM, post-MPOR net exposure for
@@ -151,7 +181,7 @@ def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
         cube.path_ids, cube.identity,
     )
     _raw, net = stream_ore_cube_reports(
-        net_cube, NettingAssignments(nets, nets),
+        net_cube, NettingAssignments(nets, nets), native_ties=native_ties,
         future_depth_by_id=({key:(1 if key in active_exposures else 0) for key in nets}
                             if closeout_depth else None))
     return net
@@ -164,13 +194,13 @@ def render_ore_cube_reports(cube: DiscountedMarkCube,
     return b"".join(raw.iter_bytes()).decode("utf-8"), b"".join(net.iter_bytes()).decode("utf-8")
 
 
-def _serialized_lines(ids, dates, paths, values, scenario_generator_xml):
+def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeout=None):
     yield "\n".join((
         f"# asof       : {dates[0]}",
         f"# numIds     : {len(ids)}",
         f"# numDates   : {len(dates) - 1}",
         f"# samples    : {len(paths)}",
-        "# depth      : 1", "# usesDblPrc : false", "# dates      : ",
+        f"# depth      : {1 if closeout is None else 2}", "# usesDblPrc : false", "# dates      : ",
         *(f"# {day}" for day in dates[1:]),
         "# ids        : ", *(f"# {trade}" for trade in ids),
         f"# scenGenDta : {scenario_generator_xml}",
@@ -182,6 +212,14 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml):
             prefix = f"{i},{d},"
             for start in range(0, len(paths), _PATH_ROW_BLOCK):
                 block = values[i, start:start + _PATH_ROW_BLOCK, d]
+                if closeout is not None:
+                    paired = closeout[i, start:start + _PATH_ROW_BLOCK, d]
+                    for offset in np.flatnonzero((block != 0) | (paired != 0)):
+                        if block[offset] != 0:
+                            yield f"{prefix}{start + offset},0,{block[offset]:.9g}\n"
+                        if paired[offset] != 0:
+                            yield f"{prefix}{start + offset},1,{paired[offset]:.9g}\n"
+                    continue
                 # Native sparse output omits both signs of zero, but always
                 # publishes t0. flatnonzero preserves increasing path order.
                 indices = np.flatnonzero(block)
@@ -190,15 +228,18 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml):
 
 
 def stream_ore_serialized_cube(cube: DiscountedMarkCube, *,
-                               scenario_generator_xml: str) -> ReportChunks:
-    """Capture the native sparse depth-one cube and its source metadata."""
+                               scenario_generator_xml: str, closeout_raw_cube: TradeMarkCube | None = None) -> ReportChunks:
+    """Capture the native sparse default and optional raw closeout cube."""
     values = _stored_matrix(cube)
     if (ET.fromstring(scenario_generator_xml).tag != "Simulation"
             or "\n" in scenario_generator_xml):
         raise ValueError("one source-resolved scenario generator XML line required")
     ids, dates, paths = cube.trade_ids, tuple(day.isoformat() for day in cube.dates), cube.path_ids
+    closeout = None
+    if closeout_raw_cube is not None:
+        closeout = _paired_raw_marks(cube, closeout_raw_cube)
     return ReportChunks(lambda: text_chunks(_serialized_lines(
-        ids, dates, paths, values, scenario_generator_xml)))
+        ids, dates, paths, values, scenario_generator_xml, closeout)))
 
 
 def render_ore_serialized_cube(cube: DiscountedMarkCube, *, scenario_generator_xml: str) -> str:

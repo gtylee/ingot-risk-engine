@@ -16,7 +16,7 @@ from ingot.exposure.kernels import NettingAssignments, CreditInputs, aggregate_e
 from ingot.exposure.marginal_allocation import marginal_exposures
 from ingot.errors import UnsupportedInputError
 from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure, render_trade_exposure
-from ingot.reports.schema import csv_report
+from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.reports.xva import XvaRow, XVA_FIELDS, TRADE_ABSENT, render_xva
 
 
@@ -39,17 +39,7 @@ def _collateral_reports(run, net, dates, balances, numeraires, params, active):
         cv=np.mean(-bal*spread*dcf[None,:]/numeraires[:,1:],axis=0)
         fl=np.mean(-bal*np.maximum(-(rates-spread),0.)*dcf[None,:]/numeraires[:,1:],axis=0)
     expected=balances[:,1:].mean(axis=0)
-    csv_rows=[(net,'#N/A','#N/A','#N/A','#N/A',f'{sum(cv):.4f}','#N/A',f'{sum(fl):.4f}')]
-    for i,day in enumerate(dates[1:]):
-        csv_rows.append((net,day.isoformat(),f'{year_fraction("ACT/ACT",dates[0],day):.4f}',
-                         f'{expected[i]:.4f}',f'{cv[i]:.4f}',f'{sum(cv[:i+1]):.4f}',
-                         f'{fl[i]:.4f}',f'{sum(fl[:i+1]):.4f}'))
-    return {'COLVA':float(sum(cv)),'CollateralFloor':float(sum(fl))}, {
-        f'colva_nettingset_{net}.csv':csv_report(('NettingSet','Date','Time','CollateralBalance',
-            'COLVA Increment','COLVA','CollateralFloor Increment','CollateralFloor'),csv_rows),
-        f'cva_sensitivity_nettingset_{net}.csv':csv_report(('NettingSet','Time',
-            'CvaHazardRateSensitivity','CvaSpreadSensitivity'),[])}
-
+    return render_active_csa_side_reports(net, dates, expected, cv, fl)
 
 def render_mpor_native_xva(run, cubes, stored, assignments, portfolio, assembly, *,
                            params: Mapping[str,str], active_csa: Mapping[str,bool]):

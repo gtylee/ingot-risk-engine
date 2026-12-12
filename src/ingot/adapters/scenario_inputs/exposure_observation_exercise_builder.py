@@ -36,8 +36,10 @@ from ingot.products.swap_leg_builder import option_underlying_payer
 from ingot.scenario_pricing.ore_cash_swaption import (
     apply_cash_observation_exercise, cash_european_continuation, cash_par_yield_annuity_paths,
 )
-from ingot.scenario_pricing.lgm_swap_paths import (build_lgm_swap_path_bindings,
-    price_lgm_swap_path_marks, _iter_term_path_contributions)
+from ingot.scenario_pricing.lgm_swap_paths import _iter_term_path_contributions
+from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_valuation import (
+    price_exercise_underlyings,
+)
 from ingot.scenario_pricing.ore_observation_exercise import (
     apply_observation_exercise, compile_observation_swap_flows, fixed_annuity_paths,
     compile_observation_swap_overnight_coupons, mark_observation_overnight_coupons,
@@ -83,6 +85,10 @@ def build_observation_exercise_exposure_from_run(
         if not set(trade_ids) <= set(source_ids):
             raise ValueError("exercise partition contains IDs outside the source portfolio")
         selected_ids = set(trade_ids)
+        if any((node.get("id", "").strip() in selected_ids
+                and node.findtext("./Envelope/NettingSetId") in csa.active_netting_sets)
+               for node in root.findall("./Trade")):
+            raise ValueError("active exercise CSA requires the complete source portfolio, not a selected partition")
     xva_params = assembly.report_request.active_by_name["xva"].parameters
     if (xva_params.get("baseCurrency") != currency
             or xva_params.get("allocationMethod", "None") != "None"
@@ -186,22 +192,17 @@ def build_observation_exercise_exposure_from_run(
             for key in (tid, tid+"/option", *(key for key in flow_map if key.startswith(tid+"/residual/"))):
                 flow_map.pop(key,None); overnight_map.pop(key,None); fixing_days.pop((key,1),None)
     if not options and not recorded:
-        raise ValueError("no supported observation exercise source trades")
+        raise ValueError(f"no supported observation exercise source trades: {exclusions}")
     # Report identities are contract IDs; internal synthetic residual IDs
     # must be distinct from all source trade IDs.
     if any(key in all_assignments for tid, (_, option, residuals) in options.items()
            for key in (option, *residuals)):
         raise ValueError("internal observation residual identity collides with source trade ID")
-    all_flows = tuple(flow for flows in flow_map.values() for flow in flows)
-    live_indices = {flow.index for flow in all_flows if flow.index and flow.pay_date > asof}
-    active_legs = {(flow.trade_id,flow.leg_no) for flow in all_flows if flow.index and flow.pay_date > asof}
-    bound = build_lgm_swap_path_bindings(all_flows, market,
-        ibor_indices={key:indices[key] for key in live_indices},
-        fixing_days_by_leg={key:fixing_days[key] for key in active_legs},
-        observed_fixings=fixings) if all_flows else None
-    underlying_marks = ({key:np.array(value,copy=True)
-                         for key,value in price_lgm_swap_path_marks(bound).marks.items()}
-                        if bound is not None else {})
+    market, bound, underlying_marks, physical_payments = price_exercise_underlyings(
+        market, grid=run.calibrated_run.generated_paths.closeout_grid, recorded=recorded,
+        assignments=assignments, active_netting_sets=csa.active_netting_sets,
+        flow_map=flow_map, indices=indices, fixing_days=fixing_days, fixings=fixings,
+    )
     if overnight_map:
         on_ids={(coupon.trade_id,coupon.leg_no,coupon.cashflow_no)
                 for binding in overnight_map.values() for coupon in binding.coupons}
@@ -300,5 +301,6 @@ def build_observation_exercise_exposure_from_run(
         trade_models=trade_models, flow_map=flow_map, assignments=assignments,
         options=options, live=live, all_assignments=all_assignments,
         counterparties=counterparties, exclusions=exclusions, historical_maturities=historical_maturities,
+        recorded_physical_payments=physical_payments,
         recorded_cash_payments={tid: payments for tid, (_, key, payments) in recorded.items() if key is None},
     )

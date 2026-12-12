@@ -25,6 +25,10 @@ def recorded_cash_bermudan_closeout_inputs(
     coupon or another trade's payment from a mixed net. An explicit CSA,
     default schedule and closeout schedule are selected by the caller.
     """
+    return _recorded_bermudan_closeout_inputs(run, netting_set=netting_set, physical=False)
+
+
+def _recorded_bermudan_closeout_inputs(run, *, netting_set, physical):
     if not isinstance(run, ObservationExerciseExposure):
         raise TypeError("source observation exercise result is required")
     if netting_set not in run.complete_netting_sets:
@@ -33,17 +37,20 @@ def recorded_cash_bermudan_closeout_inputs(
     run.csa_source.assert_unchanged()
     ids = tuple(tid for tid, name in zip(run.assignments.trade_ids, run.assignments.netting_sets, strict=True)
                 if name == netting_set)
-    if not ids or any(tid not in run.recorded_cash_payments for tid in ids):
-        raise ValueError("closeout is limited to nets of recorded cash-settled Bermudans")
+    payments = run.recorded_physical_payments if physical else run.recorded_cash_payments
+    if not ids or any(tid not in payments for tid in ids):
+        settlement = "physically settled" if physical else "cash-settled"
+        raise ValueError(f"closeout is limited to nets of recorded {settlement} Bermudans")
     identity = run.numeraires.identity
     if identity.clock_reference_date != run.dates[0]:
         raise ValueError("source closeout requires an as-of scenario anchor")
     marks = _mark_cube(ids, run.dates, run.marks, identity)
     asof = run.dates[0]
     rows = tuple(
-        (day, json.dumps((tid, kind), separators=(",", ":")), (amount,) * len(identity.path_ids))
-        for tid in ids for kind, day, amount in run.recorded_cash_payments[tid]
-        if day > asof and amount != 0.
+        (day, json.dumps((tid, kind), separators=(",", ":")),
+         amount if physical else (amount,) * len(identity.path_ids))
+        for tid in ids for kind, day, amount in payments[tid]
+        if day > asof and (any(amount) if physical else amount != 0.)
     )
     digest = _source_digest(tuple(sorted(run.source_sha256.items())), netting_set, rows,
                             _path_output_digest(run.dates, identity, {tid: run.marks[tid] for tid in ids}))

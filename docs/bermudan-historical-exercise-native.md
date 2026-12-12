@@ -86,13 +86,47 @@ window: two opposite settlements cancel; the prior EUR 250 receipt enters
 once with the supplied payment-to-closeout numeraire ratio. A mixture that
 would drop a physical coupon or another product's payment is rejected.
 
-A separate native ActualDate / NoLag / BothPay cash-only run verifies
-both cube depths. INGOT's comparison changes only the active CSA flag
-to skip aggregation, leaving the trade, grid, model and random stream
-unchanged. The test compares deflated default marks and raw paired
-closeout marks on either side of the payment date. Neither this nor
-the independent ledger check is end-to-end native collateral or XVA
-parity: INGOT's original exercise CLI still requires inactive CSAs.
+The public CLI also supports **ActualDate / NoLag / BothPay** for complete
+cash-only recorded Bermudan portfolios under base-currency, bilateral
+cash CSAs. The same raw files run in both engines, including the CSA. A
+EUR 25,000 receive threshold leaves positive residual exposure: the
+long fixture matches native netting CVA of EUR 1.23 and first observed
+collateral of EUR 100,009.32. An equal and opposite short cancels the
+position and its collateral requirement. Native depth zero is deflated
+at default; depth one is the raw ex-payment mark at closeout. The
+active replay divides depth one by the **default** numeraire and
+applies the source collateral account. Because both sides pay in
+this convention, no gap settlement or premium is added to the
+ex-payment mark.
+
+A separate **recorded physical delivery** fixture uses the same active
+CSA and MPOR convention. The May 6–13 closeout interval crosses a fixed
+coupon, a floating coupon and a EUR 1,100 exercise fee, all paid May 10.
+The signed ledger takes the realised coupon amounts from the same pricing
+pass and requires an exact fixing row and a later fixing update before
+payment. Native ActualDate applies fixing updates on auxiliary closeout
+dates, not just default dates. Two grids test May 13 as both a closeout-only
+date and a reported date. The latter lets the test independently reconstruct
+both floating coupons using the native next-update rates. Both grids match
+the native raw and net cubes, collateral, ordinary flows and nonzero CVA.
+
+Credit-role selection is separately checked with three otherwise identical
+native/INGOT runs: shared roles, pricing-only alternate credit, and
+simulation-only alternate credit (a 2% hazard for the counterparty). Recorded
+cash CVA is EUR 1.23 for shared and pricing-only, and EUR 2.47 for
+simulation-only; the physical coupon-and-fee case is EUR 123.93 and EUR
+247.13, respectively. In both cases NPV, signed payments, raw/net marks and
+collateral are unchanged across role selections, and INGOT matches native
+printed CVA in all three arms. The exercise XVA route therefore binds credit
+to the selected simulation role; it does not fall back to pricing credit when
+that role lacks a default-curve mapping, and fails closed instead.
+
+Active coverage does not extend to future exercise, any legal net that
+mixes settlement types or includes another product, a mixture of active
+and inactive legal nets, missing fixing observations for physical coupons,
+or other closeout conventions. The separate economic ledger test and
+the known native historical premium discrepancy still apply.
+
 Pricing-only XML without the
 simulation route, physical/cash mixed net closeout, mid-coupon recorded
 exercise, historical cash fees, structured or cross-currency premiums,

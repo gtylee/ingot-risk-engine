@@ -22,7 +22,7 @@ from ingot.lifecycle.exercise import ExerciseSettlement
 def assemble_observation_exercise_result(
     *, run, csa, quantile, marks, exercises, trade_models, flow_map, assignments,
     options, live, all_assignments, counterparties, exclusions, historical_maturities,
-    recorded_cash_payments,
+    recorded_cash_payments, recorded_physical_payments,
 ) -> ObservationExerciseExposure:
     """Bind marks to paths, netting, credit, maturity and source lineage."""
     assembly, market = run.assembly, run.calibrated_run.pricing_market
@@ -76,9 +76,14 @@ def assemble_observation_exercise_result(
         tid for tid,(item,_,_) in options.items()
         if tid in assignments and native_wrapper_has_noncontractual_delivery(item)
     ))
-    return ObservationExerciseExposure(dates, MappingProxyType(marks), MappingProxyType(deflated), MappingProxyType(exercises),
+    result = ObservationExerciseExposure(dates, MappingProxyType(marks), MappingProxyType(deflated), MappingProxyType(exercises),
         MappingProxyType(raw_profiles), MappingProxyType(adjustments), complete, MappingProxyType(exclusions),numeraire,MappingProxyType(hashes), MappingProxyType(trade_models),
         assoc, tuple(dict.fromkeys(all_assignments.values())), stored, MappingProxyType(stored_trade_profiles), MappingProxyType(stored_net_profiles),
         MappingProxyType(credits), MappingProxyType(maturities), factors, discount_ref, run, csa,
         native_wrapper_noncontractual_trades=native_wrapper_noncontractual,
-        recorded_cash_payments=MappingProxyType(recorded_cash_payments))
+        recorded_cash_payments=MappingProxyType(recorded_cash_payments),
+        recorded_physical_payments=MappingProxyType(recorded_physical_payments))
+    if set(result.source_netting_sets) & csa.active_netting_sets:
+        from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_active import apply_recorded_bermudan_active_csa
+        result = apply_recorded_bermudan_active_csa(result, quantile=quantile)
+    return result
