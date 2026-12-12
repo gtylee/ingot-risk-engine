@@ -1,0 +1,17 @@
+<Simulation><Market>
+  <BaseCurrency>USD</BaseCurrency>
+  <Currencies><Currency>USD</Currency></Currencies>
+  <BenchmarkCurves><BenchmarkCurve><Name>EQ-CARRY-USD</Name><Currency>USD</Currency></BenchmarkCurve></BenchmarkCurves>
+  <YieldCurves><Configuration>
+    <Tenors>1M,6M,1Y,2Y</Tenors><Interpolation>LogLinear</Interpolation><Extrapolation>FlatFwd</Extrapolation>
+  </Configuration></YieldCurves>
+  <Equities>
+    <Names><Name>ACME</Name></Names>
+    <SimulateDividendYield>true</SimulateDividendYield>
+    <DividendTenors>6M,1Y</DividendTenors>
+  </Equities>
+  <EquityVolatilities>
+    <Simulate>true</Simulate><ReactionToTimeDecay>ForwardVariance</ReactionToTimeDecay>
+    <Names><Name>ACME</Name></Names><Expiries>6M,1Y</Expiries><SimulateATMOnly>true</SimulateATMOnly>
+  </EquityVolatilities>
+</Market></Simulation>

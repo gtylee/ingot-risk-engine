@@ -1,0 +1,39 @@
+{
+  "oracle_engine_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "oracle_executable_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "inputs": {
+    "Input/conventions.xml": "c2981b8641257a31c02ed104950f9495cc73e1c8bbcecec582af338e3b07908c",
+    "Input/curveconfig.xml": "0e06cd1f21badb788edf5e31438b4268bba0fde294a1f920a5142a34074b6849",
+    "Input/fixings.txt": "2e56386fe8ddd23d8c2801aafae3094bfeda56df272980d6dde0ac493b80c6e3",
+    "Input/marketdata.txt": "5b38855339ba9c42bdc11e89aafcf6f1792b6cb940e355f16254b2901bc4bc49",
+    "Input/ore.xml": "753d1c59fde20483a39a6333553bda394c3f451bc4648e7ce35dae98e6db174b",
+    "Input/portfolio.xml": "5489c325a50ee1d7b4abb4edba0f9b4596f702a4307ce61652c4df8a0206f241",
+    "Input/pricingengine.xml": "c5cd99bfdfc48e93cdd8408e0cadef0ef9b2b6a4fe054ec3983743dc0bf53776",
+    "Input/sensitivity.xml": "bd9ce7b2f09eeb0376fed0bd17abe10493bf41651e9d1047efa36707d53cde7a",
+    "Input/simulation.xml": "b3aeba6c3c63a31d0d402936dc8c32b65f68fcf216c515e4da0eb7e145ecc20b",
+    "Input/todaysmarket.xml": "765e7ee56ec3b1ef7cb286a87b37f38908c3351699a033cecfe276b39f87923e",
+    "holdout/marketdata.txt": "46d3a18adbff37f71d580244437b920b044a115816efaf41ec005d3aa210ed93",
+    "holdout/portfolio.xml": "ac5f45c6e3d916ad57299959352348d7fdad5c33b6a31953ebe86bce20cab661"
+  },
+  "reports": {
+    "flows.csv": "08200c548d9de627535954608881c559b248efd2675856d679a1508d17933adc",
+    "holdout/flows.csv": "fcdf50a36e16f8d5c13ea94e184edfb42ee9409963c0108a7b766b4378fd1f20",
+    "holdout/npv.csv": "0a764ee8b99a51c2f14b011ff05e84c935dd88e3a453b66af230eaa7eb601a9d",
+    "holdout/scenario.csv": "26329c9d45c1433c0853b3316712bd73807b09e0f98ccfa315da48ab880f9de3",
+    "holdout/sensitivity.csv": "2267f0bc421a95a29a5b58495d91c54d1df28c8ff67141d62d502139add9be3a",
+    "holdout/sensitivity_config.csv": "bc70d7a449af7658d94ceb367112cab084489d9f7ef187a243c78aa6b85a28dc",
+    "npv.csv": "25560ce7c7240bfe024d71b2845cc391121bf357d33a83df38e2cde37157eb03",
+    "scenario.csv": "63f0ce297eac3704bca2e4f8c61358d3b9d660f41e7d4f5a5a50b1f870d4443b",
+    "sensitivity.csv": "8d808373ae8b15780284295d1c1b7900ae7f21380cdd99c41bc761e4a3fd4a28",
+    "sensitivity_config.csv": "9fb674a1f4c52ec94b18817da1d3b8e6830cb68307c6ad7f889939936d9d38a4"
+  },
+  "absolute_tolerances": {
+    "npv": 1e-06,
+    "cashflow_amount": 5.1e-05,
+    "cashflow_df": 5.1e-11,
+    "cashflow_pv": 5.1e-10,
+    "shift_amount": 5.1e-09,
+    "scenario_npv_delta_gamma": 0.00501
+  },
+  "oracle_command": "ore Input/ore.xml (case root; holdout overlays marketdata.txt and portfolio.xml before native run)"
+}

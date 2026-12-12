@@ -1,0 +1,14 @@
+<TodaysMarket>
+  <DiscountingCurves id="default">
+    <DiscountingCurve currency="USD">Yield/USD/PAY-USD</DiscountingCurve>
+  </DiscountingCurves>
+  <YieldCurves id="default">
+    <YieldCurve name="EQ-CARRY-USD">Yield/USD/EQ-CARRY-USD</YieldCurve>
+  </YieldCurves>
+  <EquityCurves id="default">
+    <EquityCurve name="ACME">Equity/USD/ACME</EquityCurve>
+  </EquityCurves>
+  <EquityVolatilities id="default">
+    <EquityVolatility name="ACME">EquityVolatility/USD/ACME</EquityVolatility>
+  </EquityVolatilities>
+</TodaysMarket>
