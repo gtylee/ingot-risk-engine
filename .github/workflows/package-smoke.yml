@@ -3,8 +3,16 @@ on:
   pull_request:
     paths:
       - "pyproject.toml"
+      - "MANIFEST.in"
       - "uv.lock"
-      - "src/ingot/cli.py"
+      - "README.md"
+      - "src/ingot/**"
+      - "examples/native_python_pricing.py"
+      - "examples/native_python_xva.py"
+      - "examples/native_python_aad.py"
+      - "tests/unit/market_builders/conftest.py"
+      - "tests/unit/market_builders/test_curve_views.py"
+      - "tests/unit/market_builders/test_quantlib_curve_interpolations.py"
       - "docs/packaging.md"
       - ".github/workflows/package-smoke.yml"
   workflow_dispatch:
@@ -15,9 +23,42 @@ permissions:
   contents: read
 
 jobs:
+  locked-regression:
+    name: Locked historical curve regression (3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.9"
+      - name: Sync the committed runtime and test environment
+        run: uv sync --locked --python 3.12 --extra test
+      - name: Check historical helpers and evaluation-date isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in test_curve_views test_quantlib_curve_interpolations; do
+            uv run --no-sync python - "$module" <<'PYTHON'
+          import sys
+
+          import pytest
+          import QuantLib as ql
+
+          # Deliberately disagree with the historical bootstrap fixture.
+          settings = ql.Settings.instance()
+          incoming = ql.Date(12, 12, 2026)
+          settings.evaluationDate = incoming
+          result = pytest.main(["-q", f"tests/unit/market_builders/{sys.argv[1]}.py"])
+          assert settings.evaluationDate == incoming, "QuantLib evaluation date leaked"
+          raise SystemExit(result)
+          PYTHON
+          done
+
   built-artifacts:
     name: Built wheel and sdist (${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +70,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.9"
       - name: Verify dependency lock
         run: uv lock --check
       - name: Build distribution artifacts
@@ -49,9 +92,42 @@ jobs:
           expected="$($RUNNER_TEMP/package-env/bin/python -c 'from importlib.metadata import version; print(version("ingot"))')"
           actual="$($RUNNER_TEMP/package-env/bin/ingot --version)"
           test "$actual" = "INGOT version $expected"
-          "$RUNNER_TEMP/package-env/bin/python" -c 'import importlib.metadata as m, importlib.util, re, sys; d=m.distribution("ingot"); assert re.fullmatch(r"\d+\.\d+\.\d+", d.version); assert sys.version_info >= (3, 11); assert importlib.util.find_spec("torch") is None; import ingot; assert "torch" not in sys.modules'
+          "$RUNNER_TEMP/package-env/bin/python" -c 'import importlib.metadata as m, importlib.util, re, sys; from pathlib import Path; d=m.distribution("ingot"); assert re.fullmatch(r"\d+\.\d+\.\d+", d.version); assert sys.version_info >= (3, 11); assert importlib.util.find_spec("torch") is None; import ingot; assert Path(ingot.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); assert "torch" not in sys.modules'
           cp "$GITHUB_WORKSPACE/examples/native_python_pricing.py" "$RUNNER_TEMP/pricing-smoke.py"
           cp "$GITHUB_WORKSPACE/examples/native_python_xva.py" "$RUNNER_TEMP/xva-smoke.py"
+          cp "$GITHUB_WORKSPACE/examples/native_python_aad.py" "$RUNNER_TEMP/aad-smoke.py"
           "$RUNNER_TEMP/package-env/bin/python" pricing-smoke.py
           "$RUNNER_TEMP/package-env/bin/python" xva-smoke.py
+          "$RUNNER_TEMP/package-env/bin/python" aad-smoke.py --numpy-only
+          uv pip check --python "$RUNNER_TEMP/package-env/bin/python"
           "$RUNNER_TEMP/package-env/bin/python" -c 'import QuantLib as q; assert q.__version__ == "1.44", q.__version__; print("QuantLib minimum", q.__version__)'
+
+  locked-cpu-aad-wheel:
+    name: Installed wheel with locked CPU Torch
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.9"
+      - name: Install the wheel over locked CPU AAD dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/aad-env"
+          uv sync --locked --python 3.12 --no-install-project --extra aad
+          uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/aad-dist"
+          artifact=("$RUNNER_TEMP"/aad-dist/ingot-*.whl)
+          python="$UV_PROJECT_ENVIRONMENT/bin/python"
+          uv pip install --python "$python" --no-deps "${artifact[0]}"
+          uv pip check --python "$python"
+          cp examples/native_python_aad.py "$RUNNER_TEMP/installed-aad-smoke.py"
+          cd "$RUNNER_TEMP"
+          "$python" -c 'import sys; from pathlib import Path; import ingot; assert Path(ingot.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); assert "torch" not in sys.modules; import torch; assert torch.version.cuda is None, torch.version.cuda; print("CPU Torch", torch.__version__)'
+          "$python" installed-aad-smoke.py
