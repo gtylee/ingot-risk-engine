@@ -84,6 +84,10 @@ def generic_linear_exposure_candidate(products: set[str], source: Path, root: ET
     portfolio=_portfolio_root(source,root)
     if portfolio is None:
         return False
+    if products == {"capfloor"}:
+        from ingot.adapters.product_inputs.exposure_capfloor_terms import contains_overnight_capfloor
+
+        return contains_overnight_capfloor(portfolio)
     try:
         families={classify_exposure_trade_kind(node) for node in portfolio.findall("Trade")}
     except ValueError:

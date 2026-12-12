@@ -14,12 +14,12 @@ def price_swap(trade: Swap, **market_context):
     return price_native_swap(trade, **market_context)
 
 
-def value_swap_on_states(bindings: LgmSwapPathBindings):
+def value_swap_on_states(bindings: LgmSwapPathBindings, *, capture_payment=None):
     """Value swap coupons using the existing LGM state-path implementation."""
     if not isinstance(bindings, LgmSwapPathBindings):
         raise UnsupportedAnalyticsError(
             "swap state valuation requires resolved LGM path bindings and market roles")
-    return price_lgm_swap_path_marks(bindings)
+    return price_lgm_swap_path_marks(bindings, capture_payment=capture_payment)
 
 
 def paid_swap_cashflows(rows):

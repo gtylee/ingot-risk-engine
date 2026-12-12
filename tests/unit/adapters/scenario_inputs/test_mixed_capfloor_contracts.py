@@ -1,5 +1,5 @@
 """Pure mixed exposure source and coupon-clock contract tests."""
-from datetime import date, timedelta
+from datetime import date
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
@@ -285,7 +285,7 @@ def _overnight_optionlet_path_fixture(volatility=.15, index_name="USD-SOFR",
     queried=[]
     surface=SimpleNamespace(index=index_name,day_counter=coupon_day_counter.name(),
         volatility_type="Normal",displacement=0.,
-        volatility=lambda day,strike:(queried.append(day) or volatility))
+        volatility_at_time=lambda time,strike:(queried.append(time) or volatility))
     marks=price_overnight_optionlet_path_coupons((optionlet,),dates,market,
         {index_name:resolver},{index_name:surface})["ON-cap"]
     settings.evaluationDate=previous_evaluation_date
@@ -306,7 +306,11 @@ def test_compounded_overnight_cap_four_path_partial_marks_use_moving_variance_cl
     marks,dates,fixings,weights,rates,queried,geometry,*_=_overnight_optionlet_path_fixture(.15)
     assert marks.shape==(4,4)
     assert len(set(marks[1]))>1
-    assert dates[1]+timedelta(days=1) in queried
+    assert len(queried) == 2
+    # These are each one day from the moving reference, including the
+    # later partially fixed coupon; the original as-of does not enter.
+    dc = ql.Actual360()
+    assert queried == pytest.approx([dc.yearFraction(ql.Date(2, 1, 2024), ql.Date(3, 1, 2024))] * 2)
     assert np.all(marks[-1]==0.)
 
 
@@ -422,7 +426,7 @@ def test_overnight_optionlet_native_raw_and_deflated_marks_cover_fixing_boundari
     deflated = price_overnight_optionlet_path_coupons(
         (optionlet,), dates, market, {index_name: resolver},
         {index_name: SimpleNamespace(index=index_name, day_counter=ql_index_type().dayCounter().name(),
-            volatility_type="Normal", displacement=0., volatility=lambda *_: .15)})["ON-cap"]
+            volatility_type="Normal", displacement=0., volatility_at_time=lambda *_: .15)})["ON-cap"]
     np.testing.assert_allclose(deflated, native_deflated, rtol=2.e-4, atol=1.e-2)
 
 
@@ -453,7 +457,7 @@ def test_overnight_capfloor_public_partition_entrypoint_prices_selected_sonia_su
     selected = _selected_gbp_overnight_surface(asof)
     selected = replace(selected, optionlet_surface=SimpleNamespace(
         index="GBP-SONIA", day_counter="Actual/365 (Fixed)",
-        volatility_type="Normal", displacement=0., volatility=lambda *_: .15))
+        volatility_type="Normal", displacement=0., volatility_at_time=lambda *_: .15))
     monkeypatch.setattr(adapter, "resolve_exposure_optionlets",
                         lambda *_: {"GBP-SONIA": selected})
 

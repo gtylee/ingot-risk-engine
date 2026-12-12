@@ -104,7 +104,7 @@ def test_cubic_zero_requires_method_and_captures_continuous_node_equivalents():
             compounded.discount(qdate), rel=1e-12, abs=1e-14)
 
 
-def test_linear_forward_curve_maps_negative_rates_and_piecewise_curve_nodes():
+def test_linear_forward_curve_maps_negative_rates_and_piecewise_curve_nodes(historical_curve_asof):
     qdates = _ql_dates()
     rates = (-0.004, -0.001, 0.002, 0.006, 0.008)
     source = ql.LinearForwardCurve(qdates, rates, ql.Actual365Fixed(), ql.TARGET(), ql.Linear())
@@ -133,7 +133,7 @@ def test_linear_forward_curve_maps_negative_rates_and_piecewise_curve_nodes():
             ql.QuoteHandle(ql.SimpleQuote(rate)), ql.Period(period), 2,
             ql.TARGET(), ql.ModifiedFollowing, False, ql.Actual360()))
     piecewise = ql.PiecewiseLinearForward(
-        ql.Date(ASOF.day, ASOF.month, ASOF.year), helpers, ql.Actual365Fixed(),
+        historical_curve_asof, helpers, ql.Actual365Fixed(),
         [], [], ql.Linear())
     piecewise.discount(piecewise.maxDate())
     through = date(piecewise.maxDate().year(), piecewise.maxDate().month(),
@@ -173,7 +173,7 @@ def test_cubic_forward_curve_keeps_forward_nodes_and_extrapolation(method):
         source_forward, abs=2e-7)
 
 
-def test_piecewise_cubic_zero_reconstructs_bootstrap_nodes():
+def test_piecewise_cubic_zero_reconstructs_bootstrap_nodes(historical_curve_asof):
     helpers = []
     for period, rate in zip(("6M", "1Y", "2Y", "3Y", "4Y", "5Y"),
                             (0.010, 0.012, 0.014, 0.016, 0.018, 0.020)):
@@ -181,7 +181,7 @@ def test_piecewise_cubic_zero_reconstructs_bootstrap_nodes():
             ql.QuoteHandle(ql.SimpleQuote(rate)), ql.Period(period), 2,
             ql.TARGET(), ql.ModifiedFollowing, False, ql.Actual360()))
     source = ql.PiecewiseCubicZero(
-        ql.Date(ASOF.day, ASOF.month, ASOF.year), helpers, ql.Actual365Fixed(),
+        historical_curve_asof, helpers, ql.Actual365Fixed(),
         [], [], _interpolator("NaturalCubic"))
     source.discount(source.maxDate())
     through = date(source.maxDate().year(), source.maxDate().month(), source.maxDate().dayOfMonth())
@@ -194,8 +194,7 @@ def test_piecewise_cubic_zero_reconstructs_bootstrap_nodes():
         source.discount(qdate), rel=1e-12, abs=1e-14)
 
 
-def test_piecewise_log_cubic_discount_uses_explicit_ore_boundary_conditions():
-    ql.Settings.instance().evaluationDate = ql.Date(ASOF.day, ASOF.month, ASOF.year)
+def test_piecewise_log_cubic_discount_uses_explicit_ore_boundary_conditions(historical_curve_asof):
     helpers = []
     quotes = []
     for period, rate in zip(("6M", "1Y", "2Y", "3Y", "4Y", "5Y"),
@@ -207,7 +206,7 @@ def test_piecewise_log_cubic_discount_uses_explicit_ore_boundary_conditions():
             ql.ModifiedFollowing, False, ql.Actual360()))
     method = "LogNaturalCubic"
     source = ql.PiecewiseLogCubicDiscount(
-        ql.Date(ASOF.day, ASOF.month, ASOF.year), helpers, ql.Actual365Fixed(),
+        historical_curve_asof, helpers, ql.Actual365Fixed(),
         [], [], _interpolator(method))
     source.discount(source.maxDate())
     max_date = source.maxDate()

@@ -7,7 +7,9 @@ from typing import Mapping
 
 import numpy as np
 
-from ingot.cashflows.native_path_book import OvernightPathCoupon, compile_native_swap_path_book
+from ingot.cashflows.native_path_book import (
+    NativeSwapPathBook, OvernightPathCoupon, compile_native_swap_path_book,
+)
 from ingot.cashflows.ql_evaluation import DatedDiscountCurveInput
 from ingot.conventions.registry import IndexConventionRegistry
 from ingot.curve_views import curve_fingerprint
@@ -54,17 +56,39 @@ def compile_native_swap_cashflows(trades, settings,
     return compile_native_swap_path_book(trades, settings, conventions).term_cashflows
 
 
-def _market(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
-            curves: Mapping[str, DatedDiscountCurveInput], *, overnight_coupons=()) -> LgmScenarioMarket:
+def _prepare_swap_market(
+    request: AnalyticsRequest,
+    flows: tuple[CashflowSpec, ...],
+    curves: Mapping[str, DatedDiscountCurveInput],
+    *,
+    overnight_coupons: tuple[OvernightPathCoupon, ...] = (),
+) -> PreparedNativeLgmMarket:
     model = request.model
     if request.scenario is None or model is None:
         raise UnsupportedAnalyticsError("simulation requires explicit model and scenario configuration")
     ccy = request.context.base_currency
     if model.currencies != (ccy,) or model.fx_factors:
         raise UnsupportedAnalyticsError("native LGM scenarios currently require one reporting currency")
-    market, _ = build_native_lgm_market(request, flows, curves, initial_fx_spots={},
-                                       overnight_coupons=overnight_coupons)
+    return prepare_native_lgm_market(request, flows, curves, initial_fx_spots={},
+                                     overnight_coupons=overnight_coupons)
+
+
+def _market(request: AnalyticsRequest, flows: tuple[CashflowSpec, ...],
+            curves: Mapping[str, DatedDiscountCurveInput], *, overnight_coupons=()) -> LgmScenarioMarket:
+    market, _ = _prepare_swap_market(request, flows, curves,
+                                     overnight_coupons=overnight_coupons).generate()
     return market
+
+
+def prepare_native_swap_scenario(
+    request: AnalyticsRequest,
+    curves: Mapping[str, DatedDiscountCurveInput],
+) -> tuple[NativeSwapPathBook, PreparedNativeLgmMarket]:
+    """Compile the same swap source book and market plan for both API routes."""
+    book = compile_native_swap_path_book(request.portfolio.trades, request.settings,
+                                         request.market.index_conventions, allow_overnight=True)
+    return book, _prepare_swap_market(request, book.term_cashflows, curves,
+                                      overnight_coupons=book.overnight_coupons)
 
 
 def prepare_native_lgm_market(request, flows: tuple[CashflowSpec, ...],
@@ -280,14 +304,12 @@ def run_native_scenario(request: AnalyticsRequest,
                         curves: Mapping[str, DatedDiscountCurveInput]
                         ) -> tuple[ScenarioPaths, NativeExposureResult | None, NativeXvaResult | None]:
     """Generate one compatible state and net before positive/negative parts."""
-    book = compile_native_swap_path_book(request.portfolio.trades, request.settings,
-                                         request.market.index_conventions, allow_overnight=True)
-    flows = book.term_cashflows
-    market = _market(request, flows, curves, overnight_coupons=book.overnight_coupons)
+    book, market_plan = prepare_native_swap_scenario(request, curves)
+    market, _ = market_plan.generate()
     paths = market.paths
     if not (request.analytics.exposure or request.analytics.xva):
         return paths, None, None
-    marks = price_lgm_swap_path_marks(_bindings(request, flows, market,
+    marks = price_lgm_swap_path_marks(_bindings(request, book.term_cashflows, market,
                                                overnight_coupons=book.overnight_coupons))
     exposure = native_exposure_from_marks(request,paths,marks.marks)
     xva = _xva(request, exposure) if request.analytics.xva else None

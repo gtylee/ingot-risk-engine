@@ -307,8 +307,6 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
     kinds = set(_portfolio_types(source, root))
     if "fxoption" in kinds:
         ordinary = _build_fx(source, native_live=True)
-    elif kinds == {"capfloor"}:
-        ordinary = _build_capfloor(source)
     elif generic_linear_exposure_candidate(kinds,source,root):
         from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_artifacts
         reports, artifacts, active = build_heterogeneous_cli_artifacts(
@@ -318,6 +316,8 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
             ("active CSA CVA diagnostic"
              if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
              "source-selected linear portfolio on shared paths and static credit"), artifacts)
+    elif kinds == {"capfloor"}:
+        ordinary = _build_capfloor(source)
     elif "forwardrateagreement" in kinds:
         ordinary = _build_fra(source)
     else:

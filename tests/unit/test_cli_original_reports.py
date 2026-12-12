@@ -447,3 +447,22 @@ def test_cli_same_output_path_complete_partial_complete(tmp_path, monkeypatch, c
     assert (output / "keep.txt").read_text() == "not owned by INGOT"
     assert "status: complete" in (output / "log.txt").read_text()
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(("index", "expected"), (
+    ("GBP-SONIA", True), ("EUR-EONIA", True), ("USD-LIBOR-3M", False),
+))
+def test_generic_linear_route_selects_only_overnight_for_capfloor_only(tmp_path, index, expected):
+    from ingot.adapters.original_cli_source import generic_linear_exposure_candidate
+
+    source = tmp_path / "ore.xml"
+    setup = ET.fromstring("""<ORE><Setup>
+        <Parameter name="portfolioFile">portfolio.xml</Parameter>
+        <Parameter name="inputPath">.</Parameter>
+    </Setup></ORE>""")
+    (tmp_path / "portfolio.xml").write_text(f"""<Portfolio><Trade id="One">
+        <TradeType>CapFloor</TradeType><CapFloorData><LegData>
+        <FloatingLegData><Index>{index}</Index></FloatingLegData>
+        </LegData></CapFloorData>
+    </Trade></Portfolio>""")
+    assert generic_linear_exposure_candidate({"capfloor"}, source, setup) is expected

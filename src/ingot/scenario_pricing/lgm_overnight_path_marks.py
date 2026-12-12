@@ -125,12 +125,14 @@ def price_overnight_optionlet_path_coupons(optionlets, dates, market, fixings_by
             else:
                 first_fixing = coupon.fixing_dates[0]
                 vol_date = max(first_fixing, today + timedelta(days=1))
-                sigma = float(surface.volatility(vol_date, strike))
-                if not isfinite(sigma) or sigma < 0:
-                    raise ValueError("overnight optionlet volatility must be finite and nonnegative")
                 dc = _day_counter(surface.day_counter)
-                start_time = dc.yearFraction(_qldate(today), _qldate(first_fixing))
-                end_time = dc.yearFraction(_qldate(today), _qldate(last_fixing))
+                reference = _qldate(today)
+                vol_time = dc.yearFraction(reference, _qldate(vol_date))
+                # ORE's ConstantVariance wrapper queries the original surface
+                # at the moving reference-date time, not the original date.
+                sigma = surface.volatility_at_time(vol_time, strike)
+                start_time = dc.yearFraction(reference, _qldate(first_fixing))
+                end_time = dc.yearFraction(reference, _qldate(last_fixing))
                 start = max(start_time, 0.)
                 denominator = end_time - start_time
                 if denominator <= 0 or end_time <= 0:
@@ -158,7 +160,8 @@ def price_overnight_optionlet_path_coupons(optionlets, dates, market, fixings_by
     return {trade: marks for trade, marks in by_trade.items()}
 
 
-def iter_overnight_path_contributions(coupons, dates, market, observed_fixings):
+def iter_overnight_path_contributions(coupons, dates, market, observed_fixings, *,
+                                      capture_payment=None):
     """Accumulate released daily fixings once, then telescope future forecasts.
 
     For bounded native QL compounded coupons, at each event row the realized
@@ -202,4 +205,6 @@ def iter_overnight_path_contributions(coupons, dates, market, observed_fixings):
                 end = market.conditional_bond(coupon.currency, valuation, coupon.value_dates[-1], curve=curve)
                 remaining = start/end
             amount = compounded_coupon_amount(coupon,prefix,remaining)
+            if capture_payment is not None and valuation == max(asof, coupon.fixing_dates[-1]):
+                capture_payment(coupon, amount)
             yield coupon,row,market.cashflow_mark(coupon.currency,amount,valuation,coupon.pay_date)

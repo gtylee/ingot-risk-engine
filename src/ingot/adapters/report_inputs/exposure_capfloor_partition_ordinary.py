@@ -73,6 +73,8 @@ def price_exposure_capfloor_ordinary(assembly, book: ExposureCapFloorPartition) 
                 floor_strike=None if floor is None else floor.strike,
                 cap_strike=None if cap is None else cap.strike,
                 floor_volatility=floor.volatility if projected and floor is not None else None,
-                cap_volatility=cap.volatility if projected and cap is not None else None))
+                cap_volatility=cap.volatility if projected and cap is not None else None,
+                effective_floor_volatility=floor.effective_volatility if projected and floor is not None else None,
+                effective_cap_volatility=cap.effective_volatility if projected and cap is not None else None))
     assembly.assert_sources_unchanged()
     return ExposureOrdinaryRows(tuple(npv),tuple(flows))
