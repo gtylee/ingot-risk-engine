@@ -57,6 +57,9 @@ def _stage_mixed_calibration(source, dest, variant):
                                   ("Equities", "EquityVolatilities", "Commodities", "CommodityVolatilities"))):
                 for name in names:
                     owner.remove(owner.find(name))
+        if variant == "invalid_trailing_model":
+            model = doc.find("CrossAssetModel/EquityModels/CrossAssetLGM[@name='SP5']")
+            model.find("CalibrationType").text = "NOT_A_MODEL_CALIBRATION"
         if variant == "second_selector":
             vol = doc.find("Market/SwaptionVolatilities")
             # Pinned ORE reads Keys in addition to the existing Currencies.
@@ -94,7 +97,9 @@ def assert_canonical_native_rows(native, actual):
                     assert limit is not None and abs(Decimal(a)-Decimal(b)) <= limit
 
 
-@pytest.mark.parametrize("variant", ["default", "double", "no_equity_or_commodity", "second_selector", "eager"])
+@pytest.mark.parametrize("variant", [
+    "default", "double", "no_equity_or_commodity", "second_selector", "eager", "invalid_trailing_model",
+])
 def test_canonical_reports_close_native_consumers_not_configured_inventory(original_sources, tmp_path, variant):
     candidate = _stage_mixed_calibration(original_sources, tmp_path/"ingot", variant)
     shutil.copytree(tmp_path/"ingot", tmp_path/"native")
@@ -103,18 +108,24 @@ def test_canonical_reports_close_native_consumers_not_configured_inventory(origi
     assert raw == _raw_hashes(native)
     for case, oracle in ((candidate, False), (native, True)):
         result = _execute(case, native=oracle)
-        assert result.returncode == 0, result.stdout + result.stderr
+        if oracle and variant == "invalid_trailing_model":
+            assert result.returncode != 0 and "NOT_A_MODEL_CALIBRATION" in result.stdout
+        else:
+            assert result.returncode == 0, result.stdout + result.stderr
         assert _raw_hashes(case) == raw
     native_out, actual = native/"Output", candidate/"Output"
     manifest = json.loads((actual/"ingot_original_report_manifest.json").read_text())
     assert manifest["core_analytics_complete"]
     artifact = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
-    if variant in {"eager", "second_selector"}:
+    if variant in {"eager", "second_selector", "invalid_trailing_model"}:
         assert artifact["status"] == "PARTIAL" and not manifest["complete"]
         assert not (actual/DETAILS).exists() and not (actual/HELPERS).exists()
-        diagnostic = "eager" if variant == "eager" else "Keys"
+        diagnostic = {"eager": "eager", "second_selector": "Keys",
+                      "invalid_trailing_model": "unsupported native CalibrationType"}[variant]
         assert diagnostic in str(artifact["blockers"])
-        assert (native_out/DETAILS).is_file() and (native_out/HELPERS).is_file()
+        oracle_has_reports = variant != "invalid_trailing_model"
+        assert (native_out/DETAILS).is_file() is oracle_has_reports
+        assert (native_out/HELPERS).is_file() is oracle_has_reports
     else:
         assert artifact["status"] == "COMPLETE" and manifest["complete"]
         assert set(artifact["output_files"]) == {DETAILS, HELPERS}

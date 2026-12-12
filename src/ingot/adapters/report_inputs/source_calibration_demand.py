@@ -14,6 +14,7 @@ from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.ore_trade_input import _use_at_par_coupons_curves
 from ingot.adapters.report_inputs.source_calibration_capture import CalibrationFamily, CalibrationObject
 from ingot.adapters.report_inputs.source_calibration_yield import selected_yield_objects
+from ingot.adapters.report_inputs.source_calibration_marginal_scope import validate_trailing_model_scope
 from ingot.adapters.report_inputs.source_commodity_calibration_demand import commodity_demands, commodity_reference
 from ingot.adapters.report_inputs.source_equity_demand import equity_report_demand
 from ingot.adapters.report_inputs.source_volatility_selection import select_model_volatilities, select_simulation_volatilities
@@ -161,6 +162,8 @@ def _scenario_key_scope(market: ET.Element) -> None:
         if ids is None or not len(ids) or ids.attrib:
             raise ValueError(f"{group}: canonical calibration requires an explicit nonempty {selector} list")
         sim_flag = unique_node(node, "SimulateDividendYield" if group == "Equities" else "Simulate")
+        if sim_flag is None and group in {"EquityVolatilities", "CommodityVolatilities"}:
+            raise ValueError(f"{group}: required native Simulate flag is missing")
         if sim_flag is not None:
             simulate = source_boolean((sim_flag.text or "").strip(), f"{group} Simulate")
             if group.endswith("Volatilities") and simulate:
@@ -220,6 +223,15 @@ def _xva_demand(assembly, run, simulation_raw: bytes, market_root) -> tuple[Cali
         commodity_names.setdefault(key, set()).add(demand.name)
     if any(len(names) != 1 for names in commodity_names.values()):
         raise ValueError("ambiguous native commodity calibration source aliases")
+
+    model_equities = {(item.text or "").strip() for item in model.findall("Equities/Equity")}
+    model_commodities = {(item.text or "").strip() for item in model.findall("Commodities/Commodity")}
+    validate_trailing_model_scope(
+        model, equity_currencies={item.name: item.dividend_reference.split("/")[1]
+                                  for item in equity.selected if item.name in model_equities},
+        commodity_currencies={name: key.reference.split("/")[1] for key, names in commodity_names.items()
+                              if key.family is CalibrationFamily.COMMODITY for name in names & model_commodities},
+    )
 
     vol, blockers = select_simulation_volatilities(market, sim_role)
     if blockers:
