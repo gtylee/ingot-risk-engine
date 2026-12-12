@@ -209,8 +209,11 @@ def build_original_exposure_linear_lgm_xva(
     # when the report's dva flag is N. Explicit name triggers own credit;
     # without a name, native has no own credit loss.
     obligors = tuple(sorted({*counterparties.values(), *([own] if own else [])}))
+    # Ordinary ORE XVA passes the simulation configuration to PostProcess.
+    # Classic XVA sensitivity builds its own base using the pricing configuration.
     survival, recovery, references, credit_digest = build_selected_ccs_credit(
-        assembly, obligors, dates)
+        assembly, obligors, dates,
+        market_role="pricing" if allow_sensitivity_base else "simulation")
     survival = apply_xva_credit_survival_overrides(
         survival, dates, curve_overrides=credit_curve_overrides,
         survival_overrides=credit_survival_overrides,

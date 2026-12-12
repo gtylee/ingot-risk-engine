@@ -7,7 +7,7 @@ from hashlib import sha256
 from math import isclose
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping
+from typing import Literal, Mapping
 import xml.etree.ElementTree as ET
 
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
@@ -171,15 +171,18 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
         raise UnsupportedInputError(f"cannot resolve original CCS XVA source: {exc}") from exc
 
 
-def build_selected_ccs_credit(assembly, names: tuple[str, ...], dates: tuple[date, ...]):
-    """Sample selected raw hazard/default curves on the exact scenario dates."""
-    role = assembly.roles["pricing"].selector
+def build_selected_ccs_credit(
+    assembly, names: tuple[str, ...], dates: tuple[date, ...],
+    *, market_role: Literal["pricing", "simulation"] = "pricing",
+):
+    """Sample the specified market role's default curves on the scenario dates."""
+    role = assembly.roles[market_role].selector
     mappings = role.objects.get("DefaultCurves")
     if mappings is None:
-        raise UnsupportedInputError("selected pricing role has no default-curve mappings")
+        raise UnsupportedInputError(f"selected {market_role} role has no default-curve mappings")
     selected = tuple(("credit", name, mappings.values.get(name, "")) for name in names)
     if any(not reference for _kind, _name, reference in selected):
-        raise UnsupportedInputError("selected pricing role is missing a requested default curve")
+        raise UnsupportedInputError(f"selected {market_role} role is missing a requested default curve")
     grid = tuple((day.isoformat(), day) for day in dates)
     curve_config = assembly.source_files["curveConfigFile"].read_bytes()
     conventions = assembly.source_files["conventionsFile"].read_bytes()

@@ -67,6 +67,20 @@ mature on the reference date are excluded from the source cube as in ORE.
 Native's static credit and funding calculators use the explicit own-default
 and funding names even when the corresponding FRA analytic flags are N.
 Both the requested and actually computed adjustment sets remain explicit.
+Ordinary static XVA selects default curves and recovery quotes from the
+configured simulation market, even when the pricing market maps the same
+counterparty to a different curve. The classic XVA sensitivity base retains
+its separate pricing-market selection. Distinct base-currency discount
+references for pricing and simulation remain outside this report path.
+
+A four-path EUR fixed-receiver term-swap native control (pinned Engine
+`bf423b2bfe863914618ff8062a28c58038a0d0ab`) changes only the selected
+counterparty mapping from a flat 1% hazard to 2%, holding recovery at 40%.
+The shared configuration and pricing-only change both give CVA 19.31,
+while a simulation-only change gives CVA 37.97. Across all three cases
+ordinary NPV is 1172.337755, cube t0 is 1171.8698, and native and INGOT match
+all 325 printed cube rows and both exposure profiles exactly. The opt-in
+regression independently stages the same source inputs for each implementation.
 
 ## Fresh independent native comparison (2026-12-08)
 

@@ -1,0 +1,168 @@
+"""Independent pinned ORE controls for the static linear XVA market roles."""
+from copy import deepcopy
+import csv
+import gzip
+import json
+import os
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from .cases import original_sources, _stage, _swap, _execute, _raw_hashes
+
+pytestmark = pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
+                                reason="fresh native ORE comparison is opt-in")
+
+
+def _configure_alternate_credit(case):
+    """Clone the libor configuration with a separate 2% counterparty hazard."""
+    shared = case.parent / "Input"
+    market_path = shared / "todaysmarket.xml"
+    market = ET.parse(market_path)
+    root = market.getroot()
+    config = deepcopy(root.find("Configuration[@id='libor']"))
+    config.set("id", "libor_alternate_credit")
+    ET.SubElement(config, "DefaultCurvesId").text = "alternate_credit"
+    root.insert(0, config)
+    defaults = deepcopy(root.find("DefaultCurves[@id='default']"))
+    defaults.set("id", "alternate_credit")
+    defaults.find("DefaultCurve[@name='CPTY_B']").text = "Default/USD/CPTY_B_ALT"
+    root.append(defaults)
+    market.write(market_path, encoding="utf-8", xml_declaration=True)
+
+    curve_path = shared / "curveconfig.xml"
+    curves = ET.parse(curve_path)
+    default_curves = curves.getroot().find("DefaultCurves")
+    curve = deepcopy(default_curves.find("DefaultCurve[CurveId='CPTY_A_SR_USD']"))
+    curve.find("CurveId").text = "CPTY_B_ALT"
+    recovery = curve.find("RecoveryRate")
+    recovery.text = recovery.text.replace("/CPTY_A/", "/CPTY_B_ALT/")
+    quotes = [f"20160205 {recovery.text} 0.4"]
+    for quote in curve.findall("Quotes/Quote"):
+        quote.text = quote.text.replace("/CPTY_A/", "/CPTY_B_ALT/")
+        quotes.append(f"20160205 {quote.text} 0.02")
+    default_curves.append(curve)
+    curves.write(curve_path, encoding="utf-8", xml_declaration=True)
+    with (shared / "market_20160205.txt").open("a") as stream:
+        stream.write("\n" + "\n".join(quotes) + "\n")
+
+
+def _role_case(source, destination, *, pricing, simulation, alternate_credit=False):
+    template = ET.parse(source / "MarketRisk/Input/portfolio_parsensi.xml").getroot().find(
+        "Trade[@id='SWAP_EUR']")
+    swap = _swap(template, "Role-Swap", "CPTY_B", "EUR", 10_000, 0.025,
+                 "20160209", "20210209", pay_fixed=False)
+    case = _stage(source, destination, "swap", (swap,),
+                  analytics=("npv", "cashflow", "simulation", "xva"), seed=42)
+    sim_path = case / "Input/simulation.xml"
+    sim = ET.parse(sim_path)
+    sim.getroot().find("./Parameters/Samples").text = "4"
+    sim.write(sim_path, encoding="utf-8", xml_declaration=True)
+    entry = case / "Input/ore.xml"
+    ore = ET.parse(entry)
+    root = ore.getroot()
+    for name, selection in (("pricing", pricing), ("simulation", simulation)):
+        root.find(f"./Markets/Parameter[@name='{name}']").text = selection
+    npv = root.find("./Analytics/Analytic[@type='npv']")
+    for name in ("additionalResults", "additionalResultsReportPrecision"):
+        node = npv.find(f"Parameter[@name='{name}']")
+        if node is not None:
+            npv.remove(node)
+    ore.write(entry, encoding="utf-8", xml_declaration=True)
+    if alternate_credit:
+        _configure_alternate_credit(case)
+    return case
+
+
+def _pair(source, destination, **roles):
+    native = _role_case(source, destination / "native", **roles)
+    candidate = _role_case(source, destination / "candidate", **roles)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    assert not (candidate / "Output").exists()
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    assert not (candidate / "Output").exists()
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
+    manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
+    assert manifest["core_analytics_complete"]
+    assert manifest["capability"] == "exposure_linear_lgm_original"
+    return native / "Output", candidate / "Output", hashes
+
+
+def _rows(output, report):
+    with (output / report).open() as stream:
+        return list(csv.DictReader(stream))
+
+
+def _sparse_data(path):
+    raw = path.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return [row for row in raw.decode().splitlines() if row and not row.startswith("#")]
+
+
+def _numeraires(output):
+    return {(int(day), int(sample)): float(value)
+            for day, sample, key, value in csv.reader(_sparse_data(output / "scenariodata.csv.gz"))
+            if key == "4"}
+
+
+def _assert_parity(native, candidate):
+    for report in ("npv.csv", "xva.csv", "rawcube.csv",
+                   "exposure_nettingset_CPTY_B.csv", "exposure_trade_Role-Swap.csv"):
+        assert (native / report).read_bytes() == (candidate / report).read_bytes(), report
+    assert len(_rows(native, "rawcube.csv")) == 325
+    assert _sparse_data(native / "cube.csv.gz") == _sparse_data(candidate / "cube.csv.gz")
+    native_nums, candidate_nums = (_numeraires(output) for output in (native, candidate))
+    assert native_nums.keys() == candidate_nums.keys()
+    assert len(native_nums) == 324
+    for key, value in native_nums.items():
+        assert candidate_nums[key] == pytest.approx(value, rel=0., abs=5.e-11)
+    flows = _rows(native, "flows.csv")
+    other = _rows(candidate, "flows.csv")
+    assert len(flows) == len(other) == 15
+    for left, right in zip(flows, other, strict=True):
+        assert left.keys() == right.keys()
+        for name, value in left.items():
+            if value == right[name]:
+                continue
+            assert name in {"Amount", "Coupon", "Accrual", "AccruedAmount", "fixingValue",
+                            "Notional", "DiscountFactor", "PresentValue", "FXRate(Local-Base)",
+                            "PresentValue(Base)"}, (name, value, right[name])
+            assert float(right[name]) == pytest.approx(float(value), rel=0., abs=2.e-10), name
+
+
+def _assert_only_entrypoint_changed(baseline, current):
+    assert baseline.keys() == current.keys()
+    assert {name for name in current if current[name] != baseline[name]} == {
+        "Examples/Case/Input/ore.xml"}
+
+
+def _cva(output):
+    return float(_rows(output, "xva.csv")[0]["CVA"])
+
+
+def test_native_static_xva_simulation_credit_role(original_sources, tmp_path):
+    results = {}
+    for arm, pricing, simulation in (
+        ("shared", "libor", "libor"),
+        ("simulation", "libor", "libor_alternate_credit"),
+        ("pricing", "libor_alternate_credit", "libor"),
+    ):
+        results[arm] = _pair(original_sources, tmp_path / arm, pricing=pricing,
+                             simulation=simulation, alternate_credit=True)
+        _assert_parity(*results[arm][:2])
+    for arm in ("simulation", "pricing"):
+        _assert_only_entrypoint_changed(results["shared"][2], results[arm][2])
+    for owner in (0, 1):
+        shared, simulation, pricing = (results[arm][owner]
+                                       for arm in ("shared", "simulation", "pricing"))
+        for report in ("npv.csv", "flows.csv", "rawcube.csv",
+                       "exposure_nettingset_CPTY_B.csv", "exposure_trade_Role-Swap.csv"):
+            assert (shared / report).read_bytes() == (simulation / report).read_bytes()
+            assert (shared / report).read_bytes() == (pricing / report).read_bytes()
+        assert _cva(simulation) > _cva(shared) > 0
+        assert _cva(pricing) == _cva(shared)

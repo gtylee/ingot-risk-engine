@@ -1,11 +1,16 @@
 from datetime import date
 from math import fsum
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from ingot.adapters.scenario_inputs.exposure_swap_mark_run import store_native_swap_cube
-from ingot.adapters.report_inputs.exposure_ccs_xva_source import default_increments
+from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
+    build_selected_ccs_credit, default_increments,
+)
+from ingot.errors import UnsupportedInputError
+from ingot.market_types import ResolvedMarketRole, ResolvedObjectMapping
 from ingot.exposure.closeout import DefaultProbabilityIncrements
 from ingot.exposure.kernels import (
     DeflatedExposureProfiles, DiscountedMarkCube, NumerairePaths, TradeMarkCube,
@@ -129,3 +134,20 @@ def test_exposure_report_basel_means_follow_pinned_ore_calendar_integration():
     assert rows[2].values["TimeWeightedBaselEPE"] == pytest.approx(expected, abs=1e-12)
     assert basel == (rows[2].values["TimeWeightedBaselEPE"],
                      rows[2].values["TimeWeightedBaselEEPE"])
+
+
+def test_selected_simulation_credit_does_not_fall_back_to_pricing_obligor():
+    mapping = ResolvedObjectMapping("DefaultCurves", "pricing_credit",
+                                    {"CP": "Default/USD/CP"}, {"CP": "pricing_credit"})
+    pricing = ResolvedMarketRole("pricing", "pricing", "pricing",
+                                 {"DefaultCurves": mapping})
+    empty = ResolvedObjectMapping("DefaultCurves", "simulation_credit", {}, {})
+    simulation = ResolvedMarketRole("simulation", "simulation", "simulation",
+                                    {"DefaultCurves": empty})
+    assembly = SimpleNamespace(roles={
+        "pricing": SimpleNamespace(selector=pricing),
+        "simulation": SimpleNamespace(selector=simulation),
+    })
+    with pytest.raises(UnsupportedInputError, match="simulation role is missing"):
+        build_selected_ccs_credit(
+            assembly, ("CP",), (date(2020, 1, 1),), market_role="simulation")

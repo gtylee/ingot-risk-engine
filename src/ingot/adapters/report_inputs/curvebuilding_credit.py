@@ -81,7 +81,7 @@ def _selected_names(role: ResolvedMarketRole, selected: tuple[tuple[str, str, st
     mappings = role.objects["DefaultCurves"].values
     for item_role, name, reference in selected:
         if item_role != "credit" or mappings.get(name) != reference:
-            raise _CreditSourceError("selected default curve differs from resolved pricing market role")
+            raise _CreditSourceError(f"selected default curve differs from resolved {role.role} market role")
 
 
 def _spread_series(
