@@ -70,6 +70,7 @@ def _install_scope(monkeypatch):
             source=SimpleNamespace(assembly=SimpleNamespace(
                 label="source assembly", assert_sources_unchanged=lambda: None)),
             csa_source=SimpleNamespace(assert_unchanged=lambda: None),
+            active_csa=None,
         )
 
     monkeypatch.setattr(report_cli, "build_observation_exercise_exposure", compute)
@@ -181,9 +182,10 @@ def _install_complete(monkeypatch):
                 "exposure_trade_unsupported_observation_scoped.csv": "computed exposure",
                 "exposure_nettingset_incomplete_observation_scoped.csv": "now complete set"}
 
-    def simulation(generated, market, cube, assembly, *, process):
+    def simulation(generated, market, cube, assembly, *, process, closeout_raw_cube=None):
         assert (market, cube, assembly.label, process) == (
             "source market", "same complete cube", "source assembly", "source process")
+        assert closeout_raw_cube is None
         return b"computed native cube", b"computed native scenarios"
 
     def side(assembly, *, netting_sets, dates, expected_netting_sha256):
