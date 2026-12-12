@@ -19,6 +19,7 @@ from ingot.adapters.report_inputs.original_curves import (
 )
 from ingot.reports.additional_result_serialization import render_configured_additional_results
 from ingot.adapters.report_inputs.source_cpi_calibration import publish_cpi_calibration
+from ingot.adapters.report_inputs.source_commodity_calibration import publish_source_commodity_calibration
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
 from ingot.reports.curves import render_curves_csv
@@ -152,6 +153,12 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
                     raise UnsupportedInputError("CPI calibration output filename collides with another report")
                 reports.update(scoped_reports)
                 statuses.extend(scoped_status)
+                commodity_reports, commodity_status = publish_source_commodity_calibration(
+                    assembly, precision=coverage.request.todays_market_calibration_precision)
+                if set(commodity_reports) & set(reports):
+                    raise UnsupportedInputError("commodity calibration output filename collides with another report")
+                reports.update(commodity_reports)
+                statuses.extend(commodity_status)
     for analytic in sorted(set(active)-{"npv","cashflow","curves","simulation","xva",
                                       "xvaSensitivity"}):
         block(analytic,analytic,"heterogeneous report analytic is outside scope")
