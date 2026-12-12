@@ -158,7 +158,8 @@ def price_overnight_optionlet_path_coupons(optionlets, dates, market, fixings_by
     return {trade: marks for trade, marks in by_trade.items()}
 
 
-def iter_overnight_path_contributions(coupons, dates, market, observed_fixings):
+def iter_overnight_path_contributions(coupons, dates, market, observed_fixings, *,
+                                      capture_payment=None):
     """Accumulate released daily fixings once, then telescope future forecasts.
 
     For bounded native QL compounded coupons, at each event row the realized
@@ -202,4 +203,6 @@ def iter_overnight_path_contributions(coupons, dates, market, observed_fixings):
                 end = market.conditional_bond(coupon.currency, valuation, coupon.value_dates[-1], curve=curve)
                 remaining = start/end
             amount = compounded_coupon_amount(coupon,prefix,remaining)
+            if capture_payment is not None and valuation == max(asof, coupon.fixing_dates[-1]):
+                capture_payment(coupon, amount)
             yield coupon,row,market.cashflow_mark(coupon.currency,amount,valuation,coupon.pay_date)

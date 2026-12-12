@@ -10,78 +10,49 @@ import numpy as np
 
 from ingot.exposure.native import raw_mark_cube
 from ingot.native_scenarios import _bindings
-from ingot.scenario_pricing.lgm_overnight_path_marks import iter_overnight_rate_path_states
-from ingot.scenario_pricing.lgm_rate_fixings import LgmIndexFixings
-from ingot.conventions.indices import make_index
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
-from ingot.scenario_pricing.lgm_swap_paths import ResolvedForwardSource, iter_resolved_swap_terms
+from ingot.scenario_pricing.lgm_swap_paths import LgmSwapPathBindings
 from ingot.simulation.lgm import LGM1F
 from ingot.staged_api_types import PreparedPlan, StagedScenarios, SwapValuations
 
 
-def _paid_paths(plan: PreparedPlan, market: LgmScenarioMarket, bindings) -> dict[str, np.ndarray]:
-    dates, paths = market.paths.grid.calendar_dates, market.paths
-    result = {trade.trade_id: np.zeros((len(dates), len(paths.path_ids)), dtype=float)
-              for trade in plan.request.portfolio.trades}
-    rates = {(term.flow.trade_id, term.flow.leg_no, term.flow.cashflow_no, term.row): term.rate
-             for term in iter_resolved_swap_terms(bindings.cashflows, dates,
-                 bindings.observed_fixings, bindings.index_periods, bindings.index_backfills,
-                 bindings.asof_fixing_treatment)}
-    for flow in bindings.cashflows:
-        if flow.pay_date <= dates[0]:
-            continue
-        fixing = flow.fixing_date
-        # The pathwise paid amount uses the exact contractual reset date. It
-        # must not take a later scenario row at (or after) coupon payment.
-        row = 0 if fixing is None or fixing <= dates[0] else dates.index(fixing)
-        rate = rates.get((flow.trade_id, flow.leg_no, flow.cashflow_no, row))
-        if rate is None:
-            raise ValueError(f"swap payment has no resolved paid coupon rate: "
-                             f"{flow.trade_id}/{flow.leg_no}/{flow.cashflow_no} at grid row {row}")
-        if isinstance(rate, ResolvedForwardSource):
-            rate = market.forward_rate(rate.index, rate.valuation_date, rate.period.value_date,
-                                       rate.period.maturity_date, rate.period.accrual)
-        amount = flow.notional * flow.accrual * (flow.gearing * np.asarray(rate) + flow.spread)
-        if flow.payer:
-            amount = -amount
-        result[flow.trade_id][dates.index(flow.pay_date)] += amount
-    if bindings.overnight_coupons:
-        indices = {}
-        for coupon in bindings.overnight_coupons:
-            if coupon.index not in indices:
-                history = {day: value for (name, day), value
-                           in bindings.overnight_observed_fixings.items() if name == coupon.index}
-                indices[coupon.index] = LgmIndexFixings(
-                    market, coupon.index,
-                    make_index(coupon.index, override=plan.request.market.index_conventions.override(coupon.index)),
-                    history)
-        final_rates = {}
-        observed = bindings.overnight_observed_fixings
-        for coupon, row, _prefix, _remaining, rate in iter_overnight_rate_path_states(
-                bindings.overnight_coupons, dates, market, indices):
-            last_fixing = coupon.fixing_dates[-1]
-            if dates[row] == last_fixing:
-                final_rates[(coupon.trade_id, coupon.leg_no, coupon.cashflow_no)] = rate
-        for coupon in bindings.overnight_coupons:
-            if coupon.pay_date <= dates[0]:
-                continue
-            key = (coupon.trade_id, coupon.leg_no, coupon.cashflow_no)
-            rate = final_rates.get(key)
-            # A fully fixed but unpaid coupon has no scenario event row at its
-            # final fixing. Reconstruct its contractual compounded rate from
-            # the same daily observations used by the ordinary pricing path.
-            if rate is None and coupon.fixing_dates[-1] <= dates[0]:
-                product = 1.0
-                for fixing, weight in zip(coupon.fixing_dates, coupon.weights, strict=True):
-                    product *= 1.0 + observed[coupon.index, fixing] * weight
-                rate = (product - 1.0) / coupon.rate_accrual
-            if rate is None:
-                raise ValueError(f"overnight payment has no resolved paid coupon rate: {key}")
-            amount = coupon.notional * coupon.accrual * (coupon.gearing * rate + coupon.spread)
-            if coupon.payer:
-                amount = -amount
-            result[coupon.trade_id][dates.index(coupon.pay_date)] += amount
-    return result
+class _SwapPaymentCapture:
+    """Record the same signed amount used in a coupon's final fixing mark.
+
+    Only requested by staged single-currency valuation. Ordinary marks need
+    neither a payment cube nor a second pass over coupon fixings.
+    """
+
+    def __init__(self, bindings: LgmSwapPathBindings, trade_ids: tuple[str, ...]):
+        paths = bindings.market.paths
+        dates = paths.grid.calendar_dates
+        self._shape = (len(dates), len(paths.path_ids))
+        self._trade_ids = trade_ids
+        self._date_rows = {day: row for row, day in enumerate(dates)}
+        self._live = tuple(flow for flow in (*bindings.cashflows, *bindings.overnight_coupons)
+                           if flow.pay_date > dates[0])
+        self._amounts = {}
+
+    @staticmethod
+    def _key(flow):
+        return flow.trade_id, flow.leg_no, flow.cashflow_no
+
+    def record(self, flow, amount):
+        key = self._key(flow)
+        if key in self._amounts:
+            raise ValueError(f"duplicate swap payment capture: {key}")
+        self._amounts[key] = amount
+
+    def finish(self) -> dict[str, np.ndarray]:
+        result = {trade: np.zeros(self._shape, dtype=float) for trade in self._trade_ids}
+        # Keep contractual allocation order, independent of the fixing order in
+        # which the mark traversal discovered the individual paid amounts.
+        for flow in self._live:
+            key = self._key(flow)
+            if key not in self._amounts:
+                raise ValueError(f"swap payment has no resolved paid coupon rate: {key}")
+            result[flow.trade_id][self._date_rows[flow.pay_date]] += self._amounts[key]
+        return result
 
 
 def value_staged_swap(*, plan: PreparedPlan, scenarios: StagedScenarios | LgmScenarioMarket,
@@ -108,13 +79,13 @@ def value_staged_swap(*, plan: PreparedPlan, scenarios: StagedScenarios | LgmSce
         raise ValueError("supplied scenario states differ from prepared model, curves, grid or identity")
     bindings = _bindings(active_plan.request, active_plan.cashflows, market,
                           overnight_coupons=active_plan.overnight_coupons)
-    marks_by_trade = price(bindings).marks
-    # Paid-flow resolution shares these exact immutable bindings and market.
     trade_ids = tuple(trade.trade_id for trade in active_plan.request.portfolio.trades)
+    paid = _SwapPaymentCapture(bindings, trade_ids)
+    marks_by_trade = price(bindings, capture_payment=paid.record).marks
     marks = {key: marks_by_trade[key] for key in trade_ids}
     cube = raw_mark_cube(paths=paths, marks=marks, trade_ids=trade_ids)
     return SwapValuations(paths.grid.calendar_dates, paths.identity, trade_ids, marks,
-                          _paid_paths(active_plan, market, bindings), cube, active_plan.assignments)
+                          paid.finish(), cube, active_plan.assignments)
 
 
 def swap_state_coordinate_delta(*, plan: PreparedPlan,

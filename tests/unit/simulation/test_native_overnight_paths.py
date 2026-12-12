@@ -9,7 +9,7 @@ import QuantLib as ql
 
 from ingot import (
     AnalyticsSelection, IndexConventionRegistry, IndexOverrideSpec, ModelConfiguration,
-    Portfolio, ValuationSettings, run,
+    Portfolio, ValuationSettings, prepare, run, simulate, value,
 )
 from ingot.aad_lgm import prepare_lgm_xva
 from ingot.cashflows.native_path_book import compile_native_swap_path_book
@@ -76,6 +76,8 @@ def _oracle_conditional_marks(req, market, trade, declaration):
                 (d<dates[0] or req.settings.today_fixing=="historical" and d==dates[0])}
                for _ in range(count)]
     result = np.zeros((len(dates),count))
+    paid = np.zeros_like(result)
+    date_rows = {day: row for row, day in enumerate(dates)}
     raw_curves = market.projection_curves[declaration.identifier].curve
     for row,day in enumerate(dates):
         if not any(pay>day for pay in pay_dates):
@@ -104,9 +106,15 @@ def _oracle_conditional_marks(req, market, trade, declaration):
                     total=0.
                     for sign,coupon in rows:
                         if coupon.date()>qday:
-                            total += sign*coupon.amount()*dcurve.discount(coupon.date())
+                            signed = sign * coupon.amount()
+                            total += signed * dcurve.discount(coupon.date())
+                            last_fixing = (coupon.fixingDates()[-1].to_date()
+                                           if isinstance(coupon, ql.OvernightIndexedCoupon)
+                                           else dates[0])
+                            if day == max(dates[0], last_fixing):
+                                paid[date_rows[coupon.date().to_date()], path] += signed
                     result[row,path]=total*spot[path]
-    return result,fixing_dates,pay_dates
+    return result,paid,fixing_dates,pay_dates
 
 
 def _single_request(*, historical_today=True):
@@ -168,10 +176,16 @@ def test_configured_cad_overnight_partial_fixings_full_path_quantlib_repricing(h
         assert c.rate_accrual==pytest.approx(fsum(c.weights) if c.rate_basis=="index" else c.accrual,
                                            abs=1e-13)
         assert c.accrual!=pytest.approx(fsum(c.weights),abs=1e-5)
-    curves={c.curve_id:c.resolve(ASOF) for c in req.market.curves}
-    market=_market(req,book.term_cashflows,curves,overnight_coupons=book.overnight_coupons)
-    oracle,fixing_dates,pay_dates=_oracle_conditional_marks(req,market,req.portfolio.trades[0],declaration)
+    plan = prepare(request=req)
+    scenarios = simulate(plan=plan)
+    staged = value(plan=plan, scenarios=scenarios.market)
+    oracle, paid, fixing_dates, pay_dates = _oracle_conditional_marks(
+        req, scenarios.market, req.portfolio.trades[0], declaration)
     np.testing.assert_allclose(result.exposure.raw_cube.marks.array[0].T,oracle,atol=1e-7,rtol=1e-12)
+    np.testing.assert_array_equal(staged.raw_cube.marks.array, result.exposure.raw_cube.marks.array)
+    # QuantLib independently materializes coupon amounts after replaying the
+    # fixing history. Every non-pay row must be zero and no flow is counted twice.
+    np.testing.assert_allclose(staged.paid_flows["trade"], paid, atol=1e-7, rtol=1e-12)
     assert result.pricing.npvs["trade"]==pytest.approx(oracle[0,0],abs=1e-7)
     assert result.simulation.grid.calendar_dates==tuple(sorted(set(req.scenario.observation_dates) |
         {d for d in fixing_dates|pay_dates if d>ASOF}))
@@ -184,8 +198,6 @@ def test_configured_cad_overnight_partial_fixings_full_path_quantlib_repricing(h
 
 
 def test_staged_cad_overnight_fully_fixed_unpaid_coupon_matches_run_paid_flow():
-    from ingot import prepare, simulate, value
-
     req, declaration = _single_request()
     trade = req.portfolio.trades[0]
     legs = tuple(replace(leg, start=date(2024, 1, 29)) for leg in trade.legs)
@@ -246,7 +258,7 @@ def test_native_mixed_currencies_overnight_foreign_mark_conversion_and_shared_ne
     req,declaration,foreign=_cross_overnight_request()
     paths,ex,xva=run_cross_currency_lgm(req)
     market,_,bindings,_=resolve_cross_currency_source(req,allow_overnight=True)
-    oracle,_,_=_oracle_conditional_marks(req,market,foreign,declaration)
+    oracle,_,_,_=_oracle_conditional_marks(req,market,foreign,declaration)
     np.testing.assert_allclose(ex.raw_cube.marks.array[1].T,oracle,atol=1e-7,rtol=1e-12)
     assert len(bindings.overnight_coupons)==1
     assert set(ex.raw_cube.trade_ids)=={t.trade_id for t in req.portfolio.trades}
@@ -286,7 +298,7 @@ def test_negative_rates_two_overnight_legs_without_term_cashflows():
     native=run(req)
     market=_market(req,(),{c.curve_id:c.resolve(ASOF) for c in curves},
                    overnight_coupons=book.overnight_coupons)
-    oracle,_,_=_oracle_conditional_marks(req,market,trade,declaration)
+    oracle,_,_,_=_oracle_conditional_marks(req,market,trade,declaration)
     np.testing.assert_allclose(native.exposure.raw_cube.marks.array[0].T,oracle,atol=1e-7,rtol=1e-12)
     assert native.pricing.npvs[trade.trade_id]==pytest.approx(oracle[0,0],abs=1e-7)
     _check_exposure(req,native.simulation,native.exposure,native.xva)

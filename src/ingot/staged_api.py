@@ -1,7 +1,7 @@
 """Staged native LGM swap and European equity option valuation API.
 
 The first vertical slice deliberately supports the existing exact, single
-currency term-swap route only.  Preparation resolves the immutable cashflow
+currency swap route. Preparation resolves the immutable cashflow
 book and native market plan; simulation is the only stage that draws paths;
 valuation accepts a supplied conditional market and never starts a generator.
 """
@@ -14,14 +14,13 @@ from typing import Mapping
 
 import numpy as np
 
-from ingot.cashflows.native_path_book import compile_native_swap_path_book
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.domain.equity_option import EquityOptionContract
 from ingot.domain.native_analytics import NativeScenarioConfiguration
 from ingot.domain.trades import Swap
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_recipes import resolve_native_curves
-from ingot.native_scenarios import prepare_native_lgm_market, _netting
+from ingot.native_scenarios import prepare_native_swap_scenario, _netting
 from ingot.products.european_option_capability import (
     DatedEquityBlackOption, EQUITY_EUROPEAN_OPTION,
 )
@@ -57,15 +56,11 @@ def prepare(*, request: AnalyticsRequest) -> PreparedPlan | EquityOptionPlan:
         raise UnsupportedAnalyticsError(
             "staged API supports single-currency native LGM term swaps "
             "(including supported overnight coupons) or one European equity option")
-    book = compile_native_swap_path_book(request.portfolio.trades, request.settings,
-        request.market.index_conventions, allow_overnight=True)
-    flows = book.term_cashflows
     built, _ = resolve_native_curves(request.market)
     curves = {key: curve.resolve(request.context.asof) for key, curve in built.items()}
-    market_plan = prepare_native_lgm_market(request, flows, curves, initial_fx_spots={},
-                                            overnight_coupons=book.overnight_coupons)
-    assignments = _netting(request)
-    return PreparedPlan(request, flows, book.overnight_coupons, market_plan, assignments)
+    book, market_plan = prepare_native_swap_scenario(request, curves)
+    return PreparedPlan(request, book.term_cashflows, book.overnight_coupons,
+                        market_plan, _netting(request))
 
 
 def simulate(*, plan: PreparedPlan, observation_dates: tuple[date, ...] | None = None) -> StagedScenarios:
@@ -109,7 +104,7 @@ def value(*, plan: PreparedPlan | EquityOptionPlan,
             marks, base_npv)
     return value_staged_swap(
         plan=plan, scenarios=scenarios,
-        price=lambda bindings: SWAP.invoke("value_on_states", bindings),
+        price=lambda bindings, **controls: SWAP.invoke("value_on_states", bindings, **controls),
     )
 
 def state_coordinate_delta(*, plan: PreparedPlan | EquityOptionPlan,

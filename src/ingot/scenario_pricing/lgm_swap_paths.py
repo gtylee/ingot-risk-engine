@@ -258,12 +258,13 @@ def build_lgm_swap_path_bindings(
     )
 
 
-def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
-    """Revalue complete swap coupons in the domestic LGM measure."""
+def price_lgm_swap_path_marks(bindings: LgmSwapPathBindings, *,
+                              capture_payment=None) -> LgmSwapPathMarks:
+    """Revalue coupons, optionally capturing signed amounts at exact fixing rows."""
     if not isinstance(bindings, LgmSwapPathBindings):
         raise TypeError("swap path pricing requires LgmSwapPathBindings; generic bond coupons omit principal")
     with bindings.market.reuse_bonds_by_row():
-        return _price_lgm_swap_path_marks(bindings)
+        return _price_lgm_swap_path_marks(bindings, capture_payment=capture_payment)
 
 
 def _evaluate_forward(market, source):
@@ -279,7 +280,7 @@ def local_swap_coupon_amount(scale, rate, spread, gearing=1.0):
 
 def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
                                  index_periods, index_backfills, asof_fixing_treatment,
-                                 *, backfill_market=None, valuation_row=None):
+                                 *, backfill_market=None, valuation_row=None, capture_payment=None):
     sources = _backfill_sources(cashflows, index_backfills)
     # Preserve the native eager backfill evaluation order and errors.
     fixing_market = market if backfill_market is None else backfill_market
@@ -296,6 +297,10 @@ def _iter_term_path_contributions(cashflows, dates, market, observed_fixings,
         scale = flow.notional * flow.accrual
         amount = local_swap_coupon_amount(-scale if flow.payer else scale, rate, flow.spread,
                                           flow.gearing)
+        if capture_payment is not None:
+            fixing = flow.fixing_date
+            if dates[term.row] == (dates[0] if fixing is None else max(dates[0], fixing)):
+                capture_payment(flow, amount)
         yield flow, term.row, market.cashflow_mark(
             flow.currency, amount, dates[term.row], flow.pay_date)
 
@@ -309,12 +314,17 @@ def iter_swap_path_contributions(cashflows, dates, market, observed_fixings,
         yield flow.trade_id,row,mark
 
 
-def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMarks:
+def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings, *,
+                               capture_payment=None) -> LgmSwapPathMarks:
     market = bindings.market
     dates = market.paths.grid.calendar_dates
     count = len(market.paths.path_ids)
     trades = dict.fromkeys(flow.trade_id for flow in (*bindings.cashflows, *bindings.overnight_coupons))
     results = {trade: np.zeros((len(dates), count), dtype=float) for trade in trades}
+    contributions = _iter_term_path_contributions(
+        bindings.cashflows, dates, market, bindings.observed_fixings,
+        bindings.index_periods, bindings.index_backfills, bindings.asof_fixing_treatment,
+        capture_payment=capture_payment)
     if bindings.overnight_coupons:
         ranks = {trade:i for i,trade in enumerate(trades)}
         def order(item):
@@ -322,16 +332,12 @@ def _price_lgm_swap_path_marks(bindings: LgmSwapPathBindings) -> LgmSwapPathMark
             return row,ranks[flow.trade_id],flow.leg_no,flow.cashflow_no
         overnight = sorted(bindings.overnight_coupons,
                            key=lambda c:(ranks[c.trade_id],c.leg_no,c.cashflow_no))
-        terms = _iter_term_path_contributions(bindings.cashflows,dates,market,bindings.observed_fixings,
-                    bindings.index_periods,bindings.index_backfills,bindings.asof_fixing_treatment)
-        on = iter_overnight_path_contributions(overnight,dates,market,bindings.overnight_observed_fixings)
-        for flow,row,mark in merge(terms,on,key=order):
-            results[flow.trade_id][row] += mark
-    else:
-        for trade, row, contribution in iter_swap_path_contributions(
-                bindings.cashflows, dates, market, bindings.observed_fixings,
-                bindings.index_periods, bindings.index_backfills, bindings.asof_fixing_treatment):
-            results[trade][row] += contribution
+        on = iter_overnight_path_contributions(
+            overnight, dates, market, bindings.overnight_observed_fixings,
+            capture_payment=capture_payment)
+        contributions = merge(contributions, on, key=order)
+    for flow, row, mark in contributions:
+        results[flow.trade_id][row] += mark
     return LgmSwapPathMarks(dates, market.paths.identity, results, market.paths.model_spec_fingerprint)
 
 

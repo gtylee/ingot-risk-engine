@@ -1,12 +1,20 @@
 # Staged product API
 
-The public staged entry point supports single currency native LGM term swaps
-and one European equity option. Swap preparation resolves the dated cashflow
-book and native market plan; simulation generates one scenario market; value
-returns exact signed marks and paid coupons before exposure aggregation.
-`value` accepts an already built `LgmScenarioMarket`; it never invokes a
-generator. Supplied LGM states must match the prepared grid, model, curves,
-currency and convention identity.
+The public staged entry point supports single-currency native LGM swaps with
+term or supported compounded overnight coupons, and one European equity
+option. Swap preparation uses the same cashflow book compiler, named discount
+and projection roles, and exact event-grid construction as ordinary
+`run(AnalyticsRequest)`. Simulation generates one scenario market. The
+valuation step consumes that market and returns signed marks and paid coupons
+before any exposure aggregation. Supplied LGM states must match the prepared
+grid, model, curves, currency and convention identity; `value` never draws
+paths.
+
+For payments, `value` captures the undiscounted coupon amounts from the same
+pricing pass that produces the marks. Future floating coupons lock their
+amount on the final fixing date, fully fixed but unpaid coupons use the
+already-known history, and amounts enter the ledger on the payment date.
+Ordinary `run(AnalyticsRequest)` returns marks without building this ledger.
 
 ```python
 from ingot import EPE, ENE, PFE, prepare, simulate, value, exposure
