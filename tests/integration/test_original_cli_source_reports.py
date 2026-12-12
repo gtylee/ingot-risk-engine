@@ -71,7 +71,8 @@ def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_pa
         "cva_sensitivity_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_A.csv",
         "todaysmarketcalibration_rates_scoped.csv",
         "todaysmarketcalibration_cashflows_rates_scoped.csv", "todaysmarketcalibration_coverage.json",
-        "ingot_original_report_manifest.json",
+        "todaysmarketcalibration_volatility_coverage.json",
+        "marketdata.csv", "fixings.csv", "dividends.csv", "ingot_original_report_manifest.json",
     ), capsys)
     import csv
     output = ore_xml.parent.parent / "Output/fx"
@@ -99,7 +100,9 @@ def test_raw_fra_original_xml_publishes_ordered_npv_cashflow_and_manifest(tmp_pa
         "cva_sensitivity_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_A.csv",
         "todaysmarketcalibration_rates_scoped.csv",
         "todaysmarketcalibration_cashflows_rates_scoped.csv", "todaysmarketcalibration_coverage.json",
-        "ingot_original_report_manifest.json",
+        "todaysmarketcalibration_volatility_scoped.csv",
+        "todaysmarketcalibration_volatility_coverage.json",
+        "marketdata.csv", "fixings.csv", "dividends.csv", "ingot_original_report_manifest.json",
     ), capsys)
     import csv
     output = ore_xml.parent.parent / "Output/fra"
@@ -135,7 +138,8 @@ def test_raw_capfloor_original_xml_publishes_ordered_reports_and_manifest(tmp_pa
         "cva_sensitivity_nettingset_CPTY_B.csv", "colva_nettingset_CPTY_B.csv",
         "todaysmarketcalibration_rates_scoped.csv",
         "todaysmarketcalibration_cashflows_rates_scoped.csv", "todaysmarketcalibration_coverage.json",
-        "ingot_original_report_manifest.json",
+        "todaysmarketcalibration_volatility_coverage.json",
+        "marketdata.csv", "fixings.csv", "dividends.csv", "ingot_original_report_manifest.json",
     ), capsys)
 
 
