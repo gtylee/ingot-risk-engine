@@ -22,6 +22,7 @@ _FAILURES = {
     "volatility_config_id": "volatility configuration ID",
     "volatility_config_id_ordinary": "volatility configuration ID",
     "volatility_config_id_forward_only": "volatility configuration ID",
+    "underlying_in_index_namespace": "equity sensitivity underlying 'USD-LIBOR-3M' is in the ORE index namespace",
 }
 
 
@@ -32,7 +33,14 @@ def _stage(case: Path, arm: str) -> None:
     today = raw / "todaysmarket.xml"
     market = raw / "marketdata.txt"
     configurations = ET.parse(config)
-    if arm.startswith("equity_config_id"):
+    if arm.startswith("underlying_in_index_namespace"):
+        for filename in ("portfolio.xml", "todaysmarket.xml", "marketdata.txt",
+                         "sensitivity.xml", "simulation.xml"):
+            path = raw / filename
+            path.write_text(path.read_text().replace("ACME", "USD-LIBOR-3M"))
+        configurations = ET.ElementTree(ET.fromstring(
+            config.read_text().replace("ACME", "USD-LIBOR-3M")))
+    elif arm.startswith("equity_config_id"):
         selected = configurations.find("./EquityCurves/EquityCurve")
         selected.find("CurveId").text = "ACME-CURVE"
         for field in ("SpotQuote", "Quotes/Quote"):
@@ -110,7 +118,7 @@ def test_fresh_native_equity_object_identity_effects(tmp_path, arm, counts):
         assert len(rows) == count
         if name in {"npv.csv", "flows.csv"}:
             expected = _rows(GOLDEN / "sol_holdout" / name)
-            if arm.startswith("volatility_config_id"):
+            if arm.startswith("volatility_config_id") or "_forward_" in arm:
                 expected = [row for row in expected if row["#TradeId"] == "FWD-SHORT"]
             assert rows == expected
         if name == "sensitivity.csv" and arm == "equity_config_id":

@@ -215,3 +215,6 @@ configuration ID must also match the underlying for option pricing or an
 active sensitivity run: native ORE uses that ID to find the equity itself,
 so an independent alias can drop every option or omit configured volatility
 factors. Ordinary-only forward pricing does not use the volatility ID.
+The simulated equity name itself must also avoid the reserved index spelling,
+because the native dividend-curve lookup uses the same index-first resolver.
+Ordinary-only pricing is unaffected by this additional sensitivity guard.

@@ -193,7 +193,29 @@
         null,
         null,
         null
+      ],
+      "underlying_in_index_namespace": [
+        3,
+        4,
+        0,
+        0,
+        9
+      ],
+      "underlying_in_index_namespace_ordinary": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "underlying_in_index_namespace_forward_ordinary": [
+        1,
+        0,
+        null,
+        null,
+        null
       ]
-    }
+    },
+    "underlying_namespace_edit": "Rename the underlying and every selected equity/volatility configuration, market quote, trade, simulation and sensitivity reference from ACME to USD-LIBOR-3M."
   }
 }

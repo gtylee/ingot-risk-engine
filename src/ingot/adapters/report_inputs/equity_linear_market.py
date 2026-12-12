@@ -100,6 +100,11 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
                           "Equity", currency)
     vol_id = _curve_id(_mapping(roles, "EquityVolatilities", name, required_roles=role_names),
                        "EquityVolatility", currency)
+    # Native scenario dividend lookup goes through MarketImpl::yieldCurve,
+    # so the simulated equity name itself must not enter the index namespace.
+    if "sensitivity" in files and _index_namespace(name):
+        raise UnsupportedInputError(
+            f"equity sensitivity underlying {name!r} is in the ORE index namespace")
     # Native scenario construction queries the equity configuration by the
     # simulated name, not its selected physical ID; a miss silently changes carry.
     if "sensitivity" in files and equity_id != name:
