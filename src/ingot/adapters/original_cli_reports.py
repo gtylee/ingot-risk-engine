@@ -283,20 +283,22 @@ def _build_ccs(source: Path, *, scenario_backend: str = "numpy") -> OriginalCliR
 
 def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
     from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import build_linear_cli_path_artifacts
+    from ingot.adapters.report_inputs import source_calibration_publication as cal
 
-    root=ET.parse(source).getroot()
+    lane = "exposure_linear_lgm_original"
+    root = ET.parse(source).getroot()
     kinds = set(_portfolio_types(source, root))
     if "fxoption" in kinds:
         ordinary = _build_fx(source, native_live=True)
     elif generic_linear_exposure_candidate(kinds,source,root):
         from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_artifacts
-        reports, artifacts, active = build_heterogeneous_cli_artifacts(
+        reports, artifacts, active, assembly = build_heterogeneous_cli_artifacts(
             source, xva_sensitivity_base="xvaSensitivity" in _active_analytics(root))
-        return _bundle("exposure_linear_lgm_original", source, active, reports,
+        return cal.attach_source_calibration_reports(_bundle(lane, source, active, reports,
             all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
             ("active CSA CVA diagnostic"
              if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
-             "source-selected linear portfolio on shared paths and static credit"), artifacts)
+             "source-selected linear portfolio on shared paths and static credit"), artifacts), volatility_assembly=assembly)
     elif kinds == {"capfloor"}:
         ordinary = _build_capfloor(source)
     elif "forwardrateagreement" in kinds:
@@ -319,12 +321,13 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
         reports.update(computed)
         artifacts.extend(path_artifacts)
     complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
-    return _bundle("exposure_linear_lgm_original", source, ordinary.requested_analytics,
+    return cal.attach_source_calibration_reports(_bundle(lane, source, ordinary.requested_analytics,
                    reports, complete,
                    ("active CSA CVA diagnostic"
                     if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
                     "original raw FX/FRA/capfloor inactive-CSA static credit and named funding"),
-                   artifacts)
+                   artifacts))
+
 
 def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:
     from ingot.adapters.report_inputs.exposure_observation_exercise_cli import (
@@ -356,13 +359,12 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
 def build_original_cli_reports(
     ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
 ) -> OriginalCliReportBundle:
-    """Build a typed bundle from source ORE capabilities."""
+    """Build source ORE reports."""
     source = Path(ore_xml).resolve()
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         build_fixed_float_ccs_reports,
     )
     from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
-
     from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
 
     builders = {
@@ -387,9 +389,10 @@ def build_original_cli_reports(
             bundle = _build_ccs(source, scenario_backend=scenario_backend)
         else:
             raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
-        from ingot.adapters.report_inputs.source_calibration_publication import attach_source_calibration_reports
-
-        return attach_source_calibration_reports(bundle) if capability.startswith("exposure_") else bundle
+        if capability.startswith("exposure_") and capability != "exposure_linear_lgm_original":
+            from ingot.adapters.report_inputs import source_calibration_publication as cal
+            return cal.attach_source_calibration_reports(bundle)
+        return bundle
     except Exception as exc:
         root = ET.parse(source).getroot()
         requested = _active_analytics(root)
@@ -404,7 +407,7 @@ def build_original_cli_reports(
 def publish_original_cli_reports(
     bundle: OriginalCliReportBundle, output_dir: Path,
 ) -> dict[str, object]:
-    """Publish reports and retire prior owned outputs."""
+    """Publish the bundle."""
     return _publish(bundle, output_dir)
 
 

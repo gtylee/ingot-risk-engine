@@ -139,7 +139,8 @@ def _selected_axes(node):
     return tenor_values, strike_values
 
 
-def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
+def _source_spec(index, currency, node, stripping_ref, projection_ref, *,
+                 at_par_coupons, portfolio=()):
     allowed = {"CurveId", "CurveDescription", "VolatilityType", "OutputVolatilityType", "Extrapolation",
                "InterpolateOn", "InputType", "TimeInterpolation", "StrikeInterpolation", "InterpolationMethod",
                "IncludeAtm", "AtmTenors", "Calendar", "BusinessDayConvention", "DayCounter", "Tenors", "Strikes",
@@ -184,7 +185,7 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
             raise UnsupportedInputError("overnight cap/floor requires direct OptionletVolatilities and RateComputationPeriod")
         from ingot.capfloor.overnight import require_overnight_optionlet_bindings
         require_overnight_optionlet_bindings()
-        for trade in request.portfolio:
+        for trade in portfolio:
             if isinstance(trade,CapFloorTrade) and trade.index.upper()==index:
                 if _period(trade.index_period)!=_period(rate_computation_period):
                     raise UnsupportedInputError("overnight cap/floor coupon tenor differs from source RateComputationPeriod")
@@ -192,7 +193,7 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
         _setting(node,"Calendar"), _setting(node,"BusinessDayConvention"), _setting(node,"DayCounter"),
         settlement_days=settlement, input_type=input_type, volatility_type=_setting(node,"VolatilityType"),
         interpolate_on=interpolate_on, include_atm=_include_atm(node), quote_currency=_quote_currency(node,index,currency),
-        stripping_discount_reference=stripping_ref, projection_reference=projection_ref, at_par_coupons=request.use_at_par_coupons_curves,
+        stripping_discount_reference=stripping_ref, projection_reference=projection_ref, at_par_coupons=at_par_coupons,
         output_volatility_type=_setting(node,"OutputVolatilityType","Normal"), time_interpolation=time_interp,
         strike_interpolation=strike_interp, quote_includes_index_name=_flag(node,"QuoteIncludesIndexName"),
         # ORE enables extrapolation on the final constructed adapter. For
@@ -203,7 +204,9 @@ def _source_spec(request, index, currency, node, stripping_ref, projection_ref):
 
 def capfloor_calibration_specs(request: RunRequest) -> dict[str, CapFloorCalibrationSpec]:
     """Read the same validated selected configuration used by quote closure."""
-    return {index: _source_spec(request,index,currency,node,strip_ref,projection_ref)
+    return {index: _source_spec(index,currency,node,strip_ref,projection_ref,
+                               at_par_coupons=request.use_at_par_coupons_curves,
+                               portfolio=request.portfolio)
             for index,currency,node,strip_ref,projection_ref in _selected_nodes(request)}
 
 
@@ -259,7 +262,9 @@ def capfloor_quote_selections(request: RunRequest) -> tuple[CapFloorQuoteSelecti
     """Retain declared quote type, tenor/strike axes and input shift of used roles."""
     selections=[]
     for index,currency,node,strip_ref,projection_ref in _selected_nodes(request):
-        spec = _source_spec(request,index,currency,node,strip_ref,projection_ref)
+        spec = _source_spec(index,currency,node,strip_ref,projection_ref,
+                               at_par_coupons=request.use_at_par_coupons_curves,
+                               portfolio=request.portfolio)
         tenor_values,strike_values=_selected_axes(node)
         selections.append(CapFloorQuoteSelection(
             _quote_currency(node,index,currency), index, spec.rate_period,

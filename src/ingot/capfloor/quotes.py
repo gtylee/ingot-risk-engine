@@ -166,22 +166,21 @@ def decode_normal_capfloor_quote(quote_id: str, *, currency: str, index: str,
     return decode_capfloor_quote(quote_id, currency=currency, index=index, rate_period=rate_period)
 
 
-def source_shift_quote(snapshot, spec):
+def source_shift_quote(values: Mapping[str, float], spec: CapFloorCalibrationSpec):
     if spec.volatility_type != "ShiftedLognormal":
         return 0.0, None
-    keys = [key for key in snapshot.quote_values if decode_capfloor_quote(key,
+    keys = [key for key in values if decode_capfloor_quote(key,
         currency=spec.quote_currency, index=spec.index, rate_period=spec.rate_period,
         volatility_type=spec.volatility_type, quote_includes_index_name=spec.quote_includes_index_name)==("SHIFT",0.)]
     if len(keys) != 1:
         raise UnsupportedInputError("missing unique selected cap/floor shift quote")
-    shift = float(snapshot.quote_values[keys[0]])
+    shift = float(values[keys[0]])
     if not isfinite(shift) or shift < 0:
         raise UnsupportedInputError("cap/floor shift must be finite and nonnegative")
     return shift, keys[0]
 
 
-def _quote_rows(snapshot: object, spec: CapFloorCalibrationSpec) -> tuple[list[str], dict[str, dict[float, tuple[float, str]]]]:
-    values: Mapping[str, float] = getattr(snapshot, "quote_values")
+def _quote_rows(values: Mapping[str, float], spec: CapFloorCalibrationSpec) -> tuple[list[str], dict[str, dict[float, tuple[float, str]]]]:
     rows: dict[str, dict[float, tuple[float, str]]] = {}
     for quote_id, value in values.items():
         coordinate=decode_capfloor_quote(quote_id,currency=spec.quote_currency,

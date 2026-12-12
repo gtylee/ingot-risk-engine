@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
+import json
 
 from ingot.adapters.report_inputs.source_calibration_reports import (
     CALIBRATION_COVERAGE_FILENAME, build_requested_source_calibration_reports,
@@ -12,7 +12,7 @@ from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
 
 
-def attach_source_calibration_reports(bundle):
+def attach_source_calibration_reports(bundle, *, volatility_assembly=None):
     """Keep publication transactional and explicitly distinguish scoped results."""
     if bundle.error or not bundle.reports:
         return bundle
@@ -55,6 +55,24 @@ def attach_source_calibration_reports(bundle):
                     coverage_file=CALIBRATION_COVERAGE_FILENAME,
                     unavailable_native_outputs=tuple(sorted(expected_names - set(result.files))))
     artifacts.append(artifact)
+    if bundle.capability == "exposure_linear_lgm_original" and not result.complete:
+        from ingot.adapters.report_inputs.source_volatility_reports import (
+            VOL_CALIBRATION_COVERAGE_FILENAME, build_source_volatility_reports,
+        )
+
+        expected_source = json.loads(result.files[CALIBRATION_COVERAGE_FILENAME])["source_sha256"]
+        vol = build_source_volatility_reports(
+            bundle.entrypoint, expected_source=expected_source, assembly=volatility_assembly)
+        if vol is not None:
+            if set(reports) & set(vol.files):
+                raise ValueError("scoped volatility report collides with a source output")
+            reports.update(vol.files)
+            artifacts.append(dict(
+                name="market_calibration_volatility_scoped", analytic="curves", requested=True,
+                status="PARTIAL", output_files=tuple(vol.files), row_count=vol.row_count,
+                blockers=vol.blockers or ("scoped volatility metadata only; not full market calibration",),
+                coverage_file=VOL_CALIBRATION_COVERAGE_FILENAME,
+            ))
     # A companion calculation cannot silently promote a bundle whose original
     # route was incomplete for another reason.
     return replace(bundle, reports=reports, artifacts=tuple(artifacts),

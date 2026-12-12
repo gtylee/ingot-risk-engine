@@ -1,6 +1,7 @@
 """Source normal optionlet surfaces: direct quotes or calibrated term-vol helpers."""
 from __future__ import annotations
 from math import sqrt
+from typing import Mapping
 import QuantLib as ql
 from .helpers import _native_helper
 from .cubic_stripping import strip_cubic_normal_optionlets
@@ -181,16 +182,25 @@ def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloo
                 or evidence.get("object_reference")!=spec.projection_reference
                 or evidence.get("source_sha256")!=getattr(snapshot,"source_sha256",None)):
             raise UnsupportedInputError("cap/floor projection reference does not bind the built source index curve")
-    expiries, points = _quote_rows(snapshot, spec)
+    curves = BoundOptionletCurves(asof=snapshot.asof, pricing_discount=pricing_discount,
+        projection=forward_curve, stripping_discount=discount_curve,
+        index_override=getattr(built_market, "index_overrides", {}).get(index_key))
+    surface = build_bound_source_optionlets(curves=curves, quotes=snapshot.quote_values, spec=spec)
+    return CapFloorMarket({index_key: surface}, {index_key: surface.provenance})
+
+
+def build_bound_source_optionlets(*, curves: BoundOptionletCurves, quotes: Mapping[str, float],
+                                   spec: CapFloorCalibrationSpec) -> OptionletSurface:
+    """Build optionlets from already bound source curves and quotes."""
+    expiries, points = _quote_rows(quotes, spec)
     grid = NormalizedCapFloorGrid.from_points(expiries=expiries, points=points)
-    shift, shift_key = source_shift_quote(snapshot, spec)
+    shift, shift_key = source_shift_quote(quotes, spec)
     output_type = spec.effective_volatility_type
-    # XML-only displacement selection, including ORE's swapped source fields.
     output_shift = spec.effective_displacement(shift)
     if output_type != "Normal":
         output_type = "ShiftedLognormal" if output_shift > 0 else "Lognormal"
     resolved = ResolvedOptionletConventions(
-        index=index_key, rate_period=spec.rate_period, calendar=spec.calendar,
+        index=spec.index.upper(), rate_period=spec.rate_period, calendar=spec.calendar,
         business_day_convention=spec.business_day_convention, day_counter=spec.day_counter,
         settlement_days=spec.settlement_days, input_type=spec.input_type,
         input_model=spec.volatility_type, input_displacement=shift,
@@ -200,11 +210,8 @@ def build_optionlet_market(snapshot: object, built_market: object, spec: CapFloo
         allow_extrapolation=spec.allow_extrapolation, rate_computation_period=spec.rate_computation_period,
         source_direct_ore_compatibility=True, calibration_quote_ids=(shift_key,) if shift_key else (),
     )
-    curves = BoundOptionletCurves(asof=snapshot.asof, pricing_discount=pricing_discount,
-        projection=forward_curve, stripping_discount=discount_curve,
-        index_override=getattr(built_market, "index_overrides", {}).get(index_key))
     surface, _ = calibrate_bound_optionlets(curves=curves, grid=grid, spec=resolved)
-    return CapFloorMarket({index_key: surface}, {index_key: surface.provenance})
+    return surface
 
 
 def calibrate_bound_optionlets(*, curves: BoundOptionletCurves,

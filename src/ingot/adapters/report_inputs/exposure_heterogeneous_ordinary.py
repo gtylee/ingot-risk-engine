@@ -160,7 +160,7 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
 
 
 def build_heterogeneous_cli_artifacts(source, *, xva_sensitivity_base=False):
-    """Use one source calibration and path set for the complete static credit book."""
+    """Use one calibration and return its source market for companion attachment."""
     from ingot.adapters.report_inputs.exposure_linear_lgm_xva import build_original_exposure_linear_lgm_xva
     from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import build_linear_cli_path_artifacts
     run=build_original_exposure_linear_lgm_xva(
@@ -179,4 +179,4 @@ def build_heterogeneous_cli_artifacts(source, *, xva_sensitivity_base=False):
         raise UnsupportedInputError("heterogeneous ordinary and path report filenames collide")
     assembly.assert_sources_unchanged()
     return ({**ordinary,**computed,**sensitivity_reports},
-            (*artifacts,*path_artifacts,*sensitivity_artifacts),active)
+            (*artifacts,*path_artifacts,*sensitivity_artifacts),active,assembly)
