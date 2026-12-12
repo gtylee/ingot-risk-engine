@@ -113,6 +113,25 @@ class OptionletSurface:
         return value
 
 
+    def volatility_at_time(self, fixing_time: float, strike: float) -> float:
+        """Query this source surface by an explicit time on its volatility clock."""
+        if not isfinite(fixing_time) or fixing_time < 0 or not isfinite(strike):
+            raise ValueError("optionlet time and strike must be finite, with nonnegative time")
+        if not self.allow_extrapolation:
+            if not self.fixing_times[0] <= fixing_time <= self.fixing_times[-1]:
+                raise UnsupportedInputError(f"fixing time {fixing_time:g} is outside calibrated optionlet times for {self.index}")
+            hi = next(i for i, node in enumerate(self.fixing_times) if node >= fixing_time)
+            lo = max(0, hi - 1)
+            if not max(self.strikes[lo][0], self.strikes[hi][0]) <= strike <= min(
+                    self.strikes[lo][-1], self.strikes[hi][-1]):
+                raise UnsupportedInputError(f"strike {strike:g} is outside calibrated optionlet range for {self.index}")
+        value = float(self._adapter.volatility_at_time(
+            fixing_time, strike, extrapolate=self.allow_extrapolation))
+        if not isfinite(value) or value < 0:
+            raise ValueError("interpolated optionlet volatility is invalid")
+        return value
+
+
 @dataclass(frozen=True, slots=True)
 class NormalOptionletSurface(OptionletSurface):
     """Explicit normal-only surface for scoped path-risk and exposure adapters."""
@@ -154,6 +173,9 @@ class _LinearOptionletAdapter:
 
     def volatility(self, fixing_date: ql.Date, strike: float, *, extrapolate=False) -> float:
         t = self.day_counter.yearFraction(self.asof, fixing_date)
+        return self.volatility_at_time(t, strike, extrapolate=extrapolate)
+
+    def volatility_at_time(self, t: float, strike: float, *, extrapolate=False) -> float:
         if t < 0:
             raise UnsupportedInputError("optionlet fixing date precedes surface reference date")
         times = tuple(self.day_counter.yearFraction(self.node_time_reference or self.asof, d) for d in self.fixing_dates)

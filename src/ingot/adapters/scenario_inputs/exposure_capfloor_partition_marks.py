@@ -147,6 +147,8 @@ def price_exposure_capfloor_sticky_date_closeout_marks(run,book: ExposureCapFloo
             or book.source_sha256!=assembly.source_sha256["portfolioFile"]
             or getattr(closeout_grid,"mode",None)!="StickyDate"):
         raise UnsupportedInputError("StickyDate cap/floor route requires exact source book and grid")
+    if any(isinstance(contract, ExposureOvernightCapFloorContract) for contract in book.path_contracts):
+        raise UnsupportedInputError("StickyDate closeout is not supported for overnight cap/floor")
     surfaces=resolve_exposure_optionlets(assembly,book.path_contracts)
     observed=book.observed_fixings
     dates=market.paths.grid.calendar_dates

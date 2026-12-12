@@ -11,6 +11,8 @@ from typing import Mapping
 import numpy as np
 import QuantLib as ql
 
+from ingot.adapters.product_inputs.exposure_capfloor_terms import contains_overnight_capfloor
+from ingot.adapters.product_inputs.exposure_trade_partition import source_portfolio_root
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.report_inputs.exposure_linear_xva_credit_scenarios import (
     apply_xva_credit_survival_overrides,
@@ -161,7 +163,7 @@ def build_original_exposure_linear_lgm_xva(
     products = set(assembly.product_types)
     if products == {"FxForward", "FxOption"}:
         marks = price_exposure_lgm_fx(source)
-    elif products == {"CapFloor"}:
+    elif products == {"CapFloor"} and not contains_overnight_capfloor(source_portfolio_root(assembly)):
         marks = price_exposure_lgm_capfloor(source)
     else:
         from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import price_exposure_heterogeneous_marks

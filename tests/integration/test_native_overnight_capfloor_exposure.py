@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import gzip
 import os
 from hashlib import sha256
@@ -22,12 +23,16 @@ ORE = Path(os.environ.get("INGOT_ORE_EXECUTABLE", str(
     ORE_GIT_ROOT / "build/apple-make-relwithdebinfo-arm64/App/ore"))).resolve()
 
 
-def _configure_raw_tree(examples: Path) -> None:
+def _configure_raw_tree(examples: Path, *, variant: str = "base") -> None:
     """Create the same direct EUR-EONIA cap inputs independently in both trees."""
     inputs = examples / "Input"
     exposure = examples / "Exposure" / "Input"
     expiries = ("6M", "1Y", "2Y", "3Y", "5Y")
     strikes = ("0.005", "0.015", "0.02", "0.025", "0.03", "0.04", "0.05")
+    currency, index, calendar = ("GBP", "GBP-SONIA", "UK") if variant == "sonia" else (
+        "EUR", "EUR-EONIA", "TARGET")
+    option = "Floor" if variant == "sonia" else "Cap"
+    option_strike = "0.005" if variant in {"sloped", "started", "sonia"} else "0.025"
 
     portfolio_path = exposure / "portfolio_capfloor.xml"
     tree = ET.parse(portfolio_path)
@@ -37,30 +42,32 @@ def _configure_raw_tree(examples: Path) -> None:
     for item in list(portfolio):
         if item is not trade:
             portfolio.remove(item)
-    trade.set("id", "ON-EUR-Cap")
+    trade.set("id", f"ON-{currency}-{option}")
     leg = trade.find("./CapFloorData/LegData")
     assert leg is not None
-    leg.find("./Currency").text = "EUR"
+    leg.find("./Currency").text = currency
     leg.find("./DayCounter").text = "ACT/360"
     rules = leg.find("./ScheduleData/Rules")
     assert rules is not None
-    rules.find("./StartDate").text = "20160208"
-    rules.find("./EndDate").text = "20180208"
+    rules.find("./StartDate").text = "20160126" if variant == "started" else "20160208"
+    rules.find("./EndDate").text = "20180126" if variant == "started" else "20180208"
     rules.find("./Tenor").text = "6M"
-    rules.find("./Calendar").text = "TARGET"
+    rules.find("./Calendar").text = calendar
     floating = leg.find("./FloatingLegData")
     assert floating is not None
-    floating.find("./Index").text = "EUR-EONIA"
+    floating.find("./Index").text = index
     floating.find("./IsInArrears").text = "true"
     floating.find("./FixingDays").text = "0"
-    trade.find("./CapFloorData/Caps/Cap").text = "0.025"
+    data = trade.find("CapFloorData")
+    data.find("Caps").remove(data.find("./Caps/Cap"))
+    ET.SubElement(data.find(f"{option}s"), option).text = option_strike
     tree.write(portfolio_path, encoding="utf-8", xml_declaration=True)
 
     curve_config = inputs / "curveconfig.xml"
     tree = ET.parse(curve_config)
     surface = next(node for node in tree.getroot().findall(
         "./CapFloorVolatilities/CapFloorVolatility")
-        if node.findtext("./CurveId") == "EUR_CF_N")
+        if node.findtext("./CurveId") == f"{currency}_CF_N")
     settings = {
         "InputType": "OptionletVolatilities",
         "InterpolateOn": "OptionletVolatilities",
@@ -71,9 +78,9 @@ def _configure_raw_tree(examples: Path) -> None:
         "ONCapSettlementDays": "0",
         "Tenors": ",".join(expiries),
         "Strikes": ",".join(strikes),
-        "IborIndex": "EUR-EONIA",
+        "IborIndex": index,
         "DayCounter": "Actual/365 (Fixed)",
-        "Calendar": "TARGET",
+        "Calendar": calendar,
         "BusinessDayConvention": "Following",
         "VolatilityType": "Normal",
         "OutputVolatilityType": "Normal",
@@ -89,6 +96,12 @@ def _configure_raw_tree(examples: Path) -> None:
     sim = exposure / "simulation.xml"
     tree = ET.parse(sim)
     tree.getroot().find("./Parameters/Samples").text = "4"
+    if variant == "sonia":
+        ET.SubElement(tree.getroot().find("./Market/Indices"), "Index").text = index
+    elif variant == "dense":
+        tenors = tree.getroot().find("./Market/YieldCurves//Tenors")
+        tenors.text = ",".join(("1W", "2W", *(f"{month}M" for month in range(1, 26)),
+                                "3Y", "4Y", "5Y", "7Y", "10Y", "12Y", "15Y", "20Y"))
     tree.write(sim, encoding="utf-8", xml_declaration=True)
 
     # ORE's CapFloor builder routes overnight products through this coupon pricer.
@@ -106,8 +119,12 @@ def _configure_raw_tree(examples: Path) -> None:
     tree.write(engine_path, encoding="utf-8", xml_declaration=True)
 
     market_data = inputs / "market_20160205.txt"
-    quotes = [f"20160205 CAPFLOOR/RATE_NVOL/EUR/{expiry}/1D/0/0/{strike} 0.007"
-              for expiry in expiries for strike in strikes]
+    vols = dict(zip(expiries, ("0.005", "0.007", "0.009", "0.011", "0.013"), strict=True))
+    quotes = [
+        f"20160205 CAPFLOOR/RATE_NVOL/{currency}/{expiry}/1D/0/0/{strike} "
+        f"{vols[expiry] if variant == 'sloped' else '0.007'}"
+        for expiry in expiries for strike in strikes
+    ]
     market_data.write_text(market_data.read_text().rstrip() + "\n" + "\n".join(quotes) + "\n")
 
 
@@ -132,27 +149,30 @@ def _read_native_scenarios(path: Path) -> dict[tuple[int, int, int], float]:
     }
 
 
-def test_native_overnight_capfloor_raw_and_deflated_cube_parity(tmp_path):
+def _stage_and_run_native(tmp_path: Path, *, variant: str = "base"):
     source = ORE_GIT_ROOT / "Examples"
-    executable = ORE
-    if not executable.is_file() or not (source / "Exposure" / "Input").is_dir():
+    if not ORE.is_file() or not (source / "Exposure" / "Input").is_dir():
         pytest.skip("pinned ORE source inputs or executable are unavailable")
-
     roots = {}
     for role in ("native", "candidate"):
         examples = tmp_path / role / "Examples"
         examples.mkdir(parents=True)
         shutil.copytree(source / "Input", examples / "Input")
         shutil.copytree(source / "Exposure" / "Input", examples / "Exposure" / "Input")
-        _configure_raw_tree(examples)
+        _configure_raw_tree(examples, variant=variant)
         roots[role] = examples
     assert _source_hash(roots["native"]) == _source_hash(roots["candidate"])
-
     native_case = roots["native"] / "Exposure"
-    subprocess.run([str(executable), "Input/ore_capfloor.xml"], cwd=native_case,
+    candidate_case = roots["candidate"] / "Exposure"
+    subprocess.run([str(ORE), "Input/ore_capfloor.xml"], cwd=native_case,
                    capture_output=True, text=True, check=True, timeout=180)
     assert _source_hash(roots["native"]) == _source_hash(roots["candidate"])
+    assert not (candidate_case / "Output").exists()
+    return native_case, candidate_case
 
+
+def test_native_overnight_capfloor_raw_and_deflated_cube_parity(tmp_path):
+    native_case, candidate_case = _stage_and_run_native(tmp_path)
     # Candidate execution sees only its raw input copy; ORE outputs remain isolated.
     from ingot.adapters.product_inputs.exposure_capfloor_terms import (
         compile_exposure_capfloor_partition,
@@ -164,7 +184,7 @@ def test_native_overnight_capfloor_raw_and_deflated_cube_parity(tmp_path):
         build_exposure_linear_calibrated_run,
     )
 
-    entrypoint = roots["candidate"] / "Exposure" / "Input" / "ore_capfloor.xml"
+    entrypoint = candidate_case / "Input" / "ore_capfloor.xml"
     run = build_exposure_linear_calibrated_run(entrypoint, path_count=4)
     partition = compile_exposure_capfloor_partition(run.assembly, ("ON-EUR-Cap",))
     marks = price_exposure_capfloor_partition(run, partition)["ON-EUR-Cap"]
@@ -201,5 +221,86 @@ def test_native_overnight_capfloor_raw_and_deflated_cube_parity(tmp_path):
     np.testing.assert_allclose(numeraires[1:], native_numeraire[1:], rtol=0., atol=5.e-11)
     np.testing.assert_allclose(marks, native_raw, rtol=0., atol=5.1e-5)
     np.testing.assert_allclose(deflated, native_deflated, rtol=0., atol=5.1e-5)
-    assert _source_hash(roots["native"]) == _source_hash(roots["candidate"])
-    assert not (roots["candidate"] / "Exposure" / "Output").exists()
+    assert _source_hash(native_case.parent) == _source_hash(candidate_case.parent)
+    assert not (candidate_case / "Output").exists()
+
+
+
+def _report_rows(directory: Path, filename: str) -> list[dict[str, str]]:
+    with (directory / filename).open() as stream:
+        return list(csv.DictReader(stream))
+
+
+def _run_and_compare_cli(native_case: Path, candidate_case: Path):
+    from ingot.cli import main
+
+    assert main([str(candidate_case / "Input/ore_capfloor.xml")]) == 0
+    native = native_case / "Output/capfloor"
+    candidate = candidate_case / "Output/capfloor"
+    assert (native / "npv.csv").read_bytes() == (candidate / "npv.csv").read_bytes()
+    fields = {"Amount", "Coupon", "Accrual", "AccruedAmount", "fixingValue", "Notional",
+              "DiscountFactor", "PresentValue", "FXRate(Local-Base)", "PresentValue(Base)",
+              "FloorStrike", "CapStrike", "FloorVolatility", "CapVolatility",
+              "EffectiveFloorVolatility", "EffectiveCapVolatility"}
+    native_flows = _report_rows(native, "flows.csv")
+    candidate_flows = _report_rows(candidate, "flows.csv")
+    assert len(native_flows) == len(candidate_flows) == 4
+    for left, right in zip(native_flows, candidate_flows, strict=True):
+        assert left.keys() == right.keys()
+        for name, value in left.items():
+            if name not in fields or value == "#N/A":
+                assert right[name] == value, name
+            else:
+                assert float(right[name]) == pytest.approx(float(value), rel=0., abs=2.e-10), name
+    manifest = json.loads((candidate / "ingot_original_report_manifest.json").read_text())
+    assert manifest["core_analytics_complete"]
+    assert not manifest["complete"]  # additional results are not silently fabricated
+    assert (native / "xva.csv").read_bytes() == (candidate / "xva.csv").read_bytes()
+    assert _source_hash(native_case.parent) == _source_hash(candidate_case.parent)
+    return native, candidate
+
+
+def _cube_pairs(native, candidate):
+    left, right = _report_rows(native, "rawcube.csv"), _report_rows(candidate, "rawcube.csv")
+    assert len(left) == len(right) == 325
+    for a, b in zip(left, right, strict=True):
+        assert {k: v for k, v in a.items() if k != "Value"} == {
+            k: v for k, v in b.items() if k != "Value"}
+        yield a, float(a["Value"]), float(b["Value"])
+
+
+def test_native_overnight_report_and_cube_use_different_t0_curve_grids(tmp_path):
+    # Change only the simulation yield-curve tenors; today's-market report
+    # must stay invariant while cube t0 follows the denser simulation grid.
+    pair_by_grid = {grid: _stage_and_run_native(tmp_path / grid, variant=grid)
+                    for grid in ("base", "dense")}
+    by_grid = {grid: _run_and_compare_cli(*pair) for grid, pair in pair_by_grid.items()}
+    (base, base_cli), (dense, dense_cli) = (by_grid[grid] for grid in ("base", "dense"))
+    assert (base / "npv.csv").read_bytes() == (dense / "npv.csv").read_bytes()
+    report = float(_report_rows(base, "npv.csv")[0]["NPV"])
+    initial = []
+    for native, candidate in ((base, base_cli), (dense, dense_cli)):
+        pairs = list(_cube_pairs(native, candidate))
+        assert all(left == right for _, left, right in pairs)
+        initial.append(pairs[0][1])
+    assert initial[0] != initial[1] != report
+    assert abs(initial[1] - report) < abs(initial[0] - report)
+
+
+@pytest.mark.parametrize("variant", ("started", "sonia", "sloped"))
+def test_native_overnight_optionlet_public_xml_scoped_parity(tmp_path, variant):
+    native, candidate = _run_and_compare_cli(*_stage_and_run_native(tmp_path, variant=variant))
+    pairs = list(_cube_pairs(native, candidate))
+    assert pairs[0][1] == pairs[0][2]
+    if variant == "started":
+        first = _report_rows(candidate, "flows.csv")[0]
+        assert first["AccrualStartDate"] < "2016-02-05" < first["fixingDate"]
+        assert float(first["PresentValue"]) != 0.
+    elif variant == "sonia":
+        assert _report_rows(candidate, "flows.csv")[0]["EffectiveFloorVolatility"] != "#N/A"
+    else:
+        # Before the first accrual end the whole book still uses projected
+        # optionlets. These marks are sensitive to the moving volatility clock.
+        projected = [(left, right) for row, left, right in pairs if row["Date"] < "2016-08-08"]
+        assert len(projected) == 9
+        assert all(left == right for left, right in projected)

@@ -23,6 +23,22 @@ from ingot.cashflows.native_path_book import (OvernightOptionletPathCoupon, Over
                                                _ql_compounded_rate_basis)
 
 
+def contains_overnight_capfloor(portfolio: ET.Element) -> bool:
+    """Distinguish compounded overnight legs from the legacy term-only lane."""
+    for trade in portfolio.findall("./Trade"):
+        if trade.findtext("TradeType") != "CapFloor":
+            continue
+        name = trade.findtext("./CapFloorData/LegData/FloatingLegData/Index", "").strip()
+        if name:
+            try:
+                if resolve_index(name).overnight:
+                    return True
+            except ValueError:
+                # A route selector does not validate unsupported index names.
+                continue
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class ExposureCapFloorPartition:
     """All scalar optionlet components and paths for selected source trades."""
