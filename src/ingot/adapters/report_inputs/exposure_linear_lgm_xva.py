@@ -23,7 +23,7 @@ from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
     require_requested_adjustments_computed,
 )
 from ingot.adapters.report_inputs.exposure_linear_funding import (
-    funding_adjustments, resolve_funding_views,
+    funding_adjustments, resolve_ordinary_linear_funding_views,
 )
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
     ExposureLinearCalibratedRun, build_exposure_linear_calibrated_run,
@@ -291,7 +291,10 @@ def build_original_exposure_linear_lgm_xva(
     computed = ("CVA", "DVA") if own else ("CVA",)
     unsupported = ["active COLVA or collateral floor", "MVA, KVA, DIM or initial margin",
                    "dynamic credit or migrated credit"]
-    views = resolve_funding_views(assembly, params=params, identity=paths.identity, dates=dates)
+    views = resolve_ordinary_linear_funding_views(
+        assembly, params=params, identity=paths.identity, dates=dates,
+        classic_sensitivity_base=allow_sensitivity_base,
+    )
     numeraires = paths.numeraires[paths.measure_currency][list(date_indices)].T
 
     def funding(raw_marks, counterpart):

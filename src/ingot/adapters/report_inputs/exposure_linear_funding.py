@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from hashlib import sha256
-from typing import Mapping
+from typing import Literal, Mapping
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -39,31 +39,54 @@ def _curve_view(curve, identity: ScenarioIdentity, dates: tuple[date, ...],
 def resolve_funding_views(
     assembly: ExposureMarketAssembly, *, params: Mapping[str, str],
     identity: ScenarioIdentity, dates: tuple[date, ...],
+    market_role: Literal["shared", "simulation"] = "shared",
 ) -> tuple[ContinuousCurveView, ContinuousCurveView, ContinuousCurveView] | None:
-    """Resolve named YieldCurves, including explicit ZeroSpread source dependencies."""
+    """Resolve source ZeroSpread curves against their selected base discount.
+
+    Ordinary static linear XVA uses ORE's simulation TodayMarket selection.
+    Other routes retain their existing shared-role scope until separately
+    verified. Resolved selectors already implement per-name default fallback.
+    """
     borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
     if not borrow and not lend:
         return None
     if not borrow or not lend:
         raise UnsupportedInputError("funding requires both configured lending and borrowing curves")
-    role = assembly.roles["pricing"].selector
-    names = role.objects["YieldCurves"].values
-    discount = role.objects["DiscountingCurves"].values
-    base_ref = discount[identity.base_currency]
+
+    def references(role_name: str) -> tuple[str | None, str | None, str | None]:
+        role = assembly.roles[role_name].selector
+        yields = role.objects["YieldCurves"].values
+        discounts = role.objects["DiscountingCurves"].values
+        return discounts.get(identity.base_currency), yields.get(borrow), yields.get(lend)
+
+    if market_role == "shared":
+        selected = references("pricing")
+        if selected != references("simulation"):
+            raise UnsupportedInputError(
+                "split pricing/simulation funding bindings are unsupported for this XVA route")
+    elif market_role == "simulation":
+        selected = references("simulation")
+    else:
+        raise ValueError(f"unknown funding market role: {market_role!r}")
+    base_ref, borrow_ref, lend_ref = selected
     calibration = (assembly.ccs_calibration_market.curve_objects
                    if assembly.ccs_calibration_market is not None else {})
     available = {**calibration, **assembly.available_curves}
+    if base_ref is None or base_ref not in available:
+        raise UnsupportedInputError("selected funding role has no built base discount curve")
     curves_root = ET.fromstring(assembly.source_files["curveConfigFile"].read_bytes())
     conventions = ET.fromstring(assembly.source_files["conventionsFile"].read_bytes())
     raw_market = assembly.source_files["marketDataFile"].read_bytes()
     resolved = {}
-    for name in (borrow, lend):
-        reference = names.get(name)
+    for name, reference in ((borrow, borrow_ref), (lend, lend_ref)):
         parts = reference.split("/") if reference else ()
         if len(parts) != 3 or parts[0] != "Yield" or parts[1] != identity.base_currency:
-            raise UnsupportedInputError("selected funding curve has wrong or unavailable currency/role")
+            raise UnsupportedInputError(
+                f"selected funding curve {name!r} has wrong or unavailable currency/role")
         curve_id = parts[-1]
         node = selected_curves(curves_root, (curve_id,))[curve_id]
+        if (node.findtext("Currency") or "").strip() != identity.base_currency:
+            raise UnsupportedInputError("selected funding curve definition has the wrong currency")
         quote_keys = tuple((child.text or "").strip()
                            for child in node.findall("./Segments/ZeroSpread/Quotes/Quote"))
         definition, dependencies = zero_definition(
@@ -81,6 +104,25 @@ def resolve_funding_views(
         resolved[name] = _curve_view(curve, identity, dates, reference, assembly.source_sha256)
     ois = _curve_view(available[base_ref], identity, dates, base_ref, assembly.source_sha256)
     return ois, resolved[borrow], resolved[lend]
+
+
+def resolve_ordinary_linear_funding_views(
+    assembly: ExposureMarketAssembly, *, params: Mapping[str, str],
+    identity: ScenarioIdentity, dates: tuple[date, ...], classic_sensitivity_base: bool,
+) -> tuple[ContinuousCurveView, ContinuousCurveView, ContinuousCurveView] | None:
+    """Open split roles only on the independently verified ordinary route."""
+    role: Literal["shared", "simulation"] = "shared"
+    if (not classic_sensitivity_base and params.get("calculationType", "Symmetric") == "Symmetric"
+            and params.get("fvaBorrowingCurve") and params.get("fvaLendingCurve")
+            and set(assembly.product_types) <= {"Swap", "FxForward"}):
+        from ingot.adapters.product_inputs.exposure_trade_partition import (
+            ExposureTradeKind, partition_exposure_portfolio,
+        )
+        kinds = partition_exposure_portfolio(assembly).kinds
+        if kinds <= {ExposureTradeKind.TERM_SWAP, ExposureTradeKind.FX_FORWARD}:
+            role = "simulation"
+    return resolve_funding_views(assembly, params=params, identity=identity, dates=dates,
+                                 market_role=role)
 
 
 def funding_adjustments(*, views, identity, dates, signed_marks, numeraires,
