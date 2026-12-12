@@ -70,8 +70,13 @@ Both the requested and actually computed adjustment sets remain explicit.
 Ordinary static XVA selects default curves and recovery quotes from the
 configured simulation market, even when the pricing market maps the same
 counterparty to a different curve. The classic XVA sensitivity base retains
-its separate pricing-market selection. Distinct base-currency discount
-references for pricing and simulation remain outside this report path.
+its separate pricing-market selection. Ordinary inactive-CSA static XVA
+also uses the initial simulation-market discount curve for Basel exposure
+report factors when the pricing and simulation base-currency discount
+references differ. Ordinary NPV and cashflows continue using the pricing
+configuration, and deflation uses the scenario numeraire once. Split
+base-currency discount references remain unsupported for active CSA, named
+funding and the XVA sensitivity workflows.
 
 A four-path EUR fixed-receiver term-swap native control (pinned Engine
 `bf423b2bfe863914618ff8062a28c58038a0d0ab`) changes only the selected
@@ -81,6 +86,27 @@ while a simulation-only change gives CVA 37.97. Across all three cases
 ordinary NPV is 1172.337755, cube t0 is 1171.8698, and native and INGOT match
 all 325 printed cube rows and both exposure profiles exactly. The opt-in
 regression independently stages the same source inputs for each implementation.
+
+A second four-path control holds calibration, projection, portfolio and
+simulation-grid inputs constant and changes only the simulation market
+configuration. The pricing/simulation role reversal was held out until
+the first split case passed.
+
+| Pricing | Simulation | Ordinary NPV | Cube t0 | CVA | Basel EEPE |
+|---|---|---:|---:|---:|---:|
+| libor | libor | 1172.337755 | 1171.8698 | 19.31 | 1180.97 |
+| libor | xois_eur | 1172.337755 | 1182.5642 | 19.53 | 1189.95 |
+| xois_eur | xois_eur | 1183.036045 | 1182.5642 | 19.53 | 1189.95 |
+| xois_eur | libor | 1183.036045 | 1171.8698 | 19.31 | 1180.97 |
+
+Pinned and INGOT reports agree across all 325 printed cube rows, all 81
+serialized sparse float32 cells, both exposure profiles, NPV and XVA in
+each case. Fifteen ordinary cashflow rows agree at an absolute tolerance
+of `2e-10`. The 324 published future numeraires agree within the existing
+`5e-11` absolute bound, with maximum error `3.20e-11`.
+This evidence covers the named-role EUR fixed-receiver term swap; split
+discount support in other product families retains their existing source
+and model controls. Native unrounded raw path marks are not available.
 
 ## Fresh independent native comparison (2026-12-08)
 

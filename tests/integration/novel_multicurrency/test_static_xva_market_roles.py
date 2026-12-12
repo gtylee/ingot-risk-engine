@@ -115,7 +115,9 @@ def _assert_parity(native, candidate):
                    "exposure_nettingset_CPTY_B.csv", "exposure_trade_Role-Swap.csv"):
         assert (native / report).read_bytes() == (candidate / report).read_bytes(), report
     assert len(_rows(native, "rawcube.csv")) == 325
-    assert _sparse_data(native / "cube.csv.gz") == _sparse_data(candidate / "cube.csv.gz")
+    sparse = _sparse_data(native / "cube.csv.gz")
+    assert len(sparse) == 81
+    assert sparse == _sparse_data(candidate / "cube.csv.gz")
     native_nums, candidate_nums = (_numeraires(output) for output in (native, candidate))
     assert native_nums.keys() == candidate_nums.keys()
     assert len(native_nums) == 324
@@ -166,3 +168,42 @@ def test_native_static_xva_simulation_credit_role(original_sources, tmp_path):
             assert (shared / report).read_bytes() == (pricing / report).read_bytes()
         assert _cva(simulation) > _cva(shared) > 0
         assert _cva(pricing) == _cva(shared)
+
+
+@pytest.mark.parametrize("pricing,simulation", (
+    ("libor", "xois_eur"),
+    ("xois_eur", "libor"),
+), ids=("libor-pricing", "xois-pricing-held-out"))
+def test_native_static_xva_split_discount_roles(original_sources, tmp_path, pricing, simulation):
+    results = {}
+    for arm, config in (("shared", pricing), ("split", simulation)):
+        results[arm] = _pair(original_sources, tmp_path / arm, pricing=pricing, simulation=config)
+        _assert_parity(*results[arm][:2])
+    _assert_only_entrypoint_changed(results["shared"][2], results["split"][2])
+    for owner in (0, 1):
+        shared, split = (results[arm][owner] for arm in ("shared", "split"))
+        for report in ("npv.csv", "flows.csv"):
+            assert (shared / report).read_bytes() == (split / report).read_bytes()
+        assert _rows(shared, "rawcube.csv")[0]["Value"] != _rows(split, "rawcube.csv")[0]["Value"]
+        assert _cva(shared) > 0 and _cva(split) > 0 and _cva(shared) != _cva(split)
+
+
+def test_split_discount_named_funding_is_explicitly_unsupported_in_xml(original_sources, tmp_path):
+    case = _role_case(original_sources, tmp_path, pricing="libor", simulation="xois_eur")
+    entry = case / "Input/ore.xml"
+    ore = ET.parse(entry)
+    xva = ore.getroot().find("./Analytics/Analytic[@type='xva']")
+    ET.SubElement(xva, "Parameter", name="fvaBorrowingCurve").text = "BANK_EUR_BORROW"
+    ET.SubElement(xva, "Parameter", name="fvaLendingCurve").text = "BANK_EUR_LEND"
+    ore.write(entry, encoding="utf-8", xml_declaration=True)
+    hashes = _raw_hashes(case)
+    result = _execute(case)
+    assert result.returncode == 255
+    assert ("split pricing/simulation EUR base discount curves "
+            "(Yield/EUR/EUR6M vs Yield/EUR/EUR1D) are unsupported for funding"
+            in result.stdout + result.stderr)
+    output = case / "Output"
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"]
+    assert not (output / "xva.csv").exists()
+    assert _raw_hashes(case) == hashes

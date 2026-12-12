@@ -13,6 +13,7 @@ import QuantLib as ql
 
 from ingot.adapters.product_inputs.exposure_capfloor_terms import contains_overnight_capfloor
 from ingot.adapters.product_inputs.exposure_trade_partition import source_portfolio_root
+from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.report_inputs.exposure_linear_xva_credit_scenarios import (
     apply_xva_credit_survival_overrides,
@@ -130,6 +131,46 @@ class ExposureLinearLgmXvaRun:
 
 
 
+def _resolve_xva_report_discount(
+    assembly: ExposureMarketAssembly, *, base: str, params: Mapping[str, str],
+    active_csa: bool, allow_sensitivity_base: bool,
+) -> tuple[str, ql.YieldTermStructure]:
+    """Resolve the initial-market discount used for ordinary XVA report factors."""
+    references = {}
+    for name in ("pricing", "simulation"):
+        mapping = assembly.roles[name].selector.objects.get("DiscountingCurves")
+        reference = mapping.values.get(base) if mapping is not None else None
+        if not reference:
+            raise UnsupportedInputError(f"selected {name} role has no {base} base discount curve")
+        references[name] = reference
+    if references["pricing"] != references["simulation"]:
+        unsupported = []
+        if active_csa:
+            unsupported.append("active CSA")
+        if ("FVA" in requested_linear_adjustments(params)
+                or params.get("fvaBorrowingCurve") or params.get("fvaLendingCurve")):
+            unsupported.append("funding")
+        if (allow_sensitivity_base or "xvaSensitivity" in assembly.report_request.active_by_name
+                or params.get("cvaSensi", "N").strip().casefold() in {"y", "yes", "true", "1"}):
+            unsupported.append("XVA sensitivity")
+        if unsupported:
+            raise UnsupportedInputError(
+                f"split pricing/simulation {base} base discount curves "
+                f"({references['pricing']} vs {references['simulation']}) are unsupported for "
+                + ", ".join(unsupported))
+    # Native ordinary PostProcess selects the simulation market. Preserve
+    # the existing pricing-market context for the classic sensitivity base.
+    name = "pricing" if allow_sensitivity_base else "simulation"
+    reference = references[name]
+    curve = assembly.available_curves.get(reference)
+    if curve is None and assembly.ccs_calibration_market is not None:
+        curve = assembly.ccs_calibration_market.curve_objects.get(reference)
+    if curve is None:
+        raise UnsupportedInputError(
+            f"configured {name} {base} base discount curve unavailable: {reference}")
+    return reference, curve
+
+
 def build_original_exposure_linear_lgm_xva(
     ore_xml: str | Path, *, path_count: int | None = None,
     allow_sensitivity_base: bool = False,
@@ -160,6 +201,9 @@ def build_original_exposure_linear_lgm_xva(
         raise TypeError("closeout mark selection must be an explicit boolean")
     if active_terms and not include_closeout_marks:
         raise UnsupportedInputError("active CSA valuation requires paired closeout marks")
+    discount_ref, curve = _resolve_xva_report_discount(
+        assembly, base=paths.measure_currency, params=params,
+        active_csa=bool(active_terms), allow_sensitivity_base=allow_sensitivity_base)
     products = set(assembly.product_types)
     if products == {"FxForward", "FxOption"}:
         marks = price_exposure_lgm_fx(source)
@@ -280,16 +324,6 @@ def build_original_exposure_linear_lgm_xva(
     if views is not None:
         computed += FUNDING_FIELDS
     require_requested_adjustments_computed(requested,computed)
-    base = paths.measure_currency
-    role = assembly.roles["pricing"]
-    discount_ref = role.selector.objects["DiscountingCurves"].values.get(base)
-    if discount_ref != assembly.roles["simulation"].selector.objects["DiscountingCurves"].values.get(base):
-        raise UnsupportedInputError("exposure report needs shared pricing and simulation discount role")
-    curve = assembly.available_curves.get(discount_ref)
-    if curve is None:
-        curve = assembly.ccs_calibration_market.curve_objects.get(discount_ref)
-    if curve is None:
-        raise UnsupportedInputError("configured base discount curve unavailable")
     factors = tuple(float(curve.discount(ql.Date.from_date(day))) for day in dates)
     if sha256(csa_path.read_bytes()).hexdigest() != csa_digest:
         raise UnsupportedInputError("source CSA file changed during XVA")
