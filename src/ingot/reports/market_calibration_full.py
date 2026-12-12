@@ -48,7 +48,7 @@ class CalibrationCashflow:
     market_object_type: str = "yieldCurve"
 
     def __post_init__(self) -> None:
-        if self.market_object_type != "yieldCurve":
+        if self.market_object_type not in {"yieldCurve", "inflationCurve"}:
             raise ValueError("unsupported calibration helper market object type")
         for field in ("market_object_id", "rate_helper_type", "md_label", "flow_type"):
             name(getattr(self, field), field)
@@ -71,6 +71,26 @@ class CalibrationCashflow:
             value = getattr(self, field)
             if value is not None:
                 number(value, field)
+        if self.market_object_type == "inflationCurve":
+            self._validate_cpi_exchange()
+
+    def _validate_cpi_exchange(self) -> None:
+        if (self.pillar_date is None or self.rate_helper_type != "ZeroCouponInflation"
+                or self.cashflow_no != 1 or self.leg_no not in (0, 1)
+                or self.flow_type != ("Interest", "Index")[self.leg_no]
+                or any(value is not None for value in (
+                    self.coupon, self.accrual, self.accrual_start_date, self.accrual_end_date,
+                    self.accrued_amount,
+                ))
+                or (self.fixing_date is None) != (self.leg_no == 0)
+                or (self.fixing_value is None) != (self.leg_no == 0)
+                or (self.fixing_value is not None and self.fixing_value <= 0)
+                or self.currency_code != self.base_currency or self.fx_rate_local_base != 1.0
+                or self.amount is None or self.notional is None or self.notional <= 0
+                or self.discount_factor is None or self.discount_factor <= 0
+                or self.present_value != self.amount * self.discount_factor
+                or self.present_value_base != self.present_value):
+            raise ValueError("invalid zero-coupon inflation calibration cashflow")
 
 
 def render_calibration_cashflows(rows: tuple[CalibrationCashflow, ...], *,

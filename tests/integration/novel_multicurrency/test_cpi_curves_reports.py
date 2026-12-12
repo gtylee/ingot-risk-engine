@@ -10,6 +10,10 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from ingot.adapters.report_inputs.source_cpi_calibration import (
+    CPI_CALIBRATION_CASHFLOWS_FILENAME, CPI_CALIBRATION_DETAILS_FILENAME,
+)
+
 from .cases import _execute, _named, _raw_hashes, _stage, _treasury, original_sources
 
 pytestmark = pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
@@ -109,3 +113,46 @@ def test_curves_use_explicit_cpi_role_and_require_history(original_sources, tmp_
         assert all(re.fullmatch(r"-?\d+\.\d{15}", value) for value in a[2:])
         assert tuple(map(float, a[2:])) == pytest.approx(tuple(map(float, b[2:])), abs=5e-12, rel=0)
     assert _raw_hashes(candidate) == _raw_hashes(native) == raw
+    status = "PARTIAL" if missing_base_fixing else "COMPLETE"
+    for artifact in ("market_calibration_cpi_details", "market_calibration_cpi_cashflows"):
+        assert artifacts[artifact]["status"] == status
+        assert bool(artifacts[artifact]["blockers"]) is missing_base_fixing
+    assert not (output / "todaysmarketcalibration.csv").exists()
+    assert not (output / "todaysmarketcalibration_cashflows.csv").exists()
+    _compare_cpi_calibration(output, native / "Output", missing_base_fixing=missing_base_fixing)
+
+
+def _compare_cpi_calibration(candidate, native, *, missing_base_fixing):
+    for scoped, full, is_details in (
+        (CPI_CALIBRATION_DETAILS_FILENAME, "todaysmarketcalibration.csv", True),
+        (CPI_CALIBRATION_CASHFLOWS_FILENAME, "todaysmarketcalibration_cashflows.csv", False),
+    ):
+        with (native / full).open() as stream:
+            header, *native_rows = list(csv.reader(stream))
+        expected = [row for row in native_rows if row[0] == "inflationCurve"]
+        with (candidate / scoped).open() as stream:
+            actual_header, *actual = list(csv.reader(stream))
+        assert actual_header == header
+        assert len(actual) == len(expected) == (
+            (68 if missing_base_fixing else 136) if is_details else (32 if missing_base_fixing else 64)
+        )
+        assert {row[1] for row in actual} == (
+            {"UKRPI_ZC_Swaps"} if missing_base_fixing else {"USCPI_ZC_Swaps", "UKRPI_ZC_Swaps"}
+        )
+        for row, ref in zip(actual, expected, strict=True):
+            if is_details:
+                assert row[:7] == ref[:7]
+                if row[2] in {"zeroRate", "cpi"}:
+                    assert float(row[-1]) == pytest.approx(float(ref[-1]), abs=1e-8, rel=0)
+                else:
+                    assert row[-1] == ref[-1]
+            else:
+                numeric_tolerances = {
+                    "Amount": 1e-6, "DiscountFactor": 1e-10, "PresentValue": 1e-6,
+                    "PresentValue(Base)": 1e-6, "fixingValue": 1e-9,
+                }
+                for field, a, b in zip(header, row, ref, strict=True):
+                    if field in numeric_tolerances and b != "#N/A":
+                        assert float(a) == pytest.approx(float(b), abs=numeric_tolerances[field], rel=0)
+                    else:
+                        assert a == b

@@ -45,7 +45,7 @@ def resolve_inflation_definition(root: ET.Element, reference: str) -> ET.Element
 def calibrate_ore_inflation_curve(
     *, reference: str, kind: str, configuration: ET.Element, conventions: ET.Element,
     asof: date, market_file: Path, fixings: Mapping[tuple[str, date], float],
-    nominal_curves: Mapping[str, DatedCurve], provenance: str,
+    nominal_curves: Mapping[str, DatedCurve], provenance: str, capture_evidence: bool = False,
 ):
     """Quote/bootstrap only the named source recipe; never read oracle outputs."""
     node = resolve_inflation_definition(configuration, reference)
@@ -127,4 +127,5 @@ def calibrate_ore_inflation_curve(
         quotes=tuple(InflationQuote(q, q.rsplit("/", 1)[1], raw[q]) for q in quote_ids),
         history=history, nominal_curve=nominal_curves[nominal_ref],
         seasonality=season, extrapolate=_flag(node, "Extrapolation", True), provenance=provenance,
+        capture_evidence=capture_evidence,
     )

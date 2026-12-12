@@ -18,6 +18,7 @@ from ingot.adapters.report_inputs.original_curves import (
     inspect_original_curves_report, render_original_curve_diagnostics,
 )
 from ingot.reports.additional_result_serialization import render_configured_additional_results
+from ingot.adapters.report_inputs.source_cpi_calibration import publish_cpi_calibration
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
 from ingot.reports.curves import render_curves_csv
@@ -120,7 +121,7 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
                   "typed additional results do not cover every selected trade")
     if "curves" in active:
         try:
-            coverage=inspect_original_curves_report(assembly)
+            coverage=inspect_original_curves_report(assembly, capture_cpi_evidence=True)
         except (ValueError,RuntimeError,ArithmeticError) as exc:
             block("curves","curves",str(exc))
         else:
@@ -137,6 +138,20 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
                     "status":"PARTIAL" if diagnostics else "UNSUPPORTED",
                     "output_files":tuple(diagnostics),"row_count":len(coverage.grid),
                     "blockers":coverage.blockers})
+            if coverage.request.output_todays_market_calibration:
+                selected = tuple(c for c in coverage.columns if c.role == "inflation"
+                                 and c.reference.split("/")[1:2] == [c.name])
+                scoped_reports, scoped_status = publish_cpi_calibration(
+                    requested_references=tuple(c.reference for c in selected),
+                    objects=coverage.inflation_calibrations,
+                    source_blockers={c.reference: c.blocker for c in selected if c.blocker},
+                    source_hashes=coverage.source_hashes,
+                    precision=coverage.request.todays_market_calibration_precision,
+                )
+                if set(scoped_reports) & set(reports):
+                    raise UnsupportedInputError("CPI calibration output filename collides with another report")
+                reports.update(scoped_reports)
+                statuses.extend(scoped_status)
     for analytic in sorted(set(active)-{"npv","cashflow","curves","simulation","xva",
                                       "xvaSensitivity"}):
         block(analytic,analytic,"heterogeneous report analytic is outside scope")

@@ -20,6 +20,7 @@ import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.original_curve_sources import build_original_curve_source_values
+from ingot.adapters.report_inputs.source_cpi_calibration import SourceCpiCalibration
 from ingot.ore_definitions.curves import (
     CurvesRequest, UnsupportedCurvesReport, _grid, _selected_columns,
 )
@@ -80,6 +81,7 @@ class OriginalCurvesReportCoverage:
     columns: tuple[CurvesColumnCoverage, ...]
     source_hashes: tuple[tuple[str, str], ...]
     market_calibration_blocker: str = ""
+    inflation_calibrations: tuple[SourceCpiCalibration, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.case_id or not isinstance(self.request, CurvesRequest):
@@ -97,6 +99,13 @@ class OriginalCurvesReportCoverage:
                        for column in columns)
                 or any(column.computed and column.source_hashes != hashes for column in columns)):
             raise ValueError("original curves coverage manifest is incomplete")
+        calibrations = tuple(self.inflation_calibrations)
+        selected_cpi = {col.reference for col in columns if col.role == "inflation" and col.computed}
+        if (not self.request.output_todays_market_calibration and calibrations
+                or any(not isinstance(item, SourceCpiCalibration)
+                       or item.reference not in selected_cpi for item in calibrations)):
+            raise ValueError("CPI calibration evidence differs from the selected curves report")
+        object.__setattr__(self, "inflation_calibrations", calibrations)
         if self.request.output_todays_market_calibration and not self.market_calibration_blocker:
             raise ValueError("requested market-calibration report needs an explicit capability result")
         if not self.request.output_todays_market_calibration and self.market_calibration_blocker:
@@ -167,7 +176,7 @@ def _sample_curve(curves: tuple[ql.YieldTermStructure, ...], grid: tuple[tuple[s
 
 
 def inspect_original_curves_report(
-    ore_xml_path: str | Path | ExposureMarketAssembly,
+    ore_xml_path: str | Path | ExposureMarketAssembly, *, capture_cpi_evidence: bool = False,
 ) -> OriginalCurvesReportCoverage:
     """Inspect one of the six original cases using only verified raw builders.
 
@@ -181,7 +190,7 @@ def inspect_original_curves_report(
     case_id = f"{entrypoint.parent.parent.name}/{entrypoint.name}"
     if assembly is None and case_id != "ExposureWithCollateral/ore_mpor.xml":
         assembly = assemble_exposure_market(entrypoint)
-        return inspect_original_curves_report(assembly)
+        return inspect_original_curves_report(assembly, capture_cpi_evidence=capture_cpi_evidence)
 
     if assembly is not None:
         if case_id == "ExposureWithCollateral/ore_mpor.xml":
@@ -229,8 +238,13 @@ def inspect_original_curves_report(
 
     grid = _grid(asof, request)
 
+    infl_calibrations = ()
     if assembly is not None:
-        built = build_original_curve_source_values(assembly, selected, grid)
+        built = build_original_curve_source_values(
+            assembly, selected, grid,
+            capture_cpi_evidence=capture_cpi_evidence and request.output_todays_market_calibration,
+        )
+        infl_calibrations = built.inflation_calibrations
         candidates, credit = built.yields, built.credit_series
         inflation, source_blockers = built.inflation_series, built.blockers
         assembly.assert_sources_unchanged()
@@ -265,7 +279,7 @@ def inspect_original_curves_report(
         "requested today's-market calibration companion is incomplete: full yield helper cashflows, inflation and other market object calibration remain unsupported"
         if request.output_todays_market_calibration else "")
     return OriginalCurvesReportCoverage(case_id, asof, request, grid, tuple(columns),
-                                        hashes, calibration_blocker)
+                                        hashes, calibration_blocker, infl_calibrations)
 
 
 def render_original_curve_diagnostics(coverage: OriginalCurvesReportCoverage) -> Mapping[str, str]:

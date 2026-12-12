@@ -17,6 +17,7 @@ from ingot.adapters.market_inputs.curvebuilding_raw_secondary import (
 )
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
 from ingot.adapters.report_inputs.curvebuilding_inflation import build_inflation_series
+from ingot.adapters.report_inputs.source_cpi_calibration import SourceCpiCalibration
 from ingot.adapters.report_inputs.curvebuilding_source_candidates import (
     _source_spots, build_direct_zero_candidate,
 )
@@ -29,10 +30,11 @@ class OriginalCurveSourceValues:
     credit_series: Mapping[str, tuple[float, ...]]
     inflation_series: Mapping[str, tuple[float, ...]]
     blockers: Mapping[str, str]
+    inflation_calibrations: tuple[SourceCpiCalibration, ...]
 
 
 def build_original_curve_source_values(
-    assembly: ExposureMarketAssembly, selected, grid,
+    assembly: ExposureMarketAssembly, selected, grid, *, capture_cpi_evidence: bool = False,
 ) -> OriginalCurveSourceValues:
     """Resolve the source-configured yield, zero-inflation and default series.
 
@@ -111,21 +113,24 @@ def build_original_curve_source_values(
             market_data=market_data, pricing_role=role, yields=candidates,
             asof=assembly.asof, grid=grid)
     blockers.update(credit_blockers)
-    inflation = {}
+    inflation, calibrations = {}, ()
     if any(role == "inflation" for role, _, _ in selected):
         provenance = sha256(repr(tuple(sorted(assembly.source_sha256.items()))).encode()).hexdigest()
-        inflation, inflation_blockers, _ = build_inflation_series(
+        cpi = build_inflation_series(
             selected, curve_config=curve_config, conventions=conventions,
             market_data_path=paths["marketDataFile"],
             fixing_data=paths["fixingDataFile"].read_bytes(), yields=candidates,
             asof=assembly.asof, grid=grid, provenance=provenance,
+            capture_evidence=capture_cpi_evidence,
         )
-        blockers.update(inflation_blockers)
+        inflation, calibrations = dict(cpi.values), cpi.calibrations
+        blockers.update(cpi.blockers)
     return OriginalCurveSourceValues(
         yields=MappingProxyType(candidates),
         credit_series=MappingProxyType(credit),
         inflation_series=MappingProxyType(inflation),
         blockers=MappingProxyType(blockers),
+        inflation_calibrations=calibrations,
     )
 
 

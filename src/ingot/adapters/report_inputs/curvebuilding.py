@@ -130,18 +130,19 @@ def inspect_curvebuilding_curves_report(
             raise UnsupportedCurvesReport("selected inflation builders disagree on raw fixing source")
         source_hashes["fixingsFile"] = fixing_digest
     hashes = tuple(sorted(source_hashes.items()))
-    inflation_values, inflation_blockers, inflation_residuals = build_inflation_series(
+    inflation = build_inflation_series(
         selected, curve_config=curve_config_bytes, conventions=conventions_bytes,
         market_data_path=market_data_path, fixing_data=fixings_bytes, yields=candidates,
         asof=asof, grid=grid, provenance=sha256(repr(hashes).encode()).hexdigest(),
     )
+    inflation_values, inflation_blockers = inflation.values, inflation.blockers
     if inflation_values and (
         sha256(market_data_path.read_bytes()).hexdigest() != source_hashes["marketDataFile"]
         or sha256(fixings_path.read_bytes()).hexdigest() != source_hashes["fixingsFile"]
     ):
         raise UnsupportedCurvesReport("inflation raw market or fixing inputs changed during report construction")
     helper_quote_residuals = tuple(sorted((*helper_quote_residuals, *credit_residuals,
-                                           *inflation_residuals)))
+                                           *inflation.residuals)))
     columns: list[CurveBuildingColumn] = []
     for role, name, reference in selected:
         if role == "credit":
