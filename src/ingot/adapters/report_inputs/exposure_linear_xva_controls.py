@@ -55,6 +55,78 @@ def _flag(params: Mapping[str,str], name: str, *, default=False) -> bool:
     raise UnsupportedInputError(f"invalid source XVA boolean {name}={params[name]!r}")
 
 
+def use_double_precision_cubes(params: Mapping[str, str]) -> bool:
+    """Read the native ordinary XVA storage control; default stays binary32."""
+    return _flag(params, "useDoublePrecisionCubes")
+
+
+def requests_double_precision_xva(ore_xml: str | Path) -> bool:
+    """Detect an active request even when no ordinary linear route exists."""
+    try:
+        root = ET.parse(ore_xml).getroot()
+    except (OSError, ET.ParseError):
+        return False  # The normal source dispatch handles unreadable input.
+    for xva in root.findall("./Analytics/Analytic[@type='xva']"):
+        if (xva.findtext("./Parameter[@name='active']") or "").strip().upper() != "Y":
+            continue
+        values = xva.findall("./Parameter[@name='useDoublePrecisionCubes']")
+        if len(values) > 1:
+            raise UnsupportedInputError("ambiguous source useDoublePrecisionCubes control")
+        if values and use_double_precision_cubes({"useDoublePrecisionCubes": values[0].text or ""}):
+            return True
+    return False
+
+
+def _require_double_precision_simulation_scope(
+    root: ET.Element, xva: Mapping[str, str],
+) -> None:
+    simulations = root.findall("./Analytics/Analytic[@type='simulation']")
+    nodes = simulations[0].findall("./Parameter") if simulations else ()
+    simulation = {node.get("name"): (node.text or "").strip() for node in nodes}
+    if len(simulations) > 1 or len(nodes) != len(simulation) or None in simulation:
+        raise UnsupportedInputError("useDoublePrecisionCubes requires unambiguous simulation parameters")
+
+    # Native oreapp selects the exposure base from simulation, then Setup,
+    # then NPV. Its XVA base is a separate setting. This route prices and
+    # nets in a single base, which the source binding also checks against LGM.
+    def configured_base(selector: str) -> str:
+        values = root.findall(f"{selector}/Parameter[@name='baseCurrency']")
+        if len(values) > 1:
+            raise UnsupportedInputError("useDoublePrecisionCubes requires unambiguous source baseCurrency")
+        return (values[0].text or "").strip() if values else ""
+
+    npv_base = configured_base("./Analytics/Analytic[@type='npv']")
+    pricing_base = configured_base("./Setup") or npv_base
+    exposure_base = simulation.get("baseCurrency") or pricing_base
+    expected_base = xva["baseCurrency"]
+    if ((exposure_base or _flag(simulation, "active")) and exposure_base != expected_base):
+        raise UnsupportedInputError(
+            "useDoublePrecisionCubes requires simulation baseCurrency "
+            f"{exposure_base or '<unset>'!r} to match XVA baseCurrency {expected_base!r}")
+    # The native Pricing analytic uses the Setup/NPV base. The INGOT source
+    # market is selected by the NPV analytic's base; both must be coherent.
+    for role, base in (("native pricing", pricing_base), ("source NPV", npv_base)):
+        if base and base != expected_base:
+            raise UnsupportedInputError(
+                f"useDoublePrecisionCubes requires {role} baseCurrency "
+                f"{base!r} to match XVA baseCurrency {expected_base!r}")
+
+    unsupported = [name for name in (
+        "storeFlows", "storeExerciseValues", "storeSensis", "storeSurvivalProbabilities",
+        "cubeNpvOverlay", "allowPartialScenarios", "amc",
+    ) if _flag(simulation, name)]
+    if simulation.get("storeCreditStateNPVs", "0") not in {"", "0"}:
+        unsupported.append("storeCreditStateNPVs")
+    if simulation.get("amcCg", "") not in {"", "Disabled"}:
+        unsupported.append("amcCg")
+    if simulation.get("scenarioFile"):
+        unsupported.append("simulation scenarioFile")
+    unsupported.extend(name for name in ("cptyCubeFile", "nettingSetCubeFile") if xva.get(name))
+    if unsupported:
+        raise UnsupportedInputError(
+            "useDoublePrecisionCubes does not support requested controls: " + ", ".join(unsupported))
+
+
 def requested_linear_adjustments(params: Mapping[str,str]) -> tuple[str,...]:
     """Resolve actual requests; names may additionally activate native fields."""
     return tuple(name.upper() for name in ("cva","dva","fva") if _flag(params,name))
@@ -82,6 +154,7 @@ class LinearXvaSourceControls:
     csa_path: Path
     csa_digest: str
     csa_active_flags: Mapping[str,str]
+    double_precision_cubes: bool
 
 
 def read_linear_xva_source_controls(
@@ -117,14 +190,24 @@ def read_linear_xva_source_controls(
             or params.get("calculationType","Symmetric") not in {
                 "Symmetric", "AsymmetricCVA", "AsymmetricDVA", "NoLag"}):
         raise UnsupportedInputError("unsupported source static credit analytic")
-    allocation_controls(params)
+    allocation, _ = allocation_controls(params)
+    double_precision_cubes = use_double_precision_cubes(params)
+    if double_precision_cubes and (
+            allow_sensitivity_base or params.get("calculationType", "Symmetric") != "Symmetric"
+            or allocation != "None" or _flag(params, "cvaSensi")
+            or any(_flag({"active": item.findtext("./Parameter[@name='active']", "")}, "active")
+                   for item in root.findall("./Analytics/Analytic[@type='xvaSensitivity']"))):
+        raise UnsupportedInputError(
+            "useDoublePrecisionCubes supports ordinary Symmetric XVA only, without allocation or sensitivity")
+    if double_precision_cubes:
+        _require_double_precision_simulation_scope(root, params)
     # Native oreapp.cpp parses these independently. Reject active mechanisms
     # whose economic/report semantics are not represented by static credit.
     unsupported=tuple(name for name in (
         "mva","kva","dim","colva","collateralFloor","dynamicCredit",
         "creditMigration","flipViewXVA","exerciseNextBreak",
         "fullInitialCollateralisation","exposureProfilesUseCloseOutValues",
-        "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner","useDoublePrecisionCubes",
+        "firstMporCollateralAdjustment","generateCorrelations","useXvaRunner",
     ) if _flag(params,name))
     if unsupported:
         raise UnsupportedInputError("unsupported active source XVA controls: "+", ".join(unsupported))
@@ -193,4 +276,5 @@ def read_linear_xva_source_controls(
             raise UnsupportedInputError(f"unsupported source ApplyInitialMargin for netting set {net}")
     if params.get("mporCashFlowMode") == "BothPay" and "true" not in csa.values():
         raise UnsupportedInputError("nondefault source XVA MPOR control requires active CSA")
-    return LinearXvaSourceControls(MappingProxyType(params),path,sha256(raw).hexdigest(),MappingProxyType(csa))
+    return LinearXvaSourceControls(
+        MappingProxyType(params), path, sha256(raw).hexdigest(), MappingProxyType(csa), double_precision_cubes)

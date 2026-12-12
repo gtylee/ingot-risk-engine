@@ -181,3 +181,28 @@ def test_streaming_gzip_byte_identity_across_chunk_boundaries(size):
     stream = ReportChunks(lambda: (value[i:i+719] for i in range(0, len(value), 719)))
     output = b"".join(gzip_report(stream).iter_bytes())
     assert output == gzip.compress(value, compresslevel=1, mtime=0)
+
+
+def test_double_sparse_cube_roundtrip_and_net_report_never_narrow(tmp_path):
+    from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_serialized_cube
+
+    a, b = 4_920_934.24995113, -4_920_933.99146351
+    cube = _cube((((20.000001, a, 0.), (20.000001, -5.001, 0.)),
+                  ((-10.00002, b, 0.), (-10.00002, 8.00019, 0.))))
+    assignments = NettingAssignments(cube.trade_ids, ("NS", "NS"))
+    sparse = stream_ore_serialized_cube(
+        cube, scenario_generator_xml="<Simulation/>", double_precision=True)
+    path = tmp_path / "cube.csv.gz"
+    path.write_bytes(gzip.compress(b"".join(sparse.iter_bytes())))
+    decoded = read_ore_npv_cube(path)
+    assert decoded.uses_double_precision and decoded.depth == 1
+    np.testing.assert_array_equal(decoded.t0_values, cube.values.array[:, 0, 0])
+    np.testing.assert_array_equal(decoded.values[..., 0], cube.values.array[:, :, 1:].transpose(0, 2, 1))
+    raw, net = stream_ore_cube_reports(cube, assignments, double_precision=True)
+    raw_rows, net_rows = (list(csv.DictReader(StringIO(b"".join(item.iter_bytes()).decode())))
+                          for item in (raw, net))
+    assert raw_rows[2]["Value"] == f"{a:.4f}"
+    assert net_rows[1]["Value"] == f"{a+b:.4f}"
+    assert net_rows[1]["Value"] != f"{float(np.float32(a)+np.float32(b)):.4f}"
+    with pytest.raises(ValueError, match="stored float32"):
+        stream_ore_cube_reports(cube, assignments)

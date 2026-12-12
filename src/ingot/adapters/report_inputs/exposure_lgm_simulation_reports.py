@@ -106,6 +106,7 @@ def stream_lgm_simulation_artifacts(
     cube: DiscountedMarkCube,
     assembly: ExposureMarketAssembly,
     *, process=None, closeout_raw_cube: TradeMarkCube | None = None,
+    double_precision: bool = False,
 ) -> tuple[ReportChunks, ReportChunks]:
     """Bind source-selected LGM paths and serialize their native scenario cube.
 
@@ -135,7 +136,7 @@ def stream_lgm_simulation_artifacts(
         raise ValueError("source LGM simulation reports require source dates and complete samples")
     cube_report = stream_ore_serialized_cube(
         cube, scenario_generator_xml=_generator_xml(raw, process, paired=closeout_raw_cube is not None),
-        closeout_raw_cube=closeout_raw_cube)
+        closeout_raw_cube=closeout_raw_cube, double_precision=double_precision)
     aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw, cube_dates))
     return gzip_report(cube_report, compresslevel=1), aggregation
 
