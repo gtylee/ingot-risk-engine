@@ -6,6 +6,9 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.market_inputs.ore_commodity_calibration import (
     build_commodity_price_calibration, build_commodity_volatility_calibration,
 )
+from ingot.adapters.report_inputs.source_calibration_capture import (
+    CalibrationCapture, CalibrationEvidence, CalibrationFamily, CalibrationObject,
+)
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.source_commodity_calibration_demand import (
     CommodityDemand, commodity_demands, commodity_reference,
@@ -29,7 +32,7 @@ def _artifact(report: str | None, blockers: list[str], objects: list[dict], hash
 
 
 def publish_source_commodity_calibration(
-    assembly: ExposureMarketAssembly, *, precision: int,
+    assembly: ExposureMarketAssembly, *, precision: int, capture: CalibrationCapture | None = None,
 ) -> tuple[dict[str, str], tuple[dict, ...]]:
     """Report only measured source-demanded objects and explicitly retain gaps."""
     sources = assembly.source_files
@@ -81,6 +84,9 @@ def publish_source_commodity_calibration(
                 price = build_commodity_price_calibration(
                     config, sources["marketDataFile"], assembly.asof, reference)
                 prices.append(price)
+                if capture is not None:
+                    capture.add(CalibrationEvidence(
+                        CalibrationObject(CalibrationFamily.COMMODITY, reference), price))
                 record.update({
                     "economics": "dated outright",
                     "pillar_count": len(price.pillars),
@@ -91,6 +97,9 @@ def publish_source_commodity_calibration(
                 vol = build_commodity_volatility_calibration(
                     config, sources["marketDataFile"], assembly.asof, reference)
                 vols.append(vol)
+                if capture is not None:
+                    capture.add(CalibrationEvidence(
+                        CalibrationObject(CalibrationFamily.COMMODITY_VOL, reference), vol))
                 record.update({
                     "economics": "absolute-strike Black variance",
                     "node_count": len(vol.nodes),

@@ -7,6 +7,10 @@ from typing import Mapping
 
 import QuantLib as ql
 
+from ingot.adapters.report_inputs.source_calibration_capture import (
+    CalibrationCapture, CalibrationEvidence, CalibrationFamily, CalibrationObject,
+)
+
 from ingot.market_builders.inflation_curve import InflationCurveCalibration
 from ingot.reports.inflation_calibration import CpiCalibrationDetails, render_cpi_calibration_details
 from ingot.reports.market_calibration_full import CalibrationCashflow, render_calibration_cashflows
@@ -101,7 +105,7 @@ def bind_source_cpi_calibration(
 def publish_cpi_calibration(
     *, requested_references: tuple[str, ...], objects: tuple[SourceCpiCalibration, ...],
     source_blockers: Mapping[str, str], source_hashes: tuple[tuple[str, str], ...],
-    precision: int,
+    precision: int, capture: CalibrationCapture | None = None,
 ) -> tuple[dict[str, str], tuple[dict, ...]]:
     """Scoped artifacts never attest completeness of the full native companions."""
     if not requested_references:
@@ -111,6 +115,12 @@ def publish_cpi_calibration(
             or len(set(requested_references)) != len(requested_references)):
         raise ValueError("CPI calibration objects differ from the requested physical references")
     ordered = tuple(by_ref[r] for r in sorted(by_ref))
+    if capture is not None:
+        for item in ordered:
+            if item.details is not None and item.cashflows:
+                capture.add(CalibrationEvidence(
+                    CalibrationObject(CalibrationFamily.CPI, item.reference),
+                    item.details, item.cashflows, helper_bearing=True))
     details = tuple(item.details for item in ordered if item.details is not None)
     exchanges = tuple(row for item in ordered for row in item.cashflows)
     reports = {}

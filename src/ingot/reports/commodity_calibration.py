@@ -6,10 +6,10 @@ from ingot.reports.market_calibration import MARKET_CALIBRATION_COLUMNS
 from ingot.reports.schema import csv_report
 
 
-def render_commodity_calibration_details(
+def commodity_calibration_detail_rows(
     prices: tuple[CommodityPriceDetails, ...], vols: tuple[CommodityVolatilityDetails, ...], *,
     precision: int,
-) -> str:
+) -> tuple[tuple[str, ...], ...]:
     """Match native scalar keys, including the historical 'currenct' spelling."""
     if type(precision) is not int or not 0 <= precision <= 15:
         raise ValueError("calibration precision must be an integer from 0 to 15")
@@ -43,4 +43,12 @@ def render_commodity_calibration_details(
             add(*prefix, field, value)
         # Native no-grid metadata has this flag false. No arbitrage test is run.
         add(*prefix, "isArbitrageFree", "false", result_type="bool")
-    return csv_report(MARKET_CALIBRATION_COLUMNS, rows)
+    return tuple(rows)
+
+
+def render_commodity_calibration_details(
+    prices: tuple[CommodityPriceDetails, ...], vols: tuple[CommodityVolatilityDetails, ...], *,
+    precision: int,
+) -> str:
+    return csv_report(MARKET_CALIBRATION_COLUMNS, commodity_calibration_detail_rows(
+        prices, vols, precision=precision))

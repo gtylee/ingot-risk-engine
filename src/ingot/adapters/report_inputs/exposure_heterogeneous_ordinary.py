@@ -18,6 +18,7 @@ from ingot.adapters.report_inputs.original_curves import (
     inspect_original_curves_report, render_original_curve_diagnostics,
 )
 from ingot.reports.additional_result_serialization import render_configured_additional_results
+from ingot.adapters.report_inputs.source_calibration_capture import CalibrationCapture
 from ingot.adapters.report_inputs.source_cpi_calibration import publish_cpi_calibration
 from ingot.adapters.report_inputs.source_equity_calibration import build_source_equity_calibration
 from ingot.adapters.report_inputs.source_commodity_calibration import publish_source_commodity_calibration
@@ -57,7 +58,7 @@ _ORDINARY_DISPATCH={
 }
 
 
-def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
+def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None, calibration_capture=None):
     """Merge complete ordinary typed rows before a single shared CSV publication."""
     selection=partition_exposure_portfolio(assembly)
     equity_kinds = {ExposureTradeKind.EQUITY_FORWARD, ExposureTradeKind.EQUITY_OPTION}
@@ -128,6 +129,8 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
             block("curves","curves",str(exc))
         else:
             if coverage.complete_curves_csv_available:
+                if calibration_capture is not None:
+                    calibration_capture.curves_report_completed = True
                 add(coverage.request.output_file_name,"curves",
                     render_curves_csv(coverage.report_values),len(coverage.grid))
             else:
@@ -149,6 +152,7 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
                     source_blockers={c.reference: c.blocker for c in selected if c.blocker},
                     source_hashes=coverage.source_hashes,
                     precision=coverage.request.todays_market_calibration_precision,
+                    capture=calibration_capture,
                 )
                 if set(scoped_reports) & set(reports):
                     raise UnsupportedInputError("CPI calibration output filename collides with another report")
@@ -157,13 +161,15 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
                 if equity_reports is None:
                     equity_calibration, equity_status = build_source_equity_calibration(
                         assembly, precision=coverage.request.todays_market_calibration_precision,
+                        capture=calibration_capture,
                     )
                     if set(equity_calibration) & set(reports):
                         raise UnsupportedInputError("equity calibration output filename collides with another report")
                     reports.update(equity_calibration)
                     statuses.extend(equity_status)
                 commodity_reports, commodity_status = publish_source_commodity_calibration(
-                    assembly, precision=coverage.request.todays_market_calibration_precision)
+                    assembly, precision=coverage.request.todays_market_calibration_precision,
+                    capture=calibration_capture)
                 if set(commodity_reports) & set(reports):
                     raise UnsupportedInputError("commodity calibration output filename collides with another report")
                 reports.update(commodity_reports)
@@ -175,14 +181,17 @@ def build_heterogeneous_ordinary_artifacts(assembly, *, equity_reports=None):
     return reports,tuple(statuses),tuple(active)
 
 
-def build_heterogeneous_cli_artifacts(source, *, xva_sensitivity_base=False):
-    """Use one calibration and return its source market for companion attachment."""
+def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base=False):
+    """Use one source market and attach measured companions to the prepared CLI bundle."""
+    from ingot.adapters.report_inputs.source_calibration_publication import attach_source_calibration_reports
     from ingot.adapters.report_inputs.exposure_linear_lgm_xva import build_original_exposure_linear_lgm_xva
     from ingot.adapters.report_inputs.exposure_linear_cli_artifacts import build_linear_cli_path_artifacts
     run=build_original_exposure_linear_lgm_xva(
         source, allow_sensitivity_base=xva_sensitivity_base)
     assembly=run.source.assembly
-    ordinary,artifacts,active=build_heterogeneous_ordinary_artifacts(assembly)
+    capture = (CalibrationCapture() if assembly.curves_request is not None
+               and assembly.curves_request.output_todays_market_calibration else None)
+    ordinary,artifacts,active=build_heterogeneous_ordinary_artifacts(assembly, calibration_capture=capture)
     computed,path_artifacts=build_linear_cli_path_artifacts(source,run=run)
     sensitivity_reports, sensitivity_artifacts = {}, ()
     if xva_sensitivity_base:
@@ -194,5 +203,11 @@ def build_heterogeneous_cli_artifacts(source, *, xva_sensitivity_base=False):
     if set(ordinary)&(set(computed) | set(sensitivity_reports)):
         raise UnsupportedInputError("heterogeneous ordinary and path report filenames collide")
     assembly.assert_sources_unchanged()
-    return ({**ordinary,**computed,**sensitivity_reports},
-            (*artifacts,*path_artifacts,*sensitivity_artifacts),active,assembly)
+    reports = {**ordinary, **computed, **sensitivity_reports}
+    statuses = (*artifacts, *path_artifacts, *sensitivity_artifacts)
+    scope = ("active CSA CVA diagnostic"
+             if any(row["name"] == "active_csa_native_xva" for row in statuses) else
+             "source-selected linear portfolio on shared paths and static credit")
+    result = bundle(lane, source, active, reports,
+                    all(row["status"] == "COMPLETE" for row in statuses if row["requested"]), scope, statuses)
+    return attach_source_calibration_reports(result, volatility_assembly=assembly, calibration_capture=capture)

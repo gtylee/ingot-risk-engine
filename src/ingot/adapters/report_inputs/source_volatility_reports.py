@@ -12,6 +12,9 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.report_inputs.source_calibration_capture import (
+    CalibrationCapture, CalibrationEvidence, CalibrationFamily, CalibrationObject,
+)
 from ingot.adapters.report_inputs.source_volatility_build import build_selected_volatility
 from ingot.adapters.report_inputs.source_volatility_selection import (
     select_model_volatilities, select_simulation_volatilities,
@@ -69,7 +72,7 @@ def _render(source: Mapping[str, str], evidence, blockers, *, rates=(), fx=()) -
 
 def build_source_volatility_reports(
     entrypoint: Path, *, expected_source: Mapping[str, str] | None = None,
-    assembly: ExposureMarketAssembly | None = None,
+    assembly: ExposureMarketAssembly | None = None, capture: CalibrationCapture | None = None,
 ) -> SourceVolatilityReports | None:
     """Build only demanded selected objects; leave unrelated analytics unchanged."""
     source = {}
@@ -145,6 +148,11 @@ def build_source_volatility_reports(
                 item.update(status="UNSUPPORTED", reason=str(exc))
                 blockers.append((section, f"{ref}: {exc}"))
             else:
+                if capture is not None:
+                    kind = CalibrationFamily.FX_VOL if section == "FxVolatilities" else CalibrationFamily.IR_VOL
+                    capture.add(CalibrationEvidence(
+                        CalibrationObject(kind, ref), built.detail,
+                        native_non_reported_quotes=built.raw_quote_count if built.detail is None else 0))
                 item.update(status=built.status, raw_quote_count=built.raw_quote_count,
                             max_abs_quote_residual=built.max_abs_quote_residual,
                             curve_references=built.curve_references)
@@ -158,5 +166,7 @@ def build_source_volatility_reports(
         assembly.assert_sources_unchanged()
         return _render(source, coverage, blockers, rates=tuple(rates), fx=tuple(fx))
     except _SOURCE_ERROR as exc:
+        if capture is not None:
+            capture.blockers.append(f"source volatility evidence: {exc}")
         # Do not publish rows from a changed or otherwise unbound source.
         return _render(source, (), (("all", str(exc)),))

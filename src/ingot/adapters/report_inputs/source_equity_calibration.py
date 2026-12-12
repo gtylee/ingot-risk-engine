@@ -8,6 +8,9 @@ from ingot.adapters.market_inputs.source_equity_curves import (
     SourceEquityAtm, SourceEquityDividend, build_source_equity_atm, build_source_equity_dividend,
     equity_definition, source_equity_forecast_reference,
 )
+from ingot.adapters.report_inputs.source_calibration_capture import (
+    CalibrationCapture, CalibrationEvidence, CalibrationFamily, CalibrationObject,
+)
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.source_calibration_yield import YieldReportSelection, yield_calibration
 from ingot.adapters.report_inputs.source_equity_demand import EquityReportSelection, equity_report_demand
@@ -67,7 +70,7 @@ def _artifact(*, hashes, blockers, filename=None, count=None, objects=()) -> dic
 
 
 def build_source_equity_calibration(
-    assembly: ExposureMarketAssembly, *, precision: int,
+    assembly: ExposureMarketAssembly, *, precision: int, capture: CalibrationCapture | None = None,
 ) -> tuple[dict[str, str], tuple[dict[str, object], ...]]:
     """Return a separately scoped report and manifest; never change core gates."""
     assembly.assert_sources_unchanged()
@@ -119,13 +122,19 @@ def build_source_equity_calibration(
                     blockers.append(f"{vol_ref}: selected equity underlying was not built")
                 continue
             dividends.append(detail)
+            if capture is not None:
+                capture.add(CalibrationEvidence(CalibrationObject(CalibrationFamily.DIVIDEND, dividend_ref), detail))
             objects.append({"reference": dividend_ref, "market_object_type": "yieldCurve",
                             "forecast_reference": obj.forecast_reference, "quote_ids": dividend.quote_ids})
             if vol_ref:
                 try:
                     atm = build_source_equity_atm(config, reference=vol_ref, dividend=dividend,
                                                   asof=assembly.asof, market_file=market_file)
-                    volatilities.append(_volatility_metadata(atm, hashes))
+                    metadata = _volatility_metadata(atm, hashes)
+                    volatilities.append(metadata)
+                    if capture is not None:
+                        capture.add(CalibrationEvidence(
+                            CalibrationObject(CalibrationFamily.EQUITY_VOL, vol_ref), metadata))
                     objects.append({"reference": vol_ref, "market_object_type": "eqVol",
                                     "quote_ids": (atm.point.quote_id,),
                                     "node_expiry": atm.point.expiry.isoformat(),

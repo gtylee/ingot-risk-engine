@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.report_inputs.source_calibration_capture import (
+    CalibrationCapture, CalibrationEvidence, CalibrationFamily, CalibrationObject,
+)
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.adapters.report_inputs.source_calibration_build import build_source_calibration_evidence
 from ingot.adapters.report_inputs.source_calibration_yield import selected_yield_objects, yield_calibration
@@ -31,6 +34,7 @@ class SourceCalibrationReports:
     coverage: tuple[dict[str, object], ...]
     excluded_families: tuple[str, ...]
     complete: bool
+    source_hashes: tuple[tuple[str, str], ...] = ()
 
 
 def _bound_sources(entrypoint: Path, raw: bytes):
@@ -115,7 +119,7 @@ def requested_source_calibration_spec(raw: bytes) -> CurvesRequest | None:
 
 
 def build_requested_source_calibration_reports(
-    entrypoint: str | Path,
+    entrypoint: str | Path, *, capture: CalibrationCapture | None = None,
 ) -> SourceCalibrationReports | None:
     """Return a raw-only yield report subset plus explicit per-object coverage.
 
@@ -173,24 +177,29 @@ def build_requested_source_calibration_reports(
                              cashflow_rows=len(rows) if flows_complete else 0,
                              missing_helper_quote_ids=sorted(expected - actual),
                              cashflow_blocker=item.cashflow_blocker if not flows_complete else ""))
+        if capture is not None and flows_complete:
+            capture.add(CalibrationEvidence(
+                CalibrationObject(CalibrationFamily.NOMINAL, selection.reference), calibration,
+                rows, helper_bearing=not item.helper_free))
     quote_complete = not excluded and len(calibrations) == len(selections)
     flow_complete = quote_complete and all(row["cashflows_status"] == "COMPUTED"
                                             for row in coverage)
     files = {}
     if calibrations:
-        name = MARKET_CALIBRATION_FILENAME if quote_complete else SCOPED_CALIBRATION_FILENAME
+        name = MARKET_CALIBRATION_FILENAME if quote_complete and capture is None else SCOPED_CALIBRATION_FILENAME
         files[name] = render_yield_calibration_report(
             tuple(calibrations), required_curve_ids=tuple(c.curve_id for c in calibrations),
             precision=request.todays_market_calibration_precision)
     flow_ids = tuple(sorted({row.market_object_id for row in ledgers} | set(empty_ids)))
     if flow_ids:
-        name = MARKET_CALIBRATION_CASHFLOWS_FILENAME if flow_complete else SCOPED_HELPER_CASHFLOWS_FILENAME
+        name = MARKET_CALIBRATION_CASHFLOWS_FILENAME if flow_complete and capture is None else SCOPED_HELPER_CASHFLOWS_FILENAME
         files[name] = render_calibration_cashflows(tuple(ledgers),
                                                   required_curve_ids=flow_ids,
                                                   empty_curve_ids=tuple(empty_ids))
+    source_hashes = {"oreXml": sha256(raw).hexdigest(), **hashes}
     files[CALIBRATION_COVERAGE_FILENAME] = json.dumps({
         "scope": "raw-source default market rates yield curves and complete helper ledgers",
-        "source_sha256": {"oreXml": sha256(raw).hexdigest(), **hashes},
+        "source_sha256": source_hashes,
         "excluded_market_object_families": excluded,
         "quote_report_complete": quote_complete,
         "cashflow_report_complete": flow_complete,
@@ -199,4 +208,5 @@ def build_requested_source_calibration_reports(
     if entrypoint.read_bytes() != raw or any(sha256(paths[k].read_bytes()).hexdigest() != v
                                                for k, v in hashes.items()):
         raise ValueError("source calibration files changed during report construction")
-    return SourceCalibrationReports(files, tuple(coverage), excluded, flow_complete)
+    return SourceCalibrationReports(files, tuple(coverage), excluded, flow_complete,
+                                    tuple(sorted(source_hashes.items())))

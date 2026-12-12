@@ -57,11 +57,11 @@ class FxAtmVolatilityCalibration:
         _calendar_label(self.calendar)
 
     @property
-    def object_id(self) -> str:
+    def object_id(self) -> tuple[tuple[str, ...], ...]:
         return self.reference.rsplit("/", 1)[-1]
 
 
-def render_volatility_calibration(
+def volatility_calibration_detail_rows(
     rates: tuple[IrVolatilityCalibration, ...],
     fx: tuple[FxAtmVolatilityCalibration, ...],
 ) -> str:
@@ -94,4 +94,10 @@ def render_volatility_calibration(
         add("irVol", ref, "volatilityType", surface.volatility_type)
         if surface.underlying_index_tenor is not None:
             add("irVol", ref, "tenor", surface.underlying_index_tenor, key="0")
-    return csv_report(MARKET_CALIBRATION_COLUMNS, rows)
+    return tuple(rows)
+
+
+def render_volatility_calibration(
+    rates: tuple[IrVolatilityCalibration, ...], fx: tuple[FxAtmVolatilityCalibration, ...],
+) -> str:
+    return csv_report(MARKET_CALIBRATION_COLUMNS, volatility_calibration_detail_rows(rates, fx))

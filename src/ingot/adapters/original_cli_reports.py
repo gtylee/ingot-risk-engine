@@ -291,14 +291,9 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
     if "fxoption" in kinds:
         ordinary = _build_fx(source, native_live=True)
     elif generic_linear_exposure_candidate(kinds,source,root):
-        from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_artifacts
-        reports, artifacts, active, assembly = build_heterogeneous_cli_artifacts(
-            source, xva_sensitivity_base="xvaSensitivity" in _active_analytics(root))
-        return cal.attach_source_calibration_reports(_bundle(lane, source, active, reports,
-            all(row["status"] == "COMPLETE" for row in artifacts if row["requested"]),
-            ("active CSA CVA diagnostic"
-             if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
-             "source-selected linear portfolio on shared paths and static credit"), artifacts), volatility_assembly=assembly)
+        from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import build_heterogeneous_cli_bundle
+        return build_heterogeneous_cli_bundle(source, lane, _bundle,
+            xva_sensitivity_base="xvaSensitivity" in _active_analytics(root))
     elif kinds == {"capfloor"}:
         ordinary = _build_capfloor(source)
     elif "forwardrateagreement" in kinds:
