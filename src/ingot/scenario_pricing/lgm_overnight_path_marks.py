@@ -69,7 +69,10 @@ def iter_overnight_rate_path_states(coupons, dates, market, fixings_by_index):
                 continue
             i, prefix = prefixes[n]
             fixing = fixings_by_index[coupon.index]
-            while i < len(coupon.weights) and coupon.fixing_dates[i] <= today:
+            # ORE's scenario FixingManager publishes fixings in [previous, today).
+            # Today's forecast belongs in the suffix; freezing it now would use
+            # a different scenario curve from the next update's backfilled fixing.
+            while i < len(coupon.weights) and coupon.fixing_dates[i] < today:
                 rate = fixing.rate(today, coupon.fixing_dates[i], coupon.value_dates[i],
                                    coupon.value_dates[i+1], coupon.weights[i])
                 prefix *= 1. + rate * coupon.weights[i]
