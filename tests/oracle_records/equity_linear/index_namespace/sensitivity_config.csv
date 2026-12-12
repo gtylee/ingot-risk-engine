@@ -1,0 +1,8 @@
+#Key,Factor,BaseValue,ShiftSize
+DiscountCurve/USD/0,DiscountCurve/USD/0/1M,0.01300000,0.00010000
+DiscountCurve/USD/1,DiscountCurve/USD/1/6M,0.02100000,0.00010000
+DiscountCurve/USD/2,DiscountCurve/USD/2/1Y,0.03600000,0.00010000
+DiscountCurve/USD/3,DiscountCurve/USD/3/2Y,0.04700000,0.00010000
+EquitySpot/ACME/0,EquitySpot/ACME/0/spot,93.60000000,0.93600000
+DividendYield/ACME/0,DividendYield/ACME/0/6M,0.03100000,0.00010000
+DividendYield/ACME/1,DividendYield/ACME/1/1Y,0.03100000,0.00010000

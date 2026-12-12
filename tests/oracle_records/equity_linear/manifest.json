@@ -1,0 +1,221 @@
+{
+  "oracle_engine_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "oracle_executable_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "inputs": {
+    "Input/conventions.xml": "c2981b8641257a31c02ed104950f9495cc73e1c8bbcecec582af338e3b07908c",
+    "Input/curveconfig.xml": "0e06cd1f21badb788edf5e31438b4268bba0fde294a1f920a5142a34074b6849",
+    "Input/fixings.txt": "2e56386fe8ddd23d8c2801aafae3094bfeda56df272980d6dde0ac493b80c6e3",
+    "Input/marketdata.txt": "5b38855339ba9c42bdc11e89aafcf6f1792b6cb940e355f16254b2901bc4bc49",
+    "Input/ore.xml": "753d1c59fde20483a39a6333553bda394c3f451bc4648e7ce35dae98e6db174b",
+    "Input/portfolio.xml": "5489c325a50ee1d7b4abb4edba0f9b4596f702a4307ce61652c4df8a0206f241",
+    "Input/pricingengine.xml": "c5cd99bfdfc48e93cdd8408e0cadef0ef9b2b6a4fe054ec3983743dc0bf53776",
+    "Input/sensitivity.xml": "bd9ce7b2f09eeb0376fed0bd17abe10493bf41651e9d1047efa36707d53cde7a",
+    "Input/simulation.xml": "b3aeba6c3c63a31d0d402936dc8c32b65f68fcf216c515e4da0eb7e145ecc20b",
+    "Input/todaysmarket.xml": "765e7ee56ec3b1ef7cb286a87b37f38908c3351699a033cecfe276b39f87923e",
+    "holdout/marketdata.txt": "46d3a18adbff37f71d580244437b920b044a115816efaf41ec005d3aa210ed93",
+    "holdout/portfolio.xml": "ac5f45c6e3d916ad57299959352348d7fdad5c33b6a31953ebe86bce20cab661",
+    "sol_holdout/marketdata.txt": "9b421f5e21ee95ced5390722e60746ae5dbf665c869e4592bb6a9a0fc48c2d4f",
+    "sol_holdout/portfolio.xml": "83318bf2647472ff26d9ee8bfcdc5d7b172f6c38a0c0589c92eb212846ca955e"
+  },
+  "reports": {
+    "flows.csv": "08200c548d9de627535954608881c559b248efd2675856d679a1508d17933adc",
+    "holdout/flows.csv": "fcdf50a36e16f8d5c13ea94e184edfb42ee9409963c0108a7b766b4378fd1f20",
+    "holdout/npv.csv": "0a764ee8b99a51c2f14b011ff05e84c935dd88e3a453b66af230eaa7eb601a9d",
+    "holdout/scenario.csv": "26329c9d45c1433c0853b3316712bd73807b09e0f98ccfa315da48ab880f9de3",
+    "holdout/sensitivity.csv": "2267f0bc421a95a29a5b58495d91c54d1df28c8ff67141d62d502139add9be3a",
+    "holdout/sensitivity_config.csv": "bc70d7a449af7658d94ceb367112cab084489d9f7ef187a243c78aa6b85a28dc",
+    "npv.csv": "25560ce7c7240bfe024d71b2845cc391121bf357d33a83df38e2cde37157eb03",
+    "scenario.csv": "63f0ce297eac3704bca2e4f8c61358d3b9d660f41e7d4f5a5a50b1f870d4443b",
+    "sensitivity.csv": "8d808373ae8b15780284295d1c1b7900ae7f21380cdd99c41bc761e4a3fd4a28",
+    "sensitivity_config.csv": "9fb674a1f4c52ec94b18817da1d3b8e6830cb68307c6ad7f889939936d9d38a4",
+    "sol_holdout/flows.csv": "4c4ddff07016ec3138f7b0891a6a4137e7d6c1484a76696fcf87b7101cf256e2",
+    "sol_holdout/npv.csv": "91b3b05c75cd749770862aa43f358341bedf9b61e50863e667e008dfe138b7c9",
+    "sol_holdout/scenario.csv": "72b88cccdb20162c3ef6cadc6c54879a83337c769597ee37bc8da4eed754ca81",
+    "sol_holdout/sensitivity.csv": "1ba850be142bdd6c0f4b620dd289adae00956920023d74532402075e97024af9",
+    "sol_holdout/sensitivity_config.csv": "878df8881a3d9054bab21779ad341cc1ff3fe67b5fb032405ffed581d821f5a8",
+    "index_namespace/scenario.csv": "1b9a2b218d5c94013d91b8f948117dc9365a185f74c84d17db2a081b41351505",
+    "index_namespace/sensitivity.csv": "70a90bb00baaed87598efc96ce8037c37c9c4f1c65da68b6e0300cd065f4daea",
+    "index_namespace/sensitivity_config.csv": "98171790c5911eceb0d6dac9d9040ab015a60de78af954a975bd3c2a80e4e00b"
+  },
+  "absolute_tolerances": {
+    "npv": 1e-06,
+    "cashflow_amount": 5.1e-05,
+    "cashflow_df": 5.1e-11,
+    "cashflow_pv": 5.1e-10,
+    "shift_amount": 5.1e-09,
+    "scenario_npv_delta_gamma": 0.00501
+  },
+  "oracle_command": "ore Input/ore.xml (case root; holdout overlays marketdata.txt and portfolio.xml before native run)",
+  "namespace_replay": {
+    "raw_overlay": "sol_holdout/marketdata.txt and sol_holdout/portfolio.xml",
+    "index_alias": "USD-LIBOR-3M",
+    "non_index_alias": "USD-EQUITY-CARRY-ZERO",
+    "alias_edit": "Replace EQ-CARRY-USD throughout input curveconfig.xml, marketdata.txt, todaysmarket.xml, simulation.xml and sensitivity.xml.",
+    "mapped_spec_edit": "Map IndexForwardingCurves/default/USD-SOFR to the unchanged Yield/USD/EQ-CARRY-USD physical spec.",
+    "native_report_rows": {
+      "sol_holdout": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "non_index_alias": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "index_alias": [
+        3,
+        4,
+        0,
+        0,
+        7
+      ],
+      "index_alias_ordinary_only": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "mapped_forecast_spec": [
+        3,
+        4,
+        0,
+        0,
+        11
+      ],
+      "extra_yield_alias_early": [
+        3,
+        4,
+        0,
+        0,
+        11
+      ],
+      "extra_yield_alias_late": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "extra_yield_alias_ordinary_only": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "unique_selected_yield_alias": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "duplicate_selected_yield_alias": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "duplicate_default_yield_alias_shadowed": [
+        3,
+        4,
+        0,
+        0,
+        11
+      ],
+      "duplicate_unused_yield_section": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ]
+    },
+    "report_order": [
+      "npv.csv",
+      "flows.csv",
+      "sensitivity.csv",
+      "scenario.csv",
+      "sensitivity_config.csv"
+    ],
+    "yield_alias_edit": "Add AAA_ALIAS or ZZZ_ALIAS to the unchanged forecast physical curve. Named-role arms duplicate the original default YieldCurves into desk-yields with a Configuration id=desk; the default-shadowed arm points the named desk AAA_ALIAS to PAY-USD while its default counterpart remains on EQ-CARRY-USD."
+  },
+  "equity_object_identity_replay": {
+    "raw_overlay": "sol_holdout",
+    "equity_config_id_edit": "Rename equity physical ID and its spot/dividend quote IDs to ACME-CURVE while leaving the equity market and simulation name ACME.",
+    "volatility_config_id_edit": "Rename physical ATM volatility configuration and its raw quote ID to ACME-VOL while leaving the quoted equity and market name ACME.",
+    "native_report_rows": {
+      "equity_config_id": [
+        3,
+        4,
+        13,
+        26,
+        13
+      ],
+      "equity_config_id_ordinary": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "volatility_config_id": [
+        1,
+        0,
+        4,
+        8,
+        11
+      ],
+      "volatility_config_id_ordinary": [
+        1,
+        0,
+        null,
+        null,
+        null
+      ],
+      "volatility_config_id_forward_only": [
+        1,
+        0,
+        4,
+        8,
+        11
+      ],
+      "volatility_config_id_forward_ordinary": [
+        1,
+        0,
+        null,
+        null,
+        null
+      ],
+      "underlying_in_index_namespace": [
+        3,
+        4,
+        0,
+        0,
+        9
+      ],
+      "underlying_in_index_namespace_ordinary": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "underlying_in_index_namespace_forward_ordinary": [
+        1,
+        0,
+        null,
+        null,
+        null
+      ]
+    },
+    "underlying_namespace_edit": "Rename the underlying and every selected equity/volatility configuration, market quote, trade, simulation and sensitivity reference from ACME to USD-LIBOR-3M."
+  }
+}

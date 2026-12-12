@@ -158,7 +158,7 @@ def _quote_values(data: bytes, asof: date, quote_ids: tuple[str, ...]
         day, quote_id, raw_value = fields
         if quote_id not in requested:
             continue
-        if day != asof.strftime("%Y%m%d"):
+        if day not in {asof.strftime("%Y%m%d"), asof.isoformat()}:
             raise UnsupportedInputError(f"selected quote {quote_id!r} has the wrong asof")
         try:
             value = float(raw_value)

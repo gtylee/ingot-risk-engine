@@ -98,3 +98,9 @@ def generic_linear_exposure_candidate(products: set[str], source: Path, root: ET
             (len(families)>1 and not families <= {
                 ExposureTradeKind.FRA, ExposureTradeKind.OVERNIGHT_SWAP,
                 ExposureTradeKind.FIXED_SWAP}))
+
+
+def _active_analytics(root: ET.Element) -> tuple[str, ...]:
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
+    return tuple(read_ore_report_request(root).active_by_name)

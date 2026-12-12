@@ -1,0 +1,5 @@
+#TradeId,Type,CashflowNo,LegNo,PayDate,FlowType,Amount,Currency,Coupon,Accrual,AccrualStartDate,AccrualEndDate,AccruedAmount,fixingDate,fixingValue,Notional,DiscountFactor,PresentValue,FXRate(Local-Base),PresentValue(Base),BaseCurrency,FloorStrike,CapStrike,FloorVolatility,CapVolatility,EffectiveFloorVolatility,EffectiveCapVolatility
+CALL,EquityOption,1,0,2026-02-04,ExpectedFlow,-128.2251,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,0.9646402935,-123.6910800589,1.0000000000,-123.6910800589,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A
+CALL,EquityOption,1,0,2025-08-04,Premium,47.8900,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,0.9896403362,47.3938757006,1.0000000000,47.3938757006,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A
+PUT,EquityOption,1,0,2025-08-04,ExpectedFlow,180.4802,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,0.9896403362,178.6104372308,1.0000000000,178.6104372308,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A
+PUT,EquityOption,1,0,2025-03-04,Premium,-76.5400,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A,0.9990032368,-76.4637077466,1.0000000000,-76.4637077466,USD,#N/A,#N/A,#N/A,#N/A,#N/A,#N/A

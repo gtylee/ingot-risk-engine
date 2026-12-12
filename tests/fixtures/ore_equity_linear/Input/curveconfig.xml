@@ -1,0 +1,73 @@
+<CurveConfiguration>
+  <YieldCurves>
+    <YieldCurve>
+      <CurveId>PAY-USD</CurveId>
+      <CurveDescription>Synthetic continuous zero rates, log-linear discounts</CurveDescription>
+      <Currency>USD</Currency>
+      <DiscountCurve/>
+      <Segments><Direct>
+        <Type>Zero</Type>
+        <Quotes>
+          <Quote>ZERO/RATE/USD/PAY-USD/A365/1M</Quote>
+          <Quote>ZERO/RATE/USD/PAY-USD/A365/6M</Quote>
+          <Quote>ZERO/RATE/USD/PAY-USD/A365/1Y</Quote>
+          <Quote>ZERO/RATE/USD/PAY-USD/A365/2Y</Quote>
+        </Quotes>
+        <Conventions>ZERO-NO-LAG</Conventions>
+      </Direct></Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      <Extrapolation>true</Extrapolation>
+    </YieldCurve>
+    <YieldCurve>
+      <CurveId>EQ-CARRY-USD</CurveId>
+      <CurveDescription>Synthetic continuous zero rates, log-linear discounts</CurveDescription>
+      <Currency>USD</Currency>
+      <DiscountCurve/>
+      <Segments><Direct>
+        <Type>Zero</Type>
+        <Quotes>
+          <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/1M</Quote>
+          <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/6M</Quote>
+          <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/1Y</Quote>
+          <Quote>ZERO/RATE/USD/EQ-CARRY-USD/A365/2Y</Quote>
+        </Quotes>
+        <Conventions>ZERO-NO-LAG</Conventions>
+      </Direct></Segments>
+      <InterpolationVariable>Discount</InterpolationVariable>
+      <InterpolationMethod>LogLinear</InterpolationMethod>
+      <YieldCurveDayCounter>A365</YieldCurveDayCounter>
+      <Extrapolation>true</Extrapolation>
+    </YieldCurve>
+  </YieldCurves>
+  <EquityCurves>
+    <EquityCurve>
+      <CurveId>ACME</CurveId>
+      <CurveDescription>Synthetic US equity cash-and-carry</CurveDescription>
+      <Currency>USD</Currency>
+      <Calendar>NullCalendar</Calendar>
+      <ForecastingCurve>EQ-CARRY-USD</ForecastingCurve>
+      <Type>DividendYield</Type>
+      <SpotQuote>EQUITY/PRICE/ACME/USD</SpotQuote>
+      <Quotes><Quote>EQUITY_DIVIDEND/RATE/ACME/USD/1Y</Quote></Quotes>
+      <DayCounter>A365</DayCounter>
+      <DividendInterpolation>
+        <InterpolationVariable>Zero</InterpolationVariable>
+        <InterpolationMethod>Linear</InterpolationMethod>
+      </DividendInterpolation>
+      <Extrapolation>true</Extrapolation>
+    </EquityCurve>
+  </EquityCurves>
+  <EquityVolatilities>
+    <EquityVolatility>
+      <CurveId>ACME</CurveId>
+      <CurveDescription>Synthetic flat ATM implied equity volatility</CurveDescription>
+      <Currency>USD</Currency>
+      <Dimension>ATM</Dimension>
+      <Expiries>6M</Expiries>
+      <Calendar>NullCalendar</Calendar>
+      <DayCounter>A365</DayCounter>
+    </EquityVolatility>
+  </EquityVolatilities>
+</CurveConfiguration>

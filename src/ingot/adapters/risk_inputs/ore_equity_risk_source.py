@@ -59,7 +59,7 @@ def _terms(node: ET.Element) -> EquityRiskTerms:
         raise UnsupportedSensitivityError("unsupported equity option contract controls")
     if set(c.tag for c in option) - {"LongShort", "OptionType", "Style", "Settlement",
                                       "PayOffAtExpiry", "ExerciseDates", "PremiumAmount",
-                                      "PremiumCurrency", "PremiumPayDate"}:
+                                      "PremiumCurrency", "PremiumPayDate", "Premiums"}:
         raise UnsupportedSensitivityError("unsupported equity exercise or premium controls")
     exercise = option.findall("./ExerciseDates/ExerciseDate")
     if len(exercise) != 1 or not exercise[0].text:
@@ -82,16 +82,32 @@ def _terms(node: ET.Element) -> EquityRiskTerms:
         1 if position == "Long" else -1,
         _single_text(option, "Style", "equity exercise style"),
         _single_text(option, "Settlement", "equity settlement"))
-    payment = option.findtext("PremiumAmount")
-    premium = float(payment or "0")
-    premium_date = None
+    modern = option.find("Premiums")
+    if modern is not None:
+        if any(option.find(field) is not None for field in
+               ("PremiumAmount", "PremiumCurrency", "PremiumPayDate")):
+            raise UnsupportedSensitivityError("ambiguous legacy and structured equity premiums")
+        if modern.attrib or len(modern) != 1 or modern[0].tag != "Premium" or modern[0].attrib:
+            raise UnsupportedSensitivityError("equity scope supports one explicit premium")
+        payment = modern[0]
+        if (sorted(child.tag for child in payment) != ["Amount", "Currency", "PayDate"]
+                or any(child.attrib or len(child) for child in payment)):
+            raise UnsupportedSensitivityError("unsupported structured equity premium fields")
+        premium = float(_single_text(payment, "Amount", "equity premium amount"))
+        premium_currency = _single_text(payment, "Currency", "equity premium currency")
+        payment_date = _single_text(payment, "PayDate", "equity premium payment date")
+    else:
+        premium = float(option.findtext("PremiumAmount") or "0")
+        premium_currency = option.findtext("PremiumCurrency")
+        payment_date = option.findtext("PremiumPayDate")
     if not isfinite(premium) or premium < 0:
         raise UnsupportedSensitivityError("equity premium must be finite and nonnegative")
+    premium_date = None
     if premium:
-        if option.findtext("PremiumCurrency") != contract.currency:
-            raise UnsupportedSensitivityError("equity premium currency must match option")
-        premium_date = _option_date(_single_text(option, "PremiumPayDate", "equity premium payment"))
-    elif option.find("PremiumCurrency") is not None or option.find("PremiumPayDate") is not None:
+        if premium_currency != contract.currency or not payment_date:
+            raise UnsupportedSensitivityError("equity premium requires matching currency and date")
+        premium_date = _option_date(payment_date)
+    elif premium_currency is not None or payment_date is not None:
         raise UnsupportedSensitivityError("incomplete zero-premium terms")
     return EquityRiskTerms(contract, premium, premium_date)
 

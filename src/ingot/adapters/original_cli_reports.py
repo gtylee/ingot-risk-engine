@@ -8,11 +8,11 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.original_cli_source import (
-    _case_root, _portfolio_types, _cross_currency_swap_portfolio,
+    _case_root, _portfolio_types, _cross_currency_swap_portfolio, _active_analytics,
     configured_curvebuilding_scope, generic_linear_exposure_candidate,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
-from ingot.adapters.original_cli_completion import core_analytics_complete
+from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete
 from ingot.adapters.original_cli_publisher import publish_original_cli_reports as _publish
 
 from ingot.reports.chunks import ReportChunks, ReportContent
@@ -84,12 +84,6 @@ class OriginalCliReportBundle:
             f"{MANIFEST_FILENAME}")
 
 
-def _active_analytics(root: ET.Element) -> tuple[str, ...]:
-    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-
-    return tuple(read_ore_report_request(root).active_by_name)
-
-
 def select_original_cli_capability(ore_xml: str | Path) -> str | None:
     source = Path(ore_xml).resolve()
     try:
@@ -108,6 +102,8 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         return "curvebuilding_fixed_float_ccs"
     if configured_curvebuilding_scope(source, root, analytics, product_kinds):
         return "curvebuilding_scoped_reports"
+    if product_kinds and product_kinds <= {"equityoption", "equityforward"}:
+        return "equity_linear_deterministic"
     if "sensitivity" in analytics:
         return "market_risk_sensitivity"
     if product_kinds == {"swap"} and "xva" in analytics and not _cross_currency_swap_portfolio(source, root):
@@ -146,24 +142,6 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
         if npv is not None and additional_results.strip().upper() == "Y":
             return "exposure_capfloor_deterministic"
     return None
-
-
-def _artifact_row(item) -> dict[str, object]:
-    if isinstance(item, Mapping):
-        return dict(item)
-    files = getattr(item, "output_files", ())
-    output_file = getattr(item, "output_file", None)
-    if output_file:
-        files = (*files, output_file)
-    return {
-        "name": getattr(item, "name", getattr(item, "analytic", "artifact")),
-        "analytic": getattr(item, "analytic", ""),
-        "requested": bool(getattr(item, "requested", True)),
-        "status": getattr(item, "status", "UNSUPPORTED"),
-        "output_files": tuple(files),
-        "row_count": getattr(item, "row_count", None),
-        "blockers": tuple(getattr(item, "blockers", ())),
-    }
 
 
 def _bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
@@ -380,7 +358,10 @@ def build_original_cli_reports(
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         build_fixed_float_ccs_reports,
     )
+    from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
+
     builders = {
+        "equity_linear_deterministic": lambda path: build_equity_linear_bundle(path, _bundle),
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,
         "exposure_capfloor_deterministic": _build_capfloor,

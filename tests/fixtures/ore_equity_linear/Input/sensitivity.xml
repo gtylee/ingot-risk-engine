@@ -1,0 +1,17 @@
+<SensitivityAnalysis>
+  <DiscountCurves><DiscountCurve ccy="USD">
+    <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Forward</ShiftScheme><ShiftTenors>1M,6M,1Y,2Y</ShiftTenors>
+  </DiscountCurve></DiscountCurves>
+  <YieldCurves><YieldCurve name="EQ-CARRY-USD">
+    <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Forward</ShiftScheme><ShiftTenors>1M,6M,1Y,2Y</ShiftTenors>
+  </YieldCurve></YieldCurves>
+  <EquitySpots><EquitySpot equity="ACME">
+    <ShiftType>Relative</ShiftType><ShiftSize>0.01</ShiftSize><ShiftScheme>Forward</ShiftScheme>
+  </EquitySpot></EquitySpots>
+  <EquityVolatilities><EquityVolatility equity="ACME">
+    <ShiftType>Absolute</ShiftType><ShiftSize>0.01</ShiftSize><ShiftScheme>Forward</ShiftScheme><ShiftExpiries>6M,1Y</ShiftExpiries><ShiftStrikes/>
+  </EquityVolatility></EquityVolatilities>
+  <DividendYieldCurves><DividendYieldCurve equity="ACME">
+    <ShiftType>Absolute</ShiftType><ShiftSize>0.0001</ShiftSize><ShiftScheme>Forward</ShiftScheme><ShiftTenors>6M,1Y</ShiftTenors>
+  </DividendYieldCurve></DividendYieldCurves>
+</SensitivityAnalysis>

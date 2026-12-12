@@ -1,0 +1,14 @@
+<Conventions>
+  <Zero>
+    <Id>ZERO-NO-LAG</Id>
+    <TenorBased>true</TenorBased>
+    <DayCounter>A365</DayCounter>
+    <Compounding>Continuous</Compounding>
+    <CompoundingFrequency>Annual</CompoundingFrequency>
+    <TenorCalendar>NullCalendar</TenorCalendar>
+    <SpotLag>0</SpotLag>
+    <SpotCalendar>NullCalendar</SpotCalendar>
+    <RollConvention>Unadjusted</RollConvention>
+    <EOM>false</EOM>
+  </Zero>
+</Conventions>

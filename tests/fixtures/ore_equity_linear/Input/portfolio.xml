@@ -1,0 +1,35 @@
+<Portfolio>
+  <Trade id="FWD-SHORT">
+    <TradeType>EquityForward</TradeType>
+    <Envelope><CounterParty>CP-SYNTH</CounterParty><NettingSetId>NET-SYNTH</NettingSetId></Envelope>
+    <EquityForwardData>
+      <LongShort>Short</LongShort><Name>ACME</Name><Currency>USD</Currency>
+      <Maturity>2025-08-04</Maturity><Strike>106</Strike><StrikeCurrency>USD</StrikeCurrency><Quantity>7</Quantity>
+    </EquityForwardData>
+  </Trade>
+  <Trade id="CALL">
+    <TradeType>EquityOption</TradeType>
+    <Envelope><CounterParty>CP-SYNTH</CounterParty><NettingSetId>NET-SYNTH</NettingSetId></Envelope>
+    <EquityOptionData>
+      <Name>ACME</Name><Currency>USD</Currency><Strike>104</Strike><Quantity>31</Quantity>
+      <OptionData>
+        <LongShort>Long</LongShort><OptionType>Call</OptionType><Style>European</Style><Settlement>Cash</Settlement>
+        <ExerciseDates><ExerciseDate>2025-08-04</ExerciseDate></ExerciseDates>
+        <Premiums><Premium>
+          <Amount>123.45</Amount><Currency>USD</Currency><PayDate>2025-03-04</PayDate>
+        </Premium></Premiums>
+      </OptionData>
+    </EquityOptionData>
+  </Trade>
+  <Trade id="PUT">
+    <TradeType>EquityOption</TradeType>
+    <Envelope><CounterParty>CP-SYNTH</CounterParty><NettingSetId>NET-SYNTH</NettingSetId></Envelope>
+    <EquityOptionData>
+      <Name>ACME</Name><Currency>USD</Currency><Strike>99</Strike><Quantity>17</Quantity>
+      <OptionData>
+        <LongShort>Long</LongShort><OptionType>Put</OptionType><Style>European</Style><Settlement>Cash</Settlement>
+        <ExerciseDates><ExerciseDate>2025-08-04</ExerciseDate></ExerciseDates>
+      </OptionData>
+    </EquityOptionData>
+  </Trade>
+</Portfolio>

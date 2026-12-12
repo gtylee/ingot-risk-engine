@@ -128,3 +128,93 @@ outside this equity route. No oracle output participates in INGOT valuation.
 
 Fresh verification:
 `INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_equity.py`.
+
+## Ordinary ORE XML: equity forward and European options
+
+A separate source-selected route prices one equity name in its own reporting
+currency through the ordinary INGOT CLI. It supports future cash-settled
+EquityForward and European EquityOption trades, including one explicit,
+same-currency option premium with its own payment date. No example name or
+reference output enters valuation.
+
+The fixture at `tests/fixtures/ore_equity_linear/Input/ore.xml` has independent
+payment and equity forecasting yield curves, an observed spot, a one-quote flat
+dividend yield, and a one-quote flat ATM lognormal volatility. The forward
+price uses the dividend and forecasting curves; the contract payoff and option
+premium use the payment curve. Spot acts on all three products; volatility acts
+only on the options. The cashflow report preserves ORE's expected option flows
+and premium; native ORE emits no equity forward cashflow row for this trade.
+
+To run INGOT from a temporary raw-only case (after installing the package):
+
+```sh
+case_dir=$(mktemp -d)
+cp -R tests/fixtures/ore_equity_linear/Input "$case_dir/"
+(cd "$case_dir" && ingot Input/ore.xml)
+```
+
+The CLI publishes ordinary NPV, cashflow, sensitivity, scenario, and sensitivity
+configuration CSVs. Sensitivities are configured relative spot and absolute
+zero-yield or volatility bumps with forward delta and both directions for
+gamma. The named forecast node is a different factor from the payment curve;
+standalone premium discount sensitivity is visible at its own date.
+
+The independent pinned ORE C++ outputs live under
+`tests/oracle_records/equity_linear/`, with source and output digests, executable
+fingerprint, and comparison tolerances. Both the original six-month case and
+the one-year holdout (all eleven market marks changed) matched every field in
+the five reports on the pinned run. Each case has 3 NPV rows, 3 reported
+cashflows, 15 sensitivities, 30 up/down scenarios, and 13 configured factors.
+Fresh native tests also change the premium payment discount, maturity payment
+discount, forecast rate, dividend, volatility and spot one at a time. The
+premium-date discount changes only the premium-bearing option; volatility
+does not move the forward.
+
+```sh
+python -m pytest -q tests/integration/test_equity_linear_original_cli.py
+INGOT_NATIVE_ORACLE=1 INGOT_ORE_EXECUTABLE=/path/to/pinned/ore \
+  python -m pytest -q tests/integration/test_equity_linear_original_cli.py
+```
+
+This is not general equity ORE compatibility. The source adapter intentionally
+requires raw direct-zero yield curves with a fixed A365 clock, a flat dividend
+yield and flat ATM implied-volatility source, explicit aligned sensitivity
+nodes, and no market-role fallbacks. Smiles, multiple underlyings, cross-currency
+or quanto trades, delayed or physical exercise, additional results, par and
+cross-gamma risk, equity simulation and XVA are outside this route. The older
+source-selected original MarketRisk par lane above remains separate.
+
+A sensitivity benchmark's name must be unambiguously a yield-curve key,
+not an index key. Native ORE attempts to parse index names before ordinary
+yield lookup in the simulation market, even when no index mapping is
+declared. INGOT conservatively reserves the whole `CCY-INDEX` and
+`CCY-INDEX-TERM` spelling (any three-letter leading token) for this check,
+including names that a particular ORE build might not recognise. It also
+rejects a forecast physical curve shared with an index forwarding mapping,
+because ORE prioritises that mapping. A distinct yield name such as
+`USD-EQUITY-CARRY-ZERO` works; ordinary pricing can still use an explicitly
+selected physical curve named `USD-LIBOR-3M` without sensitivity.
+In the independent mixed-expiry holdout, native ORE produced the same three
+NPVs and four cashflows for both names, but the index-style name left its
+sensitivity and scenario reports empty. INGOT rejects that sensitivity
+request instead of marking an incomplete calculation complete.
+
+The declared benchmark must also be the **only** applicable yield alias
+for that physical forecast curve in both selected and default configurations.
+Native scenario-market lookup takes the first mapped alias; an earlier alias
+can erase sensitivity rows while a later alias may work by accident. This
+scope rejects both, without changing ordinary-only valuations or excluding
+aliases in unused configuration sections. Supporting duplicate aliases later
+would require explicitly proving how those aliases are materialised and
+selected in the native scenario market.
+
+For sensitivity, the equity curve configuration ID must match the simulated
+underlying name. Otherwise native ORE can use the payment curve for carry,
+with the wrong scenario base despite correct ordinary NPV. The volatility
+configuration ID must also match the underlying for option pricing or an
+active sensitivity run: native ORE uses that ID to find the equity itself,
+so an independent alias can drop every option or omit configured volatility
+factors. Ordinary-only forward pricing does not use the volatility ID.
+The simulated equity name itself must also avoid the reserved index spelling,
+because the native dividend-curve lookup uses the same index-first resolver.
+Ordinary-only pricing is unaffected by this additional sensitivity guard.

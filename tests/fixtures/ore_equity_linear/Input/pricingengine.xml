@@ -1,0 +1,10 @@
+<PricingEngines>
+  <Product type="EquityForward">
+    <Model>DiscountedCashflows</Model><ModelParameters/>
+    <Engine>DiscountingEquityForwardEngine</Engine><EngineParameters/>
+  </Product>
+  <Product type="EquityOption">
+    <Model>BlackScholesMerton</Model><ModelParameters/>
+    <Engine>AnalyticEuropeanEngine</Engine><EngineParameters/>
+  </Product>
+</PricingEngines>
