@@ -23,6 +23,9 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
 )
+from ingot.adapters.scenario_inputs.exposure_linear_fx_scope import (
+    ordinary_fx_forward_option_scope,
+)
 from ingot.errors import UnsupportedInputError
 
 
@@ -103,12 +106,16 @@ def build_exposure_linear_calibrated_run(
                               swaption_surfaces=swaption_surfaces,
                               fx_vol_surfaces=fx_vol_surfaces, fx_spots=fx_spots)
     assembly = replace(assembly, ccs_calibration_market=calibration)
-    # Apply the native helper's numerical policy only on the verified
-    # ordinary swap/forward tape. Other source consumers retain their fit.
+    # The exercise boundary prices source IR calibration helpers, not the
+    # portfolio's payoff. Keep the existing selector for ordinary swaps and
+    # forwards, and use the same policy on the verified ordinary FX option
+    # and forward route. Other source consumers retain their established fit.
+    use_ore_exercise_policy = ordinary_ore_exercise_policy and (
+        set(assembly.product_types) <= {"Swap", "FxForward"}
+        or ordinary_fx_forward_option_scope(assembly, projection.model.process)
+    )
     ore_bootstrap_tolerance = (
-        projection.model.cross_asset.bootstrap_tolerance
-        if ordinary_ore_exercise_policy and set(assembly.product_types) <= {"Swap", "FxForward"}
-        else None
+        projection.model.cross_asset.bootstrap_tolerance if use_ore_exercise_policy else None
     )
     ir_inputs = build_exposure_ccs_ir_calibration_inputs(
         market=calibration, role=assembly.roles["lgmcalibration"].selector,
