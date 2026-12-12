@@ -30,7 +30,8 @@ notional, expiry, premium, carry and dividend inputs.
 
 This is an **inactive-CSA CVA slice**, not all equity XVA. It requires a single
 foreign equity, two currencies with same-day FX spot, fixed exact LGM/FX/equity
-model parameters, static flat Black volatility and flat source dividend yield,
+model parameters, one reporting currency shared by NPV, simulation and XVA,
+static flat Black volatility and flat source dividend yield,
 and a forward-variance equity market. No active margin, MPOR, DVA, FVA,
 equity volatility or dividend simulation, model calibration, equity swaps,
 cross-currency swaps or exotic/quanto contracts are covered. The covariance

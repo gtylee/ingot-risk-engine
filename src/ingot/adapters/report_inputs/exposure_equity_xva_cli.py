@@ -28,6 +28,13 @@ def _controls(entrypoint, assembly):
             or any(params.get(key) for key in ("dvaName", "fvaBorrowingCurve", "fvaLendingCurve"))
             or any(flag != "false" for flag in controls.csa_active_flags.values())):
         raise UnsupportedInputError("mixed equity XVA supports only ordinary inactive CSA Symmetric CVA")
+    # The branch binds a single domestic report and simulation currency.
+    # Native independently accepts different analytic bases; inheriting the
+    # model base here would silently mislabel NPV or ignore XVA conversion.
+    analytic_bases = tuple(active[name].parameter("baseCurrency", "").strip()
+                           for name in ("npv", "simulation", "xva"))
+    if not analytic_bases[0] or len(set(analytic_bases)) != 1:
+        raise UnsupportedInputError("mixed equity requires one explicit NPV, simulation and XVA base currency")
     dump = active["simulation"].parameter("scenariodump", "")
     if dump and not report_filename(dump):
         raise UnsupportedInputError("unsafe source equity scenario file")

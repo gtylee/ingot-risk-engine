@@ -155,6 +155,36 @@ def test_mixed_equity_source_boundary_does_not_publish_unsupported_economics(
     assert not (output / "xva.csv").exists() and not (output / "npv.csv").exists()
 
 
+@pytest.mark.parametrize("analytic", ["npv", "simulation"])
+def test_mixed_equity_rejects_different_analytic_reporting_bases(tmp_path, analytic):
+    entry = _stage(tmp_path, "plus")
+    root = ET.parse(entry)
+    root.find(f"./Analytics/Analytic[@type='{analytic}']/Parameter[@name='baseCurrency']").text = "USD"
+    root.write(entry, encoding="utf-8", xml_declaration=True)
+    result = _run(tmp_path)
+    assert result.returncode != 0
+    manifest = json.loads((tmp_path / "Output/ingot_original_report_manifest.json").read_text())
+    assert not manifest["complete"] and not manifest["report_sha256"]
+    assert "one explicit NPV, simulation and XVA base currency" in manifest["error"]
+
+    if os.environ.get("INGOT_NATIVE_ORACLE") == "1":
+        # Native does support these independent controls, which is why this
+        # candidate must not substitute its simulation base and claim COMPLETE.
+        engine = Path(os.environ["INGOT_ORE_EXECUTABLE"])
+        assert sha256(engine.read_bytes()).hexdigest() == _MANIFEST["oracle_executable_sha256"]
+        subprocess.run([str(engine), "Input/ore.xml"], cwd=tmp_path, check=True,
+                       capture_output=True, text=True, timeout=35)
+        native = tmp_path / "Output"
+        if analytic == "npv":
+            row = _parse((native / "npv.csv").read_bytes())[0]
+            assert row["#TradeId"] == "EQ-CALL"
+            assert row["BaseCurrency"] == "USD"
+            assert float(row["NPV(Base)"]) == 870.472681
+        else:
+            net = _parse((native / "xva.csv").read_bytes())[0]
+            assert float(net["CVA"]) == 50.93
+
+
 def _alter_for_holdout(entry):
     portfolio = entry.parent / "portfolio.xml"
     root = ET.parse(portfolio)
