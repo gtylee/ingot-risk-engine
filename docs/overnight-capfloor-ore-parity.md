@@ -49,8 +49,10 @@ The public command publishes the requested core NPV, cashflow, simulation
 and inactive-CSA static credit outputs for these cases. Native additional
 results and today's-market diagnostics remain incomplete and are identified in
 the manifest. The short-option examples have no positive exposure; the
-long-cap test checks nonzero CVA without collateral. ORE also ran the named
-role example with different pricing and simulation discount curves, but
-INGOT still rejects that configuration for XVA. This does not extend
-coverage to active collateral, daily local caps/floors, overnight averaging,
-StickyDate closeout, or stochastic optionlet volatility.
+long-cap test checks nonzero CVA without collateral. PR #34 now supports
+different pricing and simulation base-currency discount references for
+ordinary inactive-CSA static XVA on the tested linear swap route. The
+overnight cap case here uses shared discount references, so split discount
+support for optionlet path valuation and XVA remains unverified. This does not
+extend coverage to active collateral, daily local caps/floors, overnight
+averaging, StickyDate closeout, or stochastic optionlet volatility.
