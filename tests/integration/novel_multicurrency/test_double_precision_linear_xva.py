@@ -126,22 +126,23 @@ def test_double_precision_preserves_named_funding_semantics(original_sources, tm
     assert _raw_hashes(candidate) == _raw_hashes(native) == raw
 
 
-@pytest.mark.parametrize("name,value,diagnostic", [
-    ("baseCurrency", "USD", "simulation baseCurrency"),
-    ("storeExerciseValues", "Y", "storeExerciseValues"),
-    ("storeSensis", "Y", "storeSensis"),
-    ("cubeNpvOverlay", "Y", "cubeNpvOverlay"),
+@pytest.mark.parametrize("selector,name,value,diagnostic", [
+    ("./Analytics/Analytic[@type='simulation']", "baseCurrency", "USD", "simulation baseCurrency"),
+    ("./Setup", "baseCurrency", "USD", "native pricing baseCurrency"),
+    ("./Analytics/Analytic[@type='simulation']", "storeExerciseValues", "Y", "storeExerciseValues"),
+    ("./Analytics/Analytic[@type='simulation']", "storeSensis", "Y", "storeSensis"),
+    ("./Analytics/Analytic[@type='simulation']", "cubeNpvOverlay", "Y", "cubeNpvOverlay"),
 ])
 def test_unrepresented_double_cube_scope_cannot_publish_cube_or_xva(
-    original_sources, tmp_path, name, value, diagnostic,
+    original_sources, tmp_path, selector, name, value, diagnostic,
 ):
     candidate = _tiny_linear_book(original_sources, tmp_path / "ingot")
     entry = candidate / "Input/ore.xml"
     tree = ET.parse(entry)
-    simulation = tree.find("./Analytics/Analytic[@type='simulation']")
-    control = simulation.find(f"Parameter[@name='{name}']")
+    node = tree.find(selector)
+    control = node.find(f"Parameter[@name='{name}']")
     if control is None:
-        control = ET.SubElement(simulation, "Parameter", name=name)
+        control = ET.SubElement(node, "Parameter", name=name)
     control.text = value
     tree.write(entry)
     raw = _raw_hashes(candidate)

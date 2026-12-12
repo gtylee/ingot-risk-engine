@@ -89,19 +89,27 @@ def _require_double_precision_simulation_scope(
     # Native oreapp selects the exposure base from simulation, then Setup,
     # then NPV. Its XVA base is a separate setting. This route prices and
     # nets in a single base, which the source binding also checks against LGM.
-    exposure_base = simulation.get("baseCurrency")
-    for selector in ("./Setup", "./Analytics/Analytic[@type='npv']"):
-        if exposure_base:
-            break
+    def configured_base(selector: str) -> str:
         values = root.findall(f"{selector}/Parameter[@name='baseCurrency']")
         if len(values) > 1:
-            raise UnsupportedInputError("useDoublePrecisionCubes requires unambiguous inherited baseCurrency")
-        exposure_base = (values[0].text or "").strip() if values else ""
-    if ((exposure_base or _flag(simulation, "active"))
-            and exposure_base != xva["baseCurrency"]):
+            raise UnsupportedInputError("useDoublePrecisionCubes requires unambiguous source baseCurrency")
+        return (values[0].text or "").strip() if values else ""
+
+    npv_base = configured_base("./Analytics/Analytic[@type='npv']")
+    pricing_base = configured_base("./Setup") or npv_base
+    exposure_base = simulation.get("baseCurrency") or pricing_base
+    expected_base = xva["baseCurrency"]
+    if ((exposure_base or _flag(simulation, "active")) and exposure_base != expected_base):
         raise UnsupportedInputError(
             "useDoublePrecisionCubes requires simulation baseCurrency "
-            f"{exposure_base or '<unset>'!r} to match XVA baseCurrency {xva['baseCurrency']!r}")
+            f"{exposure_base or '<unset>'!r} to match XVA baseCurrency {expected_base!r}")
+    # The native Pricing analytic uses the Setup/NPV base. The INGOT source
+    # market is selected by the NPV analytic's base; both must be coherent.
+    for role, base in (("native pricing", pricing_base), ("source NPV", npv_base)):
+        if base and base != expected_base:
+            raise UnsupportedInputError(
+                f"useDoublePrecisionCubes requires {role} baseCurrency "
+                f"{base!r} to match XVA baseCurrency {expected_base!r}")
 
     unsupported = [name for name in (
         "storeFlows", "storeExerciseValues", "storeSensis", "storeSurvivalProbabilities",

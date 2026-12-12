@@ -330,12 +330,14 @@ def test_double_cube_rejects_extra_simulation_modes_before_model(tmp_path, monke
     assert not read_linear_xva_source_controls(source).double_precision_cubes
 
 
-@pytest.mark.parametrize("explicit,setup,npv,compatible", [
-    ("GBP", "USD", "USD", True), ("USD", "GBP", "GBP", False),
-    ("", "GBP", "USD", True), ("", "USD", "GBP", False),
-    ("", "", "GBP", True), ("", "", "USD", False), ("", "", "", False),
+@pytest.mark.parametrize("explicit,setup,npv,incompatible", [
+    ("GBP", "GBP", "GBP", None), ("USD", "GBP", "GBP", "simulation"),
+    ("GBP", "USD", "GBP", "native pricing"), ("GBP", "GBP", "USD", "source NPV"),
+    ("", "GBP", "GBP", None), ("", "USD", "GBP", "simulation"),
+    ("", "GBP", "USD", "source NPV"), ("", "", "GBP", None),
+    ("", "", "USD", "simulation"), ("", "", "", "simulation"),
 ])
-def test_double_cube_uses_native_exposure_base_precedence(tmp_path, explicit, setup, npv, compatible):
+def test_double_cube_requires_a_coherent_native_base(tmp_path, explicit, setup, npv, incompatible):
     source = _source(tmp_path, params={"useDoublePrecisionCubes": "Y"})
     tree = ET.parse(source)
     setup_node = ET.SubElement(tree.getroot(), "Setup")
@@ -350,10 +352,10 @@ def test_double_cube_uses_native_exposure_base_precedence(tmp_path, explicit, se
     ET.SubElement(simulation, "Parameter", name="storeSensis").text = "N"
     ET.SubElement(simulation, "Parameter", name="amcCg").text = "Disabled"
     tree.write(source)
-    if compatible:
+    if incompatible is None:
         assert read_linear_xva_source_controls(source).double_precision_cubes
     else:
-        with pytest.raises(UnsupportedInputError, match="requires simulation baseCurrency.*to match XVA baseCurrency"):
+        with pytest.raises(UnsupportedInputError, match=f"requires {incompatible} baseCurrency.*to match XVA baseCurrency"):
             read_linear_xva_source_controls(source)
 
 
