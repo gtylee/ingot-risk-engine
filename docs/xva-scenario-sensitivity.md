@@ -29,3 +29,25 @@ The MPOR closeout producer remains a separate calculation path. Broader
 scenario-repriced XVA still requires a complete source-state valuation on
 common ordered paths, and arbitrary MPOR/CSA state combinations remain
 unsupported.
+
+## Credit-only CDS par conversion
+
+A classic XML `parSensitivity=Y` request can use a CDS helper discount curve
+without asking for any raw rate sensitivity. For the supported spreaded
+market, the unshifted helper takes the configured CDS currency's initial
+**pricing** discount curve. That currency and its curve grid must be in the
+XVA sensitivity market. This supplies a pricing dependency, not an added
+risk axis. The exposure simulation and non-par XVA reports retain their own
+existing market roles.
+
+The native comparison uses two credit pillars and keeps credit references
+shared between pricing and simulation. Rebinding only pricing discount
+moves the helper rates and CDS par deltas while leaving zero-space CVA
+unchanged. Rebinding only simulation discount moves zero-space CVA but does
+not move the helper rates. An independent GBP-denominated helper and shared
+GBP hazard case checks the same behavior without USD helper assumptions.
+
+A missing helper curve or grid fails closed. Split-credit par conversion,
+explicit named index discounting for CDS helpers, and non-spreaded
+helper-only discounts remain outside this scope. The native scenario par-rate
+side report is used as an independent oracle, not claimed as an INGOT output.
