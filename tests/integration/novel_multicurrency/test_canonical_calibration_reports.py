@@ -60,6 +60,20 @@ def _stage_mixed_calibration(source, dest, variant):
         if variant == "invalid_trailing_model":
             model = doc.find("CrossAssetModel/EquityModels/CrossAssetLGM[@name='SP5']")
             model.find("CalibrationType").text = "NOT_A_MODEL_CALIBRATION"
+        if variant == "surface_clash":
+            surf = ET.SubElement(doc.find("Market/EquityVolatilities"), "Surface")
+            ET.SubElement(surf, "Moneyness", name="SP5").text = "0.9,1.1"
+            ET.SubElement(surf, "StandardDeviations", name="SP5").text = "-1.0,1.0"
+        if variant == "bad_cap_bool":
+            ET.SubElement(doc.find("Market/CapFloorVolatilities"),
+                          "AdjustOptionletPillars").text = "not_a_native_boolean"
+        if variant == "unknown_default":
+            ET.SubElement(doc.find("Market/DefaultCurves/Names"), "Name").text = "UNMAPPED_CPTY"
+        if variant == "explicit_defaults":
+            caps = doc.find("Market/CapFloorVolatilities")
+            ET.SubElement(caps, "AdjustOptionletPillars").text = "N"
+            ET.SubElement(caps, "UseCapAtm").text = "false"
+            ET.SubElement(doc.find("Market/DefaultCurves"), "SimulateRecoveryRates").text = "N"
         if variant == "second_selector":
             vol = doc.find("Market/SwaptionVolatilities")
             # Pinned ORE reads Keys in addition to the existing Currencies.
@@ -99,6 +113,7 @@ def assert_canonical_native_rows(native, actual):
 
 @pytest.mark.parametrize("variant", [
     "default", "double", "no_equity_or_commodity", "second_selector", "eager", "invalid_trailing_model",
+    "surface_clash", "bad_cap_bool", "unknown_default", "explicit_defaults",
 ])
 def test_canonical_reports_close_native_consumers_not_configured_inventory(original_sources, tmp_path, variant):
     candidate = _stage_mixed_calibration(original_sources, tmp_path/"ingot", variant)
@@ -106,10 +121,15 @@ def test_canonical_reports_close_native_consumers_not_configured_inventory(origi
     native = tmp_path/"native/Examples/Case"
     raw = _raw_hashes(candidate)
     assert raw == _raw_hashes(native)
+    native_rejections = {
+        "invalid_trailing_model": "NOT_A_MODEL_CALIBRATION",
+        "surface_clash": "both moneyness and standard deviations",
+        "bad_cap_bool": "not_a_native_boolean",
+    }
     for case, oracle in ((candidate, False), (native, True)):
         result = _execute(case, native=oracle)
-        if oracle and variant == "invalid_trailing_model":
-            assert result.returncode != 0 and "NOT_A_MODEL_CALIBRATION" in result.stdout
+        if oracle and variant in native_rejections:
+            assert result.returncode != 0 and native_rejections[variant] in result.stdout + result.stderr
         else:
             assert result.returncode == 0, result.stdout + result.stderr
         assert _raw_hashes(case) == raw
@@ -117,15 +137,23 @@ def test_canonical_reports_close_native_consumers_not_configured_inventory(origi
     manifest = json.loads((actual/"ingot_original_report_manifest.json").read_text())
     assert manifest["core_analytics_complete"]
     artifact = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
-    if variant in {"eager", "second_selector", "invalid_trailing_model"}:
+    negative = {
+        "eager": "eager", "second_selector": "/Keys:",
+        "invalid_trailing_model": "unsupported native CalibrationType",
+        "surface_clash": "conflicting Moneyness/StandardDeviations",
+        "bad_cap_bool": "AdjustOptionletPillars",
+        "unknown_default": "missing native survival/recovery source",
+    }
+    if variant in negative:
         assert artifact["status"] == "PARTIAL" and not manifest["complete"]
         assert not (actual/DETAILS).exists() and not (actual/HELPERS).exists()
-        diagnostic = {"eager": "eager", "second_selector": "Keys",
-                      "invalid_trailing_model": "unsupported native CalibrationType"}[variant]
-        assert diagnostic in str(artifact["blockers"])
-        oracle_has_reports = variant != "invalid_trailing_model"
+        assert negative[variant] in str(artifact["blockers"])
+        oracle_has_reports = variant not in native_rejections
         assert (native_out/DETAILS).is_file() is oracle_has_reports
         assert (native_out/HELPERS).is_file() is oracle_has_reports
+        if variant == "unknown_default":
+            logs = (native_out/"log.txt").read_text()
+            assert "UNMAPPED_CPTY" in logs and "SurvivalProbability" in logs and "RecoveryRate" in logs
     else:
         assert artifact["status"] == "COMPLETE" and manifest["complete"]
         assert set(artifact["output_files"]) == {DETAILS, HELPERS}

@@ -2,10 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
 from xml.etree import ElementTree as ET
-
-import QuantLib as ql
 
 from ingot.adapters.ore_equity_source_xml import source_boolean, unique_node
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
@@ -15,20 +12,13 @@ from ingot.adapters.ore_trade_input import _use_at_par_coupons_curves
 from ingot.adapters.report_inputs.source_calibration_capture import CalibrationFamily, CalibrationObject
 from ingot.adapters.report_inputs.source_calibration_yield import selected_yield_objects
 from ingot.adapters.report_inputs.source_calibration_marginal_scope import validate_trailing_model_scope
+from ingot.adapters.report_inputs.source_calibration_scenario_scope import validate_native_scenario_market
 from ingot.adapters.report_inputs.source_commodity_calibration_demand import commodity_demands, commodity_reference
 from ingot.adapters.report_inputs.source_equity_demand import equity_report_demand
 from ingot.adapters.report_inputs.source_volatility_selection import select_model_volatilities, select_simulation_volatilities
 from ingot.ore_definitions.curves import _selected_columns
 
 
-# These are scoped native consumer controls, not a list of object IDs,
-# configured currencies, or a restriction on unused TodayMarket definitions.
-_MARKET_GROUPS = frozenset({
-    "BaseCurrency", "Currencies", "YieldCurves", "Indices", "SwapIndices", "DefaultCurves",
-    "Equities", "Commodities", "SwaptionVolatilities", "CapFloorVolatilities", "FxVolatilities",
-    "EquityVolatilities", "CommodityVolatilities", "AggregationScenarioDataCurrencies",
-    "AggregationScenarioDataIndices",
-})
 _SETUP_FIELDS = frozenset({
     "asofDate", "inputPath", "outputPath", "logFile", "logMask", "nThreads", "portfolioFile",
     "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile", "fixingDataFile",
@@ -126,78 +116,12 @@ def _pricing_demand(assembly, market_bytes: bytes, default) -> tuple[Calibration
     )
 
 
-def _axis(node: ET.Element, axis: str, *, allow_empty: bool = False, periods: bool = True) -> None:
-    child = unique_node(node, axis)
-    if child is None or child.attrib or len(child):
-        raise ValueError(f"{node.tag}: native {axis} must be a single default source axis")
-    raw = (child.text or "").strip()
-    if not raw:
-        if allow_empty:
-            return
-        raise ValueError(f"{node.tag}: missing native {axis}")
-    values = tuple(value.strip() for value in raw.split(","))
-    if periods:
-        if any(ql.Period(value).length() <= 0 for value in values):
-            raise ValueError(f"{node.tag}: invalid native {axis}")
-    elif not all(isfinite(float(value)) for value in values):
-        raise ValueError(f"{node.tag}: invalid native {axis}")
-
-
-def _scenario_key_scope(market: ET.Element) -> None:
-    # Pinned ORE concatenates native Keys and legacy Currencies for these
-    # sections. A second selector list cannot be silently dropped, even if
-    # all objects from the old list built successfully.
-    for group, selector in (
-        ("SwaptionVolatilities", "Currencies"), ("CapFloorVolatilities", "Currencies"),
-        ("FxVolatilities", "CurrencyPairs"), ("Equities", "Names"),
-        ("EquityVolatilities", "Names"), ("Commodities", "Names"),
-        ("CommodityVolatilities", "Names"),
-    ):
-        node = unique_node(market, group)
-        if node is None:
-            continue
-        if node.find("Keys") is not None:
-            raise ValueError(f"{group}: additional native Keys consumers are outside bounded calibration")
-        ids = unique_node(node, selector)
-        if ids is None or not len(ids) or ids.attrib:
-            raise ValueError(f"{group}: canonical calibration requires an explicit nonempty {selector} list")
-        sim_flag = unique_node(node, "SimulateDividendYield" if group == "Equities" else "Simulate")
-        if sim_flag is None and group in {"EquityVolatilities", "CommodityVolatilities"}:
-            raise ValueError(f"{group}: required native Simulate flag is missing")
-        if sim_flag is not None:
-            simulate = source_boolean((sim_flag.text or "").strip(), f"{group} Simulate")
-            if group.endswith("Volatilities") and simulate:
-                raise ValueError(f"{group}: simulated volatility market demand is outside canonical scope")
-        if group in {"SwaptionVolatilities", "FxVolatilities", "EquityVolatilities"}:
-            _axis(node, "Expiries")
-        if group == "SwaptionVolatilities":
-            _axis(node, "Terms")
-        if group == "CapFloorVolatilities":
-            _axis(node, "Expiries", allow_empty=True)
-            _axis(node, "Strikes", allow_empty=True, periods=False)
-        if group == "Equities":
-            _axis(node, "DividendTenors")
-        if group == "Commodities":
-            _axis(node, "Tenors", allow_empty=True)
-        if group == "CommodityVolatilities":
-            for item in ids:
-                if item.tag != "Name" or item.attrib.keys() != {"id"}:
-                    raise ValueError("invalid native commodity volatility selector")
-                _axis(item, "Expiries")
-                if item.find("Moneyness") is not None:
-                    _axis(item, "Moneyness", allow_empty=True, periods=False)
-
-
-def _xva_demand(assembly, run, simulation_raw: bytes, market_root) -> tuple[CalibrationObject, ...]:
+def _xva_demand(assembly, run, simulation_raw: bytes, market_root, default) -> tuple[CalibrationObject, ...]:
     simulation = ET.fromstring(simulation_raw)
     market = unique_node(simulation, "Market")
     if market is None:
         raise ValueError("XVA calibration requires an explicit Scenario Market")
-    market_groups = tuple(child.tag for child in market)
-    unsupported = sorted(set(market_groups) - _MARKET_GROUPS)
-    if unsupported or len(set(market_groups)) != len(market_groups):
-        raise ValueError(f"scenario market calibration consumers are unrepresented/ambiguous: {unsupported}")
-    _scenario_key_scope(market)
+    validate_native_scenario_market(market, assembly=assembly, default_role=default)
     model = unique_node(simulation, "CrossAssetModel")
     if model is None:
         raise ValueError("XVA calibration requires an explicit cross-asset model")
@@ -276,6 +200,7 @@ def plan_source_calibration(assembly: ExposureMarketAssembly) -> CalibrationDema
     market = market_path.read_bytes()
     default = resolve_pricing_configuration(market_path, "default")
     pricing = _pricing_demand(assembly, market, default)
-    xva = _xva_demand(assembly, run, assembly.source_files["simulationFile"].read_bytes(), ET.fromstring(market))
+    xva = _xva_demand(assembly, run, assembly.source_files["simulationFile"].read_bytes(),
+                      ET.fromstring(market), default)
     assembly.assert_sources_unchanged()
     return CalibrationDemandPlan(pricing, xva)
