@@ -155,3 +155,70 @@ def test_recorded_bermudan_pending_paid_and_physical_delivery(original_sources, 
     assert closeout.gap_included_payment_ids == (target.payments.payment_ids,)
     with pytest.raises(ValueError, match="recorded cash-settled Bermudans"):
         recorded_cash_bermudan_closeout_inputs(run, netting_set="CPTY_B")
+
+
+def test_recorded_cash_bermudan_matches_native_default_and_closeout_marks(original_sources, tmp_path):
+    root = ET.parse(original_sources / "Exposure/Input/portfolio_swaption.xml").getroot()
+    cash = root.find("Trade[@id='BermudanSwaptionCash']")
+    native = _stage(original_sources, tmp_path / "native", "swaption",
+        (_exercised(cash, "CashLong", position="Long", lag=10),),
+        analytics=("npv", "cashflow", "simulation", "xva"), seed=271)
+    config = native / "Input/ore.xml"
+    tree = ET.parse(config)
+    tree.find("./Analytics/Analytic[@type='npv']/Parameter[@name='additionalResults']").text = "N"
+    xva = tree.find("./Analytics/Analytic[@type='xva']")
+    ET.SubElement(xva, "Parameter", name="calculationType").text = "NoLag"
+    ET.SubElement(xva, "Parameter", name="mporCashFlowMode").text = "BothPay"
+    tree.write(config)
+    sim = native / "Input/simulation.xml"
+    tree = ET.parse(sim)
+    params = tree.find("./Parameters")
+    params.find("Grid").text = "3D,7D,13D,14D,1M,1Y,2Y,3Y,4Y,5Y"
+    params.find("Samples").text = "8"
+    ET.SubElement(params, "CloseOutLag").text = "1W"
+    ET.SubElement(params, "MporMode").text = "ActualDate"
+    tree.write(sim)
+    csa = native / "Input/netting.xml"
+    tree = ET.parse(csa)
+    active = tree.find("./NettingSet[NettingSetId='CPTY_A']")
+    active.find("ActiveCSAFlag").text = "true"
+    active.find("CSADetails/MarginPeriodOfRisk").text = "1W"
+    tree.write(csa)
+    active_hashes = _raw_hashes(native)
+    shutil.copytree(tmp_path / "native", tmp_path / "ingot")
+    ingot = tmp_path / "ingot/Examples/Case"
+    # Disable only CSA aggregation in the INGOT diagnostic route. This must
+    # not change any market, model, closeout date, trade or scenario input.
+    ingot_csa = ingot / "Input/netting.xml"
+    active.find("ActiveCSAFlag").text = "false"
+    tree.write(ingot_csa)
+    hashes = _raw_hashes(ingot)
+    assert {key for key in hashes if hashes[key] != active_hashes[key]} == {"Examples/Case/Input/netting.xml"}
+
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0 and (native / "Output/xva.csv").is_file(), expected.stdout + expected.stderr
+    from ingot.adapters.scenario_inputs.exposure_observation_exercise_builder import (
+        build_observation_exercise_exposure,
+    )
+    result = build_observation_exercise_exposure(ingot / "Input/ore.xml")
+    assert _raw_hashes(native) == active_hashes and _raw_hashes(ingot) == hashes
+    assert not result.exercises and not result.excluded
+    market_grid = result.source.calibrated_run.generated_paths.closeout_grid
+    dates = dict(market_grid.valuation_to_close_out)
+    rows = _rows(native, "rawcube.csv", ("#Id", "DateIndex", "Sample", "Depth"))
+    assert len(rows) == 1 + 2 * len(dates) * 8
+    payment = date(2016, 2, 18)
+    assert dates[date(2016, 2, 8)] < payment < dates[date(2016, 2, 12)]
+    for (trade_id, row, path, depth), mark in rows.items():
+        day = date.fromisoformat(mark["Date"])
+        sample = max(0, int(path) - 1)
+        if depth == "0":
+            value = result.deflated_marks[trade_id][result.dates.index(day), sample]
+        else:
+            actual_date = dates[day]
+            value = result.marks[trade_id][result.dates.index(actual_date), sample]
+            assert (value > 0.) == (actual_date < payment)
+        # Native cube stores time-zero and default values deflated, but its
+        # paired closeout depth stores the raw value on the ActualDate grid.
+        assert float(np.float32(value)) == pytest.approx(
+            float(mark["Value"]), rel=0, abs=.000051), (trade_id, row, path, depth)

@@ -77,7 +77,8 @@ The test reproduces the resulting extra premium PV, rather than weakening
 tolerances or claiming parity for it.
 
 The public source XML test uses the observation exercise route with
-`npv`, `cashflow`, `simulation` and inactive unilateral `xva`.
+`npv`, `cashflow`, `simulation` and inactive unilateral `xva`, with
+`additionalResults=N`.
 A separate typed cash-only closeout binding accepts one wholly represented
 net of recorded cash Bermudans and sends its raw ex-payment marks and signed
 payments into the existing CSA kernel. The test gives it a February 8–18
@@ -85,12 +86,17 @@ window: two opposite settlements cancel; the prior EUR 250 receipt enters
 once with the supplied payment-to-closeout numeraire ratio. A mixture that
 would drop a physical coupon or another product's payment is rejected.
 
-This last check is an independent ledger and closeout calculation, **not**
-an end-to-end active-CSA native comparison. A fresh native ActualDate /
-NoLag / BothPay cash-only run writes both cube depths; INGOT's original
-exercise CLI still requires inactive CSAs. Pricing-only XML without the
+A separate native ActualDate / NoLag / BothPay cash-only run verifies
+both cube depths. INGOT's comparison changes only the active CSA flag
+to skip aggregation, leaving the trade, grid, model and random stream
+unchanged. The test compares deflated default marks and raw paired
+closeout marks on either side of the payment date. Neither this nor
+the independent ledger check is end-to-end native collateral or XVA
+parity: INGOT's original exercise CLI still requires inactive CSAs.
+Pricing-only XML without the
 simulation route, physical/cash mixed net closeout, mid-coupon recorded
-exercise, historical cash fees, market sensitivity and other exercise styles
+exercise, historical cash fees, structured or cross-currency premiums,
+market sensitivity and other exercise styles
 are not covered by this slice.
 
 Run the paired check on QuantLib 1.44:
