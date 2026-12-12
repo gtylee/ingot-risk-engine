@@ -128,3 +128,58 @@ outside this equity route. No oracle output participates in INGOT valuation.
 
 Fresh verification:
 `INGOT_NATIVE_ORACLE=1 python -m pytest tests/integration/test_native_market_risk_equity.py`.
+
+## Ordinary ORE XML: equity forward and European options
+
+A separate source-selected route prices one equity name in its own reporting
+currency through the ordinary INGOT CLI. It supports future cash-settled
+EquityForward and European EquityOption trades, including one explicit,
+same-currency option premium with its own payment date. No example name or
+reference output enters valuation.
+
+The fixture at `tests/fixtures/ore_equity_linear/Input/ore.xml` has independent
+payment and equity forecasting yield curves, an observed spot, a one-quote flat
+dividend yield, and a one-quote flat ATM lognormal volatility. The forward
+price uses the dividend and forecasting curves; the contract payoff and option
+premium use the payment curve. Spot acts on all three products; volatility acts
+only on the options. The cashflow report preserves ORE's expected option flows
+and premium; native ORE emits no equity forward cashflow row for this trade.
+
+To run INGOT from a temporary raw-only case (after installing the package):
+
+```sh
+case_dir=$(mktemp -d)
+cp -R tests/fixtures/ore_equity_linear/Input "$case_dir/"
+(cd "$case_dir" && ingot Input/ore.xml)
+```
+
+The CLI publishes ordinary NPV, cashflow, sensitivity, scenario, and sensitivity
+configuration CSVs. Sensitivities are configured relative spot and absolute
+zero-yield or volatility bumps with forward delta and both directions for
+gamma. The named forecast node is a different factor from the payment curve;
+standalone premium discount sensitivity is visible at its own date.
+
+The independent pinned ORE C++ outputs live under
+`tests/oracle_records/equity_linear/`, with source and output digests, executable
+fingerprint, and comparison tolerances. Both the original six-month case and
+the one-year holdout (all eleven market marks changed) matched every field in
+the five reports on the pinned run. Each case has 3 NPV rows, 3 reported
+cashflows, 15 sensitivities, 30 up/down scenarios, and 13 configured factors.
+Fresh native tests also change the premium payment discount, maturity payment
+discount, forecast rate, dividend, volatility and spot one at a time. The
+premium-date discount changes only the premium-bearing option; volatility
+does not move the forward.
+
+```sh
+python -m pytest -q tests/integration/test_equity_linear_original_cli.py
+INGOT_NATIVE_ORACLE=1 INGOT_ORE_EXECUTABLE=/path/to/pinned/ore \
+  python -m pytest -q tests/integration/test_equity_linear_original_cli.py
+```
+
+This is not general equity ORE compatibility. The source adapter intentionally
+requires raw direct-zero yield curves with a fixed A365 clock, a flat dividend
+yield and flat ATM implied-volatility source, explicit aligned sensitivity
+nodes, and no market-role fallbacks. Smiles, multiple underlyings, cross-currency
+or quanto trades, delayed or physical exercise, additional results, par and
+cross-gamma risk, equity simulation and XVA are outside this route. The older
+source-selected original MarketRisk par lane above remains separate.

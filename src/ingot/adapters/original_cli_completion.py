@@ -1,4 +1,4 @@
-"""Completion predicates shared by original report publication."""
+"""Artifact shape and completion predicates for original report publication."""
 
 from collections.abc import Mapping, Sequence
 
@@ -24,3 +24,21 @@ def core_analytics_complete(
         if not rows or any(row.get("status") != "COMPLETE" for row in rows):
             return False
     return True
+
+
+def _artifact_row(item) -> dict[str, object]:
+    if isinstance(item, Mapping):
+        return dict(item)
+    files = getattr(item, "output_files", ())
+    output_file = getattr(item, "output_file", None)
+    if output_file:
+        files = (*files, output_file)
+    return {
+        "name": getattr(item, "name", getattr(item, "analytic", "artifact")),
+        "analytic": getattr(item, "analytic", ""),
+        "requested": bool(getattr(item, "requested", True)),
+        "status": getattr(item, "status", "UNSUPPORTED"),
+        "output_files": tuple(files),
+        "row_count": getattr(item, "row_count", None),
+        "blockers": tuple(getattr(item, "blockers", ())),
+    }

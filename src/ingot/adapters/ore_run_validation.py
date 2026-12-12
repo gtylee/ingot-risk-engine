@@ -116,6 +116,8 @@ def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: se
         products[kind] = product
     expected = {"Swap": ("DiscountedCashflows", "DiscountingSwapEngine"),
                 "FxForward": ("DiscountedCashflows", "DiscountingFxForwardEngine"),
+                "EquityForward": ("DiscountedCashflows", "DiscountingEquityForwardEngine"),
+                "EquityOption": ("BlackScholesMerton", "AnalyticEuropeanEngine"),
                 "CapFloor": ("IborCapModel", "IborCapEngine"),
                 "CapFlooredOvernightIndexedCouponLeg": ("BlackOrBachelier", "BlackOvernightIndexedCouponPricer")}
     for kind in trade_types:

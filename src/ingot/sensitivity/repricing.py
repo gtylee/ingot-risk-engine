@@ -94,7 +94,7 @@ def reprice_factor_sensitivities(*, shifts: Sequence[ResolvedShift],
     target: dict[RiskFactorKey, float] = {}
     for shift in specs:
         source_supported = isinstance(shift.source_key, QuoteKey) or (
-            shift.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE", "FX_VOLATILITY",
+            shift.key.kind in {"DISCOUNT_CURVE", "INDEX_CURVE", "YIELD_CURVE", "DIVIDEND_YIELD", "FX_VOLATILITY",
                                "EQUITY_VOLATILITY", "SURVIVAL_PROBABILITY",
                                "OPTIONLET_VOLATILITY", "SWAPTION_VOLATILITY",
                                "ZERO_INFLATION_CURVE", "YOY_INFLATION_CURVE"}

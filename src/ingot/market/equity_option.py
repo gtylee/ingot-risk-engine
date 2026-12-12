@@ -105,7 +105,7 @@ class ResolvedEquityOptionMarket:
     forecast_discount_factor: float
 
 
-def _discount_factor(curve: DatedCurve, expiry: date) -> float:
+def equity_discount_factor(curve: DatedCurve, expiry: date) -> float:
     """Evaluate dated discount nodes without constructing any mutable handles."""
     if expiry > curve.knots[-1][0] and not curve.extrapolate:
         raise UnsupportedInputError(f"expiry exceeds selected curve {curve.curve_id!r} horizon")
@@ -115,6 +115,17 @@ def _discount_factor(curve: DatedCurve, expiry: date) -> float:
     value = float(term_structure.discount(ql.Date.from_date(expiry)))
     _positive(value, f"discount factor of {curve.curve_id}")
     return value
+
+
+def equity_forward_level(spot: float, dividend_df: float, forecast_df: float) -> float:
+    """Cash-and-carry forward; payment discounting is a separate role."""
+    _positive(spot, "equity spot")
+    _positive(dividend_df, "equity dividend discount")
+    _positive(forecast_df, "equity forecast discount")
+    forward = spot * dividend_df / forecast_df
+    if not isfinite(forward) or forward <= 0:
+        raise ValueError("equity forward must be positive and finite")
+    return forward
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,18 +206,18 @@ class EquityOptionMarket:
         if expiry != self.volatility.expiry or strike != self.volatility.strike:
             raise ValueError("selected volatility point must match option expiry and strike")
 
-        discount = _discount_factor(self.discount_curve, expiry)
-        dividend = _discount_factor(self.dividend_curve, expiry)
+        discount = equity_discount_factor(self.discount_curve, expiry)
+        dividend = equity_discount_factor(self.dividend_curve, expiry)
         forecast_curve = self.discount_curve if self.forecast_curve is None else self.forecast_curve
-        forecast = _discount_factor(forecast_curve, expiry)
+        forecast = equity_discount_factor(forecast_curve, expiry)
         # The equity forecast curve supplies carry; the payment discount
         # discounts the Black payoff independently (ORE's engine contract).
-        forward = self.spot.value * dividend / forecast
+        forward = equity_forward_level(self.spot.value, dividend, forecast)
         time = year_fraction(self.volatility.day_count, self.asof, expiry)
         _positive(time, "volatility time to expiry")
         stddev = self.volatility.volatility * sqrt(time)
-        if not isfinite(forward) or forward <= 0 or not isfinite(stddev):
-            raise ValueError("equity forward and standard deviation must remain finite")
+        if not isfinite(stddev):
+            raise ValueError("equity standard deviation must remain finite")
         discount_ref = self.discount_curve.resolve(self.asof)
         dividend_ref = self.dividend_curve.resolve(self.asof)
         forecast_ref = forecast_curve.resolve(self.asof)
