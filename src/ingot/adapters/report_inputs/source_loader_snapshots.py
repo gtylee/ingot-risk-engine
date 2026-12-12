@@ -78,9 +78,18 @@ def _scope(run: ET.Element, setup: dict[str, str]) -> None:
         raise ValueError("binary ORE market data loader is unrepresented")
     # Legacy stand-alone ORE defaults. Do not infer library/alternate policy
     # snapshots from the native file inventory.
-    for key, default in (("allFixings", True), ("eomInflationFixings", False), ("useMarketDataFixings", False)):
-        if key in setup and source_boolean(setup[key], key) != default:
+    if "allFixings" in setup and not source_boolean(setup["allFixings"], "allFixings"):
+        raise ValueError("unrepresented loader policy allFixings")
+    for key in ("eomInflationFixings", "useMarketDataFixings"):
+        if (value := setup.get(key)) and _loader_boolean(value, key):
             raise ValueError(f"unrepresented loader policy {key}")
+    if runtime_cutoff := setup.get("fixingCutOffDate"):
+        # OREApp parses this setting at startup. Only the separate
+        # fixingCutoff controls eligibility in the CSV loader below.
+        try:
+            source_day(runtime_cutoff)
+        except ValueError as exc:
+            raise ValueError(f"invalid or unrepresented runtime fixingCutOffDate: {runtime_cutoff!r}") from exc
     if setup.get("entireMarket"):
         # The stand-alone CSV loader filters the as-of quote inventory in
         # either retrieval or reporting; the rendered file has the same scope.

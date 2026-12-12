@@ -22,7 +22,11 @@ native canonical names before duplicate handling.
 Historical fixings include same-day entries unless the source sets
 `implyTodaysFixings`. The explicitly configured CSV `fixingCutoff` can admit
 entries through that date even in the imply-today mode; it is separate from the
-runtime `fixingCutOffDate`. Dividend snapshots are not as-of forecasts: both
+runtime `fixingCutOffDate`. A nonempty runtime setting must still be a valid
+ISO or compact calendar date in this scope, but does not affect which CSV
+fixings appear. The native false settings for `eomInflationFixings` and
+`useMarketDataFixings` retain the supported default policies; invalid flag
+spellings do not initialize the loader. Dividend snapshots are not as-of forecasts: both
 historical and future raw events can be present. An omitted payment date uses the
 ex-date.
 

@@ -352,3 +352,40 @@ def test_verified_empty_reference_file_adds_only_source_evidence(source):
     for row in after.values():
         assert any(part.path == ref and part.sha256 == sha256(ref.read_bytes()).hexdigest()
                    for part in row.sources)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("fixingCutOffDate", "bad-date"),
+    ("fixingCutOffDate", "2024-02-30"),
+    ("eomInflationFixings", "no"),
+    ("useMarketDataFixings", "no"),
+])
+def test_invalid_common_runtime_controls_block_every_loader_snapshot(source, field, value):
+    _change(source, {field: value})
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not snapshots
+    assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+    assert all(field in error for error in blocked.values())
+
+
+@pytest.mark.parametrize("field", ["fixingCutOffDate", "eomInflationFixings", "useMarketDataFixings"])
+def test_common_runtime_controls_require_unique_scalar_setup_fields(source, field):
+    _change(source, {field: "2024-01-31" if field == "fixingCutOffDate" else "N"})
+    tree = ET.parse(source)
+    ET.SubElement(tree.find("Setup"), "Parameter", name=field).text = "N"
+    tree.write(source, encoding="utf-8")
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not snapshots
+    assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+    assert all("ambiguous loader Setup" in error for error in blocked.values())
+
+
+@pytest.mark.parametrize("false_flag", ["N", "NO", "FALSE", "False", "false", "0", ""])
+def test_native_false_runtime_policy_controls_keep_raw_snapshot_bytes(source, false_flag):
+    before, blocked = read_source_loader_snapshots(source)
+    assert not blocked
+    _change(source, {"eomInflationFixings": false_flag, "useMarketDataFixings": false_flag,
+                     "fixingCutOffDate": "20240201"})
+    after, blocked = read_source_loader_snapshots(source)
+    assert not blocked
+    assert {name: row.text for name, row in before.items()} == {name: row.text for name, row in after.items()}
