@@ -85,7 +85,10 @@ economics and require the path-specific MPOR flow cube, which the ordinary
 INGOT adapters do not yet consume. Supplied opening balances, initial margin,
 sensitivity and dynamic credit also remain outside scope. `firstMporCollateralAdjustment=Y`
 stays gated because the pinned native executable is not a stable reference
-for that mode. Exercise alongside active CSA remains unsupported.
+for that mode. General exercise + heterogeneous active-CSA books remain
+unsupported; only the bounded recorded cash/physical Bermudan net in the
+[historical exercise evidence](bermudan-historical-exercise-native.md) is
+covered.
 
 | Fresh pinned native oracle, 4 paths | `NonePay` CVA | `WePay` CVA | `TheyPay` CVA | COLVA in all modes |
 | --- | ---: | ---: | ---: | ---: |

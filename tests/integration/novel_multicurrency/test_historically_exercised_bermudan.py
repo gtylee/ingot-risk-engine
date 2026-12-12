@@ -1,6 +1,7 @@
 """Fresh native parity for recorded Bermudan exercise, not future exercise."""
 from copy import deepcopy
 import csv
+from dataclasses import replace
 from datetime import date
 from xml.etree import ElementTree as ET
 import gzip
@@ -427,6 +428,252 @@ def test_recorded_physical_cva_credit_role_native_holdout(original_sources, tmp_
     candidate_cva = {arm: float(static_rows(outputs[arm][1], "xva.csv")[0]["CVA"])
                      for arm in outputs}
     assert candidate_cva == native_cva
+
+
+def test_native_mixed_recorded_cash_physical_active_csa_parity(
+    original_sources, tmp_path,
+):
+    """Reconcile mixed recorded exercise ledgers and CSA closeout to native ORE."""
+    source = ET.parse(original_sources / "Exposure/Input/portfolio_swaption.xml").getroot()
+    cash = _exercised(source.find("Trade[@id='BermudanSwaptionCash']"),
+                      "CashLong", position="Long", lag=10)
+    physical = _exercised(source.find("Trade[@id='BermudanSwaptionPhysical']"),
+                          "PhysicalShort", position="Short")
+    assert {cash.findtext("./Envelope/NettingSetId"),
+            physical.findtext("./Envelope/NettingSetId")} == {"CPTY_A"}
+    for leg in physical.findall("./SwaptionData/LegData"):
+        rule = leg.find("ScheduleData/Rules")
+        for key, value in (("StartDate", "2016-02-10"), ("EndDate", "2016-08-10"),
+                           ("Tenor", "3M")):
+            rule.find(key).text = value
+    option = physical.find("./SwaptionData/OptionData")
+    option.findall("./ExerciseDates/ExerciseDate")[1].text = "2016-05-10"
+    fees = ET.SubElement(option, "ExerciseFees")
+    ET.SubElement(fees, "ExerciseFee").text = "1100"
+    for key, value in (("ExerciseFeeSettlementPeriod", "62D"),
+                       ("ExerciseFeeSettlementCalendar", "TARGET"),
+                       ("ExerciseFeeSettlementConvention", "Following")):
+        ET.SubElement(option, key).text = value
+    native = _stage(original_sources, tmp_path / "native", "swaption", (cash, physical),
+                    analytics=("npv", "cashflow", "simulation", "xva"), seed=271)
+    entry = native / "Input/ore.xml"
+    tree = ET.parse(entry)
+    tree.find("./Analytics/Analytic[@type='npv']/Parameter[@name='additionalResults']").text = "N"
+    xva = tree.find("./Analytics/Analytic[@type='xva']")
+    ET.SubElement(xva, "Parameter", name="calculationType").text = "NoLag"
+    ET.SubElement(xva, "Parameter", name="mporCashFlowMode").text = "BothPay"
+    tree.write(entry)
+    sim = ET.parse(native / "Input/simulation.xml")
+    params = sim.find("./Parameters")
+    params.find("Grid").text = "3D,7D,13D,14D,1M,3M,98D,6M,1Y"
+    params.find("Samples").text = "8"
+    ET.SubElement(params, "CloseOutLag").text = "1W"
+    ET.SubElement(params, "MporMode").text = "ActualDate"
+    sim.write(native / "Input/simulation.xml")
+    csa = ET.parse(native / "Input/netting.xml")
+    active = csa.find("./NettingSet[NettingSetId='CPTY_A']")
+    active.find("ActiveCSAFlag").text = "true"
+    active.find("CSADetails/MarginPeriodOfRisk").text = "1W"
+    active.find("CSADetails/ThresholdReceive").text = "1000"
+    csa.write(native / "Input/netting.xml")
+    hashes = _raw_hashes(native)
+    shutil.copytree(tmp_path / "native", tmp_path / "ingot")
+    ingot = tmp_path / "ingot/Examples/Case"
+    assert hashes == _raw_hashes(ingot)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0 and (native / "Output/xva.csv").is_file(), (
+        expected.stdout + expected.stderr)
+    native_cva = float(_rows(native, "xva.csv", ("#TradeId", "NettingSetId"))[
+                       ("", "CPTY_A")]["CVA"])
+    assert native_cva == 123.99
+    with (native / "Output/flows.csv").open() as stream:
+        flows = tuple(csv.DictReader(stream))
+    assert any(row["#TradeId"] == "CashLong" and row["Amount"] == "125000.0000"
+               and row["PayDate"] == "2016-02-18" for row in flows)
+    assert any(row["#TradeId"] == "PhysicalShort" and row["Amount"] == "1100.0000"
+               and row["PayDate"] == "2016-05-10" for row in flows)
+    actual = _execute(ingot)
+    assert actual.returncode == 0 and (ingot / "Output/xva.csv").is_file(), (
+        actual.stdout + actual.stderr)
+    assert hashes == _raw_hashes(native) == _raw_hashes(ingot)
+
+    from ingot.adapters.scenario_inputs.exposure_observation_exercise_builder import (
+        build_observation_exercise_exposure,
+    )
+    from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_closeout import (
+        recorded_mixed_bermudan_closeout_inputs,
+    )
+    exposure = build_observation_exercise_exposure(ingot / "Input/ore.xml")
+    assert exposure.active_csa is not None
+    mixed = recorded_mixed_bermudan_closeout_inputs(exposure, netting_set="CPTY_A")
+    payments = mixed.payments
+    from ingot.exposure import NettingAssignments
+    with pytest.raises(ValueError, match="fully represented source netting set"):
+        recorded_mixed_bermudan_closeout_inputs(
+            replace(exposure, complete_netting_sets=()), netting_set="CPTY_A")
+    with pytest.raises(ValueError, match="exactly one recorded cash or physical"):
+        recorded_mixed_bermudan_closeout_inputs(
+            replace(exposure, assignments=NettingAssignments(
+                ("CashLong", "PhysicalShort", "Unrelated"), ("CPTY_A",) * 3)),
+            netting_set="CPTY_A")
+    decoded_ids = tuple(tuple(json.loads(value)) for value in payments.payment_ids)
+    assert len(decoded_ids) == len(set(decoded_ids)) == 6
+    assert sum(tid == "CashLong" for tid, _ in decoded_ids) == 1
+    assert sum(tid == "PhysicalShort" for tid, _ in decoded_ids) == 5
+    cash_index = decoded_ids.index(("CashLong", "cash"))
+    assert payments.payment_dates[cash_index] == date(2016, 2, 18)
+    np.testing.assert_array_equal(payments.amounts[cash_index], [125000.] * 8)
+    physical_entries = {(kind, day): np.asarray(amounts) for tid, kind, day, amounts in (
+        (json.loads(key)[0], json.loads(key)[1], payment_day, amount)
+        for key, payment_day, amount in zip(payments.payment_ids, payments.payment_dates,
+                                             payments.amounts, strict=True)
+        if json.loads(key)[0] == "PhysicalShort")}
+    assert set(physical_entries) == {
+        ("coupon/0/0", date(2016, 5, 10)), ("coupon/0/1", date(2016, 8, 10)),
+        ("coupon/1/0", date(2016, 5, 10)), ("coupon/1/1", date(2016, 8, 10)),
+        ("fee", date(2016, 5, 10)),
+    }
+    np.testing.assert_array_equal(physical_entries["fee", date(2016, 5, 10)], [1100.] * 8)
+    for sequence, (pay_date, accrual_days) in enumerate(((date(2016, 5, 10), 90),
+                                                          (date(2016, 8, 10), 92))):
+        np.testing.assert_allclose(physical_entries[f"coupon/0/{sequence}", pay_date],
+                                   -10_000_000 * .02 * accrual_days / 366,
+                                   atol=1e-10, rtol=0)
+
+    # Independent floating coupons from native scenario data, not INGOT marks.
+    transport = (native / "Output/scenariodata.csv.gz").read_bytes()
+    if transport.startswith(b"\x1f\x8b"):
+        transport = gzip.decompress(transport)
+    header, values = transport.decode().split("#date,sample,key,value\n", 1)
+    keys = [line for line in header.splitlines() if line.startswith(("# 0,", "# 1,", "# 2,"))]
+    fixing_key = keys.index("# 0,EUR-EURIBOR-3M")
+    records = {(int(day), int(path), int(key)): float(value)
+               for day, path, key, value in csv.reader(values.splitlines())}
+    closeout_pairs = dict(exposure.source.calibrated_run.generated_paths.closeout_grid
+                          .valuation_to_close_out)
+    for sequence, (update, pay_date, days) in enumerate((
+        (date(2016, 2, 12), date(2016, 5, 10), 90),
+        (date(2016, 5, 13), date(2016, 8, 10), 92),
+    )):
+        native_row = tuple(closeout_pairs).index(update) + 1
+        expected_amount = [10_000_000 * days / 360 * records[native_row, path, fixing_key]
+                           for path in range(8)]
+        np.testing.assert_allclose(physical_entries[f"coupon/1/{sequence}", pay_date],
+                                   expected_amount, atol=3e-8, rtol=0)
+
+    for report in ("npv.csv", "flows.csv", "rawcube.csv", "netcube.csv",
+                   "exposure_nettingset_CPTY_A.csv", "exposure_trade_CashLong.csv",
+                   "exposure_trade_PhysicalShort.csv", "xva.csv"):
+        native_path, ingot_path = native / "Output" / report, ingot / "Output" / report
+        assert native_path.read_bytes() == ingot_path.read_bytes(), report
+    native_raw = _rows(native, "rawcube.csv", ("#Id", "DateIndex", "Sample", "Depth"))
+    native_net = _rows(native, "netcube.csv", ("#Id", "DateIndex", "Sample", "Depth"))
+    assert native_net
+    assert {row["#Id"] for row in native_net.values()} == {"CPTY_A"}
+    for key, row in native_raw.items():
+        if key[0] == "CashLong" and row["Date"] == "2016-02-12" and key[3] == "1":
+            assert float(row["Value"]) == 0.
+    may6_to_closeout = closeout_pairs[date(2016, 5, 6)]
+    assert may6_to_closeout == date(2016, 5, 13)
+    physical_closeout = [(key, row) for key, row in native_raw.items()
+                         if key[0] == "PhysicalShort" and row["Date"] == "2016-05-06"
+                         and key[3] == "1"]
+    assert len(physical_closeout) == 8
+    for key, row in physical_closeout:
+        sample = int(key[2]) - 1
+        candidate_mark = exposure.marks["PhysicalShort"][exposure.dates.index(may6_to_closeout), sample]
+        assert float(np.float32(candidate_mark)) == pytest.approx(float(row["Value"]), rel=0, abs=.000051)
+    assert all(row["NettingSet"] == "" for row in native_net.values())
+    assert float(_rows(native, "xva.csv", ("#TradeId", "NettingSetId"))[
+                 ("", "CPTY_A")]["CVA"]) == 123.99
+
+
+def test_reversed_cash_mixed_net_alternate_fixing_grid_and_missing_fix_guard(
+    original_sources, tmp_path,
+):
+    """A reversed cash leg works on the alternate grid, but missing fixings fail closed."""
+    source = ET.parse(original_sources / "Exposure/Input/portfolio_swaption.xml").getroot()
+    cash = _exercised(source.find("Trade[@id='BermudanSwaptionCash']"),
+                      "CashShort", position="Short", lag=10)
+    physical = _exercised(source.find("Trade[@id='BermudanSwaptionPhysical']"),
+                          "PhysicalShort", position="Short")
+    for leg in physical.findall("./SwaptionData/LegData"):
+        rule = leg.find("ScheduleData/Rules")
+        for key, value in (("StartDate", "2016-02-10"), ("EndDate", "2016-08-10"),
+                           ("Tenor", "3M")):
+            rule.find(key).text = value
+    option = physical.find("./SwaptionData/OptionData")
+    option.findall("./ExerciseDates/ExerciseDate")[1].text = "2016-05-10"
+    fees = ET.SubElement(option, "ExerciseFees")
+    ET.SubElement(fees, "ExerciseFee").text = "1100"
+    for key, value in (("ExerciseFeeSettlementPeriod", "62D"),
+                       ("ExerciseFeeSettlementCalendar", "TARGET"),
+                       ("ExerciseFeeSettlementConvention", "Following")):
+        ET.SubElement(option, key).text = value
+    native = _stage(original_sources, tmp_path / "native", "swaption", (cash, physical),
+                    analytics=("npv", "cashflow", "simulation", "xva"), seed=271)
+    entry = native / "Input/ore.xml"
+    tree = ET.parse(entry)
+    tree.find("./Analytics/Analytic[@type='npv']/Parameter[@name='additionalResults']").text = "N"
+    xva = tree.find("./Analytics/Analytic[@type='xva']")
+    ET.SubElement(xva, "Parameter", name="calculationType").text = "NoLag"
+    ET.SubElement(xva, "Parameter", name="mporCashFlowMode").text = "BothPay"
+    tree.write(entry)
+    sim = ET.parse(native / "Input/simulation.xml")
+    params = sim.find("./Parameters")
+    params.find("Grid").text = "3D,7D,13D,14D,1M,3M,6M,1Y"  # no May-13 fixing publication
+    params.find("Samples").text = "8"
+    ET.SubElement(params, "CloseOutLag").text = "1W"
+    ET.SubElement(params, "MporMode").text = "ActualDate"
+    sim.write(native / "Input/simulation.xml")
+    csa = ET.parse(native / "Input/netting.xml")
+    active = csa.find("./NettingSet[NettingSetId='CPTY_A']")
+    active.find("ActiveCSAFlag").text = "true"
+    active.find("CSADetails/MarginPeriodOfRisk").text = "1W"
+    active.find("CSADetails/ThresholdReceive").text = "1000"
+    csa.write(native / "Input/netting.xml")
+    hashes = _raw_hashes(native)
+    shutil.copytree(tmp_path / "native", tmp_path / "ingot")
+    ingot = tmp_path / "ingot/Examples/Case"
+    assert hashes == _raw_hashes(ingot)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0 and (native / "Output/xva.csv").is_file(), (
+        expected.stdout + expected.stderr)
+    with (native / "Output/flows.csv").open() as stream:
+        flows = tuple(csv.DictReader(stream))
+    assert any(row["#TradeId"] == "CashShort" and row["Amount"] == "-125000.0000"
+               and row["PayDate"] == "2016-02-18" for row in flows)
+    assert sum(row["#TradeId"] == "PhysicalShort" for row in flows) == 5
+    actual = _execute(ingot)
+    assert actual.returncode == 0 and (ingot / "Output/xva.csv").is_file(), (
+        actual.stdout + actual.stderr)
+    assert hashes == _raw_hashes(native) == _raw_hashes(ingot)
+    for report in ("npv.csv", "flows.csv", "rawcube.csv", "netcube.csv",
+                   "exposure_nettingset_CPTY_A.csv", "xva.csv"):
+        assert (native / "Output" / report).read_bytes() == (ingot / "Output" / report).read_bytes()
+    from ingot.adapters.scenario_inputs.exposure_observation_exercise_builder import (
+        build_observation_exercise_exposure,
+    )
+    from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_closeout import (
+        recorded_mixed_bermudan_closeout_inputs,
+    )
+    exposure = build_observation_exercise_exposure(ingot / "Input/ore.xml")
+    payments = recorded_mixed_bermudan_closeout_inputs(
+        exposure, netting_set="CPTY_A").payments
+    decoded_ids = tuple(tuple(json.loads(value)) for value in payments.payment_ids)
+    cash_idx = decoded_ids.index(("CashShort", "cash"))
+    assert payments.payment_dates[cash_idx] == date(2016, 2, 18)
+    np.testing.assert_array_equal(payments.amounts[cash_idx], [-125000.] * 8)
+    assert sum(tid == "PhysicalShort" for tid, _ in decoded_ids) == 5
+
+    # Remove the earlier 3M fixing row while leaving this case's other terms
+    # untouched: the physical payment ledger must not invent an exact fixing.
+    sim_without_fixing = ET.parse(ingot / "Input/simulation.xml")
+    grid = sim_without_fixing.find("./Parameters/Grid")
+    grid.text = grid.text.replace("3M,", "")
+    sim_without_fixing.write(ingot / "Input/simulation.xml")
+    with pytest.raises(ValueError, match="exact fixing rows"):
+        build_observation_exercise_exposure(ingot / "Input/ore.xml")
 
 
 @pytest.mark.parametrize("publish_next_fixing", (False, True))

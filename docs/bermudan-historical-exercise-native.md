@@ -121,17 +121,31 @@ printed CVA in all three arms. The exercise XVA route therefore binds credit
 to the selected simulation role; it does not fall back to pricing credit when
 that role lacks a default-curve mapping, and fails closed instead.
 
-Active coverage does not extend to future exercise, any legal net that
-mixes settlement types or includes another product, a mixture of active
-and inactive legal nets, missing fixing observations for physical coupons,
-or other closeout conventions. The separate economic ledger test and
-the known native historical premium discrepancy still apply.
+A bounded mixed-net check now pairs one recorded cash-settled and one recorded
+physical Bermudan in the same complete active `CPTY_A` base-currency cash CSA.
+On the 1W ActualDate / NoLag / BothPay 8-path seed-271 case, native and INGOT
+reports agree byte for byte, including EUR 123.99 net CVA. The six uniquely
+identified signed ledger payments are one EUR +125,000 cash settlement, two
+fixed coupons, two floating coupons and one EUR +1,100 exercise fee. The
+Feb 12 closeout mark is zero for the cash trade after its Feb 18 payment.
+For the physical trade, the May 6–13 closeout mark includes only flows
+remaining after the May 10 coupons and fee. A reversed cash
+settlement also reconciles on the alternate grid without the May 13 fixing
+publication. An omitted required fixing, an incomplete net or a non-exercise
+trade remains explicitly rejected. This is not general mixed-product CSA
+support.
+
+Active coverage includes the bounded single-net cash/physical Bermudan case
+described above, not future exercise, a net that also includes another
+product, a mixture of active and inactive legal nets, missing fixing
+observations for physical coupons, or other closeout conventions. The
+separate economic ledger test and the known native historical premium
+discrepancy still apply.
 
 Pricing-only XML without the
-simulation route, physical/cash mixed net closeout, mid-coupon recorded
-exercise, historical cash fees, structured or cross-currency premiums,
-market sensitivity and other exercise styles
-are not covered by this slice.
+simulation route, mid-coupon recorded exercise, other historical cash-fee
+structures, structured or cross-currency premiums, market sensitivity and
+other exercise styles are not covered by this slice.
 
 Run the paired check on QuantLib 1.44:
 
