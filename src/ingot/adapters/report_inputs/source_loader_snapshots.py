@@ -97,6 +97,10 @@ def read_source_loader_snapshots(
         _scope(run, setup)
         asof = source_day(setup.get("asofDate", ""))
         input_path = _case_root(source.path) / setup.get("inputPath", "Input")
+        # A missing/malformed common TodayMarket prevents native loader
+        # initialization, even though the raw fixing dates alone are readable.
+        (market,) = _inputs(input_path, setup, "marketConfigFile", singleton=True, required=True)
+        mappings = read_loader_market_mappings(ET.fromstring(market.contents))
     except _ERRORS as exc:
         return {}, dict.fromkeys(_NAMES, str(exc))
 
@@ -109,16 +113,9 @@ def read_source_loader_snapshots(
             fix, asof=asof, imply_today=source_boolean(setup.get("implyTodaysFixings", "N"), "implyTodaysFixings"),
             cutoff=source_day(cutoff) if cutoff else None)
         snapshots[FIXINGS_FILENAME] = LoaderSnapshot(
-            FIXINGS_FILENAME, render_fixings(rows), len(rows), (source, *fix))
+            FIXINGS_FILENAME, render_fixings(rows), len(rows), (source, market, *fix))
     except _ERRORS as exc:
         blocked[FIXINGS_FILENAME] = str(exc)
-
-    try:
-        (market,) = _inputs(input_path, setup, "marketConfigFile", singleton=True, required=True)
-        mappings = read_loader_market_mappings(ET.fromstring(market.contents))
-    except _ERRORS as exc:
-        blocked[MARKET_DATA_FILENAME] = blocked[DIVIDENDS_FILENAME] = str(exc)
-        return snapshots, blocked
 
     try:
         (curves,) = _inputs(input_path, setup, "curveConfigFile", singleton=True, required=True)

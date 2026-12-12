@@ -249,3 +249,16 @@ def test_valid_dormant_fx_smile_blocks_only_its_implicit_loader_snapshot(source)
     assert result.artifacts[:len(analytics)] == prior.artifacts
     assert result.artifacts[-3]["unavailable_native_outputs"] == ("marketdata.csv",)
     assert "ATM FX volatility" in result.artifacts[-3]["blockers"][0]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_invalid_common_todays_market_suppresses_all_three_snapshots(source, missing):
+    path = source.parent / "market.xml"
+    if missing:
+        path.unlink()
+    else:
+        path.write_text("<TodaysMarket><Configuration>")
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not snapshots
+    assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+    assert len(set(blocked.values())) == 1

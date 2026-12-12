@@ -37,6 +37,10 @@ source files and dividend reference-data aliases are not covered. The snapshots
 do not broaden support for any pricing, calendar, currency, valuation or
 calibration input.
 
+A missing or malformed common Today's Market configuration prevents all three
+snapshots, as it does in native ORE. A valid common market can still establish
+the other two inventories when a particular quote recipe is unrepresented.
+
 A successfully exported loader file does not complete a financial calculation.
 Conversely, an unavailable implicit native snapshot can keep the overall
 request incomplete even when the core analytics and prior artifacts are
