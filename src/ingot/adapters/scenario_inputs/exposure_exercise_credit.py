@@ -61,7 +61,10 @@ def resolve_exercise_credit(assembly, csa: ExerciseCsaSource, netting_sets,
     csa.assert_unchanged()
     if not set(netting_sets) <= (csa.inactive_netting_sets | csa.active_netting_sets):
         raise ValueError("source exercise CVA slice requires explicit CSA definitions")
-    role = assembly.roles["pricing"].selector
+    # Exercise marks and their exposure paths are built from the simulation
+    # market, so static XVA must bind counterparty credit to that same source
+    # role.  Pricing-only credit changes are intentionally not an XVA input.
+    role = assembly.roles["simulation"].selector
     default_curves = role.objects.get("DefaultCurves")
     if default_curves is None:
         raise ValueError("source pricing role lacks selected counterparty credit curves")

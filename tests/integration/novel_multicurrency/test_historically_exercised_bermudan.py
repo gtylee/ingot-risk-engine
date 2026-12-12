@@ -273,6 +273,77 @@ def test_recorded_cash_bermudan_matches_native_default_and_closeout_marks(
     assert _raw_hashes(native) == _raw_hashes(ingot) == active_hashes
 
 
+def test_recorded_cash_cva_uses_simulation_credit_role(original_sources, tmp_path):
+    """A simulation-only credit change must affect CVA, not recorded marks."""
+    from .test_static_xva_market_roles import _configure_alternate_credit, _rows as static_rows
+
+    source = ET.parse(original_sources / "Exposure/Input/portfolio_swaption.xml").getroot()
+    trade = _exercised(source.find("Trade[@id='BermudanSwaptionCash']"),
+                       "CashLong", position="Long", lag=10)
+    outputs = {}
+    for arm, pricing, simulation in (
+        ("shared", "libor", "libor"),
+        ("simulation", "libor", "libor_alternate_credit"),
+        ("pricing", "libor_alternate_credit", "libor"),
+    ):
+        native = _stage(original_sources, tmp_path / arm / "native", "swaption", (trade,),
+                        analytics=("npv", "cashflow", "simulation", "xva"), seed=271)
+        entry = native / "Input/ore.xml"
+        tree = ET.parse(entry)
+        tree.find("./Analytics/Analytic[@type='npv']/Parameter[@name='additionalResults']").text = "N"
+        tree.find("./Markets/Parameter[@name='pricing']").text = pricing
+        tree.find("./Markets/Parameter[@name='simulation']").text = simulation
+        xva = tree.find("./Analytics/Analytic[@type='xva']")
+        ET.SubElement(xva, "Parameter", name="calculationType").text = "NoLag"
+        ET.SubElement(xva, "Parameter", name="mporCashFlowMode").text = "BothPay"
+        tree.write(entry)
+        _configure_alternate_credit(native, obligor="CPTY_A")
+        sim = ET.parse(native / "Input/simulation.xml")
+        params = sim.find("./Parameters")
+        params.find("Grid").text = "3D,7D,13D,14D,1M,1Y,2Y,3Y,4Y,5Y"
+        params.find("Samples").text = "8"
+        ET.SubElement(params, "CloseOutLag").text = "1W"
+        ET.SubElement(params, "MporMode").text = "ActualDate"
+        sim.write(native / "Input/simulation.xml")
+        csa = ET.parse(native / "Input/netting.xml")
+        active = csa.find("./NettingSet[NettingSetId='CPTY_A']")
+        active.find("ActiveCSAFlag").text = "true"
+        active.find("CSADetails/MarginPeriodOfRisk").text = "1W"
+        active.find("CSADetails/ThresholdReceive").text = "25000"
+        csa.write(native / "Input/netting.xml")
+        shutil.copytree(tmp_path / arm / "native", tmp_path / arm / "ingot")
+        ingot = tmp_path / arm / "ingot/Examples/Case"
+        assert _raw_hashes(native) == _raw_hashes(ingot)
+        expected = _execute(native, native=True)
+        assert expected.returncode == 0, expected.stdout + expected.stderr
+        actual = _execute(ingot)
+        assert actual.returncode == 0, actual.stdout + actual.stderr
+        from ingot.adapters.scenario_inputs.exposure_observation_exercise_builder import (
+            build_observation_exercise_exposure,
+        )
+        exposure = build_observation_exercise_exposure(ingot / "Input/ore.xml")
+        assert not exposure.exercises
+        assert [(day, amount) for _, day, amount in exposure.recorded_cash_payments["CashLong"]] == [
+            (date(2016, 2, 18), 125000.)]
+        outputs[arm] = (native / "Output", ingot / "Output")
+
+    for owner in (0, 1):
+        shared = outputs["shared"][owner]
+        simulation = outputs["simulation"][owner]
+        pricing = outputs["pricing"][owner]
+        for report in ("npv.csv", "flows.csv", "rawcube.csv", "netcube.csv",
+                       "exposure_nettingset_CPTY_A.csv"):
+            assert (shared / report).read_bytes() == (simulation / report).read_bytes()
+            assert (shared / report).read_bytes() == (pricing / report).read_bytes()
+    native_cva = {arm: float(static_rows(outputs[arm][0], "xva.csv")[0]["CVA"])
+                  for arm in outputs}
+    assert native_cva["simulation"] > native_cva["shared"] > 0
+    assert native_cva["pricing"] == native_cva["shared"]
+    candidate_cva = {arm: float(static_rows(outputs[arm][1], "xva.csv")[0]["CVA"])
+                     for arm in outputs}
+    assert candidate_cva == native_cva
+
+
 @pytest.mark.parametrize("publish_next_fixing", (False, True))
 def test_recorded_physical_bermudan_crosses_coupon_and_fee_under_active_csa(
     original_sources, tmp_path, publish_next_fixing,
