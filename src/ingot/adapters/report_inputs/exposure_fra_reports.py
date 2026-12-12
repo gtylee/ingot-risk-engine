@@ -1,10 +1,8 @@
 """Source-bound deterministic ORE reports for FRA and overnight portfolios.
 
-This adapter renders only the active NPV and cashflow reports from the
-independently built raw-input pricing ledger.  It also returns explicit status
-for every active analytic in the selected source request; incomplete curves, simulation,
-and XVA requests are reported as unsupported instead of being hidden or
-replaced with partial output.
+This adapter renders active NPV and cashflow reports from the raw pricing
+ledger and independently complete curve reports from the source market.
+Incomplete curves, simulation and XVA requests remain explicit.
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -23,6 +21,7 @@ from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import (
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.report_inputs.exposure_ordinary_rows import ExposureOrdinaryRows
+from ingot.reports.curves import render_curves_csv
 from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
 )
@@ -213,16 +212,19 @@ def render_original_exposure_fra_reports(ore_xml: Path) -> ExposureFraReportBund
         blockers = tuple(
             f"{column.role} {column.name} ({column.reference}): {column.blocker}"
             for column in coverage.blocked_columns)
-        if coverage.market_calibration_blocker:
-            blockers += (coverage.market_calibration_blocker,)
-        if not blockers:
-            blockers = ("the requested curves analytic is not fully verified",)
         try:
             output_file = curves.output_file("curves.csv")
         except OreReportRequestError as exc:
             raise ExposureFraReportError(str(exc)) from exc
-        statuses.append(ExposureFraAnalyticStatus(
-            "curves", True, UNSUPPORTED, output_file, None, blockers))
+        if coverage.complete_curves_csv_available:
+            if output_file in reports:
+                raise ExposureFraReportError("active FRA reports target the same output file")
+            reports[output_file] = render_curves_csv(coverage.report_values)
+            statuses.append(ExposureFraAnalyticStatus(
+                "curves", True, COMPLETE, output_file, len(coverage.grid)))
+        else:
+            statuses.append(ExposureFraAnalyticStatus(
+                "curves", True, UNSUPPORTED, output_file, None, blockers))
     elif curves is not None:
         statuses.append(ExposureFraAnalyticStatus("curves", False, INACTIVE, None, None))
 

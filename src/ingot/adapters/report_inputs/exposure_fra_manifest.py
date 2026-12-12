@@ -176,9 +176,10 @@ def build_original_exposure_fra_deterministic_manifest(
                         len(text.splitlines()) - 1))
             if calibration_requested:
                 if not calibration_blockers:
-                    calibration_blockers = (
-                        "requested today's-market calibration companion is unavailable",
-                    )
+                    blocker = (bundle.curve_coverage.market_calibration_blocker
+                               if bundle.curve_coverage is not None else "")
+                    calibration_blockers = (blocker or
+                        "requested today's-market calibration companion is unavailable",)
                 artifacts.append(ExposureFraArtifactStatus(
                     "market_calibration", "curves", True, UNSUPPORTED,
                     ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv"),
