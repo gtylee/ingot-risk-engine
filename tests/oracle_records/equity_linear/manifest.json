@@ -13,7 +13,9 @@
     "Input/simulation.xml": "b3aeba6c3c63a31d0d402936dc8c32b65f68fcf216c515e4da0eb7e145ecc20b",
     "Input/todaysmarket.xml": "765e7ee56ec3b1ef7cb286a87b37f38908c3351699a033cecfe276b39f87923e",
     "holdout/marketdata.txt": "46d3a18adbff37f71d580244437b920b044a115816efaf41ec005d3aa210ed93",
-    "holdout/portfolio.xml": "ac5f45c6e3d916ad57299959352348d7fdad5c33b6a31953ebe86bce20cab661"
+    "holdout/portfolio.xml": "ac5f45c6e3d916ad57299959352348d7fdad5c33b6a31953ebe86bce20cab661",
+    "sol_holdout/marketdata.txt": "9b421f5e21ee95ced5390722e60746ae5dbf665c869e4592bb6a9a0fc48c2d4f",
+    "sol_holdout/portfolio.xml": "83318bf2647472ff26d9ee8bfcdc5d7b172f6c38a0c0589c92eb212846ca955e"
   },
   "reports": {
     "flows.csv": "08200c548d9de627535954608881c559b248efd2675856d679a1508d17933adc",
@@ -25,7 +27,15 @@
     "npv.csv": "25560ce7c7240bfe024d71b2845cc391121bf357d33a83df38e2cde37157eb03",
     "scenario.csv": "63f0ce297eac3704bca2e4f8c61358d3b9d660f41e7d4f5a5a50b1f870d4443b",
     "sensitivity.csv": "8d808373ae8b15780284295d1c1b7900ae7f21380cdd99c41bc761e4a3fd4a28",
-    "sensitivity_config.csv": "9fb674a1f4c52ec94b18817da1d3b8e6830cb68307c6ad7f889939936d9d38a4"
+    "sensitivity_config.csv": "9fb674a1f4c52ec94b18817da1d3b8e6830cb68307c6ad7f889939936d9d38a4",
+    "sol_holdout/flows.csv": "4c4ddff07016ec3138f7b0891a6a4137e7d6c1484a76696fcf87b7101cf256e2",
+    "sol_holdout/npv.csv": "91b3b05c75cd749770862aa43f358341bedf9b61e50863e667e008dfe138b7c9",
+    "sol_holdout/scenario.csv": "72b88cccdb20162c3ef6cadc6c54879a83337c769597ee37bc8da4eed754ca81",
+    "sol_holdout/sensitivity.csv": "1ba850be142bdd6c0f4b620dd289adae00956920023d74532402075e97024af9",
+    "sol_holdout/sensitivity_config.csv": "878df8881a3d9054bab21779ad341cc1ff3fe67b5fb032405ffed581d821f5a8",
+    "index_namespace/scenario.csv": "1b9a2b218d5c94013d91b8f948117dc9365a185f74c84d17db2a081b41351505",
+    "index_namespace/sensitivity.csv": "70a90bb00baaed87598efc96ce8037c37c9c4f1c65da68b6e0300cd065f4daea",
+    "index_namespace/sensitivity_config.csv": "98171790c5911eceb0d6dac9d9040ab015a60de78af954a975bd3c2a80e4e00b"
   },
   "absolute_tolerances": {
     "npv": 1e-06,
@@ -35,5 +45,56 @@
     "shift_amount": 5.1e-09,
     "scenario_npv_delta_gamma": 0.00501
   },
-  "oracle_command": "ore Input/ore.xml (case root; holdout overlays marketdata.txt and portfolio.xml before native run)"
+  "oracle_command": "ore Input/ore.xml (case root; holdout overlays marketdata.txt and portfolio.xml before native run)",
+  "namespace_replay": {
+    "raw_overlay": "sol_holdout/marketdata.txt and sol_holdout/portfolio.xml",
+    "index_alias": "USD-LIBOR-3M",
+    "non_index_alias": "USD-EQUITY-CARRY-ZERO",
+    "alias_edit": "Replace EQ-CARRY-USD throughout input curveconfig.xml, marketdata.txt, todaysmarket.xml, simulation.xml and sensitivity.xml.",
+    "mapped_spec_edit": "Map IndexForwardingCurves/default/USD-SOFR to the unchanged Yield/USD/EQ-CARRY-USD physical spec.",
+    "native_report_rows": {
+      "sol_holdout": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "non_index_alias": [
+        3,
+        4,
+        16,
+        32,
+        13
+      ],
+      "index_alias": [
+        3,
+        4,
+        0,
+        0,
+        7
+      ],
+      "index_alias_ordinary_only": [
+        3,
+        4,
+        null,
+        null,
+        null
+      ],
+      "mapped_forecast_spec": [
+        3,
+        4,
+        0,
+        0,
+        11
+      ]
+    },
+    "report_order": [
+      "npv.csv",
+      "flows.csv",
+      "sensitivity.csv",
+      "scenario.csv",
+      "sensitivity_config.csv"
+    ]
+  }
 }

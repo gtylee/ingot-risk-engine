@@ -61,8 +61,9 @@ def _keyed(path: Path, keys: tuple[str, ...]):
     return tuple(rows[0]), identified
 
 
-def _compare_reports(output: Path, golden: Path):
+def _compare_reports(output: Path, golden: Path, *, counts: dict[str, int] | None = None):
     tol = _MANIFEST["absolute_tolerances"]
+    counts = counts or {}
     mappings = {
         "npv.csv": {name: tol["npv"] for name in (
             "MaturityTime", "NPV", "NPV(Base)", "Notional", "Notional(Base)")},
@@ -87,7 +88,7 @@ def _compare_reports(output: Path, golden: Path):
         expected_fields, expected = _keyed(golden / report, key)
         assert fields == expected_fields
         assert actual.keys() == expected.keys()
-        assert len(actual) == count
+        assert len(actual) == counts.get(report, count)
         for identity, row in actual.items():
             for field, value in row.items():
                 target = expected[identity][field]
@@ -248,3 +249,84 @@ def test_fresh_native_equity_and_independent_raw_role_perturbations(tmp_path):
             assert set(reference) == set(base)
             assert {key for key in reference if abs(reference[key] - base[key]) > 1e-5} == expected
             assert _local_npvs(output) == pytest.approx(reference, abs=_MANIFEST["absolute_tolerances"]["npv"], rel=0)
+
+
+_NAMESPACE = _MANIFEST["namespace_replay"]
+_SOL_ROW_COUNTS = {"flows.csv": 4, "sensitivity.csv": 16, "scenario.csv": 32}
+
+
+def _stage_namespace(case: Path, arm: str) -> None:
+    _stage(case)
+    for overlay in (_INPUT / "sol_holdout").iterdir():
+        shutil.copyfile(overlay, case / "Input" / overlay.name)
+    if arm in {"non_index_alias", "index_alias", "index_alias_ordinary_only"}:
+        alias = _NAMESPACE["non_index_alias" if arm == "non_index_alias" else "index_alias"]
+        for file in ("curveconfig.xml", "marketdata.txt", "todaysmarket.xml", "simulation.xml", "sensitivity.xml"):
+            path = case / "Input" / file
+            path.write_text(path.read_text().replace("EQ-CARRY-USD", alias))
+    if arm == "index_alias_ordinary_only":
+        source = case / "Input/ore.xml"
+        tree = ET.parse(source)
+        tree.find("./Analytics/Analytic[@type='sensitivity']/Parameter[@name='active']").text = "N"
+        tree.write(source, encoding="unicode")
+    if arm == "mapped_forecast_spec":
+        source = case / "Input/todaysmarket.xml"
+        root = ET.parse(source).getroot()
+        additions = ET.SubElement(root, "IndexForwardingCurves", id="default")
+        ET.SubElement(additions, "Index", name="USD-SOFR").text = "Yield/USD/EQ-CARRY-USD"
+        ET.ElementTree(root).write(source, encoding="unicode")
+
+
+@pytest.mark.parametrize("arm", tuple(_NAMESPACE["native_report_rows"]))
+def test_equity_forecast_namespace_preserves_ordinary_pricing_or_fails_closed(tmp_path, arm):
+    _stage_namespace(tmp_path, arm)
+    result = _ingot(tmp_path)
+    output = tmp_path / "Output"
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    golden = _GOLDEN / "sol_holdout"
+    if arm in {"index_alias", "mapped_forecast_spec"}:
+        expected = ("index namespace" if arm == "index_alias" else "also mapped as an index")
+        assert result.returncode != 0 and expected in result.stdout + result.stderr
+        assert manifest["complete"] is False and manifest["core_analytics_complete"] is False
+        assert not any((output / report).exists() for report in _FILES)
+        return
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert manifest["complete"] is True and manifest["core_analytics_complete"] is True
+    for report in ("npv.csv", "flows.csv"):
+        assert (output / report).read_bytes() == (golden / report).read_bytes()
+    if arm == "index_alias_ordinary_only":
+        assert set(manifest["computed_report_files"]) == {"npv.csv", "flows.csv"}
+        return
+    if arm == "non_index_alias":
+        golden = tmp_path / "expected"
+        shutil.copytree(_GOLDEN / "sol_holdout", golden)
+        for report in ("sensitivity.csv", "scenario.csv", "sensitivity_config.csv"):
+            path = golden / report
+            path.write_text(path.read_text().replace("EQ-CARRY-USD", _NAMESPACE["non_index_alias"]))
+    _compare_reports(output, golden, counts=_SOL_ROW_COUNTS)
+
+
+@pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1", reason="fresh native ORE opt-in")
+@pytest.mark.parametrize(("arm", "counts"), tuple(_NAMESPACE["native_report_rows"].items()))
+def test_fresh_native_forecast_namespace_receipt(tmp_path, arm, counts):
+    executable = Path(os.environ["INGOT_ORE_EXECUTABLE"])
+    assert _sha(executable) == _MANIFEST["oracle_executable_sha256"]
+    _stage_namespace(tmp_path, arm)
+    subprocess.run([str(executable), "Input/ore.xml"], cwd=tmp_path, check=True,
+                   capture_output=True, text=True, timeout=30)
+    output = tmp_path / "Output"
+    frozen = _GOLDEN / "sol_holdout"
+    for report, count in zip(_NAMESPACE["report_order"], counts, strict=True):
+        path = output / report
+        if count is None:
+            assert not path.exists()
+            continue
+        assert len(_rows(path)) == count
+        if report in {"npv.csv", "flows.csv"} or arm == "sol_holdout":
+            assert path.read_bytes() == (frozen / report).read_bytes()
+        elif arm == "index_alias":
+            assert path.read_bytes() == (_GOLDEN / "index_namespace" / report).read_bytes()
+        elif arm == "non_index_alias":
+            assert path.read_text() == (frozen / report).read_text().replace(
+                "EQ-CARRY-USD", _NAMESPACE["non_index_alias"])

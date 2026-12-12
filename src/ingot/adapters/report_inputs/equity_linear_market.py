@@ -11,7 +11,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_curve
 from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
-from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.ore_market_selection import resolve_market_roles, resolve_pricing_configuration
 from ingot.adapters.ore_xml import _single_text
 from ingot.adapters.report_inputs.equity_linear_source import EquityLinearSource, _fields, _text_fields
 from ingot.adapters.risk_inputs.ore_equity_risk_nodes import _selected_config
@@ -74,6 +74,15 @@ def _tenors(raw: str | None, asof: date, description: str) -> tuple[tuple[str, d
     if any(a >= b for a, b in zip(dates, dates[1:])):
         raise UnsupportedInputError(f"{description} dates must strictly increase after asof")
     return pairs
+
+
+def _index_namespace(name: str) -> bool:
+    # Pinned parseIborIndex first requires CCY-INDEX[-TERM]. All default
+    # currencies use three ASCII letters and this route rejects custom
+    # currency configurations. Reserve the whole syntax rather than infer
+    # non-index status from a partial Python registry or absent mappings.
+    parts = name.split("-")
+    return len(parts) in {2, 3} and re.fullmatch(r"[A-Za-z]{3}", parts[0]) is not None
 
 
 def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
@@ -140,6 +149,21 @@ def read_equity_linear_market(source: EquityLinearSource) -> EquityLinearMarket:
                for key in roles[role_name].objects["IndexForwardingCurves"].values)
            for role_name in role_names):
         raise UnsupportedInputError("equity benchmark has an ambiguous index forwarding alias")
+    if "sensitivity" in files:
+        # MarketImpl::yieldCurve tries index parsing even for an unmapped
+        # benchmark name; the ordinary equity builder uses the physical ID.
+        if _index_namespace(forecast):
+            raise UnsupportedInputError(
+                "equity sensitivity benchmark is in the ORE index namespace; "
+                "use a distinct yield-curve name or run ordinary pricing only")
+        selected_roles = tuple(roles[role_name] for role_name in role_names)
+        if not any(selected.selected_configuration == "default" for selected in selected_roles):
+            selected_roles += (resolve_pricing_configuration(files["marketConfigFile"].path, "default"),)
+        # ScenarioSimMarket::getYieldCurve tries IndexCurve mappings by
+        # physical spec ID first, including in the native default config.
+        if any(carry in selected.objects["IndexForwardingCurves"].values.values()
+               for selected in selected_roles):
+            raise UnsupportedInputError("equity sensitivity forecast physical curve is also mapped as an index")
     # The native equity curve specification names a physical forecast curve;
     # the scenario benchmark's named role must resolve to that same curve.
     if (_curve_id(carry, "Yield", currency) != forecast

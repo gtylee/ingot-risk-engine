@@ -183,3 +183,18 @@ nodes, and no market-role fallbacks. Smiles, multiple underlyings, cross-currenc
 or quanto trades, delayed or physical exercise, additional results, par and
 cross-gamma risk, equity simulation and XVA are outside this route. The older
 source-selected original MarketRisk par lane above remains separate.
+
+A sensitivity benchmark's name must be unambiguously a yield-curve key,
+not an index key. Native ORE attempts to parse index names before ordinary
+yield lookup in the simulation market, even when no index mapping is
+declared. INGOT conservatively reserves the whole `CCY-INDEX` and
+`CCY-INDEX-TERM` spelling (any three-letter leading token) for this check,
+including names that a particular ORE build might not recognise. It also
+rejects a forecast physical curve shared with an index forwarding mapping,
+because ORE prioritises that mapping. A distinct yield name such as
+`USD-EQUITY-CARRY-ZERO` works; ordinary pricing can still use an explicitly
+selected physical curve named `USD-LIBOR-3M` without sensitivity.
+In the independent mixed-expiry holdout, native ORE produced the same three
+NPVs and four cashflows for both names, but the index-style name left its
+sensitivity and scenario reports empty. INGOT rejects that sensitivity
+request instead of marking an incomplete calculation complete.
