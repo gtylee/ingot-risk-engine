@@ -377,17 +377,20 @@ def build_original_cli_reports(
         "curvebuilding_scoped_reports": lambda path: build_curvebuilding_bundle(path, _bundle),
         "curvebuilding_fixed_float_ccs": lambda path: build_fixed_float_ccs_reports(path, _bundle),
     }
+    from ingot.adapters.exposure_calendar_guard import exposure_calendar_preflight
+
     try:
-        if scenario_backend == "numpy":
-            bundle = builders[capability](source)
-        elif scenario_backend == "torch-cpu" and capability == "exposure_ccs_original":
-            bundle = _build_ccs(source, scenario_backend=scenario_backend)
-        else:
-            raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
-        if capability.startswith("exposure_") and capability != "exposure_linear_lgm_original":
-            from ingot.adapters.report_inputs import source_calibration_publication as cal
-            return cal.attach_source_calibration_reports(bundle)
-        return bundle
+        with exposure_calendar_preflight(source, capability):
+            if scenario_backend == "numpy":
+                bundle = builders[capability](source)
+            elif scenario_backend == "torch-cpu" and capability == "exposure_ccs_original":
+                bundle = _build_ccs(source, scenario_backend=scenario_backend)
+            else:
+                raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
+            if capability.startswith("exposure_") and capability != "exposure_linear_lgm_original":
+                from ingot.adapters.report_inputs import source_calibration_publication as cal
+                bundle = cal.attach_source_calibration_reports(bundle)
+            return bundle
     except Exception as exc:
         root = ET.parse(source).getroot()
         requested = _active_analytics(root)
