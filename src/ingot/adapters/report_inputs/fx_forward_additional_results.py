@@ -19,6 +19,7 @@ def populate_fx_forward_additional_results(
     *,
     multiplier: float = 1.0,
     source_sha256: Sequence[tuple[str, str]] | None = None,
+    reciprocal_source_pair: tuple[str, str] | None = None,
 ) -> AdditionalTradeResults:
     """Build supported FX-forward rows from existing market data.
 
@@ -30,6 +31,8 @@ def populate_fx_forward_additional_results(
     no discount-curve override. If physical payment is
     on the valuation date, callers must also provide the six validated source
     hashes so the reduced native result map can be bound to that exact event.
+    A caller that has verified a shared physical spot convention may bind
+    an explicit reciprocal source quote; no implicit fallback is performed.
     """
     if (not isinstance(trade, FXForward) or not isinstance(evaluated, EvaluatedFXForward)
             or not isinstance(market, BuiltMarket)):
@@ -40,10 +43,19 @@ def populate_fx_forward_additional_results(
         raise ValueError("FX forward evaluation must match a trade settling today or later and sold-currency NPV")
 
     bought, sold = trade.bought_currency, trade.sold_currency
-    spot_key = (bought, sold)  # Native builder requests forCcy + domCcy.
-    if spot_key not in market.fx_spots_asof:
-        raise ValueError(f"FX additional results require direct market spot {bought}/{sold}")
-    spot = market.fx_spots_asof[spot_key]
+    # Native builder requests forCcy + domCcy. When the XML adapter
+    # establishes reciprocity, the inverse is a view of its selected quote,
+    # not a second quote row or a reorientation of the trade cashflows.
+    spot_key = (bought, sold)
+    if reciprocal_source_pair is None:
+        if spot_key not in market.fx_spots_asof:
+            raise ValueError(f"FX additional results require direct market spot {bought}/{sold}")
+        spot = market.fx_spots_asof[spot_key]
+    else:
+        if (trade.settlement != "Physical" or reciprocal_source_pair != spot_key[::-1]
+                or reciprocal_source_pair not in market.fx_spots_asof):
+            raise ValueError("invalid explicitly bound reciprocal physical FX quote")
+        spot = fx_spot_conversion_factor(market.fx_spots_asof, bought, sold)
     if isinstance(spot, bool) or not isinstance(spot, (int, float)) or not isfinite(spot) or spot <= 0:
         raise ValueError("FX additional-results spot must be positive and finite")
 

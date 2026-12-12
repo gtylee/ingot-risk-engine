@@ -15,6 +15,10 @@ from ingot.adapters.product_inputs.ore_fx_forward import parse_fx_forward_data
 from ingot.errors import UnsupportedInputError
 from ingot.products.fx_option import FxOptionContract
 
+# This legacy report family already requires this selected source market.
+_FORWARD_SOURCE_PAIR = ("EUR", "USD")
+
+
 def _require_supported_base_currency(base_currency: str) -> None:
     if base_currency not in {"EUR", "USD"}:
         raise ExposureFxAdditionalResultsError(
@@ -155,6 +159,13 @@ def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward
             )
         except (TypeError, ValueError, UnsupportedInputError) as exc:
             raise ExposureFxAdditionalResultsError(f"invalid source FX forward terms for {trade_id}: {exc}") from exc
+        if (trade.bought_currency, trade.sold_currency) == _FORWARD_SOURCE_PAIR[::-1]:
+            fields = envelope.find("AdditionalFields")
+            if (trade.settlement != "Physical" or data.find("SettlementData") is not None
+                    or fields.attrib or len(fields) or (fields.text or "").strip()):
+                raise ExposureFxAdditionalResultsError(
+                    "reverse physical FX forward requires the regular source payment convention "
+                    "without settlement or discount overrides")
         if trade_id in source_trades:
             raise ExposureFxAdditionalResultsError(f"duplicate source FX trade id {trade_id}")
         source_trades[trade_id] = trade
