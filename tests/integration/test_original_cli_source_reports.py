@@ -63,7 +63,7 @@ def _assert_partial_cli(ore_xml: Path, expected_files: tuple[str, ...], capsys) 
 def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fx.xml")
     _assert_partial_cli(ore_xml, (
-        "npv.csv", "additional_results.csv", "curves_supported.csv", "curves_coverage.csv", "flows.csv",
+        "npv.csv", "additional_results.csv", "curves.csv", "flows.csv",
         "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_FXFWD_EURUSD_10Y.csv",
         "exposure_trade_FX_CALL_OPTION_EURUSD_10Y.csv",
@@ -118,7 +118,7 @@ def test_raw_fra_original_xml_publishes_ordered_npv_cashflow_and_manifest(tmp_pa
 def test_raw_capfloor_original_xml_publishes_ordered_reports_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
     _assert_partial_cli(ore_xml, (
-        "npv.csv", "additional_results.csv", "flows.csv", "curves_supported.csv", "curves_coverage.csv",
+        "npv.csv", "additional_results.csv", "flows.csv", "curves.csv",
         "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_collar_02.csv",
         "exposure_nettingset_CPTY_B.csv", "exposure_trade_cap_01.csv",

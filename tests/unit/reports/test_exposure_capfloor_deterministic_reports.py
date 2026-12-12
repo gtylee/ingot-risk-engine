@@ -24,7 +24,7 @@ def bundle():
 
 
 def test_original_capfloor_bundle_closes_deterministic_outputs_and_lists_gaps(bundle):
-    assert set(bundle.reports) == {"npv.csv", "flows.csv", "additional_results.csv", "curves_supported.csv", "curves_coverage.csv"}
+    assert set(bundle.reports) == {"npv.csv", "flows.csv", "additional_results.csv", "curves.csv"}
     assert bundle.requested_analytics == ("npv", "cashflow", "curves", "simulation", "xva")
     assert bundle.source_entrypoint_sha256 and len(bundle.market_source_sha256) >= 8
     assert len(bundle.valuation_digest) == 64
@@ -40,8 +40,9 @@ def test_original_capfloor_bundle_closes_deterministic_outputs_and_lists_gaps(bu
     assert statuses["cashflow"].status == COMPLETE
     assert statuses["cashflow"].row_count == 129
 
-    assert statuses["curves"].status == UNSUPPORTED
-    assert len(statuses["curves"].blockers) == 6
+    assert statuses["curves"].status == COMPLETE
+    assert not statuses["curves"].blockers
+    assert statuses["curves"].row_count == 240
     assert statuses["market_calibration"].status == UNSUPPORTED
     assert "calibration companion" in statuses["market_calibration"].blockers[0]
     assert statuses["simulation"].status == UNSUPPORTED
@@ -49,8 +50,8 @@ def test_original_capfloor_bundle_closes_deterministic_outputs_and_lists_gaps(bu
     assert statuses["xva"].status == UNSUPPORTED
     assert statuses["xva"].output_files == ("rawcube.csv", "netcube.csv")
     assert bundle.curve_coverage is not None
-    assert len(bundle.curve_coverage.supported_column_names) == 31
-    assert len(bundle.curve_coverage.blocked_columns) == 6
+    assert len(bundle.curve_coverage.supported_column_names) == 37
+    assert not bundle.curve_coverage.blocked_columns
 
 
 def test_typed_npv_and_cashflow_rows_use_the_ordinary_pricing_ledger(bundle):

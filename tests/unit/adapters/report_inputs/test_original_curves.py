@@ -22,6 +22,7 @@ SUPPORTED = (
     "EUR-EURIBOR-12M", "EUR-EURIBOR-1M", "EUR-EURIBOR-3M", "EUR-EURIBOR-6M",
     "GBP-LIBOR-3M", "GBP-LIBOR-6M", "GBP-SONIA", "JPY-LIBOR-6M", "JPY-TONAR",
     "USD-FedFunds", "USD-LIBOR-3M", "USD-LIBOR-6M", "USD-SIFMA",
+    "EUHICP", "EUHICPXT", "FRHICP", "UKRPI", "USCPI", "ZACPI",
     "BANK", "BOND_YIELD_EUR_OVER_OIS", "CPTY_A", "CPTY_B", "CPTY_C",
 )
 ORIGINAL_CURVES_CASES = (
@@ -58,7 +59,7 @@ def test_six_original_raw_curves_requests_report_supported_columns_and_blockers(
         assert report.supported_column_names == supported_names
         assert len(report.blocked_columns) == 37 - len(supported_names)
         assert report.market_calibration_blocker
-        assert not report.complete_curves_csv_available
+        assert report.complete_curves_csv_available == bool(supported_names)
         assert not report.complete_original_request_available
         assert report.source_hashes
         for column in report.columns:
@@ -72,8 +73,8 @@ def test_six_original_raw_curves_requests_report_supported_columns_and_blockers(
         if supported_names:
             import csv
             from io import StringIO
-            diagnostics = render_original_curve_diagnostics(report)
-            reader = csv.DictReader(StringIO(diagnostics["curves_supported.csv"]))
+            assert render_original_curve_diagnostics(report) == {}
+            reader = csv.DictReader(StringIO(render_curves_csv(report.report_values)))
             assert reader.fieldnames == ["#Tenor", "Date", *supported_names]
             rows = list(reader)
             assert len(rows) == 240
@@ -94,12 +95,9 @@ def test_six_original_raw_curves_requests_report_supported_columns_and_blockers(
                     for column in supported_names:
                         assert float(actual[column]) == pytest.approx(
                             float(expected[column]), abs=5e-12, rel=0)
-            statuses = list(csv.DictReader(StringIO(diagnostics["curves_coverage.csv"])))
-            assert len(statuses) == 37
-            assert sum(row["Status"] == "COMPUTED" for row in statuses) == 31
-            assert {row["#Role"] for row in statuses if row["Status"] == "UNSUPPORTED"} == {"inflation"}
-        with pytest.raises(ValueError, match="complete curves.csv unavailable"):
-            render_curves_csv(report.report_values)
+        else:
+            with pytest.raises(ValueError, match="complete curves.csv unavailable"):
+                render_curves_csv(report.report_values)
 
 
 def test_curves_coverage_cannot_claim_values_without_matching_source_evidence():

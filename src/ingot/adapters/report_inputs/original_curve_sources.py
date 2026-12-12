@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Mapping
 from types import MappingProxyType
 
@@ -15,6 +16,7 @@ from ingot.adapters.market_inputs.curvebuilding_raw_secondary import (
     CurveBuildingSecondarySources, build_curvebuilding_secondary_curves,
 )
 from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
+from ingot.adapters.report_inputs.curvebuilding_inflation import build_inflation_series
 from ingot.adapters.report_inputs.curvebuilding_source_candidates import (
     _source_spots, build_direct_zero_candidate,
 )
@@ -25,18 +27,21 @@ from ingot.adapters.report_inputs.curvebuilding_source_contracts import _curve_n
 class OriginalCurveSourceValues:
     yields: Mapping[str, ql.YieldTermStructure]
     credit_series: Mapping[str, tuple[float, ...]]
+    inflation_series: Mapping[str, tuple[float, ...]]
     blockers: Mapping[str, str]
 
 
 def build_original_curve_source_values(
     assembly: ExposureMarketAssembly, selected, grid,
 ) -> OriginalCurveSourceValues:
-    """Resolve and build only the source-configured yield/default report objects.
+    """Resolve the source-configured yield, zero-inflation and default series.
 
     Reuse the same verified source closure used by path calibration. Direct
     zero and zero-spread curves use the shared CurveBuilding recipes. Credit
     series use their selected reporting configuration, rather than the narrower
-    trade pricing role. No saved output files participate in this assembly.
+    trade pricing role. For CPI, the configured physical nominal reference
+    must be in this report closure; no substitution by currency is permitted.
+    No saved output files participate in this assembly.
     """
     paths = assembly.source_files
     role = resolve_pricing_configuration(
@@ -106,8 +111,22 @@ def build_original_curve_source_values(
             market_data=market_data, pricing_role=role, yields=candidates,
             asof=assembly.asof, grid=grid)
     blockers.update(credit_blockers)
+    inflation = {}
+    if any(role == "inflation" for role, _, _ in selected):
+        provenance = sha256(repr(tuple(sorted(assembly.source_sha256.items()))).encode()).hexdigest()
+        inflation, inflation_blockers, _ = build_inflation_series(
+            selected, curve_config=curve_config, conventions=conventions,
+            market_data_path=paths["marketDataFile"],
+            fixing_data=paths["fixingDataFile"].read_bytes(), yields=candidates,
+            asof=assembly.asof, grid=grid, provenance=provenance,
+        )
+        blockers.update(inflation_blockers)
     return OriginalCurveSourceValues(
-        MappingProxyType(candidates), MappingProxyType(credit), MappingProxyType(blockers))
+        yields=MappingProxyType(candidates),
+        credit_series=MappingProxyType(credit),
+        inflation_series=MappingProxyType(inflation),
+        blockers=MappingProxyType(blockers),
+    )
 
 
 __all__ = ["OriginalCurveSourceValues", "build_original_curve_source_values"]

@@ -231,10 +231,11 @@ def inspect_original_curves_report(
 
     if assembly is not None:
         built = build_original_curve_source_values(assembly, selected, grid)
-        candidates, credit, source_blockers = built.yields, built.credit_series, built.blockers
+        candidates, credit = built.yields, built.credit_series
+        inflation, source_blockers = built.inflation_series, built.blockers
         assembly.assert_sources_unchanged()
     else:
-        candidates, credit, source_blockers = {}, {}, {}
+        candidates, credit, inflation, source_blockers = {}, {}, {}, {}
     hashes = tuple(sorted(source_hashes.items()))
     columns: list[CurvesColumnCoverage] = []
     for role, name, reference in selected:
@@ -243,7 +244,13 @@ def inspect_original_curves_report(
         if role == "credit" and reference in credit:
             values = credit[reference]
         elif role == "inflation":
-            reason = "inflation index projection is outside this verified rates/FX and credit report scope"
+            if reference.split("/")[1:2] != [name]:
+                reason = "selected zero-inflation index name differs from its physical reference"
+            elif reference in inflation:
+                values = inflation[reference]
+            else:
+                reason = (source_blockers.get(reference) or builder_blocker
+                          or "selected zero-inflation index was not built")
         elif reference in source_blockers or reference not in candidates:
             reason = source_blockers.get(reference) or builder_blocker or "selected curve object is not built"
         else:
