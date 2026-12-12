@@ -156,10 +156,6 @@ def test_loader_empty_dividend_is_only_emitted_for_proved_empty_selection(source
     assert not blocked
     assert snapshots["dividends.csv"].rows == 0
     assert snapshots["dividends.csv"].text == "#dividendExDate,equityId,dividendRate,dividendPaymentDate\n"
-    _change(source, {"dividendDataFile": "dividends.txt", "referenceDataFile": "aliases.xml"})
-    snapshots, blocked = read_source_loader_snapshots(source)
-    assert set(snapshots) == {"marketdata.csv", "fixings.csv"}
-    assert "reference data unrepresented" in blocked["dividends.csv"]
 
 
 @pytest.mark.parametrize("controls", [
@@ -211,6 +207,8 @@ def test_snapshot_receipts_do_not_promote_or_overwrite_prior_report(source):
 
 
 def test_valid_dormant_fx_smile_blocks_only_its_implicit_loader_snapshot(source):
+    _change(source, {"referenceDataFile": "empty-ref.xml"})
+    (source.parent / "empty-ref.xml").write_text("<ReferenceData/>")
     mapping_path = source.parent / "market.xml"
     map_tree = ET.parse(mapping_path)
     role = map_tree.find('./Configuration[@id="not_a_valuation_role"]')
@@ -323,3 +321,34 @@ def test_loading_does_not_treat_valid_but_ineligible_rows_as_fatal(source):
     assert "2024-02-10,day-name,7.2500000000,2024-02-10\n" in snapshots["dividends.csv"].text
     assert "INVALID" not in snapshots["marketdata.csv"].text
     assert "NaN" not in snapshots["marketdata.csv"].text
+
+
+@pytest.mark.parametrize(("reference_xml", "diagnostic"), [
+    (None, "regular raw file"),
+    ("<ReferenceData>", "no element found"),
+    ("<OtherRoot/>", "ReferenceData root"),
+    ("<ReferenceData><ReferenceDatum id='example' validFrom='bad'/></ReferenceData>", "nonempty reference data"),
+    ("<ReferenceData><ReferenceDatum id='example'/></ReferenceData>", "nonempty reference data"),
+])
+def test_common_reference_inventory_must_be_resolved_before_any_snapshot(source, reference_xml, diagnostic):
+    _change(source, {"referenceDataFile": "references.xml"})
+    if reference_xml is not None:
+        (source.parent / "references.xml").write_text(reference_xml)
+    snapshots, blocked = read_source_loader_snapshots(source)
+    assert not snapshots
+    assert set(blocked) == {"marketdata.csv", "fixings.csv", "dividends.csv"}
+    assert all(diagnostic in error for error in blocked.values())
+
+
+def test_verified_empty_reference_file_adds_only_source_evidence(source):
+    before, blocked = read_source_loader_snapshots(source)
+    assert not blocked
+    ref = source.parent / "references.xml"
+    ref.write_text("<ReferenceData/>")
+    _change(source, {"referenceDataFile": ref.name})
+    after, blocked = read_source_loader_snapshots(source)
+    assert not blocked
+    assert {name: r.text for name, r in before.items()} == {name: r.text for name, r in after.items()}
+    for row in after.values():
+        assert any(part.path == ref and part.sha256 == sha256(ref.read_bytes()).hexdigest()
+                   for part in row.sources)

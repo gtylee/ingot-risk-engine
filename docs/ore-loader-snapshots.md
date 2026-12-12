@@ -32,8 +32,11 @@ shortened file or a pretend empty header. The supported market quote grammars
 include the explicit curve quotes and the bounded configured option-quote
 selectors verified against public ORE inputs; a selected, unrepresented
 recipe such as an FX-volatility smile leaves `marketdata.csv` unavailable.
-Binary loaders, non-default fixing-loader policies, distinct analytic loader
-source files and dividend reference-data aliases are not covered. The snapshots
+Binary loaders, non-default fixing-loader policies and distinct analytic loader
+source files are not covered. A configured reference-data file is bound and
+must be well-formed empty `<ReferenceData/>`. A nonempty reference inventory
+is outside the common loader scope; in particular it may rename dividend
+sources. It is not treated as a missing or malformed file. The snapshots
 do not broaden support for any pricing, calendar, currency, valuation or
 calibration input.
 

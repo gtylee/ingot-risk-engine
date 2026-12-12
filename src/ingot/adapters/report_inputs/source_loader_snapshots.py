@@ -94,6 +94,16 @@ def _scope(run: ET.Element, setup: dict[str, str]) -> None:
                 raise ValueError(f"unrepresented distinct analytic loader source {name}")
 
 
+def _require_empty_reference_data(sources: tuple[BoundSourceFile, ...]) -> None:
+    if not sources:
+        return
+    document = ET.fromstring(sources[0].contents)
+    if document.tag != "ReferenceData":
+        raise ValueError("loader referenceDataFile requires a ReferenceData root")
+    if document.attrib or len(document) or (document.text or "").strip():
+        raise ValueError("nonempty reference data is an unrepresented loader startup dependency")
+
+
 def read_source_loader_snapshots(
     entrypoint: Path, *, expected_entrypoint_sha256: str | None = None,
 ) -> tuple[dict[str, LoaderSnapshot], dict[str, str]]:
@@ -116,6 +126,8 @@ def read_source_loader_snapshots(
         mappings = read_loader_market_mappings(ET.fromstring(market.contents))
         curve_config = ET.fromstring(curves.contents)
         require_loader_curve_document(curve_config)
+        reference_sources = _inputs(input_path, setup, "referenceDataFile", singleton=True)
+        _require_empty_reference_data(reference_sources)
         quote_sources = _inputs(input_path, setup, "marketDataFile")
         fixing_sources = _inputs(input_path, setup, "fixingDataFile")
         dividend_sources = _inputs(input_path, setup, "dividendDataFile")
@@ -128,7 +140,7 @@ def read_source_loader_snapshots(
     except _ERRORS as exc:
         return {}, dict.fromkeys(_NAMES, str(exc))
 
-    sources = (source, market, curves, *quote_sources, *fixing_sources, *dividend_sources)
+    sources = (source, market, curves, *reference_sources, *quote_sources, *fixing_sources, *dividend_sources)
     snapshots: dict[str, LoaderSnapshot] = {}
     blocked: dict[str, str] = {}
     try:
@@ -146,8 +158,6 @@ def read_source_loader_snapshots(
         blocked[MARKET_DATA_FILENAME] = str(exc)
 
     try:
-        if dividends and setup.get("referenceDataFile") and mappings.default_equity_names:
-            raise ValueError("loader dividends require unaliased default equity names; reference data unrepresented")
         events = read_dividend_snapshot(dividends, selected_names=mappings.default_equity_names)
         snapshots[DIVIDENDS_FILENAME] = LoaderSnapshot(DIVIDENDS_FILENAME, render_dividends(events), len(events), sources)
     except _ERRORS as exc:
