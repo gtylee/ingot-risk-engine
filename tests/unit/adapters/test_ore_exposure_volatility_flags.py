@@ -92,6 +92,11 @@ def test_original_ore_cli_rejects_changed_simulated_volatility_before_publicatio
     input_dir = examples / "Exposure/Input"
     shutil.copytree(ORIGINAL / "Exposure/Input", input_dir)
     ore_xml = input_dir / f"ore_{case}.xml"
+    # Isolate the volatility rejection from the stock effective-calendar guard.
+    config = ET.parse(ore_xml)
+    setup = config.find("./Setup")
+    setup.remove(setup.find("./Parameter[@name='calendarAdjustment']"))
+    config.write(ore_xml)
     simulation = input_dir / "simulation.xml"
     assert ET.parse(simulation).findtext(f"./Market/{family}/Simulate") == "false"
     assert inspect_exposure_simulation_source(simulation).fx_volatility_decay == "ConstantVariance"

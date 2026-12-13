@@ -70,14 +70,20 @@ def test_original_fra_reports_are_source_bound_and_reuse_the_priced_market(monke
     assert bundle.source_entrypoint_sha256 == sha256(ORIGINAL.read_bytes()).hexdigest()
     assert bundle.valuation_digest
     assert len(bundle.market_source_sha256) >= 8
-    assert set(bundle.reports) == {"npv.csv", "flows.csv"}
+    assert set(bundle.reports) == {"npv.csv", "flows.csv", "curves.csv"}
     assert not bundle.requested_analytics_complete
 
     status = {item.analytic: item for item in bundle.statuses}
     assert status["npv"].status == COMPLETE and status["npv"].row_count == 4
     assert status["cashflow"].status == COMPLETE and status["cashflow"].row_count == 61
-    assert status["curves"].status == UNSUPPORTED
-    assert len(status["curves"].blockers) == 7
+    assert status["curves"].status == COMPLETE and status["curves"].row_count == 240
+    assert not status["curves"].blockers
+    curves_reader = csv.DictReader(StringIO(bundle.reports["curves.csv"]))
+    assert tuple(curves_reader.fieldnames[:2]) == ("#Tenor", "Date")
+    assert len(curves_reader.fieldnames) == 39  # Grid plus 37 selected curves.
+    curve_rows = list(curves_reader)
+    assert len(curve_rows) == 240
+    assert [curve_rows[i]["#Tenor"] for i in (0, 11, 239)] == ["1M", "1Y", "20Y"]
     assert status["simulation"].status == UNSUPPORTED
     assert "configured stochastic paths" in status["simulation"].blockers[0]
     assert status["xva"].status == UNSUPPORTED
