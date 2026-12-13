@@ -34,6 +34,20 @@ def csv_row_count(text: str) -> int:
     return len(_read_csv(text)[1])
 
 
+def jacobian_rows(labels, jacobian, inverse, threshold):
+    upper = [
+        (labels[column], labels[row], f"{jacobian[row, column]:.12f}")
+        for row in range(len(labels)) for column in range(len(labels))
+        if abs(jacobian[row, column]) > threshold
+    ]
+    inverse_rows = [
+        (labels[column], labels[row], f"{inverse[row, column]:.12f}")
+        for row in range(len(labels)) for column in range(len(labels))
+        if abs(inverse[row, column]) > threshold
+    ]
+    return upper, inverse_rows
+
+
 def _csv(header, rows) -> str:
     stream = StringIO(newline="")
     writer = csv.writer(stream, lineterminator="\n")
@@ -72,6 +86,16 @@ def scenario_factor_name(key, shifts) -> str:
         raise UnsupportedInputError("XVA sensitivity scenario has an unresolved factor") from exc
 
 
+def ordered_scenarios(scenarios, shifts):
+    factor_order = {key: index for index, key in enumerate(shifts)}
+    direction_order = {"up": 0, "down": 1}
+    return tuple(sorted(
+        scenarios,
+        key=lambda item: ((0, -1, -1) if item.factor is None else
+                          (1, direction_order.get(item.direction.casefold(), 2),
+                           factor_order[item.factor]))))
+
+
 def _scenario_state_columns(scenario, shifts, base_values, currency, aligned_vol_keys):
     if scenario.factor is None:
         return ("Base", "false", "", "0.00000000", "", "0.00000000", currency)
@@ -82,45 +106,47 @@ def _scenario_state_columns(scenario, shifts, base_values, currency, aligned_vol
             "", "0.00000000", currency)
 
 
-def build_classic_xva_sensitivity_stacks(base_xva, result, cached, valuation_runs, shifts,
+def render_classic_xva_sensitivity_state(run):
+    reports = render_original_exposure_linear_lgm_reports(run)
+    return {name: text for name, text in reports.items()
+            if name == "xva.csv" or name.startswith(("exposure_trade_", "exposure_nettingset_"))}
+
+
+def build_classic_xva_sensitivity_stacks(base_xva, result, scenario_values, valuation_reports, shifts,
                                          base_values, aligned_vol_keys):
     """Serialize native base and one-factor XVA/exposure state stacks."""
     allocation_method, _ = read_allocation_controls(base_xva.source.assembly.entrypoint)
     if allocation_method != "None":
         raise UnsupportedInputError(
             "classic XVA sensitivity state stacks require allocationMethod=None")
-    base_reports = render_original_exposure_linear_lgm_reports(base_xva)
-    stack_rows: dict[str, list[tuple[str, ...]]] = {
-        filename: [] for filename in base_reports
-        if filename == "xva.csv" or filename.startswith(("exposure_trade_", "exposure_nettingset_"))
-    }
+    base_reports = render_classic_xva_sensitivity_state(base_xva)
+    stack_rows: dict[str, list[tuple[str, ...]]] = {filename: [] for filename in base_reports}
     if not stack_rows:
         raise UnsupportedInputError("classic XVA sensitivity base reports are incomplete")
-    for scenario in result.scenarios:
-        valuation = cached[scenario.valuation_id]
-        run = valuation_runs.get(scenario.valuation_id)
-        state_reports = (render_original_exposure_linear_lgm_reports(run)
-                         if run is not None else base_reports)
+    for scenario in ordered_scenarios(result.scenarios, shifts):
+        values = scenario_values[scenario.valuation_id]
+        has_full_state = scenario.valuation_id in valuation_reports
+        state_reports = valuation_reports.get(scenario.valuation_id, base_reports)
         prefix = _scenario_state_columns(scenario, shifts, base_values,
                                          result.reporting_currency, aligned_vol_keys)
         for filename in stack_rows:
             header, rows = _read_csv(state_reports[filename])
-            if filename == "xva.csv" and run is None:
+            if filename == "xva.csv" and not has_full_state:
                 mutable_rows = []
                 for original in rows:
                     row = dict(original)
                     entity = XvaEntity(row["NettingSetId"], row["#TradeId"] or None)
-                    values = valuation.values.get(entity)
-                    if values is None:
+                    components = values.get(entity)
+                    if components is None:
                         raise UnsupportedInputError(
                             "classic XVA scenario stack is missing a computed entity")
                     for component in _VALUATION_COMPONENTS:
-                        row[component] = f"{values[component]:.2f}"
+                        row[component] = f"{components[component]:.2f}"
                     if row["#TradeId"]:
                         row["AllocatedCVA"] = row["AllocatedDVA"] = "0.00"
                     else:
-                        row["AllocatedCVA"] = f"{values['CVA']:.2f}"
-                        row["AllocatedDVA"] = f"{values['DVA']:.2f}"
+                        row["AllocatedCVA"] = f"{components['CVA']:.2f}"
+                        row["AllocatedDVA"] = f"{components['DVA']:.2f}"
                     mutable_rows.append(row)
                 rows = tuple(mutable_rows)
             stack_rows[filename].extend(tuple(prefix) + tuple(row[name] for name in header)
@@ -134,4 +160,5 @@ def build_classic_xva_sensitivity_stacks(base_xva, result, cached, valuation_run
 
 
 __all__ = ["build_classic_xva_sensitivity_stacks", "csv_row_count", "factor_name",
+           "jacobian_rows", "ordered_scenarios", "render_classic_xva_sensitivity_state",
            "scenario_factor_name"]

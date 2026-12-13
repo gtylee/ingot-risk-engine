@@ -298,6 +298,62 @@ def _set_classic_par_sensitivity(case, enabled=True, *, jacobian=False):
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
 
+def _set_classic_sensitivity_threshold(case, value):
+    path = case / "Input/ore.xml"
+    tree = ET.parse(path)
+    analytic = tree.getroot().find("./Analytics/Analytic[@type='xvaSensitivity']")
+    assert analytic is not None
+    analytic.find("Parameter[@name='outputSensitivityThreshold']").text = str(value)
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
+def _set_classic_gamma(case, enabled=True):
+    path = case / "Input/sensitivity.xml"
+    tree = ET.parse(path)
+    tree.getroot().find("ComputeGamma").text = "true" if enabled else "false"
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
+def _enable_classic_funding(case):
+    entry = case / "Input/ore.xml"
+    tree = ET.parse(entry)
+    xva = tree.getroot().find("./Analytics/Analytic[@type='xva']")
+    assert xva is not None
+    for name, value in (("fva", "Y"), ("fvaBorrowingCurve", "BANK_EUR_BORROW"),
+                        ("fvaLendingCurve", "BANK_EUR_LEND")):
+        parameter = xva.find(f"Parameter[@name='{name}']")
+        if parameter is None:
+            parameter = ET.SubElement(xva, "Parameter", name=name)
+        parameter.text = value
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+
+
+def _set_classic_funding_mixed_risk(source, case):
+    entry = case / "Input/ore.xml"
+    tree = ET.parse(entry)
+    root = tree.getroot()
+    sensitivity = root.find("./Analytics/Analytic[@type='xvaSensitivity']")
+    assert sensitivity is not None
+    sensitivity.find("Parameter[@name='parSensitivity']").text = "N"
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+    _enable_classic_funding(case)
+
+    source_risk = ET.parse(source / "XvaRisk/Input/sensitivity.xml").getroot()
+    discount = deepcopy(source_risk.find("DiscountCurves"))
+    assert discount is not None
+    for node in list(discount):
+        if node.get("ccy") != "EUR":
+            discount.remove(node)
+    spots = deepcopy(source_risk.find("FxSpots"))
+    assert spots is not None
+    risk_path = case / "Input/sensitivity.xml"
+    risk_tree = ET.parse(risk_path)
+    risk_root = risk_tree.getroot()
+    risk_root.insert(0, discount)
+    risk_root.insert(1, spots)
+    risk_tree.write(risk_path, encoding="utf-8", xml_declaration=True)
+
+
 @pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
 def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ordinary):
     report = "xva_zero_sensitivity_cva.csv"
@@ -366,6 +422,13 @@ def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ord
                     native / "Output" / native_name).read_bytes()
         manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
         assert manifest["core_analytics_complete"]
+        if not ordinary:
+            owned = [filename for artifact in manifest["artifacts"]
+                     for filename in artifact.get("output_files", ())]
+            for filename in ("xva.csv", "exposure_trade_Swap_EUR.csv",
+                             "exposure_trade_Swap_USD.csv",
+                             "exposure_nettingset_CPTY_A.csv"):
+                assert owned.count(filename) == 1
 
 
 @pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
@@ -462,6 +525,143 @@ def test_classic_shared_credit_par_reports_match_native(classic_xva_sources, tmp
     for native_row, candidate_row in zip(native_rows, candidate_rows):
         assert {key: value for key, value in native_row.items() if key != "Base XVA"} == {
             key: value for key, value in candidate_row.items() if key != "Base XVA"}
+
+
+def test_funded_classic_mixed_discount_fx_sensitivity_fails_closed(
+    classic_xva_sources, tmp_path,
+):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_funding_mixed_risk(classic_xva_sources, case)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    native_fba = _rows(native / "Output", "xva_zero_sensitivity_fba.csv")
+    native_fca = _rows(native / "Output", "xva_zero_sensitivity_fca.csv")
+    assert len(native_fba) == len(native_fca) == 14
+    held_native_row = next(row for row in native_fba
+                           if row["TradeId"] == "Swap_EUR"
+                           and row["Factor_1"] == "DiscountCurve/EUR/1/5Y")
+    assert held_native_row["Delta"] == "-478.65"
+    actual = _execute(candidate)
+    assert actual.returncode == 255
+    assert "funded classic XVA sensitivity is supported only for counterparty survival-probability shifts" in (
+        actual.stdout + actual.stderr)
+    output = candidate / "Output"
+    assert not (output / "xva_zero_sensitivity_fba.csv").exists()
+    assert not (output / "XVA_SENSITIVITY_xva_0.csv").exists()
+    manifest_path = output / "ingot_original_report_manifest.json"
+    if manifest_path.exists():
+        assert not json.loads(manifest_path.read_text())["core_analytics_complete"]
+    assert _raw_hashes(candidate) == hashes
+
+
+def test_funded_classic_credit_only_sensitivity_matches_native(classic_xva_sources, tmp_path):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=False, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=False, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _enable_classic_funding(case)
+        _set_classic_par_sensitivity(case, jacobian=True)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    for report in ("xva_zero_sensitivity_fba.csv", "xva_zero_sensitivity_fca.csv",
+                   "scenario_par_rates.csv", "xva_sensi_jacobi.csv",
+                   "xva_sensi_jacobi_inverse.csv"):
+        assert (candidate / "Output" / report).read_bytes() == (
+            native / "Output" / report).read_bytes()
+    for report in ("xva_par_sensitivity_fba.csv", "xva_par_sensitivity_fca.csv"):
+        native_rows = _rows(native / "Output", report)
+        candidate_rows = _rows(candidate / "Output", report)
+        assert len(candidate_rows) == len(native_rows)
+        for native_row, candidate_row in zip(native_rows, candidate_rows):
+            assert {key: value for key, value in native_row.items() if key != "Base XVA"} == {
+                key: value for key, value in candidate_row.items() if key != "Base XVA"}
+
+
+def test_classic_raw_cube_output_collision_fails_before_publication(
+    classic_xva_sources, tmp_path,
+):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        entry = case / "Input/ore.xml"
+        tree = ET.parse(entry)
+        xva = tree.getroot().find("./Analytics/Analytic[@type='xva']")
+        assert xva is not None
+        xva.find("Parameter[@name='rawCubeOutputFile']").text = "XVA_SENSITIVITY_xva_0.csv"
+        tree.write(entry, encoding="utf-8", xml_declaration=True)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 255
+    assert "has multiple owners" in (actual.stdout + actual.stderr)
+    output = candidate / "Output"
+    assert not (output / "XVA_SENSITIVITY_xva_0.csv").exists()
+    assert not (output / "XVA_xva_0.csv").exists()
+    manifest_path = output / "ingot_original_report_manifest.json"
+    if manifest_path.exists():
+        assert not json.loads(manifest_path.read_text())["core_analytics_complete"]
+
+
+def test_classic_zero_threshold_omits_zero_component_rows(classic_xva_sources, tmp_path):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=False, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=False, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_sensitivity_threshold(case, 0)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    for component in ("dva", "fba", "fca"):
+        native_path = native / "Output" / f"xva_zero_sensitivity_{component}.csv"
+        candidate_path = candidate / "Output" / native_path.name
+        assert len(_rows(native / "Output", native_path.name)) == 0
+        assert candidate_path.read_bytes() == native_path.read_bytes()
+    assert (candidate / "Output/xva_zero_sensitivity_cva.csv").read_bytes() == (
+        native / "Output/xva_zero_sensitivity_cva.csv").read_bytes()
+
+
+def test_classic_gamma_stacks_and_zero_gamma_match_native(classic_xva_sources, tmp_path):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=False, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=False, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_gamma(case)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    assert (candidate / "Output/xva.csv").read_bytes() == (
+        native / "Output/xva.csv").read_bytes()
+    assert (candidate / "Output/xva_zero_sensitivity_cva.csv").read_bytes() == (
+        native / "Output/xva_zero_sensitivity_cva.csv").read_bytes()
+    xva_rows = _rows(candidate / "Output", "xva.csv")
+    states = []
+    for row in xva_rows:
+        if not states or row["#Type"] != states[-1]:
+            states.append(row["#Type"])
+    assert states == ["Base", "Up", "Down"]
 
 
 def test_native_classic_par_recovery_role_interventions(classic_xva_sources, tmp_path):

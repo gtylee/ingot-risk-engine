@@ -207,8 +207,10 @@ def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base
             computed, path_artifacts, "XVA_")
         sensitivity_reports, sensitivity_artifacts = _rename_classic_xva_family(
             sensitivity_reports, sensitivity_artifacts, "XVA_SENSITIVITY_")
-    if set(ordinary)&(set(computed) | set(sensitivity_reports)):
-        raise UnsupportedInputError("heterogeneous ordinary and path report filenames collide")
+    computed, path_artifacts = _validate_report_ownership(
+        ordinary, artifacts, computed, path_artifacts,
+        sensitivity_reports, sensitivity_artifacts,
+        allow_standalone_stack_replacements=(xva_sensitivity_active and not xva_active))
     assembly.assert_sources_unchanged()
     reports = {**ordinary, **computed, **sensitivity_reports}
     statuses = (*artifacts, *path_artifacts, *sensitivity_artifacts)
@@ -234,3 +236,56 @@ def _rename_classic_xva_family(reports, artifacts, prefix):
         for artifact in artifacts
     )
     return renamed, updated_artifacts
+
+
+def _validate_report_ownership(ordinary, ordinary_artifacts, computed, path_artifacts,
+                               sensitivity, sensitivity_artifacts, *,
+                               allow_standalone_stack_replacements):
+    groups = {
+        "ordinary": (ordinary, ordinary_artifacts),
+        "path": (computed, path_artifacts),
+        "sensitivity": (sensitivity, sensitivity_artifacts),
+    }
+    owners = {}
+    for group, (reports, artifacts) in groups.items():
+        artifact_destinations = {}
+        for item in artifacts:
+            for filename in item.get("output_files", ()):
+                artifact_destinations.setdefault(filename, []).append(item["name"])
+        for filename in reports:
+            if filename not in artifact_destinations:
+                raise UnsupportedInputError(
+                    f"computed report {filename!r} has no analytic output owner")
+        for filename, names in artifact_destinations.items():
+            owners.setdefault(filename, []).extend(
+                (group, name) for name in dict.fromkeys(names))
+
+    replacements = set()
+    for filename, entries in owners.items():
+        if len(entries) == 1:
+            continue
+        path_owners = [name for group, name in entries if group == "path"]
+        sensitivity_owners = [name for group, name in entries if group == "sensitivity"]
+        standalone_replacement = (
+            allow_standalone_stack_replacements
+            and {group for group, _ in entries} == {"path", "sensitivity"}
+            and path_owners == ["static_credit_and_exposure"]
+            and sensitivity_owners == ["xva_sensitivity_state_stacks"]
+            and (filename == "xva.csv" or filename.startswith(
+                ("exposure_trade_", "exposure_nettingset_")))
+        )
+        if standalone_replacement:
+            replacements.add(filename)
+            continue
+        owners_text = ", ".join(f"{group}:{name}" for group, name in entries)
+        raise UnsupportedInputError(
+            f"computed report filename {filename!r} has multiple owners: {owners_text}")
+
+    if replacements:
+        computed = {name: content for name, content in computed.items()
+                    if name not in replacements}
+        path_artifacts = tuple(
+            {**item, "output_files": tuple(name for name in item.get("output_files", ())
+                                           if name not in replacements)}
+            for item in path_artifacts)
+    return computed, path_artifacts

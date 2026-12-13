@@ -7,8 +7,23 @@ from hashlib import sha256
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import _source_binding
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import FUNDING_FIELDS
+from ingot.errors import UnsupportedInputError
 from ingot.exposure import compute_cva_dva
 from ingot.market_risk.xva_sensitivity import XvaEntity, XvaScenarioValuation
+
+
+def require_funded_classic_sensitivity_scope(run, shifts) -> None:
+    """Keep funding sensitivities inside the native-proven credit-only scope."""
+    if not set(FUNDING_FIELDS) <= set(run.computed_adjustments):
+        return
+    unsupported = tuple(shift for shift in shifts
+                        if shift.key.kind != "SURVIVAL_PROBABILITY")
+    if unsupported:
+        labels = ", ".join(shift.label.ore_type + "/" + shift.label.name
+                            for shift in unsupported)
+        raise UnsupportedInputError(
+            "funded classic XVA sensitivity is supported only for counterparty survival-probability "
+            f"shifts; unsupported funded risk factors: {labels}")
 
 
 def base_valuation(run, draws_id: str) -> XvaScenarioValuation:
