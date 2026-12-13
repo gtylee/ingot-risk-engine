@@ -6,8 +6,15 @@ from dataclasses import dataclass
 
 from ingot.adapters.report_inputs.xva_sensitivity_cli import (
     _base_valuation, _jacobian_rows, _scenario_factor_name,
+)
+from ingot.adapters.report_inputs import xva_sensitivity_credit_valuation as credit_valuation
+from ingot.adapters.report_inputs.xva_sensitivity_stacks import (
+    ordered_report_entities, ordered_report_shifts, ordered_scenarios,
     sensitivity_row_exceeds_threshold,
 )
+from ingot.errors import UnsupportedInputError
+from ingot.market_risk.xva_sensitivity import XvaEntity
+from ingot.risk_factors import OREFactorLabel
 from ingot.adapters.report_inputs.xva_sensitivity_report import (
     aligned_volatility_keys, report_shift_size as _report_shift_size,
 )
@@ -61,6 +68,60 @@ def test_classic_xva_threshold_keeps_gamma_only_report_rows():
     assert sensitivity_row_exceeds_threshold(0.0004, 0.002, 0.001)
     assert not sensitivity_row_exceeds_threshold(0.0004, 0.0008, 0.001)
     assert not sensitivity_row_exceeds_threshold(0.001, None, 0.001)
+
+
+def test_classic_xva_report_order_uses_factor_name_numeric_index_and_trade_first():
+    shifts = tuple(SimpleNamespace(
+        key=index, label=OREFactorLabel("SurvivalProbability", name, pillar),
+    ) for index, (name, pillar) in enumerate((
+        ("CPTY_B", 0), ("CPTY_A", 10), ("CPTY_A", 2), ("CPTY_A", 0),
+    )))
+    assert [(shift.label.name, shift.label.index) for shift in ordered_report_shifts(shifts)] == [
+        ("CPTY_A", 0), ("CPTY_A", 2), ("CPTY_A", 10), ("CPTY_B", 0),
+    ]
+    entities = (XvaEntity("CPTY_B"), XvaEntity("CPTY_A", "Z_trade"),
+                XvaEntity("CPTY_A"), XvaEntity("CPTY_A", "A_trade"))
+    assert ordered_report_entities(entities) == (
+        XvaEntity("CPTY_A", "A_trade"), XvaEntity("CPTY_A", "Z_trade"),
+        XvaEntity("CPTY_A"), XvaEntity("CPTY_B"),
+    )
+
+
+def test_classic_xva_scenario_report_order_is_base_then_all_up_then_all_down():
+    reverse = SimpleNamespace(key="B0", label=OREFactorLabel("SurvivalProbability", "CPTY_B", 0))
+    late_pillar = SimpleNamespace(key="A10", label=OREFactorLabel("SurvivalProbability", "CPTY_A", 10))
+    first = SimpleNamespace(key="A0", label=OREFactorLabel("SurvivalProbability", "CPTY_A", 0))
+    shifts = {item.key: item for item in (reverse, late_pillar, first)}
+    scenarios = (
+        SimpleNamespace(factor="B0", direction="down"),
+        SimpleNamespace(factor=None, direction="base"),
+        SimpleNamespace(factor="A0", direction="down"),
+        SimpleNamespace(factor="A10", direction="up"),
+        SimpleNamespace(factor="B0", direction="up"),
+        SimpleNamespace(factor="A0", direction="up"),
+        SimpleNamespace(factor="A10", direction="down"),
+    )
+    ordered = ordered_scenarios(scenarios, shifts)
+    assert [(item.factor, item.direction) for item in ordered] == [
+        (None, "base"), ("A0", "up"), ("A10", "up"), ("B0", "up"),
+        ("A0", "down"), ("A10", "down"), ("B0", "down"),
+    ]
+
+
+def test_classic_xva_scope_rejects_unverified_own_credit(monkeypatch):
+    monkeypatch.setattr(credit_valuation, "_source_binding", lambda *_args, **_kwargs: (
+        {"dvaName": "BANK"}, None, None, {"Net": "CPTY_A"}, None, None, None))
+    run = SimpleNamespace(source=object())
+    own_credit_shift = SimpleNamespace(
+        key=SimpleNamespace(kind="SURVIVAL_PROBABILITY"),
+        label=OREFactorLabel("SurvivalProbability", "BANK", 0),
+    )
+    try:
+        credit_valuation.require_classic_sensitivity_scope(run, (own_credit_shift,))
+    except UnsupportedInputError as error:
+        assert "own-credit risk factors are outside the verified classic sensitivity scope" in str(error)
+    else:
+        raise AssertionError("own-credit shift should fail closed")
 
 
 @dataclass(frozen=True)

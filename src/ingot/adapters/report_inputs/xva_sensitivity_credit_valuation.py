@@ -14,14 +14,25 @@ from ingot.market_risk.xva_sensitivity import XvaEntity, XvaScenarioValuation
 
 def require_classic_sensitivity_scope(run, shifts) -> None:
     """Keep classic scenario stacks inside the native-proven pure-credit scope."""
-    unsupported = tuple(shift for shift in shifts
-                        if shift.key.kind != "SURVIVAL_PROBABILITY")
+    params, _bindings, _expired, counterparties, _path, _digest, _active_terms = _source_binding(
+        run.source, allow_sensitivity_base=True)
+    counterparty_names = frozenset(counterparties.values())
+    own_name = params.get("dvaName", "")
+    unsupported = tuple(shift for shift in shifts if (
+        shift.key.kind != "SURVIVAL_PROBABILITY"
+        or shift.label.name not in counterparty_names))
     if unsupported:
-        labels = ", ".join(shift.label.ore_type + "/" + shift.label.name
-                            for shift in unsupported)
+        own = tuple(shift.label.name for shift in unsupported
+                    if own_name and shift.label.name == own_name)
+        if own:
+            reason = "own-credit risk factors are outside the verified classic sensitivity scope: " + ", ".join(own)
+        else:
+            labels = ", ".join(shift.label.ore_type + "/" + shift.label.name
+                                for shift in unsupported)
+            reason = "classic XVA sensitivity stacks are supported only for counterparty " \
+                f"survival-probability shifts; unsupported risk factors: {labels}"
         raise UnsupportedInputError(
-            "classic XVA sensitivity stacks are supported only for counterparty "
-            f"survival-probability shifts; unsupported risk factors: {labels}")
+            reason)
 
 
 def base_valuation(run, draws_id: str) -> XvaScenarioValuation:

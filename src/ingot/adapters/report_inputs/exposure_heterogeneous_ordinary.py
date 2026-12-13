@@ -222,7 +222,8 @@ def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base
                                if item["name"] != "static_credit_and_exposure")
     if xva_sensitivity_active and xva_active:
         computed, path_artifacts = _rename_classic_xva_family(
-            computed, path_artifacts, "XVA_", {"static_credit_and_exposure"})
+            computed, path_artifacts, "XVA_",
+            {"static_credit_and_exposure", "active_csa_native_xva"})
         sensitivity_reports, sensitivity_artifacts = _rename_classic_xva_family(
             sensitivity_reports, sensitivity_artifacts, "XVA_SENSITIVITY_",
             {"xva_sensitivity_state_stacks"})

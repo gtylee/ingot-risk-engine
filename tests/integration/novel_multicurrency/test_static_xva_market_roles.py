@@ -359,6 +359,41 @@ def _set_classic_funding_mixed_risk(source, case):
     _enable_classic_funding(case)
 
 
+def _set_classic_two_counterparty_case(case):
+    portfolio_path = case / "Input/portfolio_sensi.xml"
+    portfolio = ET.parse(portfolio_path)
+    trade = portfolio.getroot().find("./Trade[@id='Swap_USD']")
+    assert trade is not None
+    trade.find("./Envelope/CounterParty").text = "CPTY_B"
+    trade.find("./Envelope/NettingSetId").text = "CPTY_B"
+    portfolio.write(portfolio_path, encoding="utf-8", xml_declaration=True)
+
+    entry = case / "Input/ore.xml"
+    ore = ET.parse(entry)
+    for role in ("pricing", "simulation"):
+        ore.getroot().find(f"./Markets/Parameter[@name='{role}']").text = "xois_alternate_credit"
+    ore.write(entry, encoding="utf-8", xml_declaration=True)
+
+    risk_path = case / "Input/sensitivity.xml"
+    risk = ET.parse(risk_path)
+    curves = risk.getroot().find("CreditCurves")
+    assert curves is not None
+    cpty_a = deepcopy(curves.find("CreditCurve[@name='CPTY_A']"))
+    assert cpty_a is not None
+    cpty_b = deepcopy(cpty_a)
+    cpty_b.set("name", "CPTY_B")
+    curves.clear()
+    curves.extend((cpty_b, cpty_a))
+    risk.write(risk_path, encoding="utf-8", xml_declaration=True)
+    simulation_market_path = case / "Input/xvasensimarket.xml"
+    simulation_market = ET.parse(simulation_market_path)
+    names = simulation_market.getroot().find("./Market/DefaultCurves/Names")
+    assert names is not None
+    if names.findtext("Name[.='CPTY_B']") is None:
+        ET.SubElement(names, "Name").text = "CPTY_B"
+    simulation_market.write(simulation_market_path, encoding="utf-8", xml_declaration=True)
+
+
 @pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
 def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ordinary):
     report = "xva_zero_sensitivity_cva.csv"
@@ -535,6 +570,37 @@ def test_classic_shared_credit_par_reports_match_native(classic_xva_sources, tmp
     for native_row, candidate_row in zip(native_rows, candidate_rows):
         assert {key: value for key, value in native_row.items() if key != "Base XVA"} == {
             key: value for key, value in candidate_row.items() if key != "Base XVA"}
+
+
+def test_classic_two_counterparty_report_order_matches_native(classic_xva_sources, tmp_path):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_two_counterparty_case(case)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    for report in ("xva_zero_sensitivity_cva.csv", "XVA_SENSITIVITY_xva_0.csv"):
+        assert (candidate / "Output" / report).read_bytes() == (
+            native / "Output" / report).read_bytes()
+    sensitivity_rows = _rows(candidate / "Output", "xva_zero_sensitivity_cva.csv")
+    assert [(row["TradeId"], row["#NettingSetId"], row["Factor_1"])
+            for row in sensitivity_rows] == [
+        ("Swap_EUR", "CPTY_A", "SurvivalProbability/CPTY_A/0/1Y"),
+        ("Swap_EUR", "CPTY_A", "SurvivalProbability/CPTY_A/1/5Y"),
+        ("Swap_USD", "CPTY_B", "SurvivalProbability/CPTY_B/0/1Y"),
+        ("Swap_USD", "CPTY_B", "SurvivalProbability/CPTY_B/1/5Y"),
+        ("", "CPTY_A", "SurvivalProbability/CPTY_A/0/1Y"),
+        ("", "CPTY_A", "SurvivalProbability/CPTY_A/1/5Y"),
+        ("", "CPTY_B", "SurvivalProbability/CPTY_B/0/1Y"),
+        ("", "CPTY_B", "SurvivalProbability/CPTY_B/1/5Y"),
+    ]
+    assert _raw_hashes(candidate) == hashes
 
 
 def test_funded_classic_mixed_discount_fx_sensitivity_fails_closed(

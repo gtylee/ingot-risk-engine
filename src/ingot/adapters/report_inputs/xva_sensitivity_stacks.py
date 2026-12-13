@@ -34,6 +34,11 @@ def csv_row_count(text: str) -> int:
     return len(_read_csv(text)[1])
 
 
+def sensitivity_row_exceeds_threshold(delta: float, gamma: float | None,
+                                      threshold: float) -> bool:
+    return abs(delta) > threshold or (gamma is not None and abs(gamma) > threshold)
+
+
 def jacobian_rows(labels, jacobian, inverse, threshold):
     upper = [
         (labels[column], labels[row], f"{jacobian[row, column]:.12f}")
@@ -48,7 +53,7 @@ def jacobian_rows(labels, jacobian, inverse, threshold):
     return upper, inverse_rows
 
 
-def _csv(header, rows) -> str:
+def csv_text(header, rows) -> str:
     stream = StringIO(newline="")
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(header)
@@ -86,8 +91,33 @@ def scenario_factor_name(key, shifts) -> str:
         raise UnsupportedInputError("XVA sensitivity scenario has an unresolved factor") from exc
 
 
+def _numeric_label_index(value):
+    if isinstance(value, int) and not isinstance(value, bool):
+        return (0, value)
+    text = str(value)
+    if text.isdecimal():
+        return (0, int(text))
+    return (1, text.casefold())
+
+
+def ordered_report_shifts(shifts):
+    """Order rendered factors by ORE type/name and numeric pillar index."""
+    return tuple(sorted(shifts, key=lambda shift: (
+        shift.label.ore_type.casefold(), shift.label.name.casefold(),
+        _numeric_label_index(shift.label.index))))
+
+
+def ordered_report_entities(entities):
+    """Native sensitivity rows list trades first, then netting sets."""
+    return tuple(sorted(entities, key=lambda entity: (
+        entity.trade_id is None,
+        (entity.trade_id or entity.netting_set_id).casefold(),
+        entity.netting_set_id.casefold())))
+
+
 def ordered_scenarios(scenarios, shifts):
-    factor_order = {key: index for index, key in enumerate(shifts)}
+    report_shifts = ordered_report_shifts(shifts.values())
+    factor_order = {shift.key: index for index, shift in enumerate(report_shifts)}
     direction_order = {"up": 0, "down": 1}
     return tuple(sorted(
         scenarios,
@@ -155,10 +185,11 @@ def build_classic_xva_sensitivity_stacks(base_xva, result, scenario_values, valu
     for filename, rows in stack_rows.items():
         header, _ = _read_csv(base_reports[filename])
         # ORE strips the source entity column's leading # in stacked reports.
-        reports[filename] = _csv((*_STATE_COLUMNS, *(name.lstrip("#") for name in header)), rows)
+        reports[filename] = csv_text((*_STATE_COLUMNS, *(name.lstrip("#") for name in header)), rows)
     return reports
 
 
 __all__ = ["build_classic_xva_sensitivity_stacks", "csv_row_count", "factor_name",
-           "jacobian_rows", "ordered_scenarios", "render_classic_xva_sensitivity_state",
-           "scenario_factor_name"]
+           "jacobian_rows", "ordered_report_entities", "ordered_report_shifts",
+           "ordered_scenarios", "render_classic_xva_sensitivity_state",
+           "scenario_factor_name", "sensitivity_row_exceeds_threshold", "csv_text"]

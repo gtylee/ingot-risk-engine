@@ -1,10 +1,8 @@
 """Classic XVA sensitivity report adapter."""
 from __future__ import annotations
 
-import csv
 from dataclasses import replace
 from hashlib import sha256
-from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -41,8 +39,12 @@ from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
 )
 from ingot.adapters.report_inputs.xva_sensitivity_stacks import (
     build_classic_xva_sensitivity_stacks, csv_row_count, factor_name as _factor_name,
-    jacobian_rows as _jacobian_rows, ordered_scenarios as _native_scenario_order,
+    csv_text as _csv, jacobian_rows as _jacobian_rows,
+    ordered_report_entities as _native_entity_order,
+    ordered_report_shifts,
+    ordered_scenarios as _native_scenario_order,
     render_classic_xva_sensitivity_state,
+    sensitivity_row_exceeds_threshold as _sensitivity_row_exceeds_threshold,
     scenario_factor_name as _scenario_factor_name,
 )
 from ingot.errors import UnsupportedInputError
@@ -60,19 +62,6 @@ _FUNDING_COMPANIONS = (
     "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP",
 )
 _VALUATION_COMPONENTS = (*_SENSITIVITY_COMPONENTS, *_FUNDING_COMPANIONS)
-
-
-def _csv(header, rows) -> str:
-    stream = StringIO(newline="")
-    writer = csv.writer(stream, lineterminator="\n")
-    writer.writerow(header)
-    writer.writerows(rows)
-    return stream.getvalue()
-
-
-def sensitivity_row_exceeds_threshold(delta: float, gamma: float | None,
-                                      threshold: float) -> bool:
-    return abs(delta) > threshold or (gamma is not None and abs(gamma) > threshold)
 
 
 def build_classic_xva_sensitivity_cli_reports(
@@ -193,18 +182,19 @@ def build_classic_xva_sensitivity_cli_reports(
         factor_index = index // (entity_count * component_count)
         key = sensitivity.shifts[factor_index].key
         rows_by_entity_factor[(row.entity, row.component, key)] = row
-    report_entities = tuple(
+    report_entities = _native_entity_order(
         [XvaEntity(base_xva.assignments.netting_sets[index], trade)
          for index, trade in enumerate(base_xva.assignments.trade_ids)]
         + [XvaEntity(net) for net in base_xva.adjustments_by_netting_set]
     )
+    report_shifts = ordered_report_shifts(sensitivity.shifts)
     for entity in report_entities:
-        for shift in sensitivity.shifts:
+        for shift in report_shifts:
             for component in _SENSITIVITY_COMPONENTS:
                 row = rows_by_entity_factor.get((entity, component, shift.key))
                 if row is None:
                     raise UnsupportedInputError("XVA sensitivity report omitted an entity factor component")
-                if not sensitivity_row_exceeds_threshold(
+                if not _sensitivity_row_exceeds_threshold(
                         row.delta_pnl, row.gamma_pnl, threshold):
                     continue
                 delta_text = f"{row.delta_pnl:.2f}"
@@ -222,7 +212,8 @@ def build_classic_xva_sensitivity_cli_reports(
     ordered_scenarios = _native_scenario_order(result.scenarios, shifts)
     for scenario in ordered_scenarios:
         values = scenario_values[scenario.valuation_id]
-        for entity, components in values.items():
+        for entity in _native_entity_order(values):
+            components = values[entity]
             for component, value in components.items():
                 scenario_rows.append((scenario.direction,
                                       _scenario_factor_name(scenario.factor, shifts),
@@ -359,4 +350,4 @@ def build_classic_xva_sensitivity_cli_reports(
     return reports, tuple(artifacts)
 
 
-__all__ = ["build_classic_xva_sensitivity_cli_reports", "sensitivity_row_exceeds_threshold"]
+__all__ = ["build_classic_xva_sensitivity_cli_reports"]
