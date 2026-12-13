@@ -200,6 +200,13 @@ def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base
         )
         sensitivity_reports, sensitivity_artifacts = build_classic_xva_sensitivity_cli_reports(
             source, calibrated_source=run.source, base_xva=run)
+    xva_sensitivity_active = "xvaSensitivity" in assembly.report_request.active_by_name
+    xva_active = "xva" in assembly.report_request.active_by_name
+    if xva_sensitivity_active and xva_active:
+        computed, path_artifacts = _rename_classic_xva_family(
+            computed, path_artifacts, "XVA_")
+        sensitivity_reports, sensitivity_artifacts = _rename_classic_xva_family(
+            sensitivity_reports, sensitivity_artifacts, "XVA_SENSITIVITY_")
     if set(ordinary)&(set(computed) | set(sensitivity_reports)):
         raise UnsupportedInputError("heterogeneous ordinary and path report filenames collide")
     assembly.assert_sources_unchanged()
@@ -211,3 +218,19 @@ def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base
     result = bundle(lane, source, active, reports,
                     all(row["status"] == "COMPLETE" for row in statuses if row["requested"]), scope, statuses)
     return attach_source_calibration_reports(result, volatility_assembly=assembly, calibration_capture=capture)
+
+
+def _rename_classic_xva_family(reports, artifacts, prefix):
+    """Retain native outputPath collision names for concurrent XVA families."""
+    mapping = {}
+    for filename in reports:
+        if filename == "xva.csv" or filename.startswith(("exposure_trade_", "exposure_nettingset_")):
+            mapping[filename] = f"{prefix}{filename[:-4]}_0.csv"
+    renamed = {mapping.get(filename, filename): content for filename, content in reports.items()}
+    updated_artifacts = tuple(
+        {**artifact,
+         "output_files": tuple(mapping.get(filename, filename)
+                               for filename in artifact.get("output_files", ()))}
+        for artifact in artifacts
+    )
+    return renamed, updated_artifacts
