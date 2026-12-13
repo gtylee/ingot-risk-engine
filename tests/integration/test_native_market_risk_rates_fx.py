@@ -234,6 +234,15 @@ def test_market_risk_additional_results_cli_against_native_and_flag_invariance(
 
     malformed = ET.parse(unsupported_examples / "MarketRisk/Input/ore_sensi.xml")
     malformed_npvs = malformed.find("./Analytics/Analytic[@type='npv']")
+    malformed_npvs.find(
+        "./Parameter[@name='additionalResultsReportPrecision']").text = "1001"
+    malformed.write(unsupported_examples / "MarketRisk/Input/ore_sensi.xml", encoding="utf-8")
+    with pytest.raises(ValueError, match="1000-digit limit"):
+        build_market_risk_additional_results(
+            unsupported_examples / "MarketRisk/Input/ore_sensi.xml")
+
+    malformed_npvs.find(
+        "./Parameter[@name='additionalResultsReportPrecision']").text = "12"
     malformed_npvs.find("./Parameter[@name='additionalResults']").text = "maybe"
     malformed.write(unsupported_examples / "MarketRisk/Input/ore_sensi.xml", encoding="utf-8")
     with pytest.raises(ValueError, match="additionalResults"):

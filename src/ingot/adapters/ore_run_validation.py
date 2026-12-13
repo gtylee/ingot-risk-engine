@@ -79,13 +79,12 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
         if extras:
             raise UnsupportedRunConfiguration(f"unrepresented active {kind} parameter(s): {sorted(extras)}")
         if kind == "npv" and active_market_risk:
-            additional = values.get("additionalResults", "N").upper()
-            if additional not in {"Y", "N", "TRUE", "FALSE", "1", "0"}:
-                raise UnsupportedRunConfiguration("npv/additionalResults must be Y or N")
-            precision = values.get("additionalResultsReportPrecision", "")
-            if precision and (not precision.isdecimal() or int(precision) > 1000):
-                raise UnsupportedRunConfiguration(
-                    "npv/additionalResultsReportPrecision must be a nonnegative integer")
+            from ingot.ore_definitions.npv import NpvXmlError, parse_npv_report_config
+
+            try:
+                parse_npv_report_config(analytic)
+            except NpvXmlError as exc:
+                raise UnsupportedRunConfiguration(str(exc)) from exc
         filename = values.get("outputFileName", "")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.csv", filename):
             raise UnsupportedRunConfiguration(f"invalid {kind} report destination {filename!r}")

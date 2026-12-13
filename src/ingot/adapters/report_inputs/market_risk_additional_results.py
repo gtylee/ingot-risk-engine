@@ -30,6 +30,11 @@ def build_market_risk_additional_results(source: Path) -> str:
     config = parse_npv_report_config(source)
     if not config.active or not config.additional_results:
         raise ValueError("MarketRisk NPV additionalResults is not active")
+    # Keep report formatting bounded even though the native XML parser accepts
+    # the full signed-Integer range. The serializer deliberately supports at
+    # most 1000 fractional digits.
+    if config.additional_results_report_precision > 1000:
+        raise ValueError("MarketRisk additionalResults precision exceeds the supported 1000-digit limit")
     scope = build_market_risk_rates_fx_scope(source)
     if scope.excluded_trades or not scope.selected_trade_ids:
         raise ValueError("additionalResults requires a complete ordinary Swap/FxForward portfolio")

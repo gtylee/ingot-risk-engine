@@ -9,7 +9,7 @@ import pytest
 
 from ingot.adapters.ore_input import read_request
 from ingot.errors import UnsupportedInputError
-from ingot.adapters.ore_run_validation import validate_run_configuration
+from ingot.adapters.ore_run_validation import UnsupportedRunConfiguration, validate_run_configuration
 from ingot.adapters.ore_market_build import compile_source_cashflows
 from ingot.pricing import price
 
@@ -121,3 +121,31 @@ def test_active_unsupported_sensitivity_and_observer_still_reject(tmp_path):
 def test_run_configuration_fails_before_pricing(tmp_path, edit, match):
     with pytest.raises(UnsupportedInputError, match=match):
         _run(tmp_path, edit_ore=edit)
+
+
+def _validate_market_risk_additional_results(tmp_path, flag: str, precision: str = "12"):
+    root = ET.parse(FIXTURE / "ore.xml").getroot()
+    npv = root.find("./Analytics/Analytic[@type='npv']")
+    ET.SubElement(npv, "Parameter", name="additionalResults").text = flag or None
+    ET.SubElement(npv, "Parameter", name="additionalResultsReportPrecision").text = precision
+    sensitivity = ET.SubElement(root.find("./Analytics"), "Analytic", type="sensitivity")
+    ET.SubElement(sensitivity, "Parameter", name="active").text = "Y"
+    validate_run_configuration(
+        root, FIXTURE, tmp_path / "Output", analytic_scope=frozenset({"npv"}))
+
+
+@pytest.mark.parametrize("flag", ["", "YES", "TRUE", "1", "N", "FALSE", "0"])
+def test_market_risk_npv_additional_results_uses_native_flag_parser(tmp_path, flag):
+    _validate_market_risk_additional_results(tmp_path, flag)
+
+
+@pytest.mark.parametrize("flag", ["maybe", "yes"])
+def test_market_risk_npv_additional_results_rejects_native_invalid_flags(tmp_path, flag):
+    with pytest.raises(UnsupportedRunConfiguration, match="npv/additionalResults"):
+        _validate_market_risk_additional_results(tmp_path, flag)
+
+
+@pytest.mark.parametrize("precision", ["-1", "1.5", "2147483648"])
+def test_market_risk_npv_additional_results_rejects_native_invalid_precision(tmp_path, precision):
+    with pytest.raises(UnsupportedRunConfiguration, match="additionalResultsReportPrecision"):
+        _validate_market_risk_additional_results(tmp_path, "YES", precision)
