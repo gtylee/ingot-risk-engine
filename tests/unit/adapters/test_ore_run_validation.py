@@ -112,6 +112,9 @@ def test_active_unsupported_sensitivity_and_observer_still_reject(tmp_path):
     (lambda root: ET.SubElement(root.find("./Analytics/Analytic[@type='npv']"),
                                 "Parameter", name="newPricingOption").__setattr__("text", "Y"),
      "unrepresented active"),
+    (lambda root: ET.SubElement(root.find("./Analytics/Analytic[@type='npv']"),
+                                "Parameter", name="additionalResults").__setattr__("text", "Y"),
+     "unrepresented active"),
     (lambda root: root.find("./Setup/Parameter[@name='outputPath']").__setattr__("text", "Input"),
      "outputPath"),
 ])

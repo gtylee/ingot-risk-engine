@@ -9,6 +9,7 @@ from tests.fixtures.test_source_roots import ORE_GIT_ROOT
 
 import csv
 from io import BytesIO, StringIO
+import json
 import os
 from pathlib import Path
 import shutil
@@ -142,3 +143,145 @@ def test_original_rates_fx_full_par_matrix_and_trade_risk_against_native(tmp_pat
     assert "cashflow/flows.csv" in {row["Identifier"] for row in coverage
                                     if row["Status"] == "deferred"}
     assert not (ingot_case / "Output").exists()
+
+
+@pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
+                    reason="selective fresh native additionalResults comparison is opt-in")
+def test_market_risk_additional_results_cli_against_native_and_flag_invariance(
+        tmp_path, capsys):
+    """The NPV flag adds only a complete typed report for selected linear trades."""
+    from ingot.cli import main
+
+    candidate_tree = tmp_path / "candidate"
+    _archive_raw(candidate_tree)
+    native_tree = tmp_path / "native"
+    shutil.copytree(candidate_tree, native_tree)
+    candidate_case = candidate_tree / "Examples/MarketRisk"
+    native_case = native_tree / "Examples/MarketRisk"
+    _scope_native(candidate_case)
+    _scope_native(native_case)
+
+    def enable_additional_results(case: Path) -> None:
+        entrypoint = case / "Input/ore_sensi.xml"
+        tree = ET.parse(entrypoint)
+        npv = tree.find("./Analytics/Analytic[@type='npv']")
+        ET.SubElement(npv, "Parameter", name="additionalResults").text = "Y"
+        ET.SubElement(npv, "Parameter", name="additionalResultsReportPrecision").text = "12"
+        tree.write(entrypoint, encoding="utf-8")
+
+    enable_additional_results(candidate_case)
+    enable_additional_results(native_case)
+    executable = Path(os.environ.get(
+        "INGOT_ORE_EXECUTABLE", str(_SOURCE / "build/apple-make-relwithdebinfo-arm64/App/ore")
+    )).resolve()
+    subprocess.run([str(executable), "Input/ore_sensi.xml"], cwd=native_case,
+                   capture_output=True, text=True, check=True, timeout=120)
+    native_output = native_case / "Output/Sensi"
+    native_additional = _rows(native_output / "additional_results.csv")
+    native_reference = {
+        name: (native_output / name).read_bytes()
+        for name in ("npv.csv", "flows.csv", "sensitivity.csv", "parsensitivity.csv",
+                     "scenario.csv", "sensitivity_config.csv", "jacobi.csv", "jacobi_inverse.csv")
+    }
+
+    entrypoint = candidate_case / "Input/ore_sensi.xml"
+    assert main([str(entrypoint)]) == 255
+    assert "Original request remains incomplete" in capsys.readouterr().out
+    candidate_output = candidate_case / "Output/Sensi"
+    candidate_additional = _rows(candidate_output / "additional_results.csv")
+    manifest = json.loads((candidate_output / "ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is False
+    assert manifest["core_analytics_complete"] is False
+    additional = next(row for row in manifest["artifacts"]
+                      if row["name"] == "npv/additional_results.csv")
+    assert additional["status"] == "COMPLETE"
+    assert additional["output_files"] == ["additional_results.csv"]
+    assert len(candidate_additional) == len(native_additional) == 120
+
+    def keyed(rows):
+        return {(row["#TradeId"], row["ResultId"]): row for row in rows}
+
+    candidate_by_key, native_by_key = keyed(candidate_additional), keyed(native_additional)
+    assert candidate_by_key.keys() == native_by_key.keys()
+    for key, expected in native_by_key.items():
+        actual = candidate_by_key[key]
+        assert actual["ResultType"] == expected["ResultType"]
+        if expected["ResultType"] == "double":
+            assert abs(float(actual["ResultValue"]) - float(expected["ResultValue"])) <= 1.1e-8
+        else:
+            assert actual["ResultValue"] == expected["ResultValue"]
+
+    from ingot.adapters.report_inputs.market_risk_additional_results import (
+        build_market_risk_additional_results,
+    )
+
+    # Adding an unsupported trade makes the NPV report fail closed instead
+    # of publishing the selected rates/FX subset as if it were the full book.
+    unsupported_examples = tmp_path / "unsupported/Examples"
+    unsupported_examples.mkdir(parents=True)
+    shutil.copytree(candidate_tree / "Examples/Input", unsupported_examples / "Input")
+    shutil.copytree(candidate_case / "Input", unsupported_examples / "MarketRisk/Input")
+    portfolio_path = unsupported_examples / "MarketRisk/Input/portfolio_parsensi.xml"
+    portfolio = ET.parse(portfolio_path)
+    pinned_portfolio = ET.parse(_SOURCE / "Examples/MarketRisk/Input/portfolio_parsensi.xml").getroot()
+    unsupported = next(row for row in pinned_portfolio.findall("./Trade")
+                       if row.findtext("./TradeType") not in {"Swap", "FxForward"})
+    portfolio.getroot().append(ET.fromstring(ET.tostring(unsupported)))
+    portfolio.write(portfolio_path, encoding="utf-8")
+    with pytest.raises(ValueError, match="complete ordinary Swap/FxForward portfolio"):
+        build_market_risk_additional_results(
+            unsupported_examples / "MarketRisk/Input/ore_sensi.xml")
+
+    malformed = ET.parse(unsupported_examples / "MarketRisk/Input/ore_sensi.xml")
+    malformed_npvs = malformed.find("./Analytics/Analytic[@type='npv']")
+    malformed_npvs.find("./Parameter[@name='additionalResults']").text = "maybe"
+    malformed.write(unsupported_examples / "MarketRisk/Input/ore_sensi.xml", encoding="utf-8")
+    with pytest.raises(ValueError, match="additionalResults"):
+        build_market_risk_additional_results(
+            unsupported_examples / "MarketRisk/Input/ore_sensi.xml")
+
+    candidate_reference = {
+        name: (candidate_output / name).read_bytes()
+        for name in ("sensitivity.csv", "parsensitivity.csv", "scenario.csv",
+                     "sensitivity_config.csv", "jacobi.csv", "jacobi_inverse.csv")
+    }
+    # Remove the requested flag, rerun the user-facing CLI, and prove the
+    # default report set and sensitivity economics are unchanged.
+    tree = ET.parse(entrypoint)
+    npv = tree.find("./Analytics/Analytic[@type='npv']")
+    for node in list(npv):
+        if node.get("name") in {"additionalResults", "additionalResultsReportPrecision"}:
+            npv.remove(node)
+    tree.write(entrypoint, encoding="utf-8")
+    shutil.rmtree(candidate_case / "Output")
+    assert main([str(entrypoint)]) == 255
+    capsys.readouterr()
+    candidate_default = candidate_case / "Output/Sensi"
+    assert not (candidate_default / "additional_results.csv").exists()
+    assert {name: (candidate_default / name).read_bytes() for name in candidate_reference} == candidate_reference
+    tree = ET.parse(entrypoint)
+    npv = tree.find("./Analytics/Analytic[@type='npv']")
+    ET.SubElement(npv, "Parameter", name="additionalResults").text = "N"
+    ET.SubElement(npv, "Parameter", name="additionalResultsReportPrecision").text = "12"
+    tree.write(entrypoint, encoding="utf-8")
+    shutil.rmtree(candidate_case / "Output")
+    assert main([str(entrypoint)]) == 255
+    capsys.readouterr()
+    candidate_false = candidate_case / "Output/Sensi"
+    assert not (candidate_false / "additional_results.csv").exists()
+    assert {name: (candidate_false / name).read_bytes() for name in candidate_reference} == candidate_reference
+
+    # ORE itself leaves NPV, cashflows, and risk reports invariant when the
+    # optional output is disabled.
+    tree = ET.parse(native_case / "Input/ore_sensi.xml")
+    npv = tree.find("./Analytics/Analytic[@type='npv']")
+    for node in list(npv):
+        if node.get("name") in {"additionalResults", "additionalResultsReportPrecision"}:
+            npv.remove(node)
+    tree.write(native_case / "Input/ore_sensi.xml", encoding="utf-8")
+    shutil.rmtree(native_case / "Output")
+    subprocess.run([str(executable), "Input/ore_sensi.xml"], cwd=native_case,
+                   capture_output=True, text=True, check=True, timeout=120)
+    native_default = native_case / "Output/Sensi"
+    assert not (native_default / "additional_results.csv").exists()
+    assert {name: (native_default / name).read_bytes() for name in native_reference} == native_reference

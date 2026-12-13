@@ -64,10 +64,28 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
             continue
         if kind not in (analytic_scope if analytic_scope is not None else {"npv", "cashflow"}):
             raise UnsupportedRunConfiguration(f"active analytic {kind!r} is outside the initial pricing slice")
-        allowed = {"active", "outputFileName"} | ({"baseCurrency"} if kind == "npv" else set())
+        active_market_risk = any(
+            (item.get("type") or "").strip() == "sensitivity"
+            and (item.findtext("./Parameter[@name='active']") or "N").strip().upper() == "Y"
+            for item in analytics.findall("./Analytic")
+        )
+        npv_additional_parameters = (
+            {"additionalResults", "additionalResultsReportPrecision"}
+            if kind == "npv" and active_market_risk else set()
+        )
+        allowed = {"active", "outputFileName"} | (
+            ({"baseCurrency"} | npv_additional_parameters) if kind == "npv" else set())
         extras = set(values) - allowed
         if extras:
             raise UnsupportedRunConfiguration(f"unrepresented active {kind} parameter(s): {sorted(extras)}")
+        if kind == "npv" and active_market_risk:
+            additional = values.get("additionalResults", "N").upper()
+            if additional not in {"Y", "N", "TRUE", "FALSE", "1", "0"}:
+                raise UnsupportedRunConfiguration("npv/additionalResults must be Y or N")
+            precision = values.get("additionalResultsReportPrecision", "")
+            if precision and (not precision.isdecimal() or int(precision) > 1000):
+                raise UnsupportedRunConfiguration(
+                    "npv/additionalResultsReportPrecision must be a nonnegative integer")
         filename = values.get("outputFileName", "")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.csv", filename):
             raise UnsupportedRunConfiguration(f"invalid {kind} report destination {filename!r}")
