@@ -192,13 +192,20 @@ def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch)
         quotes.append(ResettableBasisQuote(f"{years}Y", f"{years}Y", valuation.fair_spread))
 
     prepared = []
+    value_terms_prepared = []
     original = resettable_module.prepare_resettable_schedule
+    original_value_terms = resettable_module._prepare_value_terms
 
     def count_preparation(*args, **kwargs):
         prepared.append((args[0], args[1]))
         return original(*args, **kwargs)
 
+    def count_value_terms(*args, **kwargs):
+        value_terms_prepared.append(len(args[0]))
+        return original_value_terms(*args, **kwargs)
+
     monkeypatch.setattr(resettable_module, "prepare_resettable_schedule", count_preparation)
+    monkeypatch.setattr(resettable_module, "_prepare_value_terms", count_value_terms)
     base_node = calendar.advance(asof, ql.Period(6, ql.Months), ql.ModifiedFollowing)
     curve, evidence = bootstrap_resettable_cross_currency_basis_curve(
         asof=asof, base_dates=(asof, base_node),
@@ -213,6 +220,7 @@ def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch)
     )
 
     assert len(prepared) == len(quotes) == 2
+    assert len(value_terms_prepared) == len(quotes)
     assert len(evidence) == 2
     assert max(abs(row.residual) for row in evidence) < 1e-10
     assert curve.referenceDate() == asof
