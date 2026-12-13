@@ -19,7 +19,7 @@ from ingot.adapters.report_inputs.exposure_linear_xva_source_binding import _sou
 from ingot.adapters.report_inputs.xva_sensitivity_credit_valuation import (
     base_valuation as _base_valuation,
     counterparty_survival_valuation as _counterparty_survival_valuation,
-    require_funded_classic_sensitivity_scope,
+    require_classic_sensitivity_scope,
 )
 from ingot.adapters.risk_inputs.ore_xva_sensitivity import resolve_xva_sensitivity
 from ingot.adapters.risk_inputs.ore_xva_sensitivity_credit_roles import (
@@ -70,6 +70,11 @@ def _csv(header, rows) -> str:
     return stream.getvalue()
 
 
+def sensitivity_row_exceeds_threshold(delta: float, gamma: float | None,
+                                      threshold: float) -> bool:
+    return abs(delta) > threshold or (gamma is not None and abs(gamma) > threshold)
+
+
 def build_classic_xva_sensitivity_cli_reports(
     ore_xml: str | Path, *, calibrated_source=None, base_xva=None,
 ) -> tuple[dict[str, str], tuple[dict[str, object], ...]]:
@@ -99,7 +104,7 @@ def build_classic_xva_sensitivity_cli_reports(
     aligned_vol_keys = aligned_volatility_keys(assembly, sensitivity)
     base_xva = base_xva or build_classic_xva_sensitivity_base(
         entrypoint, calibrated_source=calibrated)
-    require_funded_classic_sensitivity_scope(base_xva, sensitivity.shifts)
+    require_classic_sensitivity_scope(base_xva, sensitivity.shifts)
     fine_dates = calibrated.calibrated_run.generated_paths.scenarios.grid.calendar_dates
     closeout_dates = base_xva.raw_cube.dates
     draws_id = sha256(repr((
@@ -199,7 +204,8 @@ def build_classic_xva_sensitivity_cli_reports(
                 row = rows_by_entity_factor.get((entity, component, shift.key))
                 if row is None:
                     raise UnsupportedInputError("XVA sensitivity report omitted an entity factor component")
-                if not abs(row.delta_pnl) > threshold:
+                if not sensitivity_row_exceeds_threshold(
+                        row.delta_pnl, row.gamma_pnl, threshold):
                     continue
                 delta_text = f"{row.delta_pnl:.2f}"
                 gamma_text = ("#N/A" if row.gamma_pnl is None else f"{row.gamma_pnl:.2f}")
@@ -353,4 +359,4 @@ def build_classic_xva_sensitivity_cli_reports(
     return reports, tuple(artifacts)
 
 
-__all__ = ["build_classic_xva_sensitivity_cli_reports"]
+__all__ = ["build_classic_xva_sensitivity_cli_reports", "sensitivity_row_exceeds_threshold"]

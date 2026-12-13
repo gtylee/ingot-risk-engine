@@ -93,9 +93,13 @@ simulation-market discount curve.
 Combined and standalone classic `xvaSensitivity` use simulation-market
 counterparty credit for XVA valuation and pricing-market hazard to size a
 relative credit bump, matching native ORE's separate valuation and shift
-contexts. Non-par sensitivity supports distinct pricing and simulation credit
-references. Par conversion and Jacobian output still require those
-references to agree: their helper conversion is rejected for split credit
+contexts. Full classic scenario stacks are currently published only for pure
+counterparty-survival shifts; other risk-factor combinations are marked
+unsupported. When classic sensitivity is unsupported in a combined request,
+INGOT retains the valid ordinary reports and retires any prior sensitivity
+stack outputs. Non-par sensitivity supports distinct pricing and simulation credit
+references. Par conversion and Jacobian output still require those references
+to agree: their helper conversion is rejected for split credit
 references until its separate pricing-helper and simulation-valuation roles
 are implemented and verified; matching references remain subject to the
 configured helper's supported source inputs. Nested `cvaSensi` has different market roles.

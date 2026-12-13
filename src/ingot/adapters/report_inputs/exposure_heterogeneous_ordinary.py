@@ -194,19 +194,38 @@ def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base
     ordinary,artifacts,active=build_heterogeneous_ordinary_artifacts(assembly, calibration_capture=capture)
     computed,path_artifacts=build_linear_cli_path_artifacts(source,run=run)
     sensitivity_reports, sensitivity_artifacts = {}, ()
+    sensitivity_error = None
     if xva_sensitivity_base:
         from ingot.adapters.report_inputs.xva_sensitivity_cli import (
             build_classic_xva_sensitivity_cli_reports,
         )
-        sensitivity_reports, sensitivity_artifacts = build_classic_xva_sensitivity_cli_reports(
-            source, calibrated_source=run.source, base_xva=run)
+        try:
+            sensitivity_reports, sensitivity_artifacts = build_classic_xva_sensitivity_cli_reports(
+                source, calibrated_source=run.source, base_xva=run)
+        except UnsupportedInputError as exc:
+            sensitivity_error = str(exc)
+            sensitivity_artifacts = ({
+                "name": "classic_xva_sensitivity", "analytic": "xvaSensitivity",
+                "requested": True, "status": "UNSUPPORTED", "output_files": (),
+                "row_count": None, "blockers": (sensitivity_error,),
+            },)
     xva_sensitivity_active = "xvaSensitivity" in assembly.report_request.active_by_name
     xva_active = "xva" in assembly.report_request.active_by_name
+    if sensitivity_error and not xva_active:
+        # A standalone sensitivity request must not leak its unshifted XVA
+        # support reports when its requested classic stack is unsupported.
+        excluded = {filename for item in path_artifacts
+                    if item["name"] == "static_credit_and_exposure"
+                    for filename in item.get("output_files", ())}
+        computed = {name: content for name, content in computed.items() if name not in excluded}
+        path_artifacts = tuple(item for item in path_artifacts
+                               if item["name"] != "static_credit_and_exposure")
     if xva_sensitivity_active and xva_active:
         computed, path_artifacts = _rename_classic_xva_family(
-            computed, path_artifacts, "XVA_")
+            computed, path_artifacts, "XVA_", {"static_credit_and_exposure"})
         sensitivity_reports, sensitivity_artifacts = _rename_classic_xva_family(
-            sensitivity_reports, sensitivity_artifacts, "XVA_SENSITIVITY_")
+            sensitivity_reports, sensitivity_artifacts, "XVA_SENSITIVITY_",
+            {"xva_sensitivity_state_stacks"})
     computed, path_artifacts = _validate_report_ownership(
         ordinary, artifacts, computed, path_artifacts,
         sensitivity_reports, sensitivity_artifacts,
@@ -222,12 +241,16 @@ def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base
     return attach_source_calibration_reports(result, volatility_assembly=assembly, calibration_capture=capture)
 
 
-def _rename_classic_xva_family(reports, artifacts, prefix):
-    """Retain native outputPath collision names for concurrent XVA families."""
+def _rename_classic_xva_family(reports, artifacts, prefix, owners):
+    """Rename only semantic XVA state reports, preserving configured destinations."""
     mapping = {}
-    for filename in reports:
-        if filename == "xva.csv" or filename.startswith(("exposure_trade_", "exposure_nettingset_")):
-            mapping[filename] = f"{prefix}{filename[:-4]}_0.csv"
+    for artifact in artifacts:
+        if artifact.get("name") not in owners:
+            continue
+        for filename in artifact.get("output_files", ()):
+            if filename in reports and (filename == "xva.csv" or filename.startswith(
+                    ("exposure_trade_", "exposure_nettingset_"))):
+                mapping[filename] = f"{prefix}{filename[:-4]}_0.csv"
     renamed = {mapping.get(filename, filename): content for filename, content in reports.items()}
     updated_artifacts = tuple(
         {**artifact,

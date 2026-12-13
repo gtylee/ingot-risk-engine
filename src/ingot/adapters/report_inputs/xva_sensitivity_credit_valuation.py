@@ -12,18 +12,16 @@ from ingot.exposure import compute_cva_dva
 from ingot.market_risk.xva_sensitivity import XvaEntity, XvaScenarioValuation
 
 
-def require_funded_classic_sensitivity_scope(run, shifts) -> None:
-    """Keep funding sensitivities inside the native-proven credit-only scope."""
-    if not set(FUNDING_FIELDS) <= set(run.computed_adjustments):
-        return
+def require_classic_sensitivity_scope(run, shifts) -> None:
+    """Keep classic scenario stacks inside the native-proven pure-credit scope."""
     unsupported = tuple(shift for shift in shifts
                         if shift.key.kind != "SURVIVAL_PROBABILITY")
     if unsupported:
         labels = ", ".join(shift.label.ore_type + "/" + shift.label.name
                             for shift in unsupported)
         raise UnsupportedInputError(
-            "funded classic XVA sensitivity is supported only for counterparty survival-probability "
-            f"shifts; unsupported funded risk factors: {labels}")
+            "classic XVA sensitivity stacks are supported only for counterparty "
+            f"survival-probability shifts; unsupported risk factors: {labels}")
 
 
 def base_valuation(run, draws_id: str) -> XvaScenarioValuation:

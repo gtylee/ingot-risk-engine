@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ingot.adapters.report_inputs.xva_sensitivity_cli import (
     _base_valuation, _jacobian_rows, _scenario_factor_name,
+    sensitivity_row_exceeds_threshold,
 )
 from ingot.adapters.report_inputs.xva_sensitivity_report import (
     aligned_volatility_keys, report_shift_size as _report_shift_size,
@@ -52,6 +53,14 @@ def test_classic_xva_scenario_csv_uses_source_factor_label():
 
     assert _scenario_factor_name(key, {key: shift}) == "DiscountCurve/EUR/0/1Y"
     assert _scenario_factor_name(None, {key: shift}) == ""
+
+
+def test_classic_xva_threshold_keeps_gamma_only_report_rows():
+    # The native row is reportable when gamma exceeds the output threshold,
+    # even when its first-order delta is below it.
+    assert sensitivity_row_exceeds_threshold(0.0004, 0.002, 0.001)
+    assert not sensitivity_row_exceeds_threshold(0.0004, 0.0008, 0.001)
+    assert not sensitivity_row_exceeds_threshold(0.001, None, 0.001)
 
 
 @dataclass(frozen=True)

@@ -328,7 +328,7 @@ def _enable_classic_funding(case):
     tree.write(entry, encoding="utf-8", xml_declaration=True)
 
 
-def _set_classic_funding_mixed_risk(source, case):
+def _set_classic_mixed_risk(source, case):
     entry = case / "Input/ore.xml"
     tree = ET.parse(entry)
     root = tree.getroot()
@@ -352,6 +352,11 @@ def _set_classic_funding_mixed_risk(source, case):
     risk_root.insert(0, discount)
     risk_root.insert(1, spots)
     risk_tree.write(risk_path, encoding="utf-8", xml_declaration=True)
+
+
+def _set_classic_funding_mixed_risk(source, case):
+    _set_classic_mixed_risk(source, case)
+    _enable_classic_funding(case)
 
 
 @pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
@@ -486,12 +491,17 @@ def test_classic_split_credit_par_conversion_fails_closed(
         ("107888.9536", "-45.6476"), ("107888.9536", "810.1731")}
     actual = _execute(candidate)
     assert actual.returncode == 255
+    manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
+    sensitivity = next(row for row in manifest["artifacts"]
+                       if row["analytic"] == "xvaSensitivity")
+    assert sensitivity["status"] == "UNSUPPORTED"
     assert "classic XVA par conversion requires matching pricing and simulation credit references" in (
-        actual.stdout + actual.stderr)
+        sensitivity["blockers"][0])
+    assert not manifest["core_analytics_complete"]
     assert not (candidate / "Output/xva_par_sensitivity_cva.csv").exists()
     if ordinary:
         native_xva = native / "Output/XVA_xva_0.csv"
-        candidate_xva = candidate / "Output/xva.csv"
+        candidate_xva = candidate / "Output/XVA_xva_0.csv"
         if candidate_xva.exists():
             native_ordinary = _rows(native_xva.parent, native_xva.name)
             candidate_ordinary = _rows(candidate_xva.parent, candidate_xva.name)
@@ -549,14 +559,64 @@ def test_funded_classic_mixed_discount_fx_sensitivity_fails_closed(
     assert held_native_row["Delta"] == "-478.65"
     actual = _execute(candidate)
     assert actual.returncode == 255
-    assert "funded classic XVA sensitivity is supported only for counterparty survival-probability shifts" in (
-        actual.stdout + actual.stderr)
     output = candidate / "Output"
+    assert (output / "npv.csv").read_bytes() == (native / "Output/npv.csv").read_bytes()
+    assert (output / "XVA_xva_0.csv").read_bytes() == (
+        native / "Output/XVA_xva_0.csv").read_bytes()
     assert not (output / "xva_zero_sensitivity_fba.csv").exists()
     assert not (output / "XVA_SENSITIVITY_xva_0.csv").exists()
     manifest_path = output / "ingot_original_report_manifest.json"
     if manifest_path.exists():
-        assert not json.loads(manifest_path.read_text())["core_analytics_complete"]
+        manifest = json.loads(manifest_path.read_text())
+        assert not manifest["core_analytics_complete"]
+        assert not manifest["complete"]
+        unsupported = next(row for row in manifest["artifacts"]
+                           if row["analytic"] == "xvaSensitivity")
+        assert unsupported["status"] == "UNSUPPORTED"
+        assert "only for counterparty survival-probability shifts" in unsupported["blockers"][0]
+    assert _raw_hashes(candidate) == hashes
+
+
+def test_unfunded_classic_mixed_risk_publishes_only_valid_ordinary_reports(
+    classic_xva_sources, tmp_path,
+):
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    first = _execute(candidate)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (candidate / "Output/XVA_SENSITIVITY_xva_0.csv").exists()
+    _set_classic_mixed_risk(classic_xva_sources, candidate)
+    _set_classic_mixed_risk(classic_xva_sources, native)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate, allow_existing_output=True)
+    assert actual.returncode == 255
+    output = candidate / "Output"
+    for report in ("npv.csv", "XVA_xva_0.csv"):
+        assert (output / report).read_bytes() == (native / "Output" / report).read_bytes()
+    stale_sensitivity_reports = (
+        "XVA_SENSITIVITY_xva_0.csv",
+        "XVA_SENSITIVITY_exposure_trade_PublicContractSwap_0.csv",
+        "XVA_SENSITIVITY_exposure_nettingset_CPTY_A_0.csv",
+        "xva_zero_sensitivity_cva.csv", "xva_zero_sensitivity_dva.csv",
+        "xva_zero_sensitivity_fba.csv", "xva_zero_sensitivity_fca.csv",
+        "xva_zero_sensitivity_scenarios.csv", "xva_par_sensitivity_cva.csv",
+        "xva_par_sensitivity_dva.csv", "xva_par_sensitivity_fba.csv",
+        "xva_par_sensitivity_fca.csv", "xva_sensi_jacobi.csv",
+        "xva_sensi_jacobi_inverse.csv", "scenario_par_rates.csv",
+    )
+    assert all(not (output / report).exists() for report in stale_sensitivity_reports)
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"]
+    assert not manifest["complete"]
+    unsupported = next(row for row in manifest["artifacts"]
+                       if row["analytic"] == "xvaSensitivity")
+    assert unsupported["status"] == "UNSUPPORTED"
+    assert "only for counterparty survival-probability shifts" in unsupported["blockers"][0]
     assert _raw_hashes(candidate) == hashes
 
 
@@ -615,6 +675,69 @@ def test_classic_raw_cube_output_collision_fails_before_publication(
     manifest_path = output / "ingot_original_report_manifest.json"
     if manifest_path.exists():
         assert not json.loads(manifest_path.read_text())["core_analytics_complete"]
+
+
+def test_combined_xva_renames_semantic_reports_only(classic_xva_sources, tmp_path):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        entry = case / "Input/ore.xml"
+        tree = ET.parse(entry)
+        analytic = tree.getroot().find("./Analytics/Analytic[@type='xva']")
+        raw_name = analytic.find("Parameter[@name='rawCubeOutputFile']")
+        raw_name.text = "exposure_trade_CubeAlias.csv"
+        tree.write(entry, encoding="utf-8", xml_declaration=True)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    output = candidate / "Output"
+    assert (output / "exposure_trade_CubeAlias.csv").exists()
+    assert not (output / "XVA_exposure_trade_CubeAlias_0.csv").exists()
+    assert (output / "XVA_xva_0.csv").exists()
+    assert (output / "XVA_SENSITIVITY_xva_0.csv").exists()
+    assert (output / "XVA_exposure_trade_Swap_EUR_0.csv").exists()
+    assert _raw_hashes(candidate) == hashes
+
+
+@pytest.mark.parametrize("collision", ("npv", "renamed_xva"),
+                         ids=("npv-sensitivity", "raw-renamed-xva"))
+def test_combined_xva_filename_collisions_fail_without_publication(
+    classic_xva_sources, tmp_path, collision,
+):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        entry = case / "Input/ore.xml"
+        tree = ET.parse(entry)
+        root = tree.getroot()
+        if collision == "npv":
+            root.find("./Analytics/Analytic[@type='npv']/Parameter[@name='outputFileName']").text = (
+                "XVA_SENSITIVITY_xva_0.csv")
+        else:
+            root.find("./Analytics/Analytic[@type='xva']/Parameter[@name='rawCubeOutputFile']").text = (
+                "XVA_xva_0.csv")
+        tree.write(entry, encoding="utf-8", xml_declaration=True)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 255
+    assert "has multiple owners" in actual.stdout + actual.stderr
+    collided = ("XVA_SENSITIVITY_xva_0.csv" if collision == "npv"
+                else "XVA_xva_0.csv")
+    assert not (candidate / "Output" / collided).exists()
+    manifest_path = candidate / "Output/ingot_original_report_manifest.json"
+    if manifest_path.exists():
+        assert not json.loads(manifest_path.read_text())["core_analytics_complete"]
+    assert _raw_hashes(candidate) == hashes
 
 
 def test_classic_zero_threshold_omits_zero_component_rows(classic_xva_sources, tmp_path):

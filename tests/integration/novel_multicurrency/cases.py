@@ -209,7 +209,7 @@ def _raw_hashes(case):
             for p in folder.rglob("*") if p.is_file()}
 
 
-def _execute(case, *, native=False):
+def _execute(case, *, native=False, allow_existing_output=False):
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                VECLIB_MAXIMUM_THREADS="1", MKL_NUM_THREADS="1")
     env.pop("INGOT_NATIVE_ORACLE", None)
@@ -217,7 +217,8 @@ def _execute(case, *, native=False):
     if not native:
         env["PYTHONPATH"] = str(ROOT/"src")
     command = ([str(ORACLE.resolve())] if native else [sys.executable, "-m", "ingot"]) + ["Input/ore.xml"]
-    assert not (case/"Output").exists() and not (case/"ExpectedOutput").exists()
+    if not allow_existing_output:
+        assert not (case/"Output").exists() and not (case/"ExpectedOutput").exists()
     start = monotonic()
     run = subprocess.run(command, cwd=case, env=env, capture_output=True, text=True, timeout=150)
     (case/"run.log").write_text(run.stdout + run.stderr)
