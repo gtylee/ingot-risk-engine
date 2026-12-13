@@ -394,6 +394,47 @@ def _set_classic_two_counterparty_case(case):
     simulation_market.write(simulation_market_path, encoding="utf-8", xml_declaration=True)
 
 
+def _set_classic_shared_credit_reference(case, *, shifted_names, shared_role="both"):
+    """Create a two-counterparty classic case with selected physical credit aliases."""
+    _set_classic_two_counterparty_case(case)
+    entry = case / "Input/ore.xml"
+    ore = ET.parse(entry)
+    selected = {
+        "pricing": "xois_eur" if shared_role == "pricing" else "xois_alternate_credit",
+        "simulation": "xois_eur" if shared_role == "simulation" else "xois_alternate_credit",
+    }
+    for role, configuration in selected.items():
+        ore.getroot().find(f"./Markets/Parameter[@name='{role}']").text = configuration
+    ore.write(entry, encoding="utf-8", xml_declaration=True)
+
+    market_path = case.parent / "Input/todaysmarket.xml"
+    market = ET.parse(market_path)
+    root = market.getroot()
+    # xois_eur resolves to the shared default map. The alternate config has
+    # distinct curves until explicitly selected as a shared role below.
+    default = root.find("DefaultCurves[@id='default']")
+    assert default is not None
+    default_a = default.findtext("DefaultCurve[@name='CPTY_A']")
+    assert default_a
+    default.find("DefaultCurve[@name='CPTY_B']").text = default_a
+    if shared_role == "both":
+        alternate = root.find("DefaultCurves[@id='alternate_credit']")
+        assert alternate is not None
+        alternate_a = alternate.findtext("DefaultCurve[@name='CPTY_A']")
+        assert alternate_a
+        alternate.find("DefaultCurve[@name='CPTY_B']").text = alternate_a
+    market.write(market_path, encoding="utf-8", xml_declaration=True)
+
+    risk_path = case / "Input/sensitivity.xml"
+    risk = ET.parse(risk_path)
+    credit_curves = risk.getroot().find("CreditCurves")
+    assert credit_curves is not None
+    for node in list(credit_curves):
+        if node.get("name") not in shifted_names:
+            credit_curves.remove(node)
+    risk.write(risk_path, encoding="utf-8", xml_declaration=True)
+
+
 def _set_classic_own_credit_overlap(case, *, shared_reference):
     entry = case / "Input/ore.xml"
     ore = ET.parse(entry)
@@ -670,6 +711,70 @@ def test_classic_own_credit_overlap_fails_closed_and_keeps_ordinary_reports(
                        if row["analytic"] == "xvaSensitivity")
     assert unsupported["status"] == "UNSUPPORTED"
     assert "own-credit risk factors overlap" in unsupported["blockers"][0]
+    assert _raw_hashes(candidate) == hashes
+
+
+@pytest.mark.parametrize(
+    "shared_role,shifted_names",
+    (("both", ("CPTY_A", "CPTY_B")), ("both", ("CPTY_A",)),
+     ("both", ("CPTY_B",)), ("simulation", ("CPTY_A",))),
+    ids=("both-aliases-shared", "first-alias-only", "second-alias-only",
+         "simulation-only-shared"),
+)
+def test_classic_shared_counterparty_credit_reference_fails_closed_and_keeps_ordinary(
+    classic_xva_sources, tmp_path, shared_role, shifted_names,
+):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_shared_credit_reference(
+            case, shifted_names=shifted_names, shared_role=shared_role)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    native_rows = _rows(native / "Output", "xva_zero_sensitivity_cva.csv")
+    assert native_rows
+    actual = _execute(candidate)
+    assert actual.returncode == 255
+    output = candidate / "Output"
+    for report in ("npv.csv", "XVA_xva_0.csv",
+                   "XVA_exposure_nettingset_CPTY_A_0.csv",
+                   "XVA_exposure_nettingset_CPTY_B_0.csv"):
+        assert (output / report).read_bytes() == (native / "Output" / report).read_bytes()
+    assert not (output / "xva_zero_sensitivity_cva.csv").exists()
+    assert not (output / "XVA_SENSITIVITY_xva_0.csv").exists()
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"]
+    assert not manifest["complete"]
+    unsupported = next(row for row in manifest["artifacts"]
+                       if row["analytic"] == "xvaSensitivity")
+    assert unsupported["status"] == "UNSUPPORTED"
+    assert "share a resolved physical credit reference" in unsupported["blockers"][0]
+    assert _raw_hashes(candidate) == hashes
+
+
+def test_classic_distinct_counterparty_credit_references_remain_supported(
+    classic_xva_sources, tmp_path,
+):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_two_counterparty_case(case)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    actual = _execute(candidate)
+    assert expected.returncode == actual.returncode == 0
+    assert _rows(native / "Output", "xva_zero_sensitivity_cva.csv")
+    assert ((candidate / "Output/xva_zero_sensitivity_cva.csv").read_bytes()
+            == (native / "Output/xva_zero_sensitivity_cva.csv").read_bytes())
+    assert (candidate / "Output/XVA_xva_0.csv").read_bytes() == (
+        native / "Output/XVA_xva_0.csv").read_bytes()
     assert _raw_hashes(candidate) == hashes
 
 

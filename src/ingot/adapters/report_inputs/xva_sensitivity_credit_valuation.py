@@ -43,6 +43,33 @@ def require_classic_sensitivity_scope(run, shifts) -> None:
         raise UnsupportedInputError(
             "own-credit risk factors overlap the verified counterparty sensitivity scope: "
             f"{own_name} ({names})")
+    shared_reference_shifts = []
+    assembly = run.source.assembly
+    for role_name in ("pricing", "simulation"):
+        role = assembly.roles.get(role_name)
+        mappings = (role.selector.objects.get("DefaultCurves") if role is not None else None)
+        if mappings is None:
+            continue
+        names_by_reference = {}
+        for counterparty in counterparty_names:
+            reference = mappings.values.get(counterparty)
+            if reference:
+                names_by_reference.setdefault(reference, set()).add(counterparty)
+        for shift in shifts:
+            if shift.key.kind != "SURVIVAL_PROBABILITY":
+                continue
+            name = shift.label.name
+            reference = mappings.values.get(name)
+            aliases = names_by_reference.get(reference, set()) - {name} if reference else set()
+            if name in counterparty_names and aliases:
+                shared_reference_shifts.append((role_name, name, tuple(sorted(aliases))))
+    if shared_reference_shifts:
+        details = "; ".join(
+            f"{role} {name} shares its resolved default-curve reference with {', '.join(aliases)}"
+            for role, name, aliases in shared_reference_shifts)
+        raise UnsupportedInputError(
+            "classic XVA sensitivity cannot shift counterparties that share a resolved "
+            f"physical credit reference: {details}")
     if unsupported:
         own = tuple(shift.label.name for shift in unsupported
                     if own_name and shift.label.name == own_name)
