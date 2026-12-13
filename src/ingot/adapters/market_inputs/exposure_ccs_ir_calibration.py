@@ -15,6 +15,7 @@ from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.model_inputs.calibration_request_types import FactorCalibrationRequest
+from ingot.calibration.lgm.ore_exercise_boundary import OreExerciseBoundaryPolicy
 from ingot.calibration.lgm.pro_rata_fit import fit_pro_rata_lgm
 from ingot.calibration.lgm.swaption import normal_vol_from_price, source_curve_digest
 from ingot.calibration.lgm.types import CalibrationResult, LGMCalibrationSpec
@@ -42,6 +43,7 @@ class CcsIrCalibrationBasket:
     spec: LGMCalibrationSpec
     source_sha256: tuple[tuple[str, str], ...]
     discount_curve_role: str = "DiscountingCurves"
+    ore_exercise_policy: OreExerciseBoundaryPolicy | None = None
 
     def __post_init__(self) -> None:
         instruments = tuple(self.instruments)
@@ -87,6 +89,7 @@ def build_exposure_ccs_ir_calibration_inputs(
     source_files: Mapping[str, Path],
     quadrature_order: int = 32,
     bracket_steps: int = 64,
+    ore_bootstrap_tolerance: float | None = None,
 ) -> CcsIrCalibrationInputs:
     """Bind all selected source IR targets to ORE swap-index curve roles."""
     if role.role != "lgmcalibration":
@@ -201,6 +204,7 @@ def build_exposure_ccs_ir_calibration_inputs(
                 projection_references.append(bound_reference)
                 projections[instrument.projection_curve_digest] = projection_view
             model = request.source_configuration
+            exercise_policy = None
             try:
                 if model.value("Volatility/Calibrate").strip().upper() != "Y":
                     raise ValueError("volatility parameter is not selected for calibration")
@@ -209,6 +213,17 @@ def build_exposure_ccs_ir_calibration_inputs(
                 if model.value("Reversion/ParamType").strip().casefold() != "constant":
                     raise ValueError("nonconstant source LGM reversion is unsupported")
                 kappa = float(model.value("Reversion/InitialValue"))
+                if ore_bootstrap_tolerance is not None:
+                    # The request already resolved the complete currency/default
+                    # LGM block and validated its mandatory initial values.
+                    # LgmBuilder initializes every bootstrap segment from the
+                    # first value, irrespective of the configured time grid.
+                    volatility = next(parameter for parameter in request.parameters
+                                      if parameter.name == "Volatility")
+                    exercise_policy = OreExerciseBoundaryPolicy(
+                        initial_alpha=volatility.initial_values[0],
+                        bootstrap_tolerance=ore_bootstrap_tolerance,
+                    )
                 transform_shift = float(model.value("ParameterTransformation/ShiftHorizon", default="0.0"))
                 transform_scale = float(model.value("ParameterTransformation/Scaling", default="1.0"))
                 if (not isfinite(transform_shift) or transform_shift < 0.0
@@ -234,6 +249,7 @@ def build_exposure_ccs_ir_calibration_inputs(
                 projections, tuple(projection_references),
                 model.value("FloatSpreadMapping", default="proRata"),
                 spec, source_hashes, discount_curve_role="IndexForwardingCurves",
+                ore_exercise_policy=exercise_policy,
             )
     return CcsIrCalibrationInputs(baskets, role.role, source_hashes)
 
@@ -249,6 +265,7 @@ def fit_exposure_ccs_ir_basket(basket: CcsIrCalibrationBasket) -> CalibrationRes
             max_alpha=basket.spec.max_alpha, bracket_steps=basket.spec.bracket_steps,
             projection_curves=basket.projection_curves,
             float_spread_mapping=basket.float_spread_mapping,
+            ore_exercise_policy=basket.ore_exercise_policy,
         )
         instruments = tuple(basket.instruments)
         price_residuals = tuple(fitted.price_residuals)
@@ -273,6 +290,10 @@ def fit_exposure_ccs_ir_basket(basket: CcsIrCalibrationBasket) -> CalibrationRes
             fitted.alpha_times, fitted.alpha_values, fitted.model_prices,
             price_residuals, projection_digests,
         )
+        exercise_note = ""
+        if basket.ore_exercise_policy is not None:
+            exercise_note = "; exercise boundary=ORE QuantLib Brent/Bisection"
+            calibration_payload += (basket.ore_exercise_policy, exercise_note)
         calibration_digest = sha256(repr(calibration_payload).encode("utf-8")).hexdigest()
         price_ok = all(
             abs(residual) <= basket.spec.price_atol + basket.spec.price_rtol * abs(inst.target_price)
@@ -299,7 +320,7 @@ def fit_exposure_ccs_ir_basket(basket: CcsIrCalibrationBasket) -> CalibrationRes
             (f"INGOT analytic proRata LGM objective; source FloatSpreadMapping="
              f"{basket.float_spread_mapping}; source_curve_sha256="
              f"{basket.spec.source_curve_digest}; projection_curve_sha256="
-             f"{','.join(projection_digests)}; calibration_sha256={calibration_digest}"),
+             f"{','.join(projection_digests)}; calibration_sha256={calibration_digest}{exercise_note}"),
             projection_curve_digests=projection_digests,
         )
     else:

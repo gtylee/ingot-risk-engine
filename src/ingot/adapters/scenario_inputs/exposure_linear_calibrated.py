@@ -23,6 +23,9 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
     ExposureCCSLgmRun, generate_exposure_ccs_calibrated_run,
 )
+from ingot.adapters.scenario_inputs.exposure_linear_fx_scope import (
+    ordinary_fx_forward_option_scope,
+)
 from ingot.errors import UnsupportedInputError
 
 
@@ -47,6 +50,7 @@ class ExposureLinearCalibratedRun:
 def build_exposure_linear_calibrated_run(
     ore_xml: str | Path, *, path_count: int | None = None,
     assembly_override: ExposureMarketAssembly | None = None,
+    ordinary_ore_exercise_policy: bool = False,
 ) -> ExposureLinearCalibratedRun:
     """Resolve source IR/FX baskets, fit and generate the unmodified grid.
 
@@ -102,9 +106,20 @@ def build_exposure_linear_calibrated_run(
                               swaption_surfaces=swaption_surfaces,
                               fx_vol_surfaces=fx_vol_surfaces, fx_spots=fx_spots)
     assembly = replace(assembly, ccs_calibration_market=calibration)
+    # The exercise boundary prices source IR calibration helpers, not the
+    # portfolio's payoff. Keep the existing selector for ordinary swaps and
+    # forwards, and use the same policy on the verified ordinary FX option
+    # and forward route. Other source consumers retain their established fit.
+    use_ore_exercise_policy = ordinary_ore_exercise_policy and (
+        set(assembly.product_types) <= {"Swap", "FxForward"}
+        or ordinary_fx_forward_option_scope(assembly, projection.model.process)
+    )
+    ore_bootstrap_tolerance = (
+        projection.model.cross_asset.bootstrap_tolerance if use_ore_exercise_policy else None
+    )
     ir_inputs = build_exposure_ccs_ir_calibration_inputs(
         market=calibration, role=assembly.roles["lgmcalibration"].selector,
-        source_files=files,
+        source_files=files, ore_bootstrap_tolerance=ore_bootstrap_tolerance,
     )
     ir_results = {factor: fit_exposure_ccs_ir_basket(basket)
                   for factor, basket in ir_inputs.baskets.items()}

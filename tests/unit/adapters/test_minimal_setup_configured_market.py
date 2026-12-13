@@ -311,6 +311,18 @@ def test_configured_usd_market_fits_synthetic_ccs_ir_quote_and_prices_named_coup
     assert calibration.price_residuals[0] == pytest.approx(0.0, abs=1e-8)
     assert calibration.projection_curve_digests == (source_curve_digest(projection),)
 
+    from ingot.calibration.lgm.ore_exercise_boundary import OreExerciseBoundaryPolicy
+
+    assert request.cloned_from == "DEFAULT"
+    source_policy = OreExerciseBoundaryPolicy(
+        initial_alpha=request.parameters[0].initial_values[0],
+        bootstrap_tolerance=model_context.model.cross_asset.bootstrap_tolerance,
+    )
+    source_fit = fit_exposure_ccs_ir_basket(replace(basket, ore_exercise_policy=source_policy))
+    assert source_fit.success
+    assert source_fit.alpha_values == pytest.approx(calibration.alpha_values, abs=1e-9, rel=0)
+    assert source_fit.calibration_digest != calibration.calibration_digest
+
     coupon = instrument.floating_schedule[0]
     cashflow = CashflowSpec(
         "synthetic-usd-coupon", 0, 0, coupon.payment_date,

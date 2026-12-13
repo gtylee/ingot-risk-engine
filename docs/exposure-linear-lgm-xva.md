@@ -53,6 +53,16 @@ averaged overnight coupons use QuantExt's Takada log-discount approximation
 for the remaining accrual and pseudo daily historical fixings for the elapsed
 accrual. The exact original path grid is not augmented by product dates.
 
+
+The ordinary inactive-CSA FX forward/option XML route also accepts the
+reverse physical forward orientation of its selected pair when both
+directions share the same Following settlement convention with zero `SpotDays`.
+A common positive settlement lag is not supported for the reverse route. Bought and sold
+cashflows retain their contractual signs; local NPV is in the sold currency
+and the existing market quote is viewed reciprocally where necessary. This
+does not add inverse market quote loading, reverse cash-settled forwards or
+options, payment overrides, or balances remaining after their value date.
+
 Results expose the typed raw and float32-stored deflated cubes, netting and
 trade exposure profiles, CVA/DVA and all six FBA/FCA funding variants, and
 source and path identities. Netting is applied before positive/negative exposure.

@@ -89,8 +89,10 @@ def build_original_exposure_ccs_xva(
     own_obligor = xva_params.get("dvaName", "")
     if own_obligor:
         obligors.add(own_obligor)
+    # ORE PostProcess uses the simulation market for default and recovery.
+    # Do not conflate that with the separately shared report/funding curves.
     survival, recoveries, credit_refs, credit_provenance = build_selected_ccs_credit(
-        assembly, tuple(sorted(obligors)), credit_dates)
+        assembly, tuple(sorted(obligors)), credit_dates, market_role="simulation")
     credit_by_netting = {
         net: CreditInputs(credit_dates, survival[credit_refs[cp]],
                           survival[credit_refs[own_obligor]] if own_obligor else (1.0,) * len(credit_dates),

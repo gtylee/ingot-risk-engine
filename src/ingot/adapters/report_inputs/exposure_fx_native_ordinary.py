@@ -32,7 +32,10 @@ def build_native_fx_ordinary_reports(manifest, config, request, market, engine_f
     terms = {value.trade_id: value for value in options}
     npv_rows, cashflows = [], []
     live = set()
-    for row in manifest.npv_rows:
+    # ORE ReportWriter walks the portfolio's ordered TradeId map. Keep this
+    # a view for ordinary NPV/cashflow publication; within each trade use
+    # the original engine order (including an expected flow before premium).
+    for row in sorted(manifest.npv_rows, key=lambda row: row.trade_id):
         if row.maturity <= request.context.asof:
             continue
         live.add(row.trade_id)

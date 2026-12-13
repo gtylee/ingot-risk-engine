@@ -18,7 +18,7 @@ from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
     read_linear_xva_source_controls, requested_linear_adjustments,
 )
 from ingot.adapters.report_inputs.exposure_linear_active_csa import select_linear_active_terms
-from ingot.adapters.report_inputs.exposure_xva_credit_roles import require_shared_sensitivity_credit
+from ingot.adapters.report_inputs.exposure_xva_credit_roles import require_sensitivity_credit_mappings
 from ingot.adapters.scenario_inputs.exposure_linear_calibrated import ExposureLinearCalibratedRun
 from ingot.domain import RunRequest, ValuationContext
 from ingot.errors import UnsupportedInputError
@@ -79,7 +79,7 @@ def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_ba
     if allow_sensitivity_base or "xvaSensitivity" in assembly.report_request.active_by_name:
         own = params.get("dvaName", "")
         obligors = {*cp_by_net.values(), *([own] if own else [])}
-        require_shared_sensitivity_credit(assembly, obligors, analytic="xvaSensitivity")
+        require_sensitivity_credit_mappings(assembly, obligors, market_roles=("pricing", "simulation"))
     closeout_grid = source.calibrated_run.generated_paths.closeout_grid
     if controls.double_precision_cubes:
         simulation = ET.parse(assembly.source_files["simulationFile"]).getroot()

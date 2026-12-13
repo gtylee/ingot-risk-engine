@@ -68,6 +68,11 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
     market_run = generate_exposure_ccs_calibrated_run(
         assembly, ir_inputs, ir_results, fx_results, path_count=None,
     )
+    # This CCS mark lane emits a single default cube; a resolved paired grid
+    # would otherwise be flattened into extra depth-zero observations. In
+    # particular, explicit CloseOutLag=0D is a paired grid, not an absent lag.
+    if market_run.generated_paths.closeout_grid is not None:
+        raise UnsupportedInputError("paired close-out grids are unsupported for source CCS XVA")
     scenarios = market_run.generated_paths.scenarios
     source_model = parse_ore_simulation_model(
         assembly.source_files["simulationFile"].read_bytes())

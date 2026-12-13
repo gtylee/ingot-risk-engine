@@ -84,7 +84,7 @@ def _source_run(case):
     counterparties = {contract.netting_set: contract.counterparty
                       for contract in bindings.book.contracts}
     survival, recovery, refs, provenance = build_selected_ccs_credit(
-        assembly, tuple(sorted(set(counterparties.values()))), dates
+        assembly, tuple(sorted(set(counterparties.values()))), dates, market_role="pricing",
     )
     credits = tuple(
         (net, CreditInputs(

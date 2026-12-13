@@ -67,7 +67,7 @@ def built():
 
 def test_original_fx_manifest_emits_only_complete_deterministic_reports(built):
     assembly, _, _, manifest = built
-    assert set(manifest.reports) == {"npv.csv", ADDITIONAL_RESULTS_FILENAME, "curves_supported.csv", "curves_coverage.csv"}
+    assert set(manifest.reports) == {"npv.csv", ADDITIONAL_RESULTS_FILENAME, "curves.csv"}
     assert manifest.source_entrypoint_sha256 == sha256(ORE.read_bytes()).hexdigest()
     assert manifest.market_source_sha256 == assembly.source_sha256
     assert len(manifest.valuation_digest) == 64
@@ -87,11 +87,12 @@ def test_original_fx_manifest_emits_only_complete_deterministic_reports(built):
     assert statuses["cashflow"].status == UNSUPPORTED
     assert statuses["cashflow"].output_files == ("flows.csv",)
     assert "cashFlowResults" in statuses["cashflow"].blockers[0]
-    assert statuses["curves"].status == UNSUPPORTED
+    assert statuses["curves"].status == COMPLETE
     assert statuses["curves"].output_files == ("curves.csv",)
-    assert len(statuses["curves"].blockers) == 6
+    assert not statuses["curves"].blockers
+    assert statuses["curves"].row_count == 240
     assert manifest.curve_coverage is not None
-    assert len(manifest.curve_coverage.supported_column_names) == 31
+    assert len(manifest.curve_coverage.supported_column_names) == 37
     assert statuses["market_calibration"].status == UNSUPPORTED
     assert statuses["market_calibration"].output_files == (
         "todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv",
@@ -104,7 +105,7 @@ def test_original_fx_manifest_emits_only_complete_deterministic_reports(built):
     assert statuses["xva_exposure_profiles_by_trade"].status == UNSUPPORTED
     assert statuses["xva_cva"].status == UNSUPPORTED
     assert "flows.csv" not in manifest.reports
-    assert "curves.csv" not in manifest.reports
+    assert "curves.csv" in manifest.reports
     assert "cube.csv.gz" not in manifest.reports
 
 

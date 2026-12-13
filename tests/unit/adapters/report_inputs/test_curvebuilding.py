@@ -334,7 +334,7 @@ def test_inflation_missing_source_nominal_dependency_is_explicit():
     if not source.is_dir():
         pytest.skip("pinned raw ORE source checkout is unavailable")
     reference = "Inflation/ZACPI/ZACPI_ZC_Swaps"
-    values, blockers, residuals = build_inflation_series(
+    series = build_inflation_series(
         (("inflation", "ZACPI", reference),),
         curve_config=(source / "curveconfig.xml").read_bytes(),
         conventions=(source / "conventions.xml").read_bytes(),
@@ -343,5 +343,5 @@ def test_inflation_missing_source_nominal_dependency_is_explicit():
         yields={}, asof=date(2016, 2, 5), grid=(("1Y", date(2017, 2, 6)),),
         provenance="raw-source-missing-nominal",
     )
-    assert not values and not residuals
-    assert "selected inflation nominal dependency 'Yield/EUR/EUR1D' is unavailable" in blockers[reference]
+    assert not series.values and not series.residuals and not series.calibrations
+    assert "selected inflation nominal dependency 'Yield/EUR/EUR1D' is unavailable" in series.blockers[reference]

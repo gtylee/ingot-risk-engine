@@ -63,7 +63,7 @@ def _assert_partial_cli(ore_xml: Path, expected_files: tuple[str, ...], capsys) 
 def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fx.xml")
     _assert_partial_cli(ore_xml, (
-        "npv.csv", "additional_results.csv", "curves_supported.csv", "curves_coverage.csv", "flows.csv",
+        "npv.csv", "additional_results.csv", "curves.csv", "flows.csv",
         "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_FXFWD_EURUSD_10Y.csv",
         "exposure_trade_FX_CALL_OPTION_EURUSD_10Y.csv",
@@ -71,7 +71,8 @@ def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_pa
         "cva_sensitivity_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_A.csv",
         "todaysmarketcalibration_rates_scoped.csv",
         "todaysmarketcalibration_cashflows_rates_scoped.csv", "todaysmarketcalibration_coverage.json",
-        "ingot_original_report_manifest.json",
+        "todaysmarketcalibration_volatility_coverage.json",
+        "marketdata.csv", "fixings.csv", "dividends.csv", "ingot_original_report_manifest.json",
     ), capsys)
     import csv
     output = ore_xml.parent.parent / "Output/fx"
@@ -92,17 +93,27 @@ def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_pa
 def test_raw_fra_original_xml_publishes_ordered_npv_cashflow_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fra.xml")
     _assert_partial_cli(ore_xml, (
-        "npv.csv", "flows.csv", "curves_supported.csv", "curves_coverage.csv", "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
+        "npv.csv", "flows.csv", "curves.csv", "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_averageOIS.csv",
         "exposure_trade_averageOIS1.csv", "exposure_trade_averageOIS2.csv",
         "exposure_trade_fra1.csv", "xva.csv",
         "cva_sensitivity_nettingset_CPTY_A.csv", "colva_nettingset_CPTY_A.csv",
         "todaysmarketcalibration_rates_scoped.csv",
         "todaysmarketcalibration_cashflows_rates_scoped.csv", "todaysmarketcalibration_coverage.json",
-        "ingot_original_report_manifest.json",
+        "todaysmarketcalibration_volatility_scoped.csv",
+        "todaysmarketcalibration_volatility_coverage.json",
+        "marketdata.csv", "fixings.csv", "dividends.csv", "ingot_original_report_manifest.json",
     ), capsys)
     import csv
     output = ore_xml.parent.parent / "Output/fra"
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    artifacts = {item["name"]: item for item in manifest["artifacts"]}
+    assert (artifacts["curves"]["status"], artifacts["curves"]["row_count"]) == ("COMPLETE", 240)
+    assert artifacts["market_calibration"]["status"] == "PARTIAL"
+    with (output / "curves.csv").open() as stream:
+        curves = csv.DictReader(stream)
+        assert {"EUHICP", "UKRPI", "USCPI"} <= set(curves.fieldnames)
+        assert len(list(curves)) == 240
     with (output / "xva.csv").open() as stream:
         net = next(csv.DictReader(stream))
     assert float(net["CVA"]) == pytest.approx(69358.25, abs=0.01)
@@ -118,7 +129,7 @@ def test_raw_fra_original_xml_publishes_ordered_npv_cashflow_and_manifest(tmp_pa
 def test_raw_capfloor_original_xml_publishes_ordered_reports_and_manifest(tmp_path, capsys):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
     _assert_partial_cli(ore_xml, (
-        "npv.csv", "additional_results.csv", "flows.csv", "curves_supported.csv", "curves_coverage.csv",
+        "npv.csv", "additional_results.csv", "flows.csv", "curves.csv",
         "cube.csv.gz", "scenariodata.csv.gz", "rawcube.csv", "netcube.csv",
         "exposure_nettingset_CPTY_A.csv", "exposure_trade_collar_02.csv",
         "exposure_nettingset_CPTY_B.csv", "exposure_trade_cap_01.csv",
@@ -127,7 +138,8 @@ def test_raw_capfloor_original_xml_publishes_ordered_reports_and_manifest(tmp_pa
         "cva_sensitivity_nettingset_CPTY_B.csv", "colva_nettingset_CPTY_B.csv",
         "todaysmarketcalibration_rates_scoped.csv",
         "todaysmarketcalibration_cashflows_rates_scoped.csv", "todaysmarketcalibration_coverage.json",
-        "ingot_original_report_manifest.json",
+        "todaysmarketcalibration_volatility_coverage.json",
+        "marketdata.csv", "fixings.csv", "dividends.csv", "ingot_original_report_manifest.json",
     ), capsys)
 
 

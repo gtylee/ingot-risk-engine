@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
+from math import hypot, isfinite, sqrt
 from typing import Mapping
 
+from ingot.calibration.lgm.ore_exercise_boundary import (
+    OreExerciseBoundaryPolicy, ore_exercise_boundary, solve_ore_calibration_alpha,
+)
 from ingot.calibration.lgm.pro_rata import (
     _alpha_zeta, _compile_pricing_terms, _price_from_terms,
     compile_pro_rata_cashflows,
@@ -35,8 +38,12 @@ def fit_pro_rata_lgm(
     bracket_steps: int,
     projection_curves: Mapping[str, DateDiscountCurve] | None = None,
     float_spread_mapping: str = "proRata",
+    ore_exercise_policy: OreExerciseBoundaryPolicy | None = None,
 ) -> ProRataFitResult:
     """Bootstrap a piecewise alpha schedule from the configured mapping."""
+    if ore_exercise_policy is not None and not isinstance(ore_exercise_policy, OreExerciseBoundaryPolicy):
+        raise TypeError("typed ORE exercise boundary policy required")
+    boundary = ore_exercise_boundary if ore_exercise_policy is not None else None
     instruments = tuple(instruments)
     if (not isinstance(float_spread_mapping, str)
             or float_spread_mapping.strip().casefold() != "prorata"):
@@ -76,7 +83,19 @@ def fit_pro_rata_lgm(
             alpha_values = tuple(values + [alpha])
             return _price_from_terms(
                 compiled, _alpha_zeta(compiled.expiry, times[:index], alpha_values),
+                exercise_boundary=boundary,
             )
+
+        if ore_exercise_policy is not None:
+            try:
+                alpha = solve_ore_calibration_alpha(
+                    price, market_premium=inst.target_price, policy=ore_exercise_policy,
+                    max_alpha=max_alpha, bracket_steps=bracket_steps,
+                )
+            except ValueError as error:
+                raise ValueError(f"ORE proRata alpha fit failed at {inst.quote.quote_id}: {error}") from error
+            values.append(alpha)
+            continue
 
         low = price(0.0)
         if low > inst.target_price + 1e-10:
@@ -115,11 +134,19 @@ def fit_pro_rata_lgm(
 
     alpha_times = times[:-1]
     prices = tuple(
-        _price_from_terms(compiled, _alpha_zeta(compiled.expiry, alpha_times, tuple(values)))
+        _price_from_terms(
+            compiled, _alpha_zeta(compiled.expiry, alpha_times, tuple(values)),
+            exercise_boundary=boundary,
+        )
         for compiled in terms
     )
     targets = tuple(inst.target_price for inst in instruments)
     residuals = tuple(model - target for model, target in zip(prices, targets, strict=True))
+    if ore_exercise_policy is not None:
+        relative_rmse = hypot(*(error / target for error, target in
+                                zip(residuals, targets, strict=True))) / sqrt(len(targets))
+        if relative_rmse >= ore_exercise_policy.bootstrap_tolerance:
+            raise ArithmeticError("ORE proRata relative price RMSE exceeds source bootstrap tolerance")
     if (not all(isfinite(value) for value in (*values, *prices, *residuals))
             or max(map(abs, residuals)) > 1e-8):
         raise ArithmeticError("proRata calibration price residual exceeds 1e-8")

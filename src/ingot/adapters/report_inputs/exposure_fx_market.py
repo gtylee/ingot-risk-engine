@@ -1,6 +1,7 @@
 """Bounded source-backed additional results for the Exposure EUR/USD portfolio."""
 from __future__ import annotations
 from dataclasses import replace
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -12,7 +13,11 @@ from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
 from ingot.domain import EvaluatedFXForward, FXForward, RunRequest
 from ingot.market_types import BuiltMarket
 from ingot.market.fx import fx_spot_conversion_factor, physical_fx_forward_notional
-from ingot.adapters.report_inputs.exposure_fx_source import _market_fx_to_base, _required_text, _source_pay_date
+from ingot.adapters.report_inputs.exposure_fx_source import (
+    _FORWARD_SOURCE_PAIR, _market_fx_to_base, _required_text, _source_pay_date,
+)
+from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention, resolve_fx_value_date
+from ingot.market.ql_conventions import _bday
 from ingot.adapters.report_inputs.exposure_fx_types import ExposureFxAdditionalResultsError
 from ingot.adapters.report_inputs.exposure_fx_source import _portfolio_path
 
@@ -126,16 +131,51 @@ def _validate_source_engine(request: RunRequest) -> tuple[str, str]:
             )
     return ore_digest, engine_digest
 
-def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXForward, ...]:
+def _reverse_delivery_date(
+    trade: FXForward, *, request: RunRequest, pair: tuple[str, str],
+) -> date:
+    """Bind reciprocity to a single verified source convention, not to trade orientation."""
+    if (trade.settlement != "Physical" or trade.payment_date is not None
+            or trade.maturity < request.context.asof):
+        raise ExposureFxAdditionalResultsError(
+            "reverse physical FX forward requires a regular value date without a payment override")
+    direct = resolve_fx_spot_convention(request.conventions_file, pair[::-1])
+    reverse = resolve_fx_spot_convention(request.conventions_file, pair)
+    if (direct.identifier != reverse.identifier
+            or _bday(reverse.business_day_convention) != ql.Following):
+        raise ExposureFxAdditionalResultsError(
+            "reverse physical FX forward requires the same Following convention in both quote directions")
+    payment = resolve_fx_value_date(trade.maturity, reverse)
+    if payment != _source_pay_date(trade.maturity, request.conventions_file):
+        raise ExposureFxAdditionalResultsError(
+            "reverse physical FX forward payment differs from the verified ordinary convention")
+    if trade.maturity == request.context.asof and payment != trade.maturity:
+        raise ExposureFxAdditionalResultsError(
+            "reverse physical FX forward with a value date reached but unpaid balance is unsupported")
+    # The verified reverse route does not model FX scenario settlement carry
+    # between a value date and delivery. A shared lag is not sufficient.
+    if direct.spot_days != 0 or reverse.spot_days != 0:
+        raise ExposureFxAdditionalResultsError(
+            "reverse physical FX forward requires zero SpotDays in both source directions")
+    return payment
+
+
+def _evaluations(
+    request: RunRequest, market: BuiltMarket, *,
+    reciprocal_source_pair: tuple[str, str] | None = None,
+) -> tuple[EvaluatedFXForward, ...]:
     result = []
-    from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
     from ingot.market.evaluation import evaluate_cashflows
     for trade in request.portfolio:
         assert isinstance(trade, FXForward)
-        if (trade.bought_currency, trade.sold_currency) != ("EUR", "USD"):
-            raise ExposureFxAdditionalResultsError(
-                "only source-oriented EUR-bought/USD-sold physical forwards are supported"
-            )
+        pair = (trade.bought_currency, trade.sold_currency)
+        reverse_payment = None
+        if pair != _FORWARD_SOURCE_PAIR:
+            if (pair != _FORWARD_SOURCE_PAIR[::-1] or reciprocal_source_pair != pair[::-1]
+                    or reciprocal_source_pair not in market.fx_spots_asof):
+                raise ExposureFxAdditionalResultsError(
+                    "only the selected ordinary physical FX forward pair and its proven reciprocal are supported")
+            reverse_payment = _reverse_delivery_date(trade, request=request, pair=pair)
         if trade.settlement == "Cash":
             if (trade.settlement_currency != trade.sold_currency
                     or trade.fixing_date <= request.context.asof):
@@ -149,7 +189,8 @@ def _evaluations(request: RunRequest, market: BuiltMarket) -> tuple[EvaluatedFXF
                 fx_spot_conventions={trade.trade_id: convention})
             result.extend(evaluate_cashflows(resolved, (), market))
             continue
-        pay_date = trade.payment_date or _source_pay_date(trade.maturity, request.conventions_file)
+        pay_date = reverse_payment or trade.payment_date or _source_pay_date(
+            trade.maturity, request.conventions_file)
         if pay_date < trade.maturity:
             raise ExposureFxAdditionalResultsError("source FX pay date precedes contract value date")
         if pay_date < request.context.asof:
@@ -261,7 +302,6 @@ def _resolve_selected_market(
         }
     # ORE exposes a raw settlement spot for option/fixing forecasts and a
     # rolled as-of FX rate for conversion and deliverable forward valuation.
-    from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
     from ingot.market.ql_conventions import fx_value_date
     rolled = {}
     for pair, raw in spots.items():

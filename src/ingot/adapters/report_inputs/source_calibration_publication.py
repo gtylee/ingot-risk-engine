@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 
 from ingot.adapters.report_inputs.source_calibration_reports import (
     CALIBRATION_COVERAGE_FILENAME, build_requested_source_calibration_reports,
     requested_source_calibration_spec,
 )
+from ingot.adapters.report_inputs.source_calibration_canonical import assemble_canonical_calibration
 from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
 
 
-def attach_source_calibration_reports(bundle):
+def attach_source_calibration_reports(bundle, *, volatility_assembly=None, calibration_capture=None):
     """Keep publication transactional and explicitly distinguish scoped results."""
     if bundle.error or not bundle.reports:
         return bundle
@@ -23,7 +23,8 @@ def attach_source_calibration_reports(bundle):
         requested = requested_source_calibration_spec(bundle.entrypoint.read_bytes())
         if requested is None:
             return bundle
-        result = build_requested_source_calibration_reports(bundle.entrypoint)
+        result = (build_requested_source_calibration_reports(bundle.entrypoint, capture=calibration_capture)
+                  if calibration_capture is not None else build_requested_source_calibration_reports(bundle.entrypoint))
         if result is None:
             raise ValueError("requested today's-market calibration reports were not produced")
     except (ValueError, RuntimeError, ArithmeticError, OSError, KeyError) as exc:
@@ -55,7 +56,51 @@ def attach_source_calibration_reports(bundle):
                     coverage_file=CALIBRATION_COVERAGE_FILENAME,
                     unavailable_native_outputs=tuple(sorted(expected_names - set(result.files))))
     artifacts.append(artifact)
-    # A companion calculation cannot silently promote a bundle whose original
-    # route was incomplete for another reason.
-    return replace(bundle, reports=reports, artifacts=tuple(artifacts),
-                   complete=bundle.complete and result.complete)
+    if bundle.capability == "exposure_linear_lgm_original" and (not result.complete or calibration_capture is not None):
+        from ingot.adapters.report_inputs.source_volatility_reports import (
+            VOL_CALIBRATION_COVERAGE_FILENAME, build_source_volatility_reports,
+        )
+
+        vol = build_source_volatility_reports(
+            bundle.entrypoint, expected_source=dict(result.source_hashes), assembly=volatility_assembly,
+            capture=calibration_capture)
+        if vol is not None:
+            if set(reports) & set(vol.files):
+                raise ValueError("scoped volatility report collides with a source output")
+            reports.update(vol.files)
+            artifacts.append(dict(
+                name="market_calibration_volatility_scoped", analytic="curves", requested=True,
+                status="PARTIAL", output_files=tuple(vol.files), row_count=vol.row_count,
+                blockers=vol.blockers or ("scoped volatility metadata only; not full market calibration",),
+                coverage_file=VOL_CALIBRATION_COVERAGE_FILENAME,
+            ))
+    if calibration_capture is not None:
+        canonical, errors = assemble_canonical_calibration(
+            volatility_assembly, calibration_capture, artifacts=bundle.artifacts,
+            source_hashes=result.source_hashes)
+        if canonical is None:
+            artifact.update(status="PARTIAL", blockers=errors)
+        elif expected_names & {name.casefold() for name in reports}:
+            # Preserve already priced files; conflicting configured names
+            # must not be overwritten with calibration contents.
+            artifact.update(status="PARTIAL", blockers=("configured report collides with native calibration filenames",))
+        else:
+            reports.update(canonical.files)
+            artifact.update(
+                status="COMPLETE", output_files=tuple(canonical.files), unavailable_native_outputs=(),
+                blockers=(), row_count=canonical.row_count_details,
+                helper_cashflow_row_count=canonical.row_count_cashflows,
+                scope="ordinary PRICING and XVA native Today's Market calibration",
+                source_objects=canonical.receipt,
+                source_sha256={**volatility_assembly.source_sha256,
+                               "simulationFile": volatility_assembly.simulation_source.source_sha256},
+            )
+        # Scope-level views are diagnostics of the completed companion,
+        # rather than a second request for the same underlying calibration.
+        complete = (artifact["status"] == "COMPLETE"
+                    and all(row["status"] == "COMPLETE" for row in bundle.artifacts if row["requested"]))
+    else:
+        # Preserve existing routes and never promote a bundle that was
+        # incomplete for some other reason.
+        complete = bundle.complete and result.complete
+    return replace(bundle, reports=reports, artifacts=tuple(artifacts), complete=complete)

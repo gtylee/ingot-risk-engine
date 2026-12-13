@@ -40,7 +40,7 @@ def test_substituted_quote_tags_fail_source_closure_and_bootstrap(tmp_path,subst
     with pytest.raises(UnsupportedInputError,match="cap/floor quote"):
         load_market_snapshot(request)
     with pytest.raises(UnsupportedInputError,match="cap/floor quote"):
-        _quote_rows(SimpleNamespace(quote_values={substitute:.0075}),SPEC)
+        _quote_rows({substitute:.0075},SPEC)
 
 
 @pytest.mark.parametrize("flag",("true","1","Y","malformed",""))
@@ -72,14 +72,14 @@ def test_explicit_index_absolute_quote_preserves_exact_coordinate_and_duplicate_
                     if "CAPFLOOR/RATE_NVOL" in line)+"\n")
     snapshot=load_market_snapshot(request)
     assert indexed in snapshot.quote_values and KEY not in snapshot.quote_values
-    _,rows=_quote_rows(snapshot,SPEC)
+    _,rows=_quote_rows(snapshot.quote_values,SPEC)
     assert rows["1Y"][.01][1]==indexed
     duplicate=indexed[:-4]+"0.01000"
     path.write_text(tagged+f"\n20160205 {duplicate} .0075\n")
     with pytest.raises(UnsupportedInputError,match="duplicate selected cap/floor quote coordinate"):
         load_market_snapshot(request)
     with pytest.raises(ValueError,match="duplicate cap/floor strike"):
-        _quote_rows(SimpleNamespace(quote_values={KEY:.0075,indexed:.0075}),SPEC)
+        _quote_rows({KEY:.0075,indexed:.0075},SPEC)
 
 
 def test_wrong_currency_or_index_tenor_configuration_not_reinterpreted(tmp_path):

@@ -41,3 +41,28 @@ schema, nonnumeric fields and order match. The largest absolute monetary
 residual was about 2.0e-7, on notionals of one million or larger. Native
 inflation/volatility/commodity/equity companion rows remain outside the
 scoped report.
+
+## Scoped volatility companion
+
+On the ordinary linear Exposure simulation route, INGOT can also publish
+`todaysmarketcalibration_volatility_scoped.csv` with the native detail columns,
+and `todaysmarketcalibration_volatility_coverage.json` with per-object status
+and source receipts. These files do not replace the existing scoped yield
+files or make the full market calibration request complete.
+
+This companion builds only the surfaces demanded by the selected model
+calibration and simulation configuration. For example, a simulation can
+request a cap/floor surface with `Simulate=false` even when its portfolio
+contains no caps. The scope covers the validated direct ATM swaption
+matrices, normal term cap/floor stripping and ATM FX volatility with implicit
+ORE conventions. Different roles may select different physical surfaces;
+aliases of the same physical surface are reported once.
+
+There are no volatility helper cashflow rows. The empty diagnostic grid
+produces the native `isArbitrageFree=true` field; it is **not** an
+arbitrage test result. Requested diagnostic grids, an FX volatility
+configuration with only one curve link, and unsupported surface variants are
+identified as blockers rather than filled with synthetic values. A validated
+ATM FX surface with neither explicit curve link is a different case: ORE
+builds the surface without reporting calibration metadata for it. The
+coverage records that native absence separately.

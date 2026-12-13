@@ -298,7 +298,7 @@ def load_ore_exposure_model(
         raise UnsupportedInputError(
             "calibrated model overrides must cover exactly the active source factors")
 
-    adjustments, raw_adjustments = read_calendar_adjustments(calendar_path, process.calendar)
+    adjustments, raw_adjustments = read_calendar_adjustments(calendar_path, process.calendar, entrypoint=entrypoint)
     calendar_name = _calendar_name_from_ore_tokens(process.calendar)
     if calendar_name is None:
         raise UnsupportedInputError("ORE process calendar tokens have no supported calendar mapping")

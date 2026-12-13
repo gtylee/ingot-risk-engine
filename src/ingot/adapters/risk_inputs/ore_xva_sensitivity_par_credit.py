@@ -111,7 +111,7 @@ def aligned_credit_inputs(assembly, base_state, credit_shifts, credit_pillars):
         sample_dates = tuple(sorted(set((asof, *daily_dates,
                                          *(d.to_date() for d in pillar_dates)))))
         survival, recoveries, references, _digest = build_selected_ccs_credit(
-            assembly, (name,), sample_dates)
+            assembly, (name,), sample_dates, market_role="pricing")
         selected_ref = references[name]
         probabilities = tuple(float(value) for value in survival[selected_ref])
         if len(probabilities) != len(sample_dates) or probabilities[0] != 1.0:

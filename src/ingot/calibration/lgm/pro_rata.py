@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from math import erfc, exp, isfinite, sqrt
@@ -80,11 +81,21 @@ def _alpha_zeta(expiry: float, alpha_times: tuple[float, ...],
     return total
 
 
-def _exercise_boundary(terms: _ProRataPricingTerms, zeta: float) -> float:
+def _exercise_objective(
+    terms: _ProRataPricingTerms, zeta: float,
+) -> Callable[[float], float]:
     coefficients, loadings, constant = terms.coefficients, terms.loadings, terms.constant
+
     def signed_swap(state: float) -> float:
         return sum(c * exp(-h * state - 0.5 * h * h * zeta)
                    for c, h in zip(coefficients, loadings)) - constant
+
+    return signed_swap
+
+
+def _exercise_boundary(terms: _ProRataPricingTerms, zeta: float) -> float:
+    coefficients, loadings, constant = terms.coefficients, terms.loadings, terms.constant
+    signed_swap = _exercise_objective(terms, zeta)
 
     def value_and_derivative(state: float) -> tuple[float, float]:
         total = derivative = 0.0
@@ -180,12 +191,18 @@ def _exercise_boundary(terms: _ProRataPricingTerms, zeta: float) -> float:
     return 0.5 * (left + right)
 
 
-def _price_from_terms(terms: _ProRataPricingTerms, zeta: float) -> float:
+def _price_from_terms(
+    terms: _ProRataPricingTerms, zeta: float, *,
+    exercise_boundary: Callable[[Callable[[float], float]], float] | None = None,
+) -> float:
     coefficients, loadings, constant = terms.coefficients, terms.loadings, terms.constant
     if zeta <= 1e-24:
         sign = -1.0 if terms.payer else 1.0
         return max(sign * (sum(coefficients) - constant), 0.0)
-    root = _exercise_boundary(terms, zeta)
+    if exercise_boundary is None:
+        root = _exercise_boundary(terms, zeta)
+    else:
+        root = exercise_boundary(_exercise_objective(terms, zeta))
     scale = sqrt(zeta)
     if terms.payer:
         price = (constant * _normal_cdf(-root / scale)

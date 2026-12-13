@@ -50,7 +50,9 @@ def test_ore_trade_pfe_uses_pinned_native_whole_number_rounding(value, expected)
     assert [row["#TradeId"] for row in records] == ["T2", "T1"]
     assert [row["PFE"] for row in records] == [expected] * 2
     assert expected == f"{ql.ClosestRounding(0)(value):.0f}"
-    assert records[0]["EPE"] == "2" and records[0]["AllocatedENE"] == "-2"
+    # Native trade exposure uses the same zero-decimal Closest formatter
+    # for EPE and signed allocations; the PFE cases above are unchanged.
+    assert records[0]["EPE"] == "3" and records[0]["AllocatedENE"] == "-3"
     assert metrics["PFE"] == value
 
 

@@ -103,7 +103,8 @@ def test_common_heterogeneous_unsecured_source_marks_and_credit(original_sources
     trade_profiles=aggregate_exposures(stored,NettingAssignments(ids,ids),quantile=float(params.get("quantile","0.95")))
     own=params.get("dvaName","")
     obligors=tuple(sorted({*counterparties.values(), *([own] if own else [])}))
-    survival,recovery,refs,source_digest=build_selected_ccs_credit(run.assembly,obligors,dates)
+    survival,recovery,refs,source_digest=build_selected_ccs_credit(
+        run.assembly, obligors, dates, market_role="pricing")
     def credit(cp):
         ref=refs[cp];own_ref=refs.get(own)
         return CreditInputs(dates,survival[ref],

@@ -45,6 +45,10 @@ def _raw_source_case(tmp_path):
     sim.write(case / "simulation_ccs.xml")
     source = case / "ore_ccs.xml"
     config = ET.parse(source)
+    # This derived case tests the backend and transport, not calendar overrides.
+    # The stock file has effective adjustments and a separate refusal test.
+    setup = config.find("./Setup")
+    setup.remove(setup.find("./Parameter[@name='calendarAdjustment']"))
     config.find("./Analytics/Analytic[@type='curves']/Parameter[@name='active']").text = "N"
     config.find("./Setup/Parameter[@name='outputPath']").text = "Output"
     config.write(source)

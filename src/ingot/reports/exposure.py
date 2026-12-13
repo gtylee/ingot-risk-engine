@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date
-from math import isfinite, modf
+from math import isfinite
 from typing import Mapping, Sequence
 
 import QuantLib as ql
@@ -23,6 +23,7 @@ NET_FIELDS = ("EPE", "ENE", "PFE", "ExpectedCollateral", "BaselEE", "BaselEEE",
 # ExposureCalculator and ReportWriter use this convention independently of
 # the simulation/model clock that identifies the input exposure paths.
 _REPORT_CLOCK = "ACT/ACT(ISDA)"
+_NATIVE_FINANCIAL_ROUNDING = {precision: ql.ClosestRounding(precision) for precision in (0, 2)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,15 +58,11 @@ def _render(asof: date, maturity: date, reporting_currency: str, rows: Sequence[
         values = []
         for field in fields:
             value = number(row.values[field], field, nonnegative=field not in {"ExpectedCollateral", "AllocatedEPE", "AllocatedENE"})
-            if key_column == "TradeId" and field == "PFE":
-                # ORE's CSVFileReport applies QuantLib ClosestRounding at
-                # precision zero. Split at the integer to avoid pre-rounding
-                # a float just below the midpoint (as value + 0.5 can do).
-                fraction, whole = modf(value)
-                values.append(str(int(whole) + (fraction >= 0.5)))
-            else:
-                precision = 2 if key_column == "NettingSet" or field.startswith("TimeWeighted") else 0
-                values.append(format_number(value, precision))
+            precision = 2 if key_column == "NettingSet" or field.startswith("TimeWeighted") else 0
+            # Native CSVFileReport rounds the binary financial metric with
+            # QuantLib Closest, then formats it and publishes positive zero.
+            rounded = _NATIVE_FINANCIAL_ROUNDING[precision](value) or 0.0
+            values.append(format_number(rounded, precision))
         output.append((key, row.date.isoformat(), format_number(time, 6), *values))
     for key, group in grouped.items():
         if group[0].date != asof or any(b.date <= a.date or b.time <= a.time for a, b in zip(group, group[1:])):
