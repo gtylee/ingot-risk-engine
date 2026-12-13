@@ -24,6 +24,13 @@ def solve_bisection(
     low, high = lower, upper
     for _ in range(iterations):
         middle = (low + high) / 2.0
+        # Once rounding maps the midpoint to an endpoint, another iteration
+        # cannot narrow this floating-point bracket. The final residual check
+        # below still runs, and caller acceptance thresholds are unchanged.
+        # Preserve zero midpoints: their represented sign can affect callers
+        # with sign-sensitive objectives even when the bracket no longer narrows.
+        if middle != 0.0 and (middle == low or middle == high):
+            break
         middle_value = float(function(middle))
         if not isfinite(middle_value):
             raise ValueError("bisection function returned a non-finite value")
