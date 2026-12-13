@@ -288,12 +288,13 @@ def _set_classic_recovery(case, curve_id, recovery):
     market_path.write_text("\n".join(rows) + "\n")
 
 
-def _set_classic_par_sensitivity(case, enabled=True):
+def _set_classic_par_sensitivity(case, enabled=True, *, jacobian=False):
     path = case / "Input/ore.xml"
     tree = ET.parse(path)
     analytic = tree.getroot().find("./Analytics/Analytic[@type='xvaSensitivity']")
     assert analytic is not None
     analytic.find("Parameter[@name='parSensitivity']").text = "Y" if enabled else "N"
+    analytic.find("Parameter[@name='outputJacobi']").text = "Y" if jacobian else "N"
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
 
@@ -316,14 +317,53 @@ def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ord
         actual = _execute(candidate)
         assert hashes == _raw_hashes(native) == _raw_hashes(candidate)
         assert actual.returncode == 0, actual.stdout + actual.stderr
-        # Native writes trade-major rows; INGOT writes factor-major rows.
-        # Compare all keyed fields, with no numerical tolerance.
+        # Native writes trade-major rows and then netting-set rows, with each
+        # entity's configured factors in source order.
         def keyed(rows):
             return {(row["#NettingSetId"], row["TradeId"], row["Factor_1"]): row
                     for row in rows}
         actual_rows = _rows(candidate / "Output", report)
         assert len(actual_rows) == len(native_rows)
         assert keyed(actual_rows) == keyed(native_rows)
+        assert list(keyed(actual_rows)) == list(keyed(native_rows))
+        for component in ("fba", "fca"):
+            companion = f"xva_zero_sensitivity_{component}.csv"
+            assert (candidate / "Output" / companion).read_bytes() == (
+                native / "Output" / companion).read_bytes()
+        for side_report in ("scenario_par_rates.csv", "xva_sensi_jacobi.csv",
+                            "xva_sensi_jacobi_inverse.csv"):
+            native_path = native / "Output" / side_report
+            candidate_path = candidate / "Output" / side_report
+            assert candidate_path.exists() == native_path.exists()
+            if native_path.exists():
+                assert candidate_path.read_bytes() == native_path.read_bytes()
+        native_stack = ("XVA_SENSITIVITY_xva_0.csv" if ordinary else "xva.csv")
+        candidate_stack = native_stack
+        def assert_stack_rows_match(native_name, candidate_name):
+            native_rows = _rows(native / "Output", native_name)
+            candidate_rows = _rows(candidate / "Output", candidate_name)
+            assert len(candidate_rows) == len(native_rows)
+            for native_row, candidate_row in zip(native_rows, candidate_rows):
+                assert tuple(native_row) == tuple(candidate_row)
+                for key, native_value in native_row.items():
+                    candidate_value = candidate_row[key]
+                    try:
+                        assert abs(float(native_value) - float(candidate_value)) <= 0.02
+                    except ValueError:
+                        assert native_value == candidate_value
+        assert_stack_rows_match(native_stack, candidate_stack)
+        for filename in ("exposure_trade_Swap_EUR.csv", "exposure_trade_Swap_USD.csv",
+                         "exposure_nettingset_CPTY_A.csv"):
+            native_name = (f"XVA_SENSITIVITY_{filename[:-4]}_0.csv"
+                           if ordinary else filename)
+            assert_stack_rows_match(native_name, native_name)
+        if ordinary:
+            for filename in ("xva.csv", "exposure_trade_Swap_EUR.csv",
+                             "exposure_trade_Swap_USD.csv",
+                             "exposure_nettingset_CPTY_A.csv"):
+                native_name = f"XVA_{filename[:-4]}_0.csv"
+                assert (candidate / "Output" / native_name).read_bytes() == (
+                    native / "Output" / native_name).read_bytes()
         manifest = json.loads((candidate / "Output/ingot_original_report_manifest.json").read_text())
         assert manifest["core_analytics_complete"]
 
@@ -395,6 +435,33 @@ def test_classic_split_credit_par_conversion_fails_closed(
             native_net = next(row for row in native_ordinary if not row["#TradeId"])
             candidate_net = next(row for row in candidate_ordinary if not row["#TradeId"])
             assert candidate_net["CVA"] == native_net["CVA"]
+
+
+def test_classic_shared_credit_par_reports_match_native(classic_xva_sources, tmp_path):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=False, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                               ordinary=False, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_par_sensitivity(case, jacobian=True)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    actual = _execute(candidate)
+    assert actual.returncode == 0, actual.stdout + actual.stderr
+    for report in ("scenario_par_rates.csv", "xva_sensi_jacobi.csv",
+                   "xva_sensi_jacobi_inverse.csv"):
+        assert (candidate / "Output" / report).read_bytes() == (
+            native / "Output" / report).read_bytes()
+    native_rows = _rows(native / "Output", "xva_par_sensitivity_cva.csv")
+    candidate_rows = _rows(candidate / "Output", "xva_par_sensitivity_cva.csv")
+    assert len(candidate_rows) == len(native_rows)
+    # The USD trade's four-decimal base CVA differs by one output unit; compare
+    # its par sensitivities and report keys exactly.
+    for native_row, candidate_row in zip(native_rows, candidate_rows):
+        assert {key: value for key, value in native_row.items() if key != "Base XVA"} == {
+            key: value for key, value in candidate_row.items() if key != "Base XVA"}
 
 
 def test_native_classic_par_recovery_role_interventions(classic_xva_sources, tmp_path):

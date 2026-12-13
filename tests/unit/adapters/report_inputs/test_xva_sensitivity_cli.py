@@ -121,6 +121,10 @@ def test_classic_xva_base_preserves_cva_dva_and_trade_entity_keys():
         adjustments_by_trade={
             "TradeA": SimpleNamespace(cva=12.5, dva=2.25),
         },
+        funding_by_netting_set={"NetA": dict.fromkeys(
+            ("FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP"), 0.0)},
+        funding_by_trade={"TradeA": dict.fromkeys(
+            ("FBA", "FCA", "FBAexOwnSP", "FCAexOwnSP", "FBAexAllSP", "FCAexAllSP"), 0.0)},
     )
 
     valuation = _base_valuation(run, "common-draws")
@@ -128,6 +132,14 @@ def test_classic_xva_base_preserves_cva_dva_and_trade_entity_keys():
     assert valuation.draws_id == "common-draws"
     assert valuation.path_ids == (3, 7)
     assert dict(valuation.values) == {
-        XvaEntity("NetA"): {"CVA": 12.5, "DVA": 2.25},
-        XvaEntity("NetA", "TradeA"): {"CVA": 12.5, "DVA": 2.25},
+        XvaEntity("NetA"): {
+            "CVA": 12.5, "DVA": 2.25, "FBA": 0.0, "FCA": 0.0,
+            "FBAexOwnSP": 0.0, "FCAexOwnSP": 0.0,
+            "FBAexAllSP": 0.0, "FCAexAllSP": 0.0,
+        },
+        XvaEntity("NetA", "TradeA"): {
+            "CVA": 12.5, "DVA": 2.25, "FBA": 0.0, "FCA": 0.0,
+            "FBAexOwnSP": 0.0, "FCAexOwnSP": 0.0,
+            "FBAexAllSP": 0.0, "FCAexAllSP": 0.0,
+        },
     }
