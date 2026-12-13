@@ -96,7 +96,9 @@ relative credit bump, matching native ORE's separate valuation and shift
 contexts. Full classic scenario stacks are currently published only for pure
 counterparty-survival shifts; other risk-factor combinations are marked
 unsupported. Own-credit shifts are also outside this verified counterparty
-scope. When classic sensitivity is unsupported in a combined request, INGOT
+scope; a counterparty factor that shares the selected physical default-curve
+reference with the configured own obligor is rejected for the same reason.
+When classic sensitivity is unsupported in a combined request, INGOT
 retains the valid ordinary reports and retires any prior sensitivity stack
 outputs. Non-par sensitivity supports distinct pricing and simulation credit
 references. Par conversion and Jacobian output still require those references to agree: their helper conversion is rejected for split credit

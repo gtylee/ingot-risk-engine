@@ -39,10 +39,11 @@ from ingot.adapters.scenario_inputs.exposure_linear_calibrated import (
 )
 from ingot.adapters.report_inputs.xva_sensitivity_stacks import (
     build_classic_xva_sensitivity_stacks, csv_row_count, factor_name as _factor_name,
-    csv_text as _csv, jacobian_rows as _jacobian_rows,
+    csv_text as _csv,
     ordered_report_entities as _native_entity_order,
     ordered_report_shifts,
     ordered_scenarios as _native_scenario_order,
+    render_par_factor_side_reports,
     render_classic_xva_sensitivity_state,
     sensitivity_row_exceeds_threshold as _sensitivity_row_exceeds_threshold,
     scenario_factor_name as _scenario_factor_name,
@@ -312,40 +313,21 @@ def build_classic_xva_sensitivity_cli_reports(
                           "row_count": len(component_rows), "blockers": (),
                           "scope": f"source-helper par Jacobian conversion for {name} plus unconverted spot and volatility factors"}
                          for name, component_rows in par_rows_by_component.items())
-        scenario_par_rows = []
-        for key_index, key in enumerate(rates_keys):
-            shift = shifts[key]
-            label = _factor_name(shift).rsplit("/", 1)[0]
-            # ORE reports the configured one-sided par shock applied to the
-            # base helper quote. The risk-factor bump used to build the
-            # Jacobian is generally a different-sized raw market shock.
-            scenario_par_rows.append((label, f"{diagnostic.base_quotes[key_index]:.12f}",
-                                      f"{diagnostic.base_quotes[key_index] + shift.size:.12f}"))
-        reports["scenario_par_rates.csv"] = _csv(
-            ("#ParKey", "BaseParRate", "ScenarioParRate"), scenario_par_rows)
+        side_reports, scenario_par_count, jacobian_row_count = render_par_factor_side_reports(
+            diagnostic, sensitivity.shifts, jacobian, inverse, threshold,
+            include_jacobian=jacobian_requested)
+        reports.update(side_reports)
         artifacts.append({"name": "xva_sensitivity_scenario_par_rates",
                           "analytic": "xvaSensitivity", "requested": True,
                           "status": "COMPLETE", "output_files": ("scenario_par_rates.csv",),
-                          "row_count": len(scenario_par_rows), "blockers": (),
+                          "row_count": scenario_par_count, "blockers": (),
                           "scope": "source-helper base and configured scenario par quotes"})
         if jacobian_requested:
-            names = {shift.key: _factor_name(shift).rsplit("/", 1)[0]
-                     for shift in sensitivity.shifts}
-            labels = [names[key] for key in rates_keys]
-            jacobi_rows, inverse_rows = _jacobian_rows(
-                labels, jacobian, inverse, threshold)
-            # Native ORE uses these fixed filenames and only writes them when
-            # parSensitivity is enabled, regardless of the XML custom names.
-            jacobi_file = "xva_sensi_jacobi.csv"
-            inverse_file = "xva_sensi_jacobi_inverse.csv"
-            reports[jacobi_file] = _csv(
-                ("#ParFactor", "RawFactor", "ParSensitivity"), jacobi_rows)
-            reports[inverse_file] = _csv(
-                ("#RawFactor(z)", "ParFactor(c)", "dz/dc"), inverse_rows)
             artifacts.append({"name": "xva_sensitivity_jacobian", "analytic": "xvaSensitivity",
                               "requested": True, "status": "COMPLETE",
-                              "output_files": (jacobi_file, inverse_file),
-                              "row_count": len(jacobi_rows) + len(inverse_rows),
+                              "output_files": ("xva_sensi_jacobi.csv",
+                                               "xva_sensi_jacobi_inverse.csv"),
+                              "row_count": jacobian_row_count,
                               "blockers": (), "condition_number": diagnostic.condition})
     return reports, tuple(artifacts)
 

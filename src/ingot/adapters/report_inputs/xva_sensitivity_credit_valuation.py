@@ -18,9 +18,31 @@ def require_classic_sensitivity_scope(run, shifts) -> None:
         run.source, allow_sensitivity_base=True)
     counterparty_names = frozenset(counterparties.values())
     own_name = params.get("dvaName", "")
+    own_aliases = set()
+    if own_name:
+        assembly = run.source.assembly
+        for role_name in ("pricing", "simulation"):
+            mappings = assembly.roles[role_name].selector.objects.get("DefaultCurves")
+            references = mappings.values if mappings is not None else {}
+            own_reference = references.get(own_name)
+            if not own_reference:
+                raise UnsupportedInputError(
+                    f"selected {role_name} role has no default-curve mapping for own obligor {own_name}")
+            own_aliases.update(
+                counterparty for counterparty in counterparty_names
+                if references.get(counterparty) == own_reference)
+    own_overlap_names = ({own_name} & counterparty_names) | own_aliases
     unsupported = tuple(shift for shift in shifts if (
         shift.key.kind != "SURVIVAL_PROBABILITY"
         or shift.label.name not in counterparty_names))
+    own_overlap_shifts = tuple(shift for shift in shifts
+                               if shift.key.kind == "SURVIVAL_PROBABILITY"
+                               and shift.label.name in own_overlap_names)
+    if own_overlap_shifts:
+        names = ", ".join(dict.fromkeys(shift.label.name for shift in own_overlap_shifts))
+        raise UnsupportedInputError(
+            "own-credit risk factors overlap the verified counterparty sensitivity scope: "
+            f"{own_name} ({names})")
     if unsupported:
         own = tuple(shift.label.name for shift in unsupported
                     if own_name and shift.label.name == own_name)

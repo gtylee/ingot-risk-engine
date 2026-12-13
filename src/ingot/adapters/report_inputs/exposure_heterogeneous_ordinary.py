@@ -284,6 +284,19 @@ def _validate_report_ownership(ordinary, ordinary_artifacts, computed, path_arti
             owners.setdefault(filename, []).extend(
                 (group, name) for name in dict.fromkeys(names))
 
+    spellings_by_filesystem_name = {}
+    for filename, entries in owners.items():
+        spellings_by_filesystem_name.setdefault(filename.casefold(), []).append(
+            (filename, entries))
+    for spellings in spellings_by_filesystem_name.values():
+        filenames = {filename for filename, _entries in spellings}
+        if len(filenames) > 1:
+            entries = [entry for _filename, owned in spellings for entry in owned]
+            owners_text = ", ".join(f"{group}:{name}" for group, name in entries)
+            raise UnsupportedInputError(
+                "computed report filenames collide on a case-insensitive filesystem: "
+                f"{', '.join(sorted(filenames))} (owners: {owners_text})")
+
     replacements = set()
     for filename, entries in owners.items():
         if len(entries) == 1:

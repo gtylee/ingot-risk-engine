@@ -394,6 +394,29 @@ def _set_classic_two_counterparty_case(case):
     simulation_market.write(simulation_market_path, encoding="utf-8", xml_declaration=True)
 
 
+def _set_classic_own_credit_overlap(case, *, shared_reference):
+    entry = case / "Input/ore.xml"
+    ore = ET.parse(entry)
+    xva = ore.getroot().find("./Analytics/Analytic[@type='xva']")
+    assert xva is not None
+    own_name = "BANK" if shared_reference else "CPTY_A"
+    for name, value in (("dva", "Y"), ("dvaName", own_name)):
+        parameter = xva.find(f"Parameter[@name='{name}']")
+        if parameter is None:
+            parameter = ET.SubElement(xva, "Parameter", name=name)
+        parameter.text = value
+    ore.write(entry, encoding="utf-8", xml_declaration=True)
+    if shared_reference:
+        market_path = case.parent / "Input/todaysmarket.xml"
+        market = ET.parse(market_path)
+        defaults = market.getroot().find("DefaultCurves[@id='default']")
+        assert defaults is not None
+        counterparty_reference = defaults.findtext("DefaultCurve[@name='CPTY_A']")
+        assert counterparty_reference
+        defaults.find("DefaultCurve[@name='BANK']").text = counterparty_reference
+        market.write(market_path, encoding="utf-8", xml_declaration=True)
+
+
 @pytest.mark.parametrize("ordinary", (True, False), ids=("combined", "standalone"))
 def test_classic_xva_credit_roles_fail_closed(classic_xva_sources, tmp_path, ordinary):
     report = "xva_zero_sensitivity_cva.csv"
@@ -579,15 +602,21 @@ def test_classic_two_counterparty_report_order_matches_native(classic_xva_source
                               ordinary=True, sensitivity=True, split=False)
     for case in (native, candidate):
         _set_classic_two_counterparty_case(case)
+        _set_classic_par_sensitivity(case, jacobian=True)
     hashes = _raw_hashes(native)
     assert hashes == _raw_hashes(candidate)
     expected = _execute(native, native=True)
     assert expected.returncode == 0, expected.stdout + expected.stderr
     actual = _execute(candidate)
     assert actual.returncode == 0, actual.stdout + actual.stderr
-    for report in ("xva_zero_sensitivity_cva.csv", "XVA_SENSITIVITY_xva_0.csv"):
+    for report in ("xva_zero_sensitivity_cva.csv", "XVA_SENSITIVITY_xva_0.csv",
+                   "scenario_par_rates.csv", "xva_sensi_jacobi.csv"):
         assert (candidate / "Output" / report).read_bytes() == (
             native / "Output" / report).read_bytes()
+    native_inverse = _rows(native / "Output", "xva_sensi_jacobi_inverse.csv")
+    candidate_inverse = _rows(candidate / "Output", "xva_sensi_jacobi_inverse.csv")
+    assert [(row["#RawFactor(z)"], row["ParFactor(c)"]) for row in candidate_inverse] == [
+        (row["#RawFactor(z)"], row["ParFactor(c)"]) for row in native_inverse]
     sensitivity_rows = _rows(candidate / "Output", "xva_zero_sensitivity_cva.csv")
     assert [(row["TradeId"], row["#NettingSetId"], row["Factor_1"])
             for row in sensitivity_rows] == [
@@ -600,6 +629,47 @@ def test_classic_two_counterparty_report_order_matches_native(classic_xva_source
         ("", "CPTY_B", "SurvivalProbability/CPTY_B/0/1Y"),
         ("", "CPTY_B", "SurvivalProbability/CPTY_B/1/5Y"),
     ]
+    assert _raw_hashes(candidate) == hashes
+
+
+@pytest.mark.parametrize("shared_reference", (False, True),
+                         ids=("own-name-is-counterparty", "own-counterparty-share-curve"))
+def test_classic_own_credit_overlap_fails_closed_and_keeps_ordinary_reports(
+    classic_xva_sources, tmp_path, shared_reference,
+):
+    native = _classic_case(classic_xva_sources, tmp_path / "native",
+                           ordinary=True, sensitivity=True, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (native, candidate):
+        _set_classic_own_credit_overlap(case, shared_reference=shared_reference)
+    hashes = _raw_hashes(native)
+    assert hashes == _raw_hashes(candidate)
+    expected = _execute(native, native=True)
+    assert expected.returncode == 0, expected.stdout + expected.stderr
+    native_dva = _rows(native / "Output", "xva_zero_sensitivity_dva.csv")
+    if shared_reference:
+        # ORE treats aliases as distinct named scenario factors. The safe
+        # INGOT gate still refuses the ambiguous shared physical reference.
+        assert native_dva == []
+    else:
+        deltas = [float(row["Delta"]) for row in native_dva]
+        assert len(deltas) == 6 and any(value < 0 for value in deltas) and any(
+            value > 0 for value in deltas)
+    actual = _execute(candidate)
+    assert actual.returncode == 255
+    output = candidate / "Output"
+    for report in ("npv.csv", "XVA_xva_0.csv"):
+        assert (output / report).read_bytes() == (native / "Output" / report).read_bytes()
+    assert not (output / "xva_zero_sensitivity_dva.csv").exists()
+    assert not (output / "XVA_SENSITIVITY_xva_0.csv").exists()
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"]
+    assert not manifest["complete"]
+    unsupported = next(row for row in manifest["artifacts"]
+                       if row["analytic"] == "xvaSensitivity")
+    assert unsupported["status"] == "UNSUPPORTED"
+    assert "own-credit risk factors overlap" in unsupported["blockers"][0]
     assert _raw_hashes(candidate) == hashes
 
 
@@ -741,6 +811,64 @@ def test_classic_raw_cube_output_collision_fails_before_publication(
     manifest_path = output / "ingot_original_report_manifest.json"
     if manifest_path.exists():
         assert not json.loads(manifest_path.read_text())["core_analytics_complete"]
+
+
+@pytest.mark.parametrize("cube_name", (
+    "XVA_SENSITIVITY_xva_0.csv",
+    "xva_sensitivity_XVA_0.CSV",
+), ids=("exact-name", "case-only-name"))
+def test_classic_configured_cube_collision_with_sensitivity_is_fail_closed(
+    classic_xva_sources, tmp_path, cube_name,
+):
+    baseline = _classic_case(classic_xva_sources, tmp_path / "baseline",
+                             ordinary=True, sensitivity=False, split=False)
+    candidate = _classic_case(classic_xva_sources, tmp_path / "candidate",
+                              ordinary=True, sensitivity=True, split=False)
+    for case in (baseline, candidate):
+        entry = case / "Input/ore.xml"
+        tree = ET.parse(entry)
+        root = tree.getroot()
+        simulation = root.find("./Analytics/Analytic[@type='simulation']")
+        xva = root.find("./Analytics/Analytic[@type='xva']")
+        assert simulation is not None and xva is not None
+        simulation.find("Parameter[@name='cubeFile']").text = cube_name
+        xva.find("Parameter[@name='cubeFile']").text = cube_name
+        tree.write(entry, encoding="utf-8", xml_declaration=True)
+    baseline_result = _execute(baseline)
+    assert baseline_result.returncode == 0, baseline_result.stdout + baseline_result.stderr
+    baseline_cube = baseline / "Output" / cube_name
+    assert baseline_cube.is_file()
+    output = candidate / "Output"
+    output.mkdir()
+    unrelated = output / "unrelated-existing.txt"
+    unrelated.write_text("preserve this unrelated output\n")
+    actual = _execute(candidate, allow_existing_output=True)
+    assert actual.returncode == 255
+    assert "multiple owners" in (actual.stdout + actual.stderr) or (
+        "case-insensitive filesystem" in (actual.stdout + actual.stderr))
+    assert unrelated.read_text() == "preserve this unrelated output\n"
+    surviving_cube = output / cube_name
+    if surviving_cube.exists():
+        assert surviving_cube.read_bytes() == baseline_cube.read_bytes()
+    else:
+        assert not any(path.name.casefold() == cube_name.casefold()
+                       for path in output.iterdir())
+    assert not (output / "npv.csv").exists()
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert not manifest["core_analytics_complete"]
+    assert not manifest["complete"]
+    assert (cube_name in manifest["error"]
+            or cube_name.casefold() in manifest["error"].casefold())
+    assert "scenario_cube" in manifest["error"]
+    assert "xva_sensitivity_state_stacks" in manifest["error"]
+    assert manifest["computed_report_files"] == []
+    assert not any(cube_name.casefold() == filename.casefold()
+                   for artifact in manifest["artifacts"]
+                   for filename in artifact.get("output_files", ()))
+    assert not any(
+        artifact["analytic"] == "xvaSensitivity" and artifact["status"] == "COMPLETE"
+        and cube_name in artifact.get("output_files", ())
+        for artifact in manifest["artifacts"])
 
 
 def test_combined_xva_renames_semantic_reports_only(classic_xva_sources, tmp_path):

@@ -5,12 +5,12 @@ from types import SimpleNamespace
 from dataclasses import dataclass
 
 from ingot.adapters.report_inputs.xva_sensitivity_cli import (
-    _base_valuation, _jacobian_rows, _scenario_factor_name,
+    _base_valuation, _scenario_factor_name,
 )
 from ingot.adapters.report_inputs import xva_sensitivity_credit_valuation as credit_valuation
 from ingot.adapters.report_inputs.xva_sensitivity_stacks import (
-    ordered_report_entities, ordered_report_shifts, ordered_scenarios,
-    sensitivity_row_exceeds_threshold,
+    jacobian_rows as _jacobian_rows, ordered_report_entities, ordered_report_key_indices,
+    ordered_report_shifts, ordered_scenarios, sensitivity_row_exceeds_threshold,
 )
 from ingot.errors import UnsupportedInputError
 from ingot.market_risk.xva_sensitivity import XvaEntity
@@ -85,6 +85,8 @@ def test_classic_xva_report_order_uses_factor_name_numeric_index_and_trade_first
         XvaEntity("CPTY_A", "A_trade"), XvaEntity("CPTY_A", "Z_trade"),
         XvaEntity("CPTY_A"), XvaEntity("CPTY_B"),
     )
+    assert ordered_report_key_indices(
+        tuple(shift.key for shift in shifts), shifts) == (3, 2, 1, 0)
 
 
 def test_classic_xva_scenario_report_order_is_base_then_all_up_then_all_down():
@@ -108,20 +110,68 @@ def test_classic_xva_scenario_report_order_is_base_then_all_up_then_all_down():
     ]
 
 
-def test_classic_xva_scope_rejects_unverified_own_credit(monkeypatch):
+def _credit_scope_run(monkeypatch, *, own_name, counterparty, own_ref, counterparty_ref,
+                      pricing_own_ref=None, pricing_counterparty_ref=None):
     monkeypatch.setattr(credit_valuation, "_source_binding", lambda *_args, **_kwargs: (
-        {"dvaName": "BANK"}, None, None, {"Net": "CPTY_A"}, None, None, None))
-    run = SimpleNamespace(source=object())
-    own_credit_shift = SimpleNamespace(
+        {"dvaName": own_name}, None, None, {"Net": counterparty}, None, None, None))
+    simulation_mappings = SimpleNamespace(values={own_name: own_ref, counterparty: counterparty_ref})
+    pricing_mappings = SimpleNamespace(values={
+        own_name: pricing_own_ref or own_ref,
+        counterparty: pricing_counterparty_ref or counterparty_ref,
+    })
+    assembly = SimpleNamespace(roles={
+        "pricing": SimpleNamespace(selector=SimpleNamespace(objects={"DefaultCurves": pricing_mappings})),
+        "simulation": SimpleNamespace(selector=SimpleNamespace(objects={"DefaultCurves": simulation_mappings})),
+    })
+    return SimpleNamespace(source=SimpleNamespace(assembly=assembly))
+
+
+def _credit_shift(name):
+    return SimpleNamespace(
         key=SimpleNamespace(kind="SURVIVAL_PROBABILITY"),
-        label=OREFactorLabel("SurvivalProbability", "BANK", 0),
+        label=OREFactorLabel("SurvivalProbability", name, 0),
     )
+
+
+def test_classic_xva_scope_rejects_own_name_that_is_also_counterparty(monkeypatch):
+    run = _credit_scope_run(monkeypatch, own_name="CPTY_A", counterparty="CPTY_A",
+                             own_ref="Default/USD/SHARED", counterparty_ref="Default/USD/SHARED")
     try:
-        credit_valuation.require_classic_sensitivity_scope(run, (own_credit_shift,))
+        credit_valuation.require_classic_sensitivity_scope(run, (_credit_shift("CPTY_A"),))
     except UnsupportedInputError as error:
-        assert "own-credit risk factors are outside the verified classic sensitivity scope" in str(error)
+        assert "own-credit risk factors overlap" in str(error)
     else:
-        raise AssertionError("own-credit shift should fail closed")
+        raise AssertionError("own-credit overlap must fail closed")
+
+
+def test_classic_xva_scope_rejects_shared_own_counterparty_curve_alias(monkeypatch):
+    run = _credit_scope_run(monkeypatch, own_name="BANK", counterparty="CPTY_A",
+                             own_ref="Default/USD/SHARED", counterparty_ref="Default/USD/SHARED")
+    try:
+        credit_valuation.require_classic_sensitivity_scope(run, (_credit_shift("CPTY_A"),))
+    except UnsupportedInputError as error:
+        assert "own-credit risk factors overlap" in str(error)
+    else:
+        raise AssertionError("a shared own/counterparty curve must fail closed")
+
+
+def test_classic_xva_scope_rejects_pricing_role_own_counterparty_curve_alias(monkeypatch):
+    run = _credit_scope_run(
+        monkeypatch, own_name="BANK", counterparty="CPTY_A",
+        own_ref="Default/USD/BANK", counterparty_ref="Default/USD/CPTY_A",
+        pricing_own_ref="Default/USD/SHARED", pricing_counterparty_ref="Default/USD/SHARED")
+    try:
+        credit_valuation.require_classic_sensitivity_scope(run, (_credit_shift("CPTY_A"),))
+    except UnsupportedInputError as error:
+        assert "own-credit risk factors overlap" in str(error)
+    else:
+        raise AssertionError("a shared pricing-role own/counterparty curve must fail closed")
+
+
+def test_classic_xva_scope_allows_counterparty_curve_distinct_from_own(monkeypatch):
+    run = _credit_scope_run(monkeypatch, own_name="BANK", counterparty="CPTY_A",
+                             own_ref="Default/USD/BANK", counterparty_ref="Default/USD/CPTY_A")
+    credit_valuation.require_classic_sensitivity_scope(run, (_credit_shift("CPTY_A"),))
 
 
 @dataclass(frozen=True)

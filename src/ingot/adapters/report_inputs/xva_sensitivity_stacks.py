@@ -4,6 +4,8 @@ from __future__ import annotations
 import csv
 from io import StringIO
 
+import numpy as np
+
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
     render_original_exposure_linear_lgm_reports,
 )
@@ -107,6 +109,47 @@ def ordered_report_shifts(shifts):
         _numeric_label_index(shift.label.index))))
 
 
+def ordered_report_key_indices(keys, shifts):
+    """Return source-axis indices in native rendered factor order."""
+    key_positions = {key: index for index, key in enumerate(keys)}
+    if len(key_positions) != len(keys):
+        raise UnsupportedInputError("XVA report factor axes contain duplicate keys")
+    report_shifts = ordered_report_shifts(
+        tuple(shift for shift in shifts if shift.key in key_positions))
+    if len(report_shifts) != len(keys):
+        raise UnsupportedInputError("XVA report factor axis has an unresolved factor")
+    return tuple(key_positions[shift.key] for shift in report_shifts)
+
+
+def render_par_factor_side_reports(diagnostic, shifts, jacobian, inverse, threshold,
+                                   *, include_jacobian):
+    keys = diagnostic.keys
+    indices = ordered_report_key_indices(keys, shifts)
+    ordered_keys = tuple(keys[index] for index in indices)
+    by_key = {shift.key: shift for shift in shifts}
+    scenario_rows = []
+    for index, key in zip(indices, ordered_keys):
+        shift = by_key[key]
+        label = factor_name(shift).rsplit("/", 1)[0]
+        scenario_rows.append((label, f"{diagnostic.base_quotes[index]:.12f}",
+                              f"{diagnostic.base_quotes[index] + shift.size:.12f}"))
+    reports = {"scenario_par_rates.csv": csv_text(
+        ("#ParKey", "BaseParRate", "ScenarioParRate"), scenario_rows)}
+    jacobian_row_count = 0
+    if include_jacobian:
+        labels = [factor_name(by_key[key]).rsplit("/", 1)[0] for key in ordered_keys]
+        ordered_jacobian = jacobian[np.ix_(indices, indices)]
+        ordered_inverse = inverse[np.ix_(indices, indices)]
+        jacobi_rows, inverse_rows = jacobian_rows(
+            labels, ordered_jacobian, ordered_inverse, threshold)
+        reports["xva_sensi_jacobi.csv"] = csv_text(
+            ("#ParFactor", "RawFactor", "ParSensitivity"), jacobi_rows)
+        reports["xva_sensi_jacobi_inverse.csv"] = csv_text(
+            ("#RawFactor(z)", "ParFactor(c)", "dz/dc"), inverse_rows)
+        jacobian_row_count = len(jacobi_rows) + len(inverse_rows)
+    return reports, len(scenario_rows), jacobian_row_count
+
+
 def ordered_report_entities(entities):
     """Native sensitivity rows list trades first, then netting sets."""
     return tuple(sorted(entities, key=lambda entity: (
@@ -190,6 +233,7 @@ def build_classic_xva_sensitivity_stacks(base_xva, result, scenario_values, valu
 
 
 __all__ = ["build_classic_xva_sensitivity_stacks", "csv_row_count", "factor_name",
-           "jacobian_rows", "ordered_report_entities", "ordered_report_shifts",
+           "jacobian_rows", "ordered_report_entities", "ordered_report_key_indices",
+           "ordered_report_shifts", "render_par_factor_side_reports",
            "ordered_scenarios", "render_classic_xva_sensitivity_state",
            "scenario_factor_name", "sensitivity_row_exceeds_threshold", "csv_text"]
