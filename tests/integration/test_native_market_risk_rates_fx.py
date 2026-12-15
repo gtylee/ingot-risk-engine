@@ -121,7 +121,10 @@ def test_original_rates_fx_full_par_matrix_and_trade_risk_against_native(tmp_pat
     # The full native raw configuration also includes other asset families.
     native = {row["#Key"]: row for row in _rows(output / "sensitivity_config.csv")}
     candidate = list(csv.DictReader(StringIO(files["sensitivity_config.csv"])))
-    assert len(candidate) == 113
+    native_rates_fx = {key for key in native
+                       if key.split("/", 1)[0] in {"DiscountCurve", "IndexCurve", "FXSpot"}}
+    assert len(candidate) == len(native_rates_fx) == 210
+    assert {row["#Key"] for row in candidate} == native_rates_fx
     assert all(row == native[row["#Key"]] for row in candidate)
 
     # Compare both expanded sparse matrices as dense key-indexed objects;
