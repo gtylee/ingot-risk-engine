@@ -140,8 +140,48 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
 
     native = {r["#Key"]: r for r in _rows(output / "sensitivity_config.csv")}
     selected = list(csv.DictReader(StringIO(reports.files["sensitivity_config.csv"])))
-    assert len(native) == 436 and len(selected) == 321
+    assert len(native) == 436 and len(selected) == 436
     assert all(r == native[r["#Key"]] for r in selected)
+    selected_rate_fx = {r["#Key"] for r in selected
+                        if r["#Key"].split("/", 1)[0] in {"DiscountCurve", "IndexCurve", "FXSpot"}}
+    native_rate_fx = {key for key in native
+                      if key.split("/", 1)[0] in {"DiscountCurve", "IndexCurve", "FXSpot"}}
+    assert selected_rate_fx == native_rate_fx and len(selected_rate_fx) == 210
+    selected_zc = {r["#Key"] for r in selected if r["#Key"].startswith("ZeroInflationCurve/")}
+    native_zc = {key for key in native if key.startswith("ZeroInflationCurve/")}
+    assert selected_zc == native_zc and len(selected_zc) == 22
+    selected_spots = {r["#Key"] for r in selected if r["#Key"].startswith("EquitySpot/")}
+    native_spots = {key for key in native if key.startswith("EquitySpot/")}
+    assert selected_spots == native_spots and len(selected_spots) == 4
+    selected_survival = {r["#Key"] for r in selected if r["#Key"].startswith("SurvivalProbability/")}
+    native_survival = {key for key in native if key.startswith("SurvivalProbability/")}
+    assert selected_survival == native_survival and len(selected_survival) == 55
+    selected_optionlets = {r["#Key"] for r in selected if r["#Key"].startswith("OptionletVolatility/")}
+    native_optionlets = {key for key in native if key.startswith("OptionletVolatility/")}
+    assert selected_optionlets == native_optionlets and len(selected_optionlets) == 78
+    assert all(native[key]["Factor"] == "na" for key in native_optionlets
+               if key.rsplit("/", 1)[-1] in {"30", "31", "32", "33", "36", "37", "38", "39", "40"})
+    selected_fx_vol = {r["#Key"] for r in selected if r["#Key"].startswith("FXVolatility/")}
+    native_fx_vol = {key for key in native if key.startswith("FXVolatility/")}
+    assert selected_fx_vol == native_fx_vol and len(selected_fx_vol) == 8
+    selected_security = {r["#Key"] for r in selected if r["#Key"].startswith("SecuritySpread/")}
+    native_security = {key for key in native if key.startswith("SecuritySpread/")}
+    assert selected_security == native_security == {
+        "SecuritySpread/SECURITY_1/0", "SecuritySpread/SECURITY_2/0", "SecuritySpread/SECURITY_3/0"}
+    assert all(native[key]["BaseValue"] == "0.00000000" and native[key]["ShiftSize"] == "0.00010000"
+               for key in native_security)
+    selected_cds_vol = {r["#Key"] for r in selected if r["#Key"].startswith("CDSVolatility/")}
+    native_cds_vol = {key for key in native if key.startswith("CDSVolatility/")}
+    assert selected_cds_vol == native_cds_vol == {
+        "CDSVolatility/CDXIG/0", "CDSVolatility/CDXIG/1", "CDSVolatility/CDXIG/2"}
+    assert all(selected_row == native[selected_row["#Key"]]
+               for selected_row in selected if selected_row["#Key"].startswith("CDSVolatility/"))
+    selected_base_corr = {r["#Key"] for r in selected if r["#Key"].startswith("BaseCorrelation/")}
+    native_base_corr = {key for key in native if key.startswith("BaseCorrelation/")}
+    assert selected_base_corr == native_base_corr == {
+        f"BaseCorrelation/CDXIG/{index}" for index in range(5)}
+    assert all(selected_row == native[selected_row["#Key"]]
+               for selected_row in selected if selected_row["#Key"].startswith("BaseCorrelation/"))
     # Source native FX option display sentinel must never change actual
     # simulation volatility node values or finite-difference shifts.
     sentinel = [axis for axis in valuation.axes.values() if axis.reported_shift == 0.]
@@ -178,6 +218,163 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
     assert any(row.status == "source_invariant" and row.category == "trade_factor" for row in reports.coverage)
     assert any(row.status == "deferred" and row.identifier == "cashflow/flows.csv" for row in reports.coverage)
     assert not (ingot_case / "Output").exists()
+
+
+def test_inflation_inventory_omits_unselected_simulation_curve(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_inflation_inventory import (
+        build_configured_inflation_inventory,
+    )
+    root = tmp_path / "ingot-inflation-inventory"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    market = case / "Input/todaysmarket.xml"
+    tree = ET.parse(market)
+    section = tree.getroot().find("./ZeroInflationIndexCurves[@id='default']")
+    for node in list(section):
+        if node.tag == "ZeroInflationIndexCurve" and node.get("name") == "EUHICPXT":
+            section.remove(node)
+    tree.write(market, encoding="utf-8")
+    inventory = build_configured_inflation_inventory(case / "Input/ore_sensi.xml")
+    assert "ZeroInflationCurve/EUHICPXT" in inventory.omitted_factors
+    assert not any(entry.shift.key.kind == "ZERO_INFLATION_CURVE"
+                   and entry.shift.key.qualifier == "EUHICPXT" for entry in inventory.entries)
+
+
+def test_equity_spot_inventory_omits_unselected_market_curve(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_equity_spot_inventory import (
+        build_configured_equity_spot_inventory,
+    )
+    root = tmp_path / "ingot-equity-spot-inventory"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    market = case / "Input/todaysmarket.xml"
+    tree = ET.parse(market)
+    section = tree.getroot().find("./EquityCurves[@id='default']")
+    for node in list(section):
+        if node.tag == "EquityCurve" and node.get("name") == "FTSE":
+            section.remove(node)
+    tree.write(market, encoding="utf-8")
+    inventory = build_configured_equity_spot_inventory(case / "Input/ore_sensi.xml")
+    assert "EquitySpot/FTSE" in inventory.omitted_factors
+    assert not any(entry.shift.key.kind == "EQUITY_SPOT"
+                   and entry.shift.key.qualifier == "FTSE" for entry in inventory.entries)
+
+
+def test_credit_inventory_omits_missing_selected_default_curve(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_credit_inventory import build_configured_credit_inventory
+    root = tmp_path / "ingot-credit-inventory"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    market = case / "Input/todaysmarket.xml"
+    tree = ET.parse(market)
+    section = tree.getroot().find("./DefaultCurves[@id='default']")
+    for node in list(section):
+        if node.tag == "DefaultCurve" and node.get("name") == "CPTY_C":
+            section.remove(node)
+    tree.write(market, encoding="utf-8")
+    inventory = build_configured_credit_inventory(case / "Input/ore_sensi.xml")
+    assert "SurvivalProbability/CPTY_C" in inventory.omitted_factors
+    assert not any(entry.shift.key.kind == "SURVIVAL_PROBABILITY"
+                   and entry.shift.key.qualifier == "CPTY_C" for entry in inventory.entries)
+
+
+def test_optionlet_inventory_omits_unselected_simulation_strike(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_optionlet_inventory import (
+        build_configured_optionlet_inventory,
+    )
+    root = tmp_path / "ingot-optionlet-inventory"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    simulation = case / "Input/simulation.xml"
+    tree = ET.parse(simulation)
+    strikes_node = tree.getroot().find("./Market/CapFloorVolatilities/Strikes")
+    strikes = (strikes_node.text or "").split(",")
+    assert "0.02" in strikes
+    strikes_node.text = ",".join(value for value in strikes if value != "0.02")
+    tree.write(simulation, encoding="utf-8")
+    inventory = build_configured_optionlet_inventory(case / "Input/ore_sensi.xml")
+    assert inventory
+    assert all(entry.shift.key.coordinate_value("strike") != "0.02" for entry in inventory)
+
+
+def test_fx_vol_inventory_omits_missing_selected_source(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_fx_vol_inventory import build_configured_fx_vol_inventory
+    root = tmp_path / "ingot-fx-vol-inventory"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    market = case / "Input/todaysmarket.xml"
+    tree = ET.parse(market)
+    section = tree.getroot().find("./FxVolatilities[@id='default']")
+    for node in list(section):
+        if node.tag == "FxVolatility" and node.get("pair") == "EURGBP":
+            section.remove(node)
+    tree.write(market, encoding="utf-8")
+    inventory = build_configured_fx_vol_inventory(
+        case / "Input/ore_sensi.xml",
+        trade_ids=("SWAP_EUR", "SWAP_USD", "FXFWD_EURUSD_10Y"))
+    assert "FXVolatility/GBPEUR" in inventory.omitted_factors
+    assert not any(entry.shift.key.qualifier == "GBPEUR" for entry in inventory.entries)
+
+
+def test_security_spread_inventory_uses_selected_alias_and_omits_missing_mapping(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_security_spread_inventory import (
+        build_configured_security_spread_inventory,
+    )
+    root = tmp_path / "ingot-security-spread"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    market = case / "Input/todaysmarket.xml"
+    tree = ET.parse(market)
+    tm = tree.getroot()
+    ET.SubElement(tm, "Configuration", id="xois_eur").append(ET.Element("SecuritiesId"))
+    tm.find("./Configuration[@id='xois_eur']/SecuritiesId").text = "selected"
+    section = ET.SubElement(tm, "Securities", id="selected")
+    ET.SubElement(section, "Security", name="SECURITY_3").text = "Security/SECURITY_1"
+    tree.write(market, encoding="utf-8")
+    inventory = build_configured_security_spread_inventory(
+        case / "Input/ore_sensi.xml",
+        trade_ids=("SWAP_EUR", "SWAP_EUR_12Y", "SWAP_USD", "FXFWD_EURUSD_10Y"))
+    by_name = {entry.shift.key.qualifier: entry for entry in inventory.entries}
+    assert by_name["SECURITY_3"].shift.source_key.value == "BOND/YIELD_SPREAD/SECURITY_1"
+    assert by_name["SECURITY_2"].shift.source_key.value == "BOND/YIELD_SPREAD/SECURITY_2"
+
+    ET.SubElement(section, "Security", name="SECURITY_2").text = "Security/MISSING"
+    tree.write(market, encoding="utf-8")
+    incomplete = build_configured_security_spread_inventory(
+        case / "Input/ore_sensi.xml",
+        trade_ids=("SWAP_EUR", "SWAP_EUR_12Y", "SWAP_USD", "FXFWD_EURUSD_10Y"))
+    assert "SecuritySpread/SECURITY_2" in incomplete.omitted_factors
+    assert "SecuritySpread/SECURITY_3" not in incomplete.omitted_factors
+    assert "SECURITY_2" not in {entry.shift.key.qualifier for entry in incomplete.entries}
+
+
+def test_credit_volatility_inventories_omit_missing_selected_source_quotes(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_credit_vol_inventory import (
+        build_configured_base_correlation_inventory, build_configured_cds_vol_inventory,
+    )
+    root = tmp_path / "ingot-credit-vol-inventory"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    ore = case / "Input/ore_sensi.xml"
+    ids = ("SWAP_EUR", "SWAP_EUR_12Y", "SWAP_USD", "FXFWD_EURUSD_10Y")
+    market_data = root / "Examples/Input/market_20160205.txt"
+    lines = market_data.read_text().splitlines()
+    market_data.write_text("\n".join(line for line in lines
+                                    if "INDEX_CDS_OPTION/RATE_LNVOL/CDXIG/6M" not in line) + "\n")
+    cds = build_configured_cds_vol_inventory(ore, trade_ids=ids)
+    assert not any(entry.shift.key.qualifier == "CDXIG" for entry in cds.entries)
+    assert "CDSVolatility/CDXIG" in cds.omitted_factors
+
+    _archive_raw(root / "base-correlation")
+    base_case = root / "base-correlation/Examples/MarketRisk"
+    base_data = root / "base-correlation/Examples/Input/market_20160205.txt"
+    lines = base_data.read_text().splitlines()
+    base_data.write_text("\n".join(line for line in lines
+                                    if "CDS_INDEX/BASE_CORRELATION/CDXIG/1D/0.10" not in line) + "\n")
+    base = build_configured_base_correlation_inventory(base_case / "Input/ore_sensi.xml", trade_ids=ids)
+    assert len(base.entries) == 4
+    assert "BaseCorrelation/CDXIG" in base.omitted_factors
+    assert all(entry.shift.key.coordinate_value("pillar") != "0.1/1D" for entry in base.entries)
 
 
 @pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",

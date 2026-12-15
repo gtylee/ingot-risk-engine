@@ -6,9 +6,10 @@ from types import MappingProxyType
 from typing import Mapping
 
 from ingot.adapters.risk_inputs.ore_market_risk_rates_fx import MarketRiskRatesFxValuation
+from ingot.adapters.risk_inputs.market_risk_rates_fx_inventory import build_market_risk_rates_fx_inventory
 from ingot.reports.native_market_risk import (
     NativeRateFxTradeRisk, render_native_rate_fx_par_reports, render_native_rate_fx_scenarios,
-    render_native_rate_fx_sensitivities, render_native_risk_factor_configuration,
+    render_native_rate_fx_sensitivities, render_native_risk_factor_states, NativeRiskFactorState,
 )
 from ingot.reports.schema import csv_report
 
@@ -47,8 +48,12 @@ def build_market_risk_rates_fx_reports(valuation: MarketRiskRatesFxValuation) ->
             trades, ccy, scope.threshold, par=True, output_precision=output_precision))
     add(controls.get("scenarioOutputFile", "scenario.csv"),
         render_native_rate_fx_scenarios(trades, scope.threshold))
-    add("sensitivity_config.csv", render_native_risk_factor_configuration(
-        trades[0].result, valuation.base_nodes))
+    inventory = build_market_risk_rates_fx_inventory(
+        scope.entrypoint, trade_ids=scope.selected_trade_ids)
+    inventory_states = tuple(NativeRiskFactorState(
+        entry.shift, entry.base_value, entry.shift_size, entry.base_value, entry.shift_size)
+        for entry in inventory.entries)
+    add("sensitivity_config.csv", render_native_risk_factor_states(inventory_states))
     matrices = controls.get("outputJacobi", "N").strip().casefold() in {"y", "true", "1"}
     for name, content in render_native_rate_fx_par_reports(
             valuation.jacobian, valuation.par_rates, scope.sensitivity.shifts,
@@ -72,6 +77,10 @@ def build_market_risk_rates_fx_reports(valuation: MarketRiskRatesFxValuation) ->
                      f"{len(scope.sensitivity.cross_pairs)} source selected cross-gamma pairs"))
     coverage.append(("sensitivity_control", "ComputeGamma", "applied",
                      str(scope.sensitivity.compute_gamma)))
+    coverage.append(("sensitivity_output", "sensitivity_config.csv", "partial",
+                     f"{len(inventory_states)} source-built rates/FX rows; other configured families remain deferred"
+                     + (f"; absent simulation axes omitted: {', '.join(inventory.omitted_factors)}"
+                        if inventory.omitted_factors else "")))
     for control in ("recalibrateModels", "optimiseRiskFactors"):
         if control in controls:
             coverage.append(("sensitivity_control", control, "partial",

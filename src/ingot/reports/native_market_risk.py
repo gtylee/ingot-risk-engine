@@ -234,12 +234,15 @@ class NativeRiskFactorState:
     actual_shift: float
     reported_base: float
     reported_shift: float
+    reported_factor: str | None = None
 
     def __post_init__(self):
         if (any(not isfinite(v) for v in (self.base_value, self.actual_shift, self.reported_base,
                                            self.reported_shift))
                 or self.actual_shift <= 0 or self.reported_shift < 0):
             raise ValueError("invalid native factor configuration state")
+        if self.reported_factor is not None and not self.reported_factor.strip():
+            raise ValueError("reported factor label must be non-empty when supplied")
 
 
 def native_risk_factor_label(shift: ResolvedShift, *, bucket: bool = True) -> str:
@@ -251,7 +254,7 @@ def render_native_risk_factor_states(states: tuple[NativeRiskFactorState, ...]) 
         raise ValueError("native factor configuration requires unique semantic axes")
     validate_native_risk_factor_labels(row.shift for row in states)
     return csv_report(("Key", "Factor", "BaseValue", "ShiftSize"), [
-        (_label(row.shift, bucket=False), _label(row.shift),
+        (_label(row.shift, bucket=False), row.reported_factor or _label(row.shift),
          format_number(row.reported_base, 8), format_number(row.reported_shift, 8))
         for row in sorted(states, key=lambda row: _order(row.shift))])
 

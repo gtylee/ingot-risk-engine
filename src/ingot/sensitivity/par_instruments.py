@@ -65,7 +65,8 @@ def _without_todays_fixing(index: ql.IborIndex, today: ql.Date):
 def par_rate_and_pillar(spec: RateParInstrument, asof: ql.Date,
                         discount: ql.YieldTermStructure,
                         forwarding: ql.YieldTermStructure,
-                        *, at_par: bool, value: bool = True) -> tuple[float, ql.Date]:
+                        *, at_par: bool, value: bool = True,
+                        native_ore_index_binding: bool = False) -> tuple[float, ql.Date]:
     """Quote and latest relevant date with ORE par-helper conventions.
 
     ORE's Deposit uses the selected index's conventions with the configured
@@ -123,9 +124,9 @@ def par_rate_and_pillar(spec: RateParInstrument, asof: ql.Date,
                           discountingTermStructure=dh)
         pillar = swap.maturityDate()
     elif spec.instrument == "IRS":
-        if isinstance(index, ql.OvernightIndex) or any(
+        if ((isinstance(index, ql.OvernightIndex) and not native_ore_index_binding) or any(
                 item is None for item in (spec.fixed_tenor, spec.fixed_day_count,
-                                          spec.fixed_convention, spec.fixed_calendar)):
+                                          spec.fixed_convention, spec.fixed_calendar))):
             raise ParConversionError("par IRS requires a term index and fixed conventions")
         swap = ql.MakeVanillaSwap(
             term, index, 0.0, settlementDays=index.fixingDays(),

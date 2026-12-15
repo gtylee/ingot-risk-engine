@@ -146,6 +146,7 @@ def _option_only_dependencies(portfolio_path: Path, base_currency: str):
 def build_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
     additional_index_names: tuple[str, ...] = (), include_swap_extensions: bool = False,
+    additional_currencies: tuple[str, ...] = (),
 ) -> MarketRiskRatesFxScope:
     """Resolve selected plain swaps/FX forwards plus all par curve dependencies."""
     entrypoint = Path(ore_xml).resolve()
@@ -194,6 +195,11 @@ def build_market_risk_rates_fx_scope(
             currencies.update((trade.bought_currency, trade.sold_currency))
     sim_root = ET.parse(simulation_file).getroot()
     declared_indices = {node.text for node in sim_root.findall("./Market/Indices/Index")}
+    declared_currencies = {(node.text or "").strip() for node in sim_root.findall("./Market/Currencies/Currency")}
+    if (len(set(additional_currencies)) != len(additional_currencies)
+            or any(name not in declared_currencies for name in additional_currencies)):
+        raise UnsupportedSensitivityError("additional risk currencies must be source-declared in the simulation market")
+    currencies.update(additional_currencies)
     if (len(set(additional_index_names)) != len(additional_index_names)
             or any(name not in declared_indices or resolve_index(name).currency not in currencies
                    for name in additional_index_names)):
