@@ -142,3 +142,25 @@ def test_original_rates_fx_full_par_matrix_and_trade_risk_against_native(tmp_pat
     assert "cashflow/flows.csv" in {row["Identifier"] for row in coverage
                                     if row["Status"] == "deferred"}
     assert not (ingot_case / "Output").exists()
+
+
+def test_market_risk_rates_fx_inventory_omits_missing_simulation_base_axis(tmp_path):
+    """Do not synthesize a config value when ORE has no simulation base axis."""
+    from ingot.adapters.risk_inputs.market_risk_rates_fx_inventory import (
+        build_market_risk_rates_fx_inventory,
+    )
+    ingot_tree = tmp_path / "ingot-missing-market"
+    _archive_raw(ingot_tree)
+    case = ingot_tree / "Examples/MarketRisk"
+    simulation = case / "Input/simulation.xml"
+    tree = ET.parse(simulation)
+    root = tree.getroot()
+    for node in root.findall("./Market/Indices/Index"):
+        if node.text == "GBP-SONIA":
+            root.find("./Market/Indices").remove(node)
+    tree.write(simulation, encoding="utf-8")
+    inventory = build_market_risk_rates_fx_inventory(
+        case / "Input/ore_sensi.xml", trade_ids=_TRADES)
+    assert "IndexCurve/GBP-SONIA" in inventory.omitted_factors
+    assert not any(entry.shift.key.kind == "INDEX_CURVE"
+                   and entry.shift.key.qualifier == "GBP-SONIA" for entry in inventory.entries)

@@ -171,3 +171,17 @@ curve/ordinary-price route; the source's requested simulation and portfolio
 details remain unsupported, so this is not full XVA or portfolio parity.
 The opt-in check is `tests/integration/test_bfrr_source_role_parity.py` and
 requires the raw `Input` and independent native `Output` directories.
+
+## Source-backed sensitivity configuration
+
+The combined MarketRisk adapter can publish configuration rows from the
+selected simulation and sensitivity market axes independently of supported
+trade valuation. The fixture in
+`tests/integration/test_native_market_risk_combined.py` compares the complete
+configuration key inventory against a fresh run of pinned native ORE:
+436 keys, with every reported field equal at native CSV precision.
+
+Credit-volatility, base-correlation and security-spread configuration rows
+are not evidence of corresponding scenario P&L support. The broad request
+remains partial. Source-negative controls omit rows whose selected inputs
+are missing instead of synthesizing fallback quotes.
