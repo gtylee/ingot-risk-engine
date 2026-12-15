@@ -140,7 +140,7 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
 
     native = {r["#Key"]: r for r in _rows(output / "sensitivity_config.csv")}
     selected = list(csv.DictReader(StringIO(reports.files["sensitivity_config.csv"])))
-    assert len(native) == 436 and len(selected) == 428
+    assert len(native) == 436 and len(selected) == 436
     assert all(r == native[r["#Key"]] for r in selected)
     selected_rate_fx = {r["#Key"] for r in selected
                         if r["#Key"].split("/", 1)[0] in {"DiscountCurve", "IndexCurve", "FXSpot"}}
@@ -170,6 +170,18 @@ def test_combined_original_rates_fx_equity_credit_against_same_input_native(tmp_
         "SecuritySpread/SECURITY_1/0", "SecuritySpread/SECURITY_2/0", "SecuritySpread/SECURITY_3/0"}
     assert all(native[key]["BaseValue"] == "0.00000000" and native[key]["ShiftSize"] == "0.00010000"
                for key in native_security)
+    selected_cds_vol = {r["#Key"] for r in selected if r["#Key"].startswith("CDSVolatility/")}
+    native_cds_vol = {key for key in native if key.startswith("CDSVolatility/")}
+    assert selected_cds_vol == native_cds_vol == {
+        "CDSVolatility/CDXIG/0", "CDSVolatility/CDXIG/1", "CDSVolatility/CDXIG/2"}
+    assert all(selected_row == native[selected_row["#Key"]]
+               for selected_row in selected if selected_row["#Key"].startswith("CDSVolatility/"))
+    selected_base_corr = {r["#Key"] for r in selected if r["#Key"].startswith("BaseCorrelation/")}
+    native_base_corr = {key for key in native if key.startswith("BaseCorrelation/")}
+    assert selected_base_corr == native_base_corr == {
+        f"BaseCorrelation/CDXIG/{index}" for index in range(5)}
+    assert all(selected_row == native[selected_row["#Key"]]
+               for selected_row in selected if selected_row["#Key"].startswith("BaseCorrelation/"))
     # Source native FX option display sentinel must never change actual
     # simulation volatility node values or finite-difference shifts.
     sentinel = [axis for axis in valuation.axes.values() if axis.reported_shift == 0.]
@@ -334,6 +346,35 @@ def test_security_spread_inventory_uses_selected_alias_and_omits_missing_mapping
     assert "SecuritySpread/SECURITY_2" in incomplete.omitted_factors
     assert "SecuritySpread/SECURITY_3" not in incomplete.omitted_factors
     assert "SECURITY_2" not in {entry.shift.key.qualifier for entry in incomplete.entries}
+
+
+def test_credit_volatility_inventories_omit_missing_selected_source_quotes(tmp_path):
+    from ingot.adapters.risk_inputs.market_risk_credit_vol_inventory import (
+        build_configured_base_correlation_inventory, build_configured_cds_vol_inventory,
+    )
+    root = tmp_path / "ingot-credit-vol-inventory"
+    _archive_raw(root)
+    case = root / "Examples/MarketRisk"
+    ore = case / "Input/ore_sensi.xml"
+    ids = ("SWAP_EUR", "SWAP_EUR_12Y", "SWAP_USD", "FXFWD_EURUSD_10Y")
+    market_data = root / "Examples/Input/market_20160205.txt"
+    lines = market_data.read_text().splitlines()
+    market_data.write_text("\n".join(line for line in lines
+                                    if "INDEX_CDS_OPTION/RATE_LNVOL/CDXIG/6M" not in line) + "\n")
+    cds = build_configured_cds_vol_inventory(ore, trade_ids=ids)
+    assert not any(entry.shift.key.qualifier == "CDXIG" for entry in cds.entries)
+    assert "CDSVolatility/CDXIG" in cds.omitted_factors
+
+    _archive_raw(root / "base-correlation")
+    base_case = root / "base-correlation/Examples/MarketRisk"
+    base_data = root / "base-correlation/Examples/Input/market_20160205.txt"
+    lines = base_data.read_text().splitlines()
+    base_data.write_text("\n".join(line for line in lines
+                                    if "CDS_INDEX/BASE_CORRELATION/CDXIG/1D/0.10" not in line) + "\n")
+    base = build_configured_base_correlation_inventory(base_case / "Input/ore_sensi.xml", trade_ids=ids)
+    assert len(base.entries) == 4
+    assert "BaseCorrelation/CDXIG" in base.omitted_factors
+    assert all(entry.shift.key.coordinate_value("pillar") != "0.1/1D" for entry in base.entries)
 
 
 @pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
