@@ -39,7 +39,8 @@ def par_controls(parameters: Mapping[str, str]) -> tuple[bool, bool]:
 def resolve_par_instruments(sensitivity_file: Path, conventions_file: Path,
                             shifts: Sequence[ResolvedShift],
                             overrides: Mapping[str, IndexOverrideSpec],
-                            *, base_currency: str | None = None
+                            *, base_currency: str | None = None,
+                            native_ore_index_binding: bool = False
                             ) -> tuple[RateParInstrument | CrossCurrencyParInstrument, ...]:
     """Select configured DEP, OIS, vanilla IRS, FXF and resettable XBS helpers."""
     root = ET.parse(sensitivity_file).getroot()
@@ -122,7 +123,10 @@ def resolve_par_instruments(sensitivity_file: Path, conventions_file: Path,
                 raise UnsupportedSensitivityError("subperiod par IRS is outside this scope")
             conv = _swap_convention(conventions, convention_id)
             index_name = index_name or conv.index_name
-            if index_name != conv.index_name:
+            # ORE selects the curve index from the risk-factor key passed to
+            # makeSwap(); the convention supplies fixed-leg terms. Some
+            # configured factors intentionally combine those.
+            if index_name != conv.index_name and not native_ore_index_binding:
                 raise UnsupportedSensitivityError("par IRS convention index differs from selected index")
             frequency = {"annual": "1Y", "semiannual": "6M", "quarterly": "3M",
                          "monthly": "1M"}.get(conv.fixed_frequency.casefold())
@@ -152,6 +156,7 @@ def resolve_par_instruments(sensitivity_file: Path, conventions_file: Path,
 
 def par_quotes_and_pillars(instruments: Sequence[RateParInstrument | CrossCurrencyParInstrument], market: BuiltMarket,
                            *, at_par: bool, value: bool = True,
+                           native_ore_index_binding: bool = False,
                            discount_index_curves: Mapping[str, ql.YieldTermStructure] | None = None
                            ) -> tuple[dict[RiskFactorKey, float], dict[RiskFactorKey, ql.Date]]:
     """Create helpers on the selected simulated market, or resolve dates only."""
@@ -184,8 +189,9 @@ def par_quotes_and_pillars(instruments: Sequence[RateParInstrument | CrossCurren
                     raise UnsupportedSensitivityError("selected par helper has an unresolved curve")
                 if spec.single_curve:
                     discount = forward
-                rate, pillar = par_rate_and_pillar(spec, asof, discount, forward,
-                                                   at_par=at_par, value=value)
+                rate, pillar = par_rate_and_pillar(
+                    spec, asof, discount, forward, at_par=at_par, value=value,
+                    native_ore_index_binding=native_ore_index_binding)
                 rates[spec.key] = rate
                 dates[spec.key] = pillar
     finally:
