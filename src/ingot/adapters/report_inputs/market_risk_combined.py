@@ -16,6 +16,9 @@ from ingot.adapters.risk_inputs.market_risk_equity_spot_inventory import (
 from ingot.adapters.risk_inputs.market_risk_credit_inventory import build_configured_credit_inventory
 from ingot.adapters.risk_inputs.market_risk_optionlet_inventory import build_configured_optionlet_inventory
 from ingot.adapters.risk_inputs.market_risk_fx_vol_inventory import build_configured_fx_vol_inventory
+from ingot.adapters.risk_inputs.market_risk_security_spread_inventory import (
+    build_configured_security_spread_inventory,
+)
 from ingot.reports.market_risk_sensitivity import MarketRiskSensitivityCoverageRow
 from ingot.reports.native_market_risk import (
     NativeRateFxTradeRisk, NativeRiskFactorState, native_risk_factor_label,
@@ -109,6 +112,9 @@ def build_combined_market_risk_reports(valuation: CombinedMarketRiskValuation) -
     fx_vol_inventory = (build_configured_fx_vol_inventory(
         valuation.entrypoint, trade_ids=inventory_trade_ids)
         if inventory_trade_ids else None)
+    security_spread_inventory = (build_configured_security_spread_inventory(
+        valuation.entrypoint, trade_ids=inventory_trade_ids)
+        if inventory_trade_ids else None)
     inventory_states = tuple(NativeRiskFactorState(
         entry.shift, entry.base_value, entry.shift_size, entry.base_value, entry.shift_size)
         for entry in inventory.entries)
@@ -133,6 +139,10 @@ def build_combined_market_risk_reports(valuation: CombinedMarketRiskValuation) -
         entry.shift, entry.base_value, entry.actual_shift,
         entry.reported_base, entry.reported_shift)
         for entry in fx_vol_inventory.entries if entry.shift.key not in valuation.axes) if fx_vol_inventory else ()
+    security_spread_states = tuple(NativeRiskFactorState(
+        entry.shift, entry.base_value, entry.shift_size, entry.base_value, entry.shift_size)
+        for entry in security_spread_inventory.entries
+        if entry.shift.key not in valuation.axes) if security_spread_inventory else ()
     inventory_keys = ({entry.shift.key for entry in inventory.entries}
                       | {entry.shift.key for entry in inflation_inventory.entries}
                       if inflation_inventory else {entry.shift.key for entry in inventory.entries})
@@ -144,7 +154,7 @@ def build_combined_market_risk_reports(valuation: CombinedMarketRiskValuation) -
         and key not in inventory_keys)
     add("sensitivity_config.csv", render_native_risk_factor_states(
         inventory_states + inflation_states + equity_states + credit_states + optionlet_states
-        + fx_vol_states + other_states))
+        + fx_vol_states + security_spread_states + other_states))
     matrix = valuation.par_matrix
     for name, result in render_native_rate_fx_par_reports(
             matrix, matrix.par_rates, matrix.shifts,
@@ -224,6 +234,14 @@ def build_combined_market_risk_reports(valuation: CombinedMarketRiskValuation) -
                        for key in valuation.axes):
                 cover("scenario_factor_inventory", factor, "deferred",
                       "configured survival factor lacks a selected source hazard curve")
+    if security_spread_inventory:
+        for entry in security_spread_inventory.entries:
+            cover("scenario_factor_inventory", native_risk_factor_label(entry.shift), "computed",
+                  f"source-selected security quote base {entry.base_value:.15g}; "
+                  f"absolute shift {entry.shift_size:.15g}; trade-level risk coverage recorded separately")
+        for factor in security_spread_inventory.omitted_factors:
+            cover("scenario_factor_inventory", factor, "deferred",
+                  "configured security spread lacks a selected simulation security, curve mapping, or quote")
     for family, identifier in valuation.configured_factor_entries:
         ore_type = _FAMILY_LABELS.get(family)
         qualifier = identifier.split("=", 1)[-1]
