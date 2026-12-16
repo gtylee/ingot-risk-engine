@@ -420,6 +420,8 @@ def test_original_source_sifma_has_pricing_but_no_native_sensitivity(tmp_path):
 @pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
                     reason="fresh native mixed ordinary comparison is opt-in")
 def test_original_source_mixed_ordinary_reports_match_native(tmp_path):
+    from decimal import Decimal
+
     from ingot.cli import main
 
     executable = Path(os.environ.get(
@@ -454,7 +456,10 @@ def test_original_source_mixed_ordinary_reports_match_native(tmp_path):
                 candidate_value = candidate_rows[key][column]
                 if candidate_value == native_value:
                     continue
-                assert float(candidate_value) == pytest.approx(
-                    float(native_value), abs=_PUBLICATION_THRESHOLD, rel=0), (key, column)
+                # Converted notionals retain the existing two-decimal report tolerance.
+                tolerance = (_REPORT_TOLERANCE if column == "Notional(Base)"
+                             else _PUBLICATION_THRESHOLD)
+                assert abs(Decimal(candidate_value) - Decimal(native_value)) <= Decimal(
+                    str(tolerance)), (key, column)
         assert any(r["name"] == f"analytic:{analytic}" and r["status"] == "COMPLETE"
                    and r["row_count"] == count for r in manifest["artifacts"])
