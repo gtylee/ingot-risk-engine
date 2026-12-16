@@ -264,10 +264,13 @@ def price_ordinary_tranche_partition(source: Path, identifier: str) -> ExposureO
             raise UnsupportedInputError("expected stochastic recovery differs from configured name recovery")
         curves.append(curve)
         losses.append(tuple(amount * (1-r) for r in recoveries))
-    model = GaussianTrancheBuckets(correlation, model_min, model_max, steps, buckets, terms.notional)
-    rows = _rows(terms, asof, selected.curves[discount], lambda day: expected_equity_tranche_loss(
-        model, tuple(curve.defaultProbability(day, True) for curve in curves), losses,
-        (probabilities,) * len(terms.constituents)))
+    try:
+        model = GaussianTrancheBuckets(correlation, model_min, model_max, steps, buckets, terms.notional)
+        rows = _rows(terms, asof, selected.curves[discount], lambda day: expected_equity_tranche_loss(
+            model, tuple(curve.defaultProbability(day, True) for curve in curves), losses,
+            (probabilities,) * len(terms.constituents)))
+    except ValueError as exc:
+        raise UnsupportedInputError(f"tranche model rejected: {exc}") from exc
     credit.assert_unchanged()
     if source.read_bytes() != raw:
         raise UnsupportedInputError("tranche source entrypoint changed during calculation")

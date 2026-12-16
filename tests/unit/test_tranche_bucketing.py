@@ -21,3 +21,8 @@ def test_invalid_recovery_priority_and_weights_fail_closed():
         expected_equity_tranche_loss(spec, (.1,), ((100., 90.),), ((.5, .5),))
     with pytest.raises(ValueError, match="loss-state"):
         expected_equity_tranche_loss(spec, (.1,), ((90., 100.),), ((.5, .4),))
+
+
+def test_coarse_midpoint_grid_cannot_create_negative_tranche_loss():
+    with pytest.raises(ValueError, match="invalid probability mass"):
+        GaussianTrancheBuckets(0., -5., 5., 1, 40, 100.)

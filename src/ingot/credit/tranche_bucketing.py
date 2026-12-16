@@ -24,6 +24,19 @@ class GaussianTrancheBuckets:
                 or self.detachment_amount <= 0
                 or not 1 <= self.steps <= 2048 or not 2 <= self.buckets <= 2048):
             raise ValueError("invalid normal factor integration or tranche loss buckets")
+        # The model allocates unintegrated mass at detachment. A grid
+        # integrating more than total probability has no such interpretation.
+        step = (self.factor_max - self.factor_min) / self.steps
+        if not isfinite(step) or step <= 0:
+            raise ValueError("invalid normal factor integration step")
+        density = ql.NormalDistribution()
+        factor = self.factor_min + step / 2
+        integrated_mass = 0.
+        for _ in range(self.steps):
+            integrated_mass += density(factor) * step
+            factor += step
+        if not 0 < integrated_mass <= 1. + 1e-14:
+            raise ValueError("normal factor grid integrates invalid probability mass")
 
 
 def expected_equity_tranche_loss(model, default_probabilities, loss_states, state_probabilities):
@@ -102,4 +115,7 @@ def expected_equity_tranche_loss(model, default_probabilities, loss_states, stat
         if loc > limit:
             break
         expected += p * loc
-    return expected + limit * (1 - sum(mass))
+    expected += limit * (1 - sum(mass))
+    if not isfinite(expected) or not 0 <= expected <= limit:
+        raise ValueError("expected tranche loss is outside zero and detachment bounds")
+    return expected
