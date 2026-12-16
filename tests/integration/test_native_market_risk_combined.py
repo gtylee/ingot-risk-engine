@@ -415,3 +415,46 @@ def test_original_source_sifma_has_pricing_but_no_native_sensitivity(tmp_path):
                and {"name": "tradeId", "value": "SWAP_SIFMA"} in row["sub_fields"]
                and {"name": "exceptionType", "value": "Error building trade for context 'sensi analysis'"} in row["sub_fields"]
                for row in errors)
+
+
+@pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
+                    reason="fresh native mixed ordinary comparison is opt-in")
+def test_original_source_mixed_ordinary_reports_match_native(tmp_path):
+    from ingot.cli import main
+
+    executable = Path(os.environ.get(
+        "INGOT_ORE_EXECUTABLE", str(_SOURCE / "build/apple-make-relwithdebinfo-arm64/App/ORE")
+    )).resolve()
+    if not executable.is_file():
+        pytest.skip("native ORE executable unavailable")
+    _archive_raw(tmp_path / "native")
+    _archive_raw(tmp_path / "candidate")
+    native_case = tmp_path / "native/Examples/MarketRisk"
+    candidate_case = tmp_path / "candidate/Examples/MarketRisk"
+    subprocess.run([str(executable), "Input/ore_sensi.xml"], cwd=native_case,
+                   check=True, capture_output=True, text=True, timeout=120)
+    # Ordinary reports complete independently of deferred risk analytics.
+    assert main([str(candidate_case / "Input/ore_sensi.xml")]) == 255
+    expected, actual = (p / "Output/Sensi" for p in (native_case, candidate_case))
+    manifest = json.loads((actual / "ingot_original_report_manifest.json").read_text())
+    for analytic, filename, key_columns, count in (
+        ("npv", "npv.csv", ("#TradeId",), 24),
+        ("cashflow", "flows.csv", ("#TradeId", "CashflowNo", "LegNo", "Type"), 894),
+    ):
+        oracle, result = _rows(expected / filename), _rows(actual / filename)
+        assert len(oracle) == len(result) == count
+        assert tuple(oracle[0]) == tuple(result[0])
+        def index(rows):
+            return {tuple(row[c] for c in key_columns): row for row in rows}
+        native_rows, candidate_rows = index(oracle), index(result)
+        assert len(native_rows) == len(candidate_rows) == count
+        assert native_rows.keys() == candidate_rows.keys()
+        for key, row in native_rows.items():
+            for column, native_value in row.items():
+                candidate_value = candidate_rows[key][column]
+                if candidate_value == native_value:
+                    continue
+                assert float(candidate_value) == pytest.approx(
+                    float(native_value), abs=_PUBLICATION_THRESHOLD, rel=0), (key, column)
+        assert any(r["name"] == f"analytic:{analytic}" and r["status"] == "COMPLETE"
+                   and r["row_count"] == count for r in manifest["artifacts"])

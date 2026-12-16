@@ -7,6 +7,7 @@ from enum import Enum
 from math import isfinite
 from typing import Iterable
 
+from ingot.domain import EvaluatedFXForward, FXForward
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NA, _csv
 
 
@@ -78,6 +79,36 @@ class OreCashflowReportRow:
             raise ValueError("ORE cashflow base FX and base present value must be supplied together")
         if self.fx_rate_local_to_base is not None and self.fx_rate_local_to_base <= 0:
             raise ValueError("ORE cashflow local-to-base FX rate must be positive")
+
+
+def fx_forward_cashflow_rows(
+    trade: FXForward, evaluated: EvaluatedFXForward, base_currency: str,
+) -> tuple[OreCashflowReportRow, OreCashflowReportRow]:
+    """Build both physical settlement rows from evaluated pricing-market values."""
+    if (not isinstance(trade, FXForward) or not isinstance(evaluated, EvaluatedFXForward)
+            or trade.trade_id != evaluated.trade_id or evaluated.maturity is None):
+        raise ValueError("matching evaluated physical FX forward is required")
+    if trade.settlement != "Physical":
+        raise ValueError("cash-settled FX-forward cashflow rows are not supported")
+    bought = OreCashflowReportRow(
+        trade.trade_id, "FxForward", 1, 0, evaluated.maturity, "Notional",
+        trade.bought_amount, trade.bought_currency, None, None, None, None,
+        None, None, None, None, evaluated.bought_discount_factor,
+        trade.bought_amount * evaluated.bought_discount_factor,
+        evaluated.bought_fx_to_base,
+        trade.bought_amount * evaluated.bought_discount_factor * evaluated.bought_fx_to_base,
+        base_currency,
+    )
+    sold_amount = -trade.sold_amount
+    sold = OreCashflowReportRow(
+        trade.trade_id, "FxForward", 1, 1, evaluated.maturity, "Notional",
+        sold_amount, trade.sold_currency, None, None, None, None,
+        None, None, None, None, evaluated.sold_discount_factor,
+        sold_amount * evaluated.sold_discount_factor, evaluated.sold_fx_to_base,
+        sold_amount * evaluated.sold_discount_factor * evaluated.sold_fx_to_base,
+        base_currency,
+    )
+    return bought, sold
 
 
 _NUMERIC_FIELDS = (

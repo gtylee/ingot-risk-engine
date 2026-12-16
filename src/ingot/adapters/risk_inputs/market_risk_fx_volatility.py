@@ -90,11 +90,10 @@ def _csv(value: str, label: str) -> tuple[str, ...]:
     return result
 
 
-def _selected_vol_source(scope, node_pair, *, pricing_market=None):
-    request = scope.request
-    root = ET.parse(scope.entrypoint).getroot()
+def _selected_vol_source(entrypoint, request, node_pair, *, shifts=(), ordinary_atm=False):
+    root = ET.parse(entrypoint).getroot()
     selected = resolve_market_roles(root, request.market_config_file)
-    role = selected.get("sensitivity", selected["pricing"])
+    role = selected["pricing"] if ordinary_atm else selected.get("sensitivity", selected["pricing"])
     mapping = role.objects["FxVolatilities"].values
     inverse = node_pair[3:] + node_pair[:3]
     pairs = [key for key in (node_pair, inverse) if key in mapping]
@@ -122,6 +121,8 @@ def _selected_vol_source(scope, node_pair, *, pricing_market=None):
     dimension = _one(row, "Dimension").casefold()
     if len(tags) != len(set(tags)) or set(tags) - allowed or dimension not in {"atm", "smile"}:
         raise UnsupportedSensitivityError("only explicit source ATM or BFRR FX surfaces are supported")
+    if ordinary_atm and (key != node_pair or dimension != "atm"):
+        raise UnsupportedSensitivityError("ordinary FX options require a direct configured ATM volatility surface")
     smile_fields = {"SmileType", "SmileInterpolation", "SmileDelta", "AtmType", "DeltaType",
                     "TimeInterpolation", "TimeWeighting", "ButterflyErrorTolerance"}
     if dimension == "smile" and not (set(tags) & smile_fields):
@@ -151,12 +152,12 @@ def _selected_vol_source(scope, node_pair, *, pricing_market=None):
             raise UnsupportedSensitivityError("selected BFRR FX curves are not bound by a source market role")
         from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
         market = build_market_risk_cross_currency_market(
-            scope.entrypoint, request, scope.sensitivity.shifts,
+            entrypoint, request, shifts,
             market_role=sorted(source_roles)[0]).market
         curve_refs = resolved_roles[sorted(source_roles)[0]].objects["DiscountingCurves"].values
         curve_objects = {curve_refs[currency]: market.discount_curves[currency]
                          for currency in currencies}
-        sources = ExposureFxVolSources(scope.entrypoint, request.curve_config_file,
+        sources = ExposureFxVolSources(entrypoint, request.curve_config_file,
                                        request.market_config_file, request.market_data_file)
         try:
             smile_surface = build_exposure_fx_vol(sources, key, role_name="pricing",
@@ -190,7 +191,8 @@ def build_market_risk_fx_volatility(scope: MarketRiskRatesFxScope, pair: str, *,
     paths = (scope.entrypoint, scope.request.curve_config_file, scope.request.market_config_file,
              scope.request.market_data_file, scope.simulation_file, scope.sensitivity_file)
     hashes = tuple((str(path), sha256(path.read_bytes()).hexdigest()) for path in paths)
-    source, ref, keys, smile_surface = _selected_vol_source(scope, pair, pricing_market=pricing_market)
+    source, ref, keys, smile_surface = _selected_vol_source(
+        scope.entrypoint, scope.request, pair, shifts=scope.sensitivity.shifts)
     simulation = ET.parse(scope.simulation_file).getroot().find("./Market/FxVolatilities")
     if simulation is None or simulation.findtext("Simulate", "").strip().casefold() not in {"true", "y", "1"}:
         raise UnsupportedSensitivityError("FX volatility must be actively simulated by source")

@@ -4,7 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date
-from math import isfinite
+from math import exp, isfinite, log
 from typing import TYPE_CHECKING, Sequence
 
 import QuantLib as ql
@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 # CreditDefaultSwap default of three cash-settlement days.
 _ORE_HELPER_RUNNING_SPREAD = 0.01
 _ORE_CDS_CASH_SETTLEMENT_DAYS = 3
+_ORE_DEFAULT_BOOTSTRAP_ACCURACY = 1e-12
+_ORE_MAX_HAZARD_RATE = 3.0
+_ORE_INITIAL_AVERAGE_HAZARD_RATE = 0.01
+_ORE_BOOTSTRAP_MAX_EVALUATIONS = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +123,33 @@ def _hazard_curve(
         dates, rates, curve_day_counter, ql.NullCalendar(), ql.BackwardFlat())
 
 
+def _loglinear_survival_curve(
+    asof: ql.Date,
+    pillars: Sequence[ql.Date],
+    probabilities: Sequence[float],
+    curve_day_counter: ql.DayCounter,
+) -> ql.HazardRateCurve:
+    """Represent ORE's LogLinear survival curve with equivalent interval hazards.
+
+    QuantExt builds ``InterpolatedSurvivalProbabilityCurve<LogLinear>``. The
+    QuantLib 1.44 Python binding exposes only a linear survival interpolator,
+    so use a backward-flat hazard curve whose interval hazards are derived
+    from the survival nodes. It has the same log-linear survival values.
+    """
+    dates = [asof, *pillars]
+    values = [1.0, *probabilities]
+    hazards = []
+    for left, right, left_value, right_value in zip(
+            dates, dates[1:], values, values[1:]):
+        if not 0.0 < right_value <= left_value <= 1.0:
+            raise ValueError("ORE CDS survival nodes must be positive and nonincreasing")
+        width = curve_day_counter.yearFraction(left, right)
+        if width <= 0.0:
+            raise ValueError("ORE CDS survival pillars must increase")
+        hazards.append(-log(right_value / left_value) / width)
+    return _hazard_curve(asof, pillars, hazards, curve_day_counter)
+
+
 def bootstrap_ore_spread_cds(
     spec: SpreadCdsBootstrapSpec,
     discount: ql.YieldTermStructureHandle,
@@ -126,20 +157,35 @@ def bootstrap_ore_spread_cds(
     quote_tolerance: float,
     validate_instruments: bool,
 ) -> OreSpreadCdsBootstrapResult:
-    """Bootstrap source helpers as log-linear survival with QuantLib's root solver."""
+    """Bootstrap source helpers using ORE's survival-probability node variables."""
     anchor = _qdate(spec.asof)
     helpers = _helpers(spec)
     pillars: list[ql.Date] = []
-    hazards: list[float] = []
+    probabilities: list[float] = []
     for helper in helpers:
         prior_pillars = tuple(pillars)
-        prior_hazards = tuple(hazards)
+        prior_probabilities = tuple(probabilities)
+        prior_date = prior_pillars[-1] if prior_pillars else anchor
+        prior_probability = prior_probabilities[-1] if prior_probabilities else 1.0
+        width = curve_day_counter.yearFraction(prior_date, helper.pillar)
+        if width <= 0.0:
+            raise ValueError("ORE CDS helper pillars must increase")
+        lower = prior_probability * exp(-_ORE_MAX_HAZARD_RATE * width)
+        upper = prior_probability
+        if prior_probabilities:
+            prior_left_date = prior_pillars[-2] if len(prior_pillars) > 1 else anchor
+            prior_left_probability = prior_probabilities[-2] if len(prior_probabilities) > 1 else 1.0
+            prior_width = curve_day_counter.yearFraction(prior_left_date, prior_date)
+            prior_hazard = -log(prior_probability / prior_left_probability) / prior_width
+            guess = prior_probability * exp(-prior_hazard * width)
+        else:
+            # QuantExt::SurvivalProbability::guess() in the pinned ORE source.
+            guess = 1.0 / (1.0 + _ORE_INITIAL_AVERAGE_HAZARD_RATE * 0.25)
 
-        def objective(candidate_hazard: float) -> float:
-            candidate_hazards = [*prior_hazards, candidate_hazard]
-            candidate_curve = _hazard_curve(
-                anchor, (*prior_pillars, helper.pillar), candidate_hazards,
-                curve_day_counter,
+        def objective(candidate_probability: float) -> float:
+            candidate_curve = _loglinear_survival_curve(
+                anchor, (*prior_pillars, helper.pillar),
+                (*prior_probabilities, candidate_probability), curve_day_counter,
             )
             candidate_curve.enableExtrapolation()
             probability = ql.DefaultProbabilityTermStructureHandle(candidate_curve)
@@ -147,26 +193,22 @@ def bootstrap_ore_spread_cds(
                 helper, spec, discount, probability, _ORE_HELPER_RUNNING_SPREAD)
             return float(trade.fairSpread()) - helper.quote.spread
 
-        lower = 0.0
         lower_value = objective(lower)
-        guess = max(helper.quote.spread / (1.0 - spec.recovery), 1e-8)
-        upper = max(guess * 2.0, 0.01)
         upper_value = objective(upper)
-        while upper_value < 0.0 and upper < 100.0:
-            upper *= 2.0
-            upper_value = objective(upper)
-        if lower_value > 0.0 or upper_value < 0.0:
-            raise ValueError("could not bracket configured CDS hazard pillar")
-        root = ql.Brent().solve(
-            objective, min(1e-13, quote_tolerance / 10.0),
-            min(max(guess, lower), upper), lower, upper,
+        if lower_value * upper_value > 0.0:
+            raise ValueError("could not bracket configured CDS survival pillar")
+        guess = min(max(guess, lower), upper)
+        solver = ql.Brent()
+        solver.setMaxEvaluations(_ORE_BOOTSTRAP_MAX_EVALUATIONS)
+        root = solver.solve(
+            objective, _ORE_DEFAULT_BOOTSTRAP_ACCURACY, guess, lower, upper,
         )
-        if not isfinite(float(root)) or root <= 0.0:
-            raise ValueError("configured CDS pillar produced an invalid hazard")
+        if not isfinite(float(root)) or not 0.0 < root <= prior_probability:
+            raise ValueError("configured CDS pillar produced invalid survival")
         pillars.append(helper.pillar)
-        hazards.append(float(root))
+        probabilities.append(float(root))
 
-    curve = _hazard_curve(anchor, pillars, hazards, curve_day_counter)
+    curve = _loglinear_survival_curve(anchor, pillars, probabilities, curve_day_counter)
     probability = ql.DefaultProbabilityTermStructureHandle(curve)
     residuals = []
     independent = []

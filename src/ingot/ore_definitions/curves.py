@@ -87,7 +87,8 @@ class CurvesRequest:
         return cls.from_parameters(parameters)
 
 
-def _selected_columns(config_xml: bytes | str, configuration: str
+def _selected_columns(config_xml: bytes | str, configuration: str, *,
+                      allow_empty_sections: bool = False
                       ) -> tuple[tuple[str, str, str], ...]:
     root = ET.fromstring(config_xml)
     node = root.find(f"./Configuration[@id='{configuration}']")
@@ -111,7 +112,10 @@ def _selected_columns(config_xml: bytes | str, configuration: str
             continue
         mappings = root.find(f"./{section}[@id='{identifier}']")
         if mappings is None:
-            if configuration == "default" and identifier == "default":
+            if ((configuration == "default" and identifier == "default")
+                    or allow_empty_sections):
+                # Native TodaysMarketParameters::mapping() yields an empty
+                # map for a declared selector whose section is absent.
                 continue
             raise UnsupportedCurvesReport(f"selected {section} section {identifier!r} is absent")
         role_entries: list[tuple[str, str, str]] = []

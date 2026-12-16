@@ -95,14 +95,16 @@ def selected_fx_forward_known_currencies(config_root: ET.Element,
 
 def build_selected_fx_forward_curve(
     *, reference: str, asof, curve_config_file, conventions_file, market_file,
-    fixings_file=None, available_curves: Mapping[str, ql.YieldTermStructure],
+    fixings_file=None, fixing_selection=None,
+    available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot], native_discount_references: Mapping[str, str],
 ):
     """Build a selected FX-forward curve, including ORE's empty-ID inCcy fallback."""
     return build_ccs_source_yield_curve(
         reference=reference, asof=asof, curve_config_file=curve_config_file,
         conventions_file=conventions_file, market_file=market_file,
-        fixings_file=fixings_file, available_curves=available_curves,
+        fixings_file=fixings_file, fixing_selection=fixing_selection,
+        available_curves=available_curves,
         selected_spots=selected_spots,
         native_discount_references=native_discount_references,
     )

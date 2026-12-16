@@ -222,9 +222,17 @@ def build_credit_series(
     selected: tuple[tuple[str, str, str], ...], *, curve_config: bytes,
     conventions: bytes, market_data: bytes, pricing_role: ResolvedMarketRole,
     yields: Mapping[str, ql.YieldTermStructure], asof: date,
-    grid: tuple[tuple[str, date], ...],
+    grid: tuple[tuple[str, date], ...], supported_types: frozenset[str] | None = None,
+    supported_spread_cds_references: frozenset[str] | None = None,
 ) -> tuple[dict[str, tuple[float, ...]], dict[str, str], tuple[tuple[str, int, float], ...]]:
-    """Build selected source default curves, retaining unsupported objects as blockers."""
+    """Build selected source default curves, retaining unsupported objects as blockers.
+
+    ``supported_types`` narrows a caller's report slice to curve families with
+    independently established output parity; other selected types remain
+    explicit blockers rather than being published as successful values.
+    ``supported_spread_cds_references`` can narrow the ORE SpreadCDS bootstrap
+    to exact selected references with a native report parity receipt.
+    """
     credits = tuple(item for item in selected if item[0] == "credit")
     if not credits:
         return {}, {}, ()
@@ -246,7 +254,13 @@ def build_credit_series(
                     or node.findtext("Currency", "").strip() != currency):
                 raise _CreditSourceError("selected reference differs from raw DefaultCurve identity")
             curve_type = _required(node, "Type", curve_id)
+            if supported_types is not None and curve_type not in supported_types:
+                raise _CreditSourceError(f"selected DefaultCurve type {curve_type!r} is outside the verified slice")
             if curve_type == "SpreadCDS":
+                if (supported_spread_cds_references is not None
+                        and reference not in supported_spread_cds_references):
+                    raise _CreditSourceError(
+                        "selected SpreadCDS reference is outside the verified slice")
                 series, residual = _spread_series(
                     node, currency=currency, curve_id=curve_id, curve_config=curve_config,
                     conventions=conventions, market_data=market_data, asof=asof,

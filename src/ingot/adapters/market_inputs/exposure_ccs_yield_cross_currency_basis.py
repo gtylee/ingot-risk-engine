@@ -26,6 +26,8 @@ from ingot.market_builders.cross_currency_basis import (
 from ingot.market_builders.resettable_cross_currency import (
     ResettableBasisQuote, bootstrap_resettable_cross_currency_basis_curve,
 )
+from ingot.adapters.market_inputs.ore_helper_fixings import selected_index_history
+from ingot.domain.fixings import FixingSelection
 
 
 def _basis_quote_curve(
@@ -36,6 +38,7 @@ def _basis_quote_curve(
     selected_spots: Mapping[str, CcsFxSpot], spot: CcsFxSpot,
     fx_convention: ET.Element,
     cashflows: list[RateHelperCashflowGroup] | None = None,
+    fixing_selection: FixingSelection | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     convention = _convention(conventions, "CrossCurrencyBasis", _one(segment, "Conventions"))
     resettable = _bool(convention, "IsResettable", default=False)
@@ -216,17 +219,20 @@ def _basis_quote_curve(
                 spread_discount, flat_discount = candidate, known_discount
             else:
                 spread_discount, flat_discount = known_discount, candidate
-            return fair_cross_currency_basis_spread(
-                flat_leg=flat_leg, spread_leg=spread_leg,
-                flat_discount=flat_discount, spread_discount=spread_discount,
-                spot=spot.value, settlement_date=fx_settlement_date,
-                asof=ql_asof, flat_is_domestic=flat_is_domestic, quote=quote,
-            )
+            with selected_index_history(flat_index, fixing_selection, flat_name), \
+                    selected_index_history(spread_index, fixing_selection, spread_name):
+                return fair_cross_currency_basis_spread(
+                    flat_leg=flat_leg, spread_leg=spread_leg,
+                    flat_discount=flat_discount, spread_discount=spread_discount,
+                    spot=spot.value, settlement_date=fx_settlement_date,
+                    asof=ql_asof, flat_is_domestic=flat_is_domestic, quote=quote,
+                )
 
         anchor = float(curve.discount(pillar_date, extrapolate))
         root, implied, residual = solve_monotone_discount_pillar(
             anchor_discount=anchor, quote=quote, implied_quote=fair_spread,
-            quote_key=quote_id,
+            quote_key=quote_id, bootstrap_dates=curve_dates,
+            bootstrap_discounts=curve_discounts, maturity=pillar_date,
         )
         curve_dates.append(pillar_date)
         curve_discounts.append(root)
@@ -239,12 +245,14 @@ def _basis_quote_curve(
         ))
         if cashflows is not None:
             discounts = {currency: curve, foreign_currency: known_discount}
-            cashflows.append(basis_legs_cashflows(
-                curve_id, quote_id, pillar_date.to_date(), asof=ql_asof,
-                source_currency=source_currency, target_currency=target_currency,
-                spot=spot.value, settlement=fx_settlement_date, curves=discounts,
-                legs={flat_currency: tuple(flat_leg), spread_currency: tuple(spread_leg)},
-            ))
+            with selected_index_history(flat_index, fixing_selection, flat_name), \
+                    selected_index_history(spread_index, fixing_selection, spread_name):
+                cashflows.append(basis_legs_cashflows(
+                    curve_id, quote_id, pillar_date.to_date(), asof=ql_asof,
+                    source_currency=source_currency, target_currency=target_currency,
+                    spot=spot.value, settlement=fx_settlement_date, curves=discounts,
+                    legs={flat_currency: tuple(flat_leg), spread_currency: tuple(spread_leg)},
+                ))
     return curve, tuple(pillars)
 
 

@@ -14,10 +14,11 @@ import os
 from pathlib import Path
 import tempfile
 
-from ingot.domain import PricingResult
+from ingot.domain import EvaluatedFXForward, PricingResult
 from ingot.domain import CapFloorTrade, FXForward, FXSwap, Swap
 from ingot.reports.ore_cashflow import (
-    OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
+    OreCashflowNumberFormat, OreCashflowReportRow, fx_forward_cashflow_rows,
+    render_ore_cashflow_report,
 )
 from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
 from ingot.reports.ore_csv_schema import _maturity_time
@@ -51,12 +52,18 @@ def _render_npv(result: PricingResult) -> str:
     return render_ore_npv_report(rows, number_format=OreNpvNumberFormat.CORE_SIGNIFICANT)
 
 
-def _render_flows(result: PricingResult) -> str:
+def _render_flows(
+    result: PricingResult, *, evaluated_fx_forwards: tuple[EvaluatedFXForward, ...] = (),
+    native_order: bool = False,
+) -> str:
     """Render evaluated signed swap flows and cap/floor optionlet rows."""
-    if any(isinstance(trade, FXForward) for trade in result.trades):
-        raise ValueError("cashflow report for FX forwards is not supported; request NPV only")
     rows: list[OreCashflowReportRow] = []
     trades_by_id = {trade.trade_id: trade for trade in result.trades}
+    fx_by_id = {row.trade_id: row for row in evaluated_fx_forwards}
+    if (len(fx_by_id) != len(evaluated_fx_forwards)
+            or set(fx_by_id) != {trade_id for trade_id, trade in trades_by_id.items()
+                                 if isinstance(trade, FXForward)}):
+        raise ValueError("cashflow FX evaluations must cover exactly the selected forwards")
     for priced in result.cashflows:
         flow = priced.flow
         trade = trades_by_id[flow.trade_id]
@@ -118,9 +125,34 @@ def _render_flows(result: PricingResult) -> str:
             present_value_base=flow.present_value_base,
             base_currency=result.context.base_currency,
         ))
+    for trade_id, evaluated in fx_by_id.items():
+        trade = trades_by_id[trade_id]
+        assert isinstance(trade, FXForward)
+        rows.extend(fx_forward_cashflow_rows(trade, evaluated, result.context.base_currency))
     order = {trade.trade_id: i for i, trade in enumerate(result.trades)}
-    rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.cashflow_no))
+    if native_order:
+        rows.sort(key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no))
+    else:
+        rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.cashflow_no))
     return render_ore_cashflow_report(rows, number_format=OreCashflowNumberFormat.CORE)
+
+
+def render_pricing_result_npv_csv(result: PricingResult) -> str:
+    """Render the standard ORE NPV CSV from an ordinary priced result."""
+    if not isinstance(result, PricingResult):
+        raise TypeError("ordinary PricingResult is required")
+    return _render_npv(result)
+
+
+def render_pricing_result_cashflow_csv(
+    result: PricingResult, *, evaluated_fx_forwards: tuple[EvaluatedFXForward, ...] = (),
+    native_order: bool = False,
+) -> str:
+    """Render ordinary cashflows from source-priced trades and their typed FX legs."""
+    if not isinstance(result, PricingResult):
+        raise TypeError("ordinary PricingResult is required")
+    return _render_flows(result, evaluated_fx_forwards=evaluated_fx_forwards,
+                         native_order=native_order)
 
 
 def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str]) -> None:

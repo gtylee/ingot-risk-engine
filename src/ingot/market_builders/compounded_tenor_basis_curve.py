@@ -16,7 +16,7 @@ from ingot.market_builders.helper_pillars import HelperPillarPolicy, segment_pol
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 from ingot.market.curves import build_helper_curve_with_evidence
-from ingot.market_builders.root_finding import solve_bisection
+from ingot.market_builders.root_finding import solve_discount_pillar_ore_style
 from ingot.market_builders.future_helper import _exact_history
 from ingot.market_builders.tenor_basis import (
     fair_overnight_tenor_basis_quote, prepare_tenor_basis_quote,
@@ -131,16 +131,14 @@ def build_compounded_tenor_basis_curve(asof: date, spec: SelectedCurveSpec,
                 return prepared.implied_quote(trial_curve)
 
             target = quotes[key]
-            center = log(discounts[-1])
-            radius = 0.5
-            for _ in range(8):
-                lower, upper = center-radius, center+radius
-                if (implied(lower)-target)*(implied(upper)-target) <= 0:
-                    break
-                radius *= 2
-            else:
-                raise ValueError("compounded tenor basis quote has no bracketed discount root")
-            solved, _ = solve_bisection(lambda x: implied(x)-target, lower, upper, iterations=72)
+            def quote_residual(discount_factor: float) -> float:
+                if discount_factor <= 0.0:
+                    raise ValueError("compounded tenor basis discount root is non-positive")
+                return implied(log(discount_factor)) - target
+
+            solved_df, _ = solve_discount_pillar_ore_style(
+                quote_residual, dates, discounts, maturity)
+            solved = log(solved_df)
             quote = implied(solved)
             if abs(quote-target) > 1e-9:
                 raise ArithmeticError("compounded tenor basis failed source quote repricing")

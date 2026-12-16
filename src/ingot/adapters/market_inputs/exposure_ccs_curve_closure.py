@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
@@ -12,11 +11,13 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.ore_helper_curve import build_ore_helper_curve
 from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import build_ccs_source_yield_curve
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import SelectedHelperCurrencyUse
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
     build_selected_fx_forward_curve, is_selected_fx_forward_curve,
 )
+from ingot.adapters.market_inputs.ore_helper_fixings import fixing_policy_request
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.ibor_fallback import (
@@ -99,6 +100,8 @@ def _build_curve_closure_impl(
     existing: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
     native_discount_references: Mapping[str, str] | None = None,
+    fixing_selection=None,
+    currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     curves = {reference: curve for reference, curve in existing.items()
@@ -107,8 +110,10 @@ def _build_curve_closure_impl(
     blockers: dict[str, str] = {}
     quote_hashes: dict[str, str] = {}
     residuals: dict[str, float] = {}
-    request = SimpleNamespace(curve_config_file=sources["curveConfigFile"],
-                              conventions_file=sources["conventionsFile"])
+    request = fixing_policy_request(
+        fixing_selection, curve_config_file=sources["curveConfigFile"],
+        conventions_file=sources["conventionsFile"],
+        fixing_data_file=sources.get("fixingDataFile"))
     while pending:
         progressed = False
         for reference in tuple(sorted(pending)):
@@ -175,7 +180,10 @@ def _build_curve_closure_impl(
                     conventions_file=sources["conventionsFile"],
                     market_file=sources["marketDataFile"],
                     dependency_curves=dependencies, fixings_file=sources.get("fixingDataFile"),
+                    fixing_selection=fixing_selection,
                 )
+                if currency_use_sink is not None:
+                    currency_use_sink.extend(built.currency_uses)
                 curves[reference] = built.curve
                 quote_hashes[reference] = sha256(
                     "\n".join(pillar.quote_key for pillar in built.pillars).encode()).hexdigest()
@@ -195,6 +203,7 @@ def _build_curve_closure_impl(
                             conventions_file=sources["conventionsFile"],
                             market_file=sources["marketDataFile"],
                             fixings_file=sources.get("fixingDataFile"),
+                            fixing_selection=fixing_selection,
                             available_curves=curves, selected_spots=selected_spots,
                             native_discount_references=native_discount_references or {},
                         )
@@ -205,12 +214,29 @@ def _build_curve_closure_impl(
                             conventions_file=sources["conventionsFile"],
                             market_file=sources["marketDataFile"],
                             fixings_file=sources.get("fixingDataFile"),
+                            fixing_selection=fixing_selection,
                             available_curves=curves, selected_spots=selected_spots,
                         )
                 except (ValueError, UnsupportedInputError, KeyError,
                         TypeError, ArithmeticError, RuntimeError) as recipe_exc:
                     blockers[reference] = f"{reason}; source recipe: {recipe_exc}"
                 else:
+                    if currency_use_sink is not None:
+                        currency_use_sink.extend(recipe.selected_currency_uses)
+                        if not recipe.selected_currency_uses:
+                            from ingot.adapters.market_inputs.ore_helper_curve import (
+                                _selected_helper_currency_uses,
+                            )
+                            try:
+                                selected_spec = resolve_curve_specs(request, {curve_id})[curve_id]
+                                currency_use_sink.extend(_selected_helper_currency_uses(
+                                    selected_spec, recipe.pillars,
+                                    sources["curveConfigFile"], sources["conventionsFile"]))
+                            except (ValueError, UnsupportedInputError, KeyError, TypeError):
+                                # Specialized recipes publish their own currency
+                                # fields when available; an unsupported generic
+                                # spec must remain uncovered, never invented.
+                                pass
                     curves[reference] = recipe.curve
                     quote_hashes[reference] = sha256(
                         "\n".join(pillar.quote_key for pillar in recipe.pillars).encode()
@@ -232,9 +258,11 @@ def _build_curve_closure(
     existing: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
     native_discount_references: Mapping[str, str] | None = None,
+    fixing_selection=None,
+    currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     with source_curve_ql_state(asof, at_par_coupons=True):
         return _build_curve_closure_impl(
             references, sources, asof, existing, selected_spots,
-            native_discount_references)
+            native_discount_references, fixing_selection, currency_use_sink)

@@ -1,78 +1,41 @@
-"""Read raw ORE fixing inputs at the source boundary."""
+"""Read source-bound, loader-eligible ORE fixing observations."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime
-from hashlib import sha256
-import math
 from pathlib import Path
-from types import MappingProxyType
-from typing import Mapping
 
+from ingot.domain import FixingSelection, RunRequest
 from ingot.errors import UnsupportedInputError
-from ingot.domain import RunRequest
-from ingot.adapters.market_inputs.ore_market_csv import _tokens as _ore_tokens
+from ingot.adapters.ore_fixing_selection import select_fixing_source
 
 
-@dataclass(frozen=True, slots=True)
-class SelectedFixingSource:
-    """Parsed fixing values together with the exact input bytes' digest."""
-
-    fixings: Mapping[tuple[str, date], float]
-    source_sha256: str | None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "fixings", MappingProxyType(dict(self.fixings)))
-        if self.source_sha256 is not None and (
-                len(self.source_sha256) != 64
-                or any(char not in "0123456789abcdef" for char in self.source_sha256)):
-            raise ValueError("fixing source hash must be a lowercase SHA-256 digest")
-
-
-def read_selected_fixings(request: RunRequest) -> SelectedFixingSource:
-    path = request.fixing_data_file
-    if path is None:
-        return SelectedFixingSource({}, None)
-    if path.is_symlink():
-        raise UnsupportedInputError("fixing input must be a regular raw file")
-    if not path.exists():
-        raise UnsupportedInputError(f"configured fixing input does not exist: {path}")
-    if not path.is_file():
-        raise UnsupportedInputError("fixing input must be a regular raw file")
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError as exc:
-        raise UnsupportedInputError(f"configured fixing input does not exist: {path}") from exc
-    except OSError as exc:
-        raise UnsupportedInputError(f"cannot read configured fixing input {path}: {exc}") from exc
-    try:
-        contents = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise UnsupportedInputError(f"configured fixing input is not UTF-8 text: {path}") from exc
-
-    result: dict[tuple[str, date], float] = {}
-    for line_no, line in enumerate(contents.splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        fields = _ore_tokens(line)
-        if len(fields) != 3:
-            raise UnsupportedInputError(f"invalid fixing record on line {line_no}")
-        try:
-            date_format = "%Y-%m-%d" if "-" in fields[0] else "%Y%m%d"
-            fixing_date = datetime.strptime(fields[0], date_format).date()
-            value = float(fields[2])
-        except ValueError as exc:
-            raise UnsupportedInputError(
-                f"invalid fixing record on line {line_no}: {line!r}") from exc
-        key = (fields[1], fixing_date)
-        if key in result:
-            raise UnsupportedInputError(
-                f"duplicate fixing for {key[0]} on {key[1]}")
-        if not math.isfinite(value):
-            raise UnsupportedInputError(f"non-finite fixing on line {line_no}: {line!r}")
-        result[key] = value
-    return SelectedFixingSource(result, sha256(raw).hexdigest())
+def read_selected_fixings(request: RunRequest) -> FixingSelection:
+    """Return one immutable fixing selection bound to the request source bytes."""
+    selection = getattr(request, "fixing_selection", None)
+    context = getattr(request, "context", None)
+    asof = getattr(context, "asof", None)
+    imply_today = getattr(request, "imply_todays_fixings", None)
+    cutoff = getattr(request, "fixing_cutoff", None)
+    path = getattr(request, "fixing_data_file", None)
+    if selection is not None:
+        if (selection.asof != asof or selection.imply_todays_fixings != imply_today
+                or selection.cutoff != cutoff
+                or selection.source_path != (None if path is None else Path(path).resolve())):
+            raise UnsupportedInputError("bound fixing selection differs from request settings")
+        if not selection.source_is_unchanged():
+            raise UnsupportedInputError("fixing source changed after request binding")
+        return selection
+    if path is not None:
+        path = Path(path)
+        if path.is_symlink():
+            raise UnsupportedInputError("fixing input must be a regular raw file")
+        if not path.exists():
+            raise UnsupportedInputError(f"configured fixing input does not exist: {path}")
+        if not path.is_file():
+            raise UnsupportedInputError("fixing input must be a regular raw file")
+    if asof is not None and type(imply_today) is not bool:
+        raise UnsupportedInputError("dated fixing selection requires a boolean imply-today policy")
+    return select_fixing_source(
+        path, asof=asof, imply_today=imply_today, cutoff=cutoff)
 
 
-__all__ = ["SelectedFixingSource", "read_selected_fixings"]
+__all__ = ["FixingSelection", "read_selected_fixings"]

@@ -11,18 +11,21 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_calendar_adjustments import parse_calendar_adjustments
 from ingot.adapters.ore_exposure_source import _parameter
 from ingot.adapters.source_binding import BoundSourceFile, bind_source_file
-from ingot.conventions.calendar_adjustments import require_inert_calendar_adjustments
+from ingot.conventions.calendar_adjustments import (
+    CalendarAdjustment, applied_calendar_adjustments,
+)
 from ingot.conventions.ore_calendar_aliases import resolve_exact_ore_primitive_calendar
 from ingot.errors import UnsupportedInputError
 
 
 @dataclass(frozen=True, slots=True)
 class ExposureCalendarPreflight:
-    """The raw entrypoint and optional inert calendar bytes proved before pricing."""
+    """Bound raw entrypoint, calendar bytes and parsed native adjustments."""
 
     entrypoint: BoundSourceFile
     calendar_path: Path | None = None
     calendar: BoundSourceFile | None = None
+    adjustments: tuple[CalendarAdjustment, ...] = ()
 
     def assert_sources_unchanged(self) -> None:
         current = bind_source_file(self.entrypoint.path, "Exposure entrypoint")
@@ -35,7 +38,7 @@ class ExposureCalendarPreflight:
 
 
 def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
-    """Prove absent or strictly inert raw Exposure calendar setup before valuation."""
+    """Bind and validate raw Exposure calendar setup before economic dispatch."""
     entry = bind_source_file(source, "Exposure entrypoint")
     root = ET.fromstring(entry.contents)
     setups = root.findall("Setup")
@@ -58,12 +61,9 @@ def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
         adjustments = parse_calendar_adjustments(
             calendar.contents, strict_iso_dates=True, exact_native_names=True,
         )
-        require_inert_calendar_adjustments(
-            adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar,
-        )
     except (ET.ParseError, ValueError, TypeError, OSError) as exc:
         raise UnsupportedInputError(f"Exposure calendarAdjustment preflight: {exc}") from exc
-    return ExposureCalendarPreflight(entry, calendar_path, calendar)
+    return ExposureCalendarPreflight(entry, calendar_path, calendar, adjustments)
 
 # Immutable data for the current public report preparation only. Standalone
 # source/model reads have no binding and retain their existing behavior.
@@ -73,15 +73,21 @@ _BOUND: ContextVar[ExposureCalendarPreflight | None] = ContextVar(
 
 @contextmanager
 def exposure_calendar_preflight(source: Path, capability: str) -> Iterator[None]:
-    """Bind calendar bytes before economic dispatch and verify them before return."""
-    if not (capability.startswith("exposure_") or capability == "equity_mixed_xva"):
+    """Apply source calendars around report construction and verify source bytes."""
+    if not (capability.startswith("exposure_") or capability in {
+            "equity_mixed_xva", "ordinary_ccs_pricing"}):
         yield
         return
     proof = preflight_exposure_calendars(source)
     token = _BOUND.set(proof)
     try:
-        yield
-        proof.assert_sources_unchanged()
+        with applied_calendar_adjustments(
+                proof.adjustments,
+                calendar_resolver=resolve_exact_ore_primitive_calendar,
+                require_pristine=True):
+            proof.assert_sources_unchanged()
+            yield
+            proof.assert_sources_unchanged()
     finally:
         _BOUND.reset(token)
 
@@ -89,7 +95,7 @@ def exposure_calendar_preflight(source: Path, capability: str) -> Iterator[None]
 def exposure_calendar_source(
     path: Path | None, *, entrypoint: Path | None = None,
 ) -> tuple[bytes | None, bool]:
-    """Return raw source and whether this transaction proved it inert."""
+    """Return raw source and whether this transaction bound its exact syntax."""
     proof = _BOUND.get()
     if proof is None or entrypoint is None or entrypoint.resolve() != proof.entrypoint.path:
         return (None if path is None else path.read_bytes()), False
@@ -99,3 +105,19 @@ def exposure_calendar_source(
     if path is None or selected is None or path.resolve() != selected.path:
         raise UnsupportedInputError("Exposure calendarAdjustment path differs from preflight")
     return selected.contents, True
+
+
+def bound_exposure_calendar_adjustments(
+    path: Path | None, *, entrypoint: Path | None = None,
+) -> tuple[CalendarAdjustment, ...] | None:
+    """Return adjustments only inside the matching, source-bound CLI preflight."""
+    proof = _BOUND.get()
+    if proof is None or entrypoint is None or entrypoint.resolve() != proof.entrypoint.path:
+        return None
+    proof.assert_sources_unchanged()
+    selected = proof.calendar
+    if path is None and selected is None:
+        return ()
+    if path is None or selected is None or path.resolve() != selected.path:
+        return None
+    return proof.adjustments

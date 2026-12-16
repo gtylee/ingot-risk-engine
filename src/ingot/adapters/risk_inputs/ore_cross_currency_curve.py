@@ -19,6 +19,8 @@ from ingot.market_builders.resettable_cross_currency import (
 )
 from ingot.market_types import SelectedCurveSpec
 from ingot.sensitivity.types import UnsupportedSensitivityError
+from ingot.adapters.market_inputs.ore_helper_fixings import selected_index_history
+from ingot.domain.fixings import FixingSelection
 
 
 def _fx_curve(asof: ql.Date, curve_id: str, curve_currency: str,
@@ -126,7 +128,8 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
                  basis_fields: Mapping[str, str], fx_fields: Mapping[str, str],
                  quote_values: Mapping[str, float], curve_currencies: Mapping[str, str],
                  dependencies: Mapping[str, ql.YieldTermStructure], specs,
-                 fx_curve: ql.YieldTermStructure, day_counter: ql.DayCounter):
+                 fx_curve: ql.YieldTermStructure, day_counter: ql.DayCounter,
+                 fixing_selection: FixingSelection | None = None):
     source, target = _currency_pair(segment.spot_rate_id)
     if segment.spot_rate_id not in quote_values:
         raise UnsupportedSensitivityError("basis segment has no selected raw FX spot source")
@@ -223,20 +226,22 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
             raise UnsupportedSensitivityError("resettable basis curve is missing a selected source quote")
         rows_list.append(ResettableBasisQuote(key, parts[-1], float(quote_values[key])))
     rows = tuple(rows_list)
-    return bootstrap_resettable_cross_currency_basis_curve(
-        asof=asof, base_dates=tuple(fx_curve.dates()),
-        base_discounts=tuple(float(fx_curve.discount(day)) for day in fx_curve.dates()),
-        quotes=rows, source_currency=source, target_currency=target,
-        fx_source_currency=source, fx_target_currency=target, spot_conversion=spot,
-        reset_reference_date=reset_reference, fx_spot_settlement_date=fx_spot_date,
-        settlement_days=settlement_days,
-        calendar=basis_calendar, fx_calendar=basis_calendar, roll=roll,
-        reference_coupon_tenor=spread_coupon_tenor,
-        reset_coupon_tenor=flat_coupon_tenor, reference_index=spread_index,
-        reset_index=flat_index, fixed_source_discount=external_discount,
-        fixed_target_discount=external_discount, calibrate_currency=curve_currency,
-        day_counter=day_counter,
-    )
+    with selected_index_history(spread_index, fixing_selection, spread_id), \
+            selected_index_history(flat_index, fixing_selection, flat_id):
+        return bootstrap_resettable_cross_currency_basis_curve(
+            asof=asof, base_dates=tuple(fx_curve.dates()),
+            base_discounts=tuple(float(fx_curve.discount(day)) for day in fx_curve.dates()),
+            quotes=rows, source_currency=source, target_currency=target,
+            fx_source_currency=source, fx_target_currency=target, spot_conversion=spot,
+            reset_reference_date=reset_reference, fx_spot_settlement_date=fx_spot_date,
+            settlement_days=settlement_days,
+            calendar=basis_calendar, fx_calendar=basis_calendar, roll=roll,
+            reference_coupon_tenor=spread_coupon_tenor,
+            reset_coupon_tenor=flat_coupon_tenor, reference_index=spread_index,
+            reset_index=flat_index, fixed_source_discount=external_discount,
+            fixed_target_discount=external_discount, calibrate_currency=curve_currency,
+            day_counter=day_counter,
+        )
 
 
 def build_cross_currency_curve(
@@ -247,6 +252,7 @@ def build_cross_currency_curve(
     quote_values: Mapping[str, float], curve_currencies: Mapping[str, str],
     dependencies: Mapping[str, ql.YieldTermStructure], specs,
     day_counter_name: str, extrapolate: bool,
+    fixing_selection: FixingSelection | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...], tuple[ResettableBasisPillar, ...]]:
     """Apply source-resolved helper conventions and the shared curve kernels."""
     allowed_fx = {"Id", "SpotDays", "SourceCurrency", "TargetCurrency", "PointsFactor",
@@ -273,7 +279,7 @@ def build_cross_currency_curve(
             _date(asof), curve_currency, basis_segment, basis_fields,
             {**fx_fields, "SpotRate": fx_segment.spot_rate_id}, quote_values,
             curve_currencies, dependencies, specs, fx_curve,
-            _day_counter(day_counter_name))
+            _day_counter(day_counter_name), fixing_selection)
         if extrapolate:
             basis_curve.enableExtrapolation()
         return basis_curve, fx_pillars, basis_pillars

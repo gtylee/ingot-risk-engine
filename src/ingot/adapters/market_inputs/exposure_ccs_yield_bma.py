@@ -1,11 +1,10 @@
 """Source-bound BMA basis curve recipe for the QuantLib-compatible defaults."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import date
 from math import isfinite
 from pathlib import Path
-from typing import Iterator, Mapping
+from typing import Mapping
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
@@ -19,9 +18,24 @@ from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 from ingot.market_builders.calibrated_coupon_ledgers import coupon_helper_legs_cashflows
+from ingot.market_builders.future_helper import _exact_history
+from ingot.adapters.ore_fixing_selection import applicable_fixings_for_index
+from ingot.domain.fixings import FixingSelection
 
 
-def _source_fixings(path: Path, index_name: str, asof: date) -> tuple[tuple[ql.Date, ...], tuple[float, ...]]:
+def _source_fixings(
+    path: Path, index_name: str, asof: date,
+    selection: FixingSelection | None = None,
+) -> tuple[tuple[ql.Date, ...], tuple[float, ...]]:
+    if selection is not None:
+        if selection.source_path != Path(path).resolve():
+            raise UnsupportedInputError("BMA fixing selection differs from its source file")
+        values = applicable_fixings_for_index(selection, index_name)
+        ordered = sorted(values.items())
+        if not ordered:
+            raise UnsupportedInputError(f"source fixing history is missing {index_name!r}")
+        return (tuple(ql.Date.from_date(day) for day, _ in ordered),
+                tuple(value for _, value in ordered))
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
@@ -48,30 +62,6 @@ def _source_fixings(path: Path, index_name: str, asof: date) -> tuple[tuple[ql.D
             tuple(value for _, value in ordered))
 
 
-@contextmanager
-def _temporary_fixings(
-    index, dates: tuple[ql.Date, ...], values: tuple[float, ...],
-) -> Iterator[None]:
-    """Install supplied history for a QL bootstrap and restore its prior series."""
-    original_series = index.timeSeries()
-    original = tuple(zip(original_series.dates(), original_series.values()))
-    source = dict(zip(dates, values))
-    original_dates = {day for day, _ in original}
-    if any(day in source and value != source[day]
-           for day, value in original):
-        raise UnsupportedInputError("source BMA curve fixings conflict with existing QuantLib history")
-    missing = [(day, value) for day, value in zip(dates, values)
-               if day not in original_dates]
-    try:
-        if missing:
-            index.addFixings([row[0] for row in missing], [row[1] for row in missing], False)
-        yield
-    finally:
-        index.clearFixings()
-        if original:
-            index.addFixings([row[0] for row in original], [row[1] for row in original], False)
-
-
 def build_ccs_bma_basis_curve(
     *, curve_node: ET.Element, conventions: ET.Element,
     quote_values: Mapping[str, float], currency: str, curve_id: str,
@@ -79,6 +69,7 @@ def build_ccs_bma_basis_curve(
     available_curves: Mapping[str, ql.YieldTermStructure],
     fixings_file: Path,
     cashflows: list[RateHelperCashflowGroup] | None = None,
+    fixing_selection: FixingSelection | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Build BMA ratios when QL's source-default helper contract is sufficient."""
     segments = curve_node.findall("./Segments/*")
@@ -137,11 +128,11 @@ def build_ccs_bma_basis_curve(
         raise UnsupportedInputError(
             "BMA quote period differs from the selected Ibor index tenor")
     index_fixing_dates, index_fixing_values = _source_fixings(
-        fixings_file, index_name, asof)
+        fixings_file, index_name, asof, fixing_selection)
     forward = ql.RelinkableYieldTermStructureHandle()
     bma = ql.BMAIndex(forward)
     bma_fixing_dates, bma_fixing_values = _source_fixings(
-        fixings_file, bma_name, asof)
+        fixings_file, bma_name, asof, fixing_selection)
     helpers = []
     quotes = []
     for quote_id, quote_term, maturity, quote in quote_rows:
@@ -154,8 +145,8 @@ def build_ccs_bma_basis_curve(
     if len({helper.latestDate() for helper in helpers}) != len(helpers):
         raise UnsupportedInputError("selected BMA quote maturities have duplicate helper pillars")
 
-    with _temporary_fixings(index, index_fixing_dates, index_fixing_values), \
-            _temporary_fixings(bma, bma_fixing_dates, bma_fixing_values):
+    with _exact_history(index, dict(zip(index_fixing_dates, index_fixing_values))), \
+            _exact_history(bma, dict(zip(bma_fixing_dates, bma_fixing_values))):
         curve = ql.PiecewiseLogLinearDiscount(ql_asof, helpers, day_counter)
         if extrapolate:
             curve.enableExtrapolation()

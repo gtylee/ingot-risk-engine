@@ -239,8 +239,10 @@ def _resolve_selected_market(
         raise ExposureFxAdditionalResultsError(str(exc)) from exc
     if assembly.entrypoint != (request.ore_file or _discover_entrypoint(request)).resolve():
         raise ExposureFxAdditionalResultsError("FX request and market assembly use different ORE entrypoints")
-    if not {"FxForward", "FxOption"} <= set(assembly.product_types):
-        raise ExposureFxAdditionalResultsError("FX market assembly must preserve the raw forward and option portfolio")
+    required_product = "FxForward" if request.portfolio else "FxOption"
+    if required_product not in set(assembly.product_types):
+        raise ExposureFxAdditionalResultsError(
+            f"FX market assembly must preserve the requested raw {required_product} portfolio")
     request_files = {
         "curveConfigFile": request.curve_config_file,
         "conventionsFile": request.conventions_file,

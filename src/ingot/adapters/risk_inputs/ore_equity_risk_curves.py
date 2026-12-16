@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite
+from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping
+from typing import Mapping, Protocol
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
@@ -14,7 +15,7 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import build_ccs_so
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
-from ingot.adapters.risk_inputs.ore_equity_risk_source import EquityRiskSource
+from ingot.domain import RunRequest
 from ingot.adapters.risk_inputs.ore_cross_currency_market import _configured_convention, _source_segments
 from ingot.adapters.risk_inputs.ore_cross_currency_curve import build_cross_currency_curve
 from ingot.market.ql_conventions import _source_calendar
@@ -32,7 +33,16 @@ class EquityRiskCurves:
     raw_quotes: Mapping[str, float]
 
 
-def _quotes(source: EquityRiskSource) -> tuple[dict[str, float], set[str]]:
+class EquityCurveSource(Protocol):
+    """Source curve construction shared by ordinary and sensitivity equity pricing."""
+
+    @property
+    def entrypoint(self) -> Path: ...
+    @property
+    def request(self) -> RunRequest: ...
+
+
+def _quotes(source: EquityCurveSource) -> tuple[dict[str, float], set[str]]:
     output = {}
     duplicate = set()
     asof = source.request.context.asof.strftime("%Y%m%d")
@@ -48,7 +58,7 @@ def _quotes(source: EquityRiskSource) -> tuple[dict[str, float], set[str]]:
     return output, duplicate
 
 
-def build_equity_risk_curves(source: EquityRiskSource, currencies: set[str],
+def build_equity_risk_curves(source: EquityCurveSource, currencies: set[str],
                              forecast_ids: set[str], *, additional_curve_ids: set[str] | None = None,
                              projections: Mapping[str, str] | None = None,
                              equity_quote_ids: set[str] | None = None) -> EquityRiskCurves:

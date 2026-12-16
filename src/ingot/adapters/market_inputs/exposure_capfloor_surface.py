@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite, sqrt
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Mapping
 from types import MappingProxyType
@@ -24,6 +25,33 @@ from ingot.conventions.indices import make_index, resolve_index
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday
 from ingot.products.capfloor import CapFloorContract
+
+
+def supports_legacy_usd_cubic_diagnostic(requirements, roles, curve_config: Path) -> bool:
+    """Recognize the bounded selected USD term-volatility diagnostic.
+
+    This selector belongs beside the source optionlet surface builder; it does
+    not widen the ordinary cap/floor path or admit an unselected surface.
+    """
+    if (requirements.kinds != {"CapFloor"}
+            or requirements.currencies != {"USD"}
+            or requirements.indexes != {"USD-LIBOR-3M"}):
+        return False
+    mapping = roles["pricing"].objects["CapFloorVolatilities"].values
+    reference = mapping.get("USD", "")
+    parts = reference.split("/")
+    if len(parts) != 3 or parts[:2] != ["CapFloorVolatility", "USD"]:
+        return False
+    root = ET.parse(curve_config).getroot()
+    nodes = [node for node in root.findall("./CapFloorVolatilities/CapFloorVolatility")
+             if (node.findtext("CurveId") or "").strip() == parts[2]]
+    if len(nodes) != 1:
+        return False
+    node = nodes[0]
+    selected_index = (node.findtext("IborIndex") or node.findtext("Index") or "").strip()
+    return (selected_index == "USD-LIBOR-3M"
+            and (node.findtext("VolatilityType") or "").strip() == "Normal"
+            and (node.findtext("InputType") or "TermVolatilities").strip() == "TermVolatilities")
 
 
 @dataclass(frozen=True, slots=True)

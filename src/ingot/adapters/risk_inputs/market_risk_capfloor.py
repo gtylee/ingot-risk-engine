@@ -172,3 +172,74 @@ def reprice_market_risk_capfloor(ore_xml:Path,*,aligned:MarketRiskRatesFxValuati
     if any(sha256(Path(path).read_bytes()).hexdigest()!=digest for path,digest in hashes):
         raise UnsupportedSensitivityError("cap/floor legal or engine sources changed during repricing")
     return MarketRiskCapFloorValuation(aligned,tuple(results),tuple(vols.values()),all_shifts,MappingProxyType(all_nodes),hashes)
+
+
+def build_configured_optionlet_surfaces(ore_xml: Path, aligned: MarketRiskRatesFxValuation):
+    """Build selected simulation optionlet surfaces even without cap trades."""
+    entrypoint = Path(ore_xml).resolve()
+    if not isinstance(aligned, MarketRiskRatesFxValuation) or aligned.scope.entrypoint != entrypoint:
+        raise UnsupportedSensitivityError("optionlet inventory needs the same selected rate source")
+    scope = aligned.scope
+    simulation = ET.parse(scope.simulation_file).getroot().find("./Market/CapFloorVolatilities")
+    if simulation is None:
+        return ()
+    flag = simulation.findtext("Simulate", "false").strip().casefold()
+    if flag not in {"true", "false", "y", "n", "1", "0"}:
+        raise UnsupportedSensitivityError("invalid simulated optionlet flag")
+    if flag not in {"true", "y", "1"}:
+        return ()
+    currencies = tuple(dict.fromkeys((node.text or "").strip()
+        for node in simulation.findall("./Currencies/Currency") if (node.text or "").strip()))
+    if not currencies:
+        return ()
+    raw = build_market_risk_cross_currency_market(entrypoint, scope.request, scope.sensitivity.shifts)
+    risk = ET.parse(scope.sensitivity_file).getroot()
+    surfaces = []
+    for currency in currencies:
+        rows = [row for row in risk.findall("./CapFloorVolatilities/CapFloorVolatility")
+                if row.get("ccy") == currency]
+        if len(rows) != 1:
+            raise UnsupportedSensitivityError(f"optionlet source for {currency} is missing or ambiguous")
+        index_name = (rows[0].findtext("Index") or "").strip()
+        if not index_name:
+            raise UnsupportedSensitivityError(f"optionlet source index for {currency} is missing")
+        surfaces.append(build_market_risk_optionlet_surface(scope, raw, currency, index_name))
+    assert_market_risk_sources_unchanged(aligned)
+    return tuple(surfaces)
+
+
+def build_configured_optionlet_surfaces(ore_xml: Path, aligned: MarketRiskRatesFxValuation):
+    """Build selected simulation surfaces for inventory, independent of trades."""
+    entrypoint = Path(ore_xml).resolve()
+    if (not isinstance(aligned, MarketRiskRatesFxValuation)
+            or aligned.scope.entrypoint != entrypoint):
+        raise UnsupportedSensitivityError("optionlet inventory needs the same selected rate source")
+    scope = aligned.scope
+    simulation = ET.parse(scope.simulation_file).getroot().find("./Market/CapFloorVolatilities")
+    if simulation is None:
+        return ()
+    simulate = simulation.findtext("Simulate", "false").strip().casefold()
+    if simulate not in {"true", "false", "y", "n", "1", "0"}:
+        raise UnsupportedSensitivityError("invalid simulated optionlet flag")
+    if simulate not in {"true", "y", "1"}:
+        return ()
+    currencies = tuple(dict.fromkeys((node.text or "").strip()
+        for node in simulation.findall("./Currencies/Currency") if (node.text or "").strip()))
+    if not currencies:
+        return ()
+    source = build_market_risk_cross_currency_market(
+        entrypoint, scope.request, scope.sensitivity.shifts)
+    risk = ET.parse(scope.sensitivity_file).getroot()
+    surfaces = []
+    for currency in currencies:
+        rows = [row for row in risk.findall("./CapFloorVolatilities/CapFloorVolatility")
+                if row.get("ccy") == currency]
+        if len(rows) != 1:
+            raise UnsupportedSensitivityError(
+                f"selected optionlet source for {currency} is missing or ambiguous")
+        index_name = (rows[0].findtext("Index") or "").strip()
+        if not index_name:
+            raise UnsupportedSensitivityError(f"optionlet source index for {currency} is missing")
+        surfaces.append(build_market_risk_optionlet_surface(scope, source, currency, index_name))
+    assert_market_risk_sources_unchanged(aligned)
+    return tuple(surfaces)

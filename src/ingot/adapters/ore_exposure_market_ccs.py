@@ -26,4 +26,19 @@ def ccs_calibration_market_summary(
         "built_curve_references": sorted(market.curve_objects),
         "curve_max_abs_quote_residual": dict(market.curve_max_abs_quote_residual),
         "curve_blockers": dict(market.curve_blockers),
+        "selected_helper_currency_fields": [
+            {
+                "output_reference": item.output_reference,
+                "segment_type": item.segment_type,
+                "source_file": item.source_file,
+                "field_name": item.field_name,
+                "token": item.token,
+                "source_path": item.source_path,
+                "source_sha256": item.source_sha256,
+                "quote_ids": item.quote_ids,
+                "dependency_reference": item.dependency_reference,
+                "token_kind": item.token_kind,
+            }
+            for item in market.helper_currency_fields
+        ],
     }

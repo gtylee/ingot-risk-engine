@@ -18,7 +18,9 @@ import QuantLib as ql
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_conventions
-from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.ore_exposure_market_types import (
+    ExposureMarketAssembly, OrdinaryCCSPricingMarket,
+)
 from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
 from ingot.products.ccs import CCSContractBook
 from ingot.adapters.scenario_inputs.exposure_ccs_path_source import _source_fixings
@@ -145,8 +147,9 @@ def price_original_exposure_ccs(
     """Value original CCS cashflows; return diagnostic, never analytic acceptance."""
     entrypoint = Path(ore_xml).resolve()
     market = market or assemble_exposure_market(entrypoint)
-    if not isinstance(market, ExposureMarketAssembly) or market.entrypoint != entrypoint:
-        raise ExposureCCSPricingError("resolved Exposure CCS market identity differs")
+    if (not isinstance(market, (ExposureMarketAssembly, OrdinaryCCSPricingMarket))
+            or market.entrypoint != entrypoint):
+        raise ExposureCCSPricingError("resolved CCS pricing market identity differs")
     market.assert_sources_unchanged()
     validate_standard_index_conventions(market, lane="CCS pricing lane")
     base = market.report_request.base_currency

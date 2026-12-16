@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from types import SimpleNamespace
 
 from ingot.adapters.ore_index_inputs import (index_override, resolve_configured_index,
                                              validate_term_index)
@@ -276,8 +275,7 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
         fixing_sha = None
         if calibration_indices:
             if fixing_source is None:
-                fixing_source = read_selected_fixings(
-                    SimpleNamespace(fixing_data_file=getattr(request, "fixing_data_file", None)))
+                fixing_source = read_selected_fixings(request)
             # The index registry canonicalises its names (including the
             # mixed-case ORE spelling of some overnight indices). Resolve
             # source spellings to those same identities; do not silently
