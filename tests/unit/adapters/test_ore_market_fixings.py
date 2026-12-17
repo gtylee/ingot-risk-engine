@@ -123,3 +123,18 @@ def test_dated_ore_selection_keeps_first_eligible_fixing(tmp_path: Path) -> None
 
     assert dict(parsed.fixings) == {("EUR-EURIBOR-6M", date(2016, 2, 4)): 0.012}
     assert parsed.source_sha256 == sha256(source.read_bytes()).hexdigest()
+
+
+def test_exposure_rejects_empty_typed_selection_without_legacy_fallback(tmp_path: Path) -> None:
+    from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
+
+    entrypoint = tmp_path / "ore.xml"
+    entrypoint.write_text("<ORE><Setup/></ORE>", encoding="utf-8")
+    assembly = SimpleNamespace(
+        asof=date(2016, 2, 5),
+        entrypoint=entrypoint,
+        fixing_selection=None,
+        assert_sources_unchanged=lambda: None,
+    )
+    with pytest.raises(UnsupportedInputError, match="differs from its bound source"):
+        load_exposure_fixings(assembly)
