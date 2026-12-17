@@ -1,7 +1,6 @@
 """Fresh-process entrypoint for ordinary requests with effective calendar changes."""
 from __future__ import annotations
 
-
 if __name__ == "__main__":
     import argparse
     from pathlib import Path

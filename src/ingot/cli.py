@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from importlib.metadata import version as _distribution_version
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 from xml.etree import ElementTree as ET
@@ -258,28 +257,14 @@ def _missing_publications(configuration: CliPublicationPlan) -> tuple[str, ...]:
 
 
 def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
+    from ingot.adapters.ordinary_calendar_dispatch import launch_if_needed
+
     try:
-        root = ET.parse(ore_xml).getroot()
-    except (OSError, ET.ParseError):
-        return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
-    if any((node.text or "").strip() for node in
-           root.findall("./Setup/Parameter[@name='calendarAdjustment']")):
-        from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
-
-        # Only the fixing-aware deterministic EUR lane can apply a calendar
-        # override in the worker. Other original lanes keep their own dispatch
-        # and calendar preflight rather than being restarted speculatively.
-        if not requires_fixing_aware_swap_contract(ore_xml):
-            return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
-
-        try:
-            child = subprocess.run([
-                sys.executable, "-m", "ingot._calendar_worker", str(ore_xml),
-                "--scenario-backend", scenario_backend,
-            ], check=False)
-            return child.returncode
-        except OSError as exc:
-            return _error(f"could not start isolated calendar worker: {exc}")
+        result = launch_if_needed(ore_xml, scenario_backend)
+    except OSError as exc:
+        return _error(f"could not start isolated calendar worker: {exc}")
+    if result is not None:
+        return result
     return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
 
 
