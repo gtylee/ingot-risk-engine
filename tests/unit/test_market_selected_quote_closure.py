@@ -186,11 +186,14 @@ def test_configured_fixing_source_is_resolved_hashed_and_mutation_bound(tmp_path
     assert built_market.provenance["discount:EUR"]["source_sha256"]["fixing_data_file"] == initial_digest
 
     fixing_file.write_bytes(initial_bytes + b"20160129 EUR-EURIBOR-6M 0.020866\n")
-    changed_snapshot = load_market_snapshot(request)
+    with pytest.raises(UnsupportedInputError, match="fixing source changed after request binding"):
+        load_market_snapshot(request)
+    renewed_request = read_request(ore)
+    changed_snapshot = load_market_snapshot(renewed_request)
     assert changed_snapshot.source_sha256["fixing_data_file"] == sha256(fixing_file.read_bytes()).hexdigest()
     assert changed_snapshot.source_sha256["fixing_data_file"] != initial_snapshot.source_sha256["fixing_data_file"]
     with pytest.raises(UnsupportedInputError, match="market snapshot differs from the currently selected"):
-        build_source_bound_market(request, initial_snapshot)
+        build_source_bound_market(renewed_request, initial_snapshot)
 
 
 def test_omitted_fixing_file_runs_without_a_source_or_fallback(tmp_path, capsys):

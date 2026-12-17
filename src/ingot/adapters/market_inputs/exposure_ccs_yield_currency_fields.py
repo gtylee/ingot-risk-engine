@@ -132,9 +132,10 @@ def selected_cross_currency_uses(
                 effective = token.upper()
             else:
                 try:
-                    tenor = token.rsplit("-", 1)[-1]
+                    # The field is a complete source index, not a family plus tenor.
+                    # In particular, SOFR in USD-SOFR is not a QuantLib period.
                     effective = resolve_configured_index(
-                        conventions_root, token, tenor=tenor, allow_overnight=True)[0].currency
+                        conventions_root, token, allow_overnight=True)[0].currency
                 except (ValueError, KeyError, TypeError):
                     raise ValueError(f"selected XCCY index {token!r} has no unique currency resolution")
             if field_name == "Index":

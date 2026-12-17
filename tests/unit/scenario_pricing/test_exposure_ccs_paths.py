@@ -305,7 +305,7 @@ def test_unsupported_fx_orientation_and_missing_history_fail_closed(setup):
                                  initial_fx_spot=spot, source_market=market)
     source_hashes = dict(market.source_sha256)
     source_hashes["fixingDataFile"] = "0" * 64
-    with pytest.raises(ValueError, match="CCS calibration market sources differ from Exposure assembly"):
+    with pytest.raises(ValueError, match="Exposure market assembly source and role identities are incomplete"):
         replace(market, source_sha256=source_hashes)
     context_fixings = ExposureScenarioContext(
         market, paths, models, {("EURUSD", ASOF): spot},
