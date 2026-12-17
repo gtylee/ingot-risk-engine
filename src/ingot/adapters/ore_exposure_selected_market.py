@@ -72,6 +72,7 @@ def _selected_spots(roles, paths, asof, refs, required_pairs):
 def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePortfolioRequirements,
                                    report_columns, *, include_simulation_index_curves=False,
                                    fixing_selection=None,
+                                   use_ore_brent=True,
                                    currency_use_sink: list[SelectedHelperCurrencyUse] | None = None):
     """Read source mappings; the assembly itself never assumes a currency pair."""
     refs = {
@@ -238,7 +239,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                     asof, target_spec,
                     _market_quotes(paths["marketDataFile"], asof, quote_ids,
                                    signed=frozenset(quote_ids)), dep_curves,
-                    use_ore_brent=False)
+                    use_ore_brent=use_ore_brent)
                 if currency_use_sink is not None:
                     from ingot.adapters.market_inputs.ore_helper_curve import (
                         _selected_helper_currency_uses,

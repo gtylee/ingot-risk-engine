@@ -151,6 +151,7 @@ def assemble_exposure_market(
         source_files, asof, roles, requirements, curve_columns,
         include_simulation_index_curves=include_simulation_index_curves,
         fixing_selection=fixing_selection,
+        use_ore_brent=False,
         currency_use_sink=selected_helper_currency_uses)
     available = dict(selected_market.curves)
     quote_key_digests = dict(selected_market.curve_quote_hashes)
