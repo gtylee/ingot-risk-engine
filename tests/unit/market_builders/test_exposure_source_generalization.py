@@ -29,7 +29,7 @@ def _stage(tmp_path, case):
     for name in (f"portfolio_{case}.xml", "simulation_ccs.xml" if case == "ccs" else "simulation.xml"):
         copy2(INPUT / name, target / name)
     for name in ("curveconfig.xml", "conventions.xml", "market_20160205.txt", "calendaradjustment.xml", "todaysmarket.xml",
-                 "fixings_20160205.txt", "pricingengine.xml"):
+                 "fixings_20160205.txt", "pricingengine.xml", "currencies.xml"):
         copy2(INPUT.parent.parent / "Input" / name, shared / name)
     return entrypoint
 

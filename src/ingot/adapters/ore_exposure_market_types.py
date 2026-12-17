@@ -13,7 +13,10 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import ExposureCcsCalibrationMarket
+from ingot.adapters.market_inputs.exposure_currency_configuration import CurrencyConfigurationSourceEvidence
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import SelectedHelperCurrencyUse
 from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
+from ingot.domain.fixings import FixingSelection
 from ingot.adapters.ore_exposure_source import ExposureSimulationSource
 from ingot.adapters.product_inputs.raw_capfloor_cubic import RawUsdCubicOptionlets
 from ingot.market_types import ResolvedMarketRole
@@ -68,12 +71,15 @@ class ExposureMarketAssembly:
     available_fx_spots: Mapping[str, float]
     available_fx_volatilities: Mapping[str, ExposureFxVolClosure]
     source_sha256: Mapping[str, str]
+    fixing_selection: FixingSelection
     curve_quote_key_sha256: Mapping[str, str]
     product_types: tuple[str, ...]
     curve_report_blockers: tuple[str, ...]
     curve_quote_evidence: Mapping[str, tuple[str, float]] = field(default_factory=dict)
     cubic_optionlet_diagnostic: RawUsdCubicOptionlets | None = None
     ccs_calibration_market: ExposureCcsCalibrationMarket | None = None
+    currency_configuration_evidence: CurrencyConfigurationSourceEvidence | None = None
+    selected_helper_currency_uses: tuple[SelectedHelperCurrencyUse, ...] = ()
 
     def __post_init__(self) -> None:
         required_files = {
@@ -88,6 +94,10 @@ class ExposureMarketAssembly:
                 or set(self.source_files) - required_files - optional_files
                 or self.source_files["simulationFile"] != self.simulation_source.path
                 or not self.roles or not isinstance(self.report_request, OreReportRequest)
+                or not isinstance(self.fixing_selection, FixingSelection)
+                or self.fixing_selection.asof != self.asof
+                or self.fixing_selection.source_sha256 != self.source_sha256.get("fixingDataFile")
+                or self.fixing_selection.source_path != self.source_files["fixingDataFile"].resolve()
                 or (self.curves_request is None and self.curve_columns)):
             raise ValueError("Exposure market assembly source and role identities are incomplete")
         available = dict(self.available_curves)
@@ -107,6 +117,14 @@ class ExposureMarketAssembly:
         object.__setattr__(self, "curve_quote_evidence", MappingProxyType(evidence))
         fx_volatilities = dict(self.available_fx_volatilities)
         ccs_market = self.ccs_calibration_market
+        currency_evidence = self.currency_configuration_evidence
+        if currency_evidence is not None and not isinstance(
+                currency_evidence, CurrencyConfigurationSourceEvidence):
+            raise ValueError("currency configuration source evidence has an invalid type")
+        currency_uses = tuple(self.selected_helper_currency_uses)
+        if any(not isinstance(item, SelectedHelperCurrencyUse) for item in currency_uses):
+            raise ValueError("selected helper currency evidence has an invalid type")
+        object.__setattr__(self, "selected_helper_currency_uses", currency_uses)
         if ccs_market is not None:
             expected_ccs_sources = {
                 "simulationFile": self.simulation_source.source_sha256,
@@ -182,8 +200,94 @@ class ExposureMarketAssembly:
             raise ExposureMarketAssemblyError("resolved Exposure entrypoint is unavailable") from exc
         if actual_entrypoint != self.source_sha256.get("oreXml"):
             raise ExposureMarketAssemblyError("resolved Exposure entrypoint changed")
+        if not self.fixing_selection.source_is_unchanged():
+            raise ExposureMarketAssemblyError("resolved fixing selection source changed")
+        if self.currency_configuration_evidence is not None:
+            try:
+                self.currency_configuration_evidence.assert_unchanged()
+            except (OSError, ValueError) as exc:
+                raise ExposureMarketAssemblyError(
+                    "resolved currency configuration source changed") from exc
+        for use in self.selected_helper_currency_uses:
+            path = self.source_files.get(use.source_file)
+            expected = self.source_sha256.get(use.source_file)
+            if path is None or expected != use.source_sha256:
+                raise ExposureMarketAssemblyError("selected helper currency source binding differs")
+            try:
+                actual = sha256(path.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise ExposureMarketAssemblyError(
+                    f"selected helper currency source is unavailable: {use.source_file}") from exc
+            if actual != use.source_sha256:
+                raise ExposureMarketAssemblyError(
+                    f"selected helper currency source changed: {use.source_file}")
         if self.ccs_calibration_market is not None:
             names = ("simulationFile", "curveConfigFile", "conventionsFile",
                      "marketConfigFile", "marketDataFile")
             self.ccs_calibration_market.assert_sources_unchanged(
                 {name: self.source_files[name] for name in names})
+
+
+@dataclass(frozen=True)
+class OrdinaryCCSPricingMarket:
+    """Source-bound pricing-only market for deterministic ordinary CCS reports.
+
+    This contract deliberately has no simulation source, simulation selector,
+    calibrated model, or scenario objects. Its only resolved market role is
+    the ORE ``pricing`` role used by the ordinary analytic.
+    """
+
+    entrypoint: Path
+    asof: date
+    source_files: Mapping[str, Path]
+    report_request: OreReportRequest
+    roles: Mapping[str, ExposureRoleMarket]
+    fixing_selection: FixingSelection
+    source_sha256: Mapping[str, str]
+    curve_quote_key_sha256: Mapping[str, str]
+    product_types: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        required = {
+            "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
+            "portfolioFile", "fixingDataFile", "pricingEnginesFile",
+        }
+        if (not required.issubset(self.source_files)
+                or set(self.source_files) - required - {"calendarAdjustment"}
+                or set(self.roles) != {"pricing"}
+                or self.roles["pricing"].selector.role != "pricing"
+                or not isinstance(self.report_request, OreReportRequest)
+                or not isinstance(self.fixing_selection, FixingSelection)
+                or self.fixing_selection.asof != self.asof
+                or self.fixing_selection.source_sha256 != self.source_sha256.get("fixingDataFile")
+                or self.fixing_selection.source_path != self.source_files["fixingDataFile"].resolve()
+                or tuple(self.product_types) != ("Swap",)
+                or len(self.source_sha256.get("oreXml", "")) != 64):
+            raise ValueError("ordinary CCS pricing market must bind only complete pricing sources")
+        for name, path in self.source_files.items():
+            if len(self.source_sha256.get(name, "")) != 64 or not Path(path).is_file():
+                raise ValueError(f"ordinary CCS pricing source identity is incomplete: {name}")
+        object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
+        object.__setattr__(self, "source_files", MappingProxyType(dict(self.source_files)))
+        object.__setattr__(self, "roles", MappingProxyType(dict(self.roles)))
+        object.__setattr__(self, "source_sha256", MappingProxyType(dict(self.source_sha256)))
+        object.__setattr__(self, "curve_quote_key_sha256",
+                           MappingProxyType(dict(self.curve_quote_key_sha256)))
+        object.__setattr__(self, "product_types", tuple(self.product_types))
+
+    def assert_sources_unchanged(self) -> None:
+        """Verify every selected input and the entrypoint still match the built market."""
+        for name, path in self.source_files.items():
+            try:
+                actual = sha256(path.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise ExposureMarketAssemblyError(
+                    f"ordinary CCS source is unavailable: {name}") from exc
+            if actual != self.source_sha256.get(name):
+                raise ExposureMarketAssemblyError(f"ordinary CCS source changed: {name}")
+        try:
+            actual_entrypoint = sha256(self.entrypoint.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise ExposureMarketAssemblyError("ordinary CCS entrypoint is unavailable") from exc
+        if actual_entrypoint != self.source_sha256.get("oreXml"):
+            raise ExposureMarketAssemblyError("ordinary CCS entrypoint changed")

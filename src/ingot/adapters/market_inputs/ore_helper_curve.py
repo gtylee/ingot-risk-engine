@@ -6,12 +6,16 @@ from datetime import date, datetime
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Mapping, Sequence
+from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
+from ingot.adapters.ore_index_inputs import resolve_configured_index
+from ingot.adapters.market_inputs.ore_helper_fixings import (
+    fixing_policy_request, selected_curve_history,
+)
 from ingot.conventions.indices import resolve_index
 from ingot.adapters.market_inputs.ore_market_csv import _date as _ore_date, _tokens as _ore_tokens
 from ingot.adapters.source_binding import bind_source_file
@@ -23,6 +27,8 @@ from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
 from ingot.market_types import SelectedCurveSpec
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import SelectedHelperCurrencyUse
+from ingot.domain.fixings import FixingSelection
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +40,106 @@ class OreHelperCurveClosure:
     pillars: tuple[HelperPillar, ...]
     source_sha256: tuple[tuple[str, str], ...]
     cashflows: tuple[RateHelperCashflowGroup, ...] = ()
+    currency_uses: tuple[SelectedHelperCurrencyUse, ...] = ()
+
+
+def _selected_helper_currency_uses(
+    spec: SelectedCurveSpec, pillars: Sequence[HelperPillar],
+    curve_config_file: Path, conventions_file: Path,
+) -> tuple[SelectedHelperCurrencyUse, ...]:
+    """Trace currency tokens from the typed helper segments that made pillars."""
+    curve_raw = Path(curve_config_file).read_bytes()
+    conventions_raw = Path(conventions_file).read_bytes()
+    curve_hash, conventions_hash = sha256(curve_raw).hexdigest(), sha256(conventions_raw).hexdigest()
+    curve_root, convention_root = ET.fromstring(curve_raw), ET.fromstring(conventions_raw)
+    curve_nodes = [node for node in curve_root.findall("./YieldCurves/YieldCurve")
+                   if (node.findtext("./CurveId") or "").strip() == spec.curve_id]
+    if len(curve_nodes) != 1:
+        raise UnsupportedInputError(f"selected helper curve {spec.curve_id!r} is missing or duplicated")
+    curve_node = curve_nodes[0]
+    currencies = curve_node.findall("./Currency")
+    if len(currencies) != 1 or (currencies[0].text or "").strip().upper() != spec.currency:
+        raise UnsupportedInputError(f"selected helper curve {spec.curve_id!r} currency source is ambiguous")
+    reference = f"Yield/{spec.currency}/{spec.curve_id}"
+    used_quotes = {pillar.quote_key for pillar in pillars}
+    result: list[SelectedHelperCurrencyUse] = []
+    family_by_type = {
+        "Deposit": "Deposit", "OIS": "OIS", "FRA": "FRA", "Swap": "Swap",
+        "Tenor Basis Swap": "TenorBasisSwap", "Future": "Future",
+        "Average OIS": "AverageOIS",
+    }
+    for segment in spec.helper_segments:
+        quote_ids = tuple(quote for quote in segment.quote_ids if quote in used_quotes)
+        if not quote_ids:
+            continue
+        convention_tag = family_by_type.get(segment.segment_type)
+        if convention_tag is None:
+            continue
+        result.append(SelectedHelperCurrencyUse(
+            reference, segment.segment_type, segment.convention_id, quote_ids,
+            "curveConfigFile", "Currency", spec.currency,
+            f"YieldCurves/YieldCurve[CurveId='{spec.curve_id}']/Currency",
+            curve_hash, "currency", spec.currency))
+        tokens: list[tuple[str, str]] = []
+        if segment.deposit is not None and segment.deposit.index_based:
+            tokens.append(("Index", segment.deposit.index_name or ""))
+        elif segment.ois is not None:
+            tokens.append(("Index", segment.ois.index_name))
+        elif segment.fra is not None:
+            tokens.append(("Index", segment.fra.index_name))
+        elif segment.swap is not None:
+            tokens.append(("Index", segment.swap.index_name))
+        elif segment.tenor_basis is not None:
+            tokens.extend((("PayIndex", segment.tenor_basis.pay_index),
+                           ("ReceiveIndex", segment.tenor_basis.receive_index)))
+        elif segment.future is not None:
+            tokens.append(("Index", segment.future.index_name))
+        elif segment.average_ois is not None:
+            tokens.append(("Index", segment.average_ois.index_name))
+        conventions = [node for node in convention_root.findall(f"./{convention_tag}")
+                       if (node.findtext("./Id") or "").strip() == segment.convention_id]
+        if tokens and len(conventions) != 1:
+            raise UnsupportedInputError(
+                f"selected helper convention {segment.convention_id!r} is missing or duplicated")
+        for field_name, token in tokens:
+            fields = conventions[0].findall(f"./{field_name}")
+            raw_token = (fields[0].text or "").strip() if len(fields) == 1 else ""
+            differs = f"selected helper convention field {segment.convention_id!r}/{field_name} differs"
+            if not raw_token:
+                raise UnsupportedInputError(differs)
+            if field_name in {"PayIndex", "ReceiveIndex"}:
+                # Basis recipes store resolved names. Compare using the same
+                # source resolver, but record the literal field in the receipt.
+                resolved, override = resolve_configured_index(convention_root, raw_token)
+                if resolved.name != token or override != spec.index_overrides.get(token):
+                    raise UnsupportedInputError(differs)
+            else:
+                if raw_token != token:
+                    raise UnsupportedInputError(differs)
+                try:
+                    resolved, _ = resolve_configured_index(
+                        convention_root, token, allow_overnight=True)
+                except ValueError:
+                    quote_specs = {item.quote_id: item for item in spec.quote_specs}
+                    selected_tenors = {quote_specs[quote].index_tenor for quote in quote_ids
+                                       if quote in quote_specs and quote_specs[quote].index_tenor}
+                    if not selected_tenors:
+                        raise UnsupportedInputError(
+                            f"selected helper index {token!r} has ambiguous active tenors")
+                    resolved_indexes = [resolve_configured_index(
+                        convention_root, token, tenor=tenor, allow_overnight=True)[0]
+                        for tenor in sorted(selected_tenors)]
+                    currencies = {item.currency for item in resolved_indexes}
+                    if len(currencies) != 1:
+                        raise UnsupportedInputError(
+                            f"selected helper index {token!r} resolves multiple currencies")
+                    resolved = resolved_indexes[0]
+            result.append(SelectedHelperCurrencyUse(
+                reference, segment.segment_type, segment.convention_id, quote_ids,
+                "conventionsFile", field_name, raw_token,
+                f"{convention_tag}[Id='{segment.convention_id}']/{field_name}",
+                conventions_hash, "index", resolved.currency))
+    return tuple(result)
 
 
 def build_ore_helper_curve(
@@ -44,6 +150,7 @@ def build_ore_helper_curve(
     capture_cashflows: bool = False,
     at_par_coupons: bool = True,
     fixings_file: Path | None = None,
+    fixing_selection: FixingSelection | None = None,
 ) -> OreHelperCurveClosure:
     """Resolve one role-selected curve and build its configured helper segments.
 
@@ -63,11 +170,11 @@ def build_ore_helper_curve(
     }
     if fixings_file is not None:
         sources["fixing_data_file"] = bind_source_file(fixings_file, "calibration fixing source")
-    source_request = SimpleNamespace(
-        curve_config_file=sources["curve_config_file"].path,
+    source_request = fixing_policy_request(
+        fixing_selection, curve_config_file=sources["curve_config_file"].path,
         conventions_file=sources["conventions_file"].path,
-        use_at_par_coupons_curves=at_par_coupons,
-        fixing_data_file=(sources["fixing_data_file"].path if fixings_file is not None else None))
+        fixing_data_file=(sources["fixing_data_file"].path if fixings_file is not None else None),
+        use_at_par_coupons_curves=at_par_coupons)
     specs = resolve_curve_specs(source_request, {curve_id})
     spec = specs[curve_id]
     available_types = {"Deposit", "OIS", "FRA", "Swap", "Future", "Average OIS",
@@ -175,29 +282,36 @@ def build_ore_helper_curve(
         from ingot.market_builders.compounded_tenor_basis_curve import (
             build_compounded_tenor_basis_curve,
         )
-        result = build_compounded_tenor_basis_curve(
-            asof, build_spec, quotes, dependencies,
-            capture_cashflows=capture_cashflows)
+        with selected_curve_history(build_spec, fixing_selection):
+            result = build_compounded_tenor_basis_curve(
+                asof, build_spec, quotes, dependencies,
+                capture_cashflows=capture_cashflows)
         if capture_cashflows:
             curve, pillars, cashflows = result
         else:
             curve, pillars = result
             cashflows = ()
+        currency_uses = _selected_helper_currency_uses(
+            spec, pillars, curve_config_file, conventions_file)
         return OreHelperCurveClosure(
             spec, curve, pillars,
             tuple((name, source.sha256) for name, source in sources.items()),
-            tuple(cashflows),
+            tuple(cashflows), currency_uses,
         )
     if capture_cashflows:
-        closure = build_helper_curve_with_cashflows(
-            asof, build_spec, quotes, dependency_curves=dependencies)
+        with selected_curve_history(build_spec, fixing_selection):
+            closure = build_helper_curve_with_cashflows(
+                asof, build_spec, quotes, dependency_curves=dependencies)
+        currency_uses = _selected_helper_currency_uses(
+            spec, closure.pillars, curve_config_file, conventions_file)
         return OreHelperCurveClosure(
             spec, closure.curve, closure.pillars,
             tuple((name, source.sha256) for name, source in sources.items()),
-            closure.cashflows,
+            closure.cashflows, currency_uses,
         )
-    curve, pillars = build_helper_curve_with_evidence(
-        asof, build_spec, quotes, dependency_curves=dependencies)
+    with selected_curve_history(build_spec, fixing_selection):
+        curve, pillars = build_helper_curve_with_evidence(
+            asof, build_spec, quotes, dependency_curves=dependencies)
     settings = ql.Settings.instance()
     previous = settings.evaluationDate
     settings.evaluationDate = ql.Date.from_date(asof)
@@ -208,9 +322,12 @@ def build_ore_helper_curve(
         ).to_quantlib(_day_counter(spec.day_counter), extrapolate=spec.extrapolate)
     finally:
         settings.evaluationDate = previous
+    currency_uses = _selected_helper_currency_uses(
+        spec, pillars, curve_config_file, conventions_file)
     return OreHelperCurveClosure(
         spec, curve, pillars,
-        tuple((name, source.sha256) for name, source in sources.items()))
+        tuple((name, source.sha256) for name, source in sources.items()),
+        currency_uses=currency_uses)
 
 
 __all__ = ["OreHelperCurveClosure", "build_ore_helper_curve"]

@@ -238,17 +238,15 @@ def _overnight_worker_data(data: dict) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--worker"]:
-        try:
-            _ibor_worker()
-        except Exception as exc:
-            print(str(exc), file=sys.stderr)
-            raise SystemExit(1)
-    elif sys.argv[1:] == ["--overnight-worker"]:
-        try:
-            _overnight_worker()
-        except Exception as exc:
-            print(str(exc), file=sys.stderr)
-            raise SystemExit(1)
-    else:
+    from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
+
+    workers = {("--worker",): _ibor_worker, ("--overnight-worker",): _overnight_worker}
+    worker = workers.get(tuple(sys.argv[1:]))
+    if worker is None:
         raise SystemExit("expected --worker or --overnight-worker")
+    try:
+        with _isolated_cli_calendar_worker():
+            worker()
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)

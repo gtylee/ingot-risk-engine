@@ -112,7 +112,7 @@ def _terms(node: ET.Element) -> EquityRiskTerms:
     return EquityRiskTerms(contract, premium, premium_date)
 
 
-def build_equity_risk_source(ore_xml: Path) -> EquityRiskSource:
+def build_equity_risk_source(ore_xml: Path, *, require_terms: bool = True) -> EquityRiskSource:
     entry = Path(ore_xml).resolve()
     root = ET.parse(entry).getroot()
     case = entry.parent.parent if entry.parent.name.casefold() == "input" else entry.parent
@@ -161,7 +161,7 @@ def build_equity_risk_source(ore_xml: Path) -> EquityRiskSource:
             terms.append(_terms(node))
         else:
             excluded.append(node.get("id"))
-    if not terms:
+    if require_terms and not terms:
         raise UnsupportedSensitivityError("no supported source equity options")
     if any(t.contract.expiry <= asof for t in terms):
         raise UnsupportedSensitivityError("equity risk requires live option expiry")

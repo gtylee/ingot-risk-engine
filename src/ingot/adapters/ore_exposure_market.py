@@ -15,10 +15,18 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.ore_fixing_selection import (
+    fixing_controls_from_setup, select_fixing_source,
+)
 from ingot.adapters.ore_trade_input import _use_at_par_coupons_curves
 from ingot.adapters.ore_exposure_source import (
     ExposureSimulationSource, ExposureSourceError, resolve_exposure_source_files,
+    resolve_currency_configuration_path,
 )
+from ingot.adapters.market_inputs.exposure_currency_configuration import (
+    selected_currency_configuration_source,
+)
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import SelectedHelperCurrencyUse
 from ingot.ore_definitions.curves import CurvesRequest, UnsupportedCurvesReport, _selected_columns
 from ingot.reports.ore_request import OreReportRequestError
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
@@ -29,6 +37,9 @@ from ingot.adapters.product_inputs.raw_capfloor import (
 from ingot.adapters.product_inputs.raw_capfloor_cubic import build_raw_usd_cubic_optionlets
 from ingot.adapters.market_inputs.exposure_fx_vol import (
     ExposureFxVolSources, build_exposure_fx_vol, ExposureFxVolSourceError,
+)
+from ingot.adapters.market_inputs.exposure_capfloor_surface import (
+    supports_legacy_usd_cubic_diagnostic,
 )
 from ingot.adapters.market_inputs.exposure_ccs_calibration_market import (
     build_exposure_ccs_calibration_market,
@@ -69,34 +80,6 @@ def _curves_report_blockers(
     return tuple(missing)
 
 
-def _supports_legacy_usd_cubic_diagnostic(requirements, roles, curve_config: Path) -> bool:
-    """Select the bounded USD diagnostic from its resolved product/market roles.
-
-    Its source adapter models a USD LIBOR term-vol quote grid. Other cap/floor
-    contracts use the ordinary selected dependency closure and must not cause
-    this unrelated USD curve bootstrap.
-    """
-    if (requirements.kinds != {"CapFloor"}
-            or requirements.currencies != {"USD"}
-            or requirements.indexes != {"USD-LIBOR-3M"}):
-        return False
-    mapping = roles["pricing"].objects["CapFloorVolatilities"].values
-    reference = mapping.get("USD", "")
-    parts = reference.split("/")
-    if len(parts) != 3 or parts[:2] != ["CapFloorVolatility", "USD"]:
-        return False
-    root = ET.parse(curve_config).getroot()
-    nodes = [node for node in root.findall("./CapFloorVolatilities/CapFloorVolatility")
-             if (node.findtext("CurveId") or "").strip() == parts[2]]
-    if len(nodes) != 1:
-        return False
-    node = nodes[0]
-    selected_index = (node.findtext("IborIndex") or node.findtext("Index") or "").strip()
-    return (selected_index == "USD-LIBOR-3M"
-            and (node.findtext("VolatilityType") or "").strip() == "Normal"
-            and (node.findtext("InputType") or "TermVolatilities").strip() == "TermVolatilities")
-
-
 def assemble_exposure_market(
     ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
     include_simulation_index_curves: bool = False,
@@ -132,7 +115,13 @@ def assemble_exposure_market(
     except (ExposureSourceError, OreReportRequestError) as exc:
         raise ExposureMarketAssemblyError(str(exc)) from exc
     paths = {name: path for name, path in source_files.items() if name != "simulationFile"}
-    digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+    imply_today, fixing_cutoff = fixing_controls_from_setup(setup)
+    fixing_selection = select_fixing_source(
+        paths["fixingDataFile"], asof=asof, imply_today=imply_today,
+        cutoff=fixing_cutoff)
+    digests = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()
+               if name != "fixingDataFile"}
+    digests["fixingDataFile"] = fixing_selection.source_sha256
     digests["oreXml"] = ore_digest
     curves_request = None
     curve_columns = ()
@@ -153,11 +142,17 @@ def assemble_exposure_market(
     requirements = portfolio_market_requirements(paths["portfolioFile"], base)
     required_currencies, required_indexes, required_pairs, kinds = (
         requirements.currencies, requirements.indexes, requirements.pairs, requirements.kinds)
+    currency_config_path = resolve_currency_configuration_path(entrypoint, root)
+    currency_configuration_evidence = None
     if kinds != {"CapFloor"} and capfloor_case is not None:
         raise ExposureMarketAssemblyError("a CapFloor contract was supplied for another portfolio")
+    selected_helper_currency_uses: list[SelectedHelperCurrencyUse] = []
     selected_market = build_selected_exposure_market(
         source_files, asof, roles, requirements, curve_columns,
-        include_simulation_index_curves=include_simulation_index_curves)
+        include_simulation_index_curves=include_simulation_index_curves,
+        fixing_selection=fixing_selection,
+        use_ore_brent=False,
+        currency_use_sink=selected_helper_currency_uses)
     available = dict(selected_market.curves)
     quote_key_digests = dict(selected_market.curve_quote_hashes)
     spots = {ref: spot.value for ref, spot in selected_market.spots.items()}
@@ -180,7 +175,7 @@ def assemble_exposure_market(
                 volatilities[mapping[key]] = fx_vol
     cubic_optionlets = None
     if kinds == {"CapFloor"}:
-        if capfloor_case is None and _supports_legacy_usd_cubic_diagnostic(
+        if capfloor_case is None and supports_legacy_usd_cubic_diagnostic(
                 requirements, roles, paths["curveConfigFile"]):
             capfloor_case = read_raw_usd_capfloor_case(entrypoint)
     if capfloor_case is not None:
@@ -271,7 +266,24 @@ def assemble_exposure_market(
             fixing_data_file=paths["fixingDataFile"],
             market_roles=roles, existing_curves=available,
             existing_curve_evidence=selected_market.curve_quote_evidence,
+            fixing_selection=fixing_selection,
         )
+    if currency_config_path is not None:
+        selected_currency_tokens = set(required_currencies) | {base}
+        for role in roles.values():
+            selected_currency_tokens.update(role.objects["DiscountingCurves"].values)
+            selected_currency_tokens.update(
+                index.split("-", 1)[0] for index in role.objects["IndexForwardingCurves"].values)
+        for use in selected_helper_currency_uses:
+            selected_currency_tokens.add(
+                use.token if use.token_kind == "currency" else use.effective_currency)
+        if ccs_calibration_market is not None:
+            for field in ccs_calibration_market.helper_currency_fields:
+                selected_currency_tokens.add(
+                    field.token if field.token_kind == "currency"
+                    else field.dependency_reference.split("/")[1])
+        currency_configuration_evidence = selected_currency_configuration_source(
+            currency_config_path, selected_currency_tokens)
     blockers = _curves_report_blockers(
         curves_request, curve_columns, curve_request_error, available)
     assembly = ExposureMarketAssembly(
@@ -281,11 +293,15 @@ def assemble_exposure_market(
         simulation_source=simulation_source, roles=role_markets,
         available_curves=available, available_fx_spots=spots,
         available_fx_volatilities=volatilities,
-        source_sha256=digests, curve_quote_key_sha256=quote_key_digests,
+        source_sha256=digests, fixing_selection=fixing_selection,
+        curve_quote_key_sha256=quote_key_digests,
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
         curve_quote_evidence=selected_market.curve_quote_evidence,
         cubic_optionlet_diagnostic=cubic_optionlets,
-        ccs_calibration_market=ccs_calibration_market)
+        ccs_calibration_market=ccs_calibration_market,
+        currency_configuration_evidence=currency_configuration_evidence,
+        selected_helper_currency_uses=tuple(sorted(set(selected_helper_currency_uses), key=lambda item: (
+            item.output_reference, item.segment_type, item.source_file, item.source_path, item.quote_ids))))
     assembly.assert_sources_unchanged()
     return assembly
 
@@ -302,6 +318,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("ore_xml", type=Path)
     args = parser.parse_args(argv)
     assembly = assemble_exposure_market(args.ore_xml)
+    ccs = assembly.ccs_calibration_market
+    selected_helper_refs = set(ccs.selected_curve_references) if ccs is not None else set()
+    instrumented_refs = {item.output_reference for item in assembly.selected_helper_currency_uses}
+    if ccs is not None:
+        instrumented_refs.update(item.output_reference for item in ccs.helper_currency_fields)
     print(json.dumps({
         "entrypoint": str(assembly.entrypoint),
         "asof": assembly.asof.isoformat(),
@@ -311,6 +332,31 @@ def main(argv: list[str] | None = None) -> int:
         "curve_report_blockers": assembly.curve_report_blockers,
         "ccs_calibration_market": ccs_calibration_market_summary(
             assembly.ccs_calibration_market),
+        "currency_configuration_source_evidence": (
+            None if assembly.currency_configuration_evidence is None
+            else assembly.currency_configuration_evidence.as_dict()),
+        "selected_helper_currency_uses": [
+            {
+                "output_reference": item.output_reference,
+                "segment_type": item.segment_type,
+                "convention_id": item.convention_id,
+                "quote_ids": item.quote_ids,
+                "source_file": item.source_file,
+                "field_name": item.field_name,
+                "token": item.token,
+                "source_path": item.source_path,
+                "source_sha256": item.source_sha256,
+                "token_kind": item.token_kind,
+                "effective_currency": item.effective_currency,
+            }
+            for item in assembly.selected_helper_currency_uses
+        ],
+        "selected_helper_currency_coverage": {
+            "selected_curve_references": sorted(selected_helper_refs),
+            "instrumented_references": sorted(instrumented_refs),
+            "unresolved_references": sorted(selected_helper_refs - instrumented_refs),
+            "complete": bool(selected_helper_refs) and selected_helper_refs <= instrumented_refs,
+        },
         "cubic_optionlet_diagnostic": None if assembly.cubic_optionlet_diagnostic is None else {
             "source": assembly.cubic_optionlet_diagnostic.source,
             "fixing_count": len(assembly.cubic_optionlet_diagnostic.fixing_dates),

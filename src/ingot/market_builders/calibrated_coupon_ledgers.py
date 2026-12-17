@@ -6,6 +6,7 @@ from typing import Sequence
 
 import QuantLib as ql
 
+from ingot.cashflows.bma import bma_coupon_last_fixing
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflow, RateHelperCashflowGroup
 
 
@@ -34,15 +35,8 @@ def coupon_helper_legs_cashflows(
                     # observation schedule date), not the terminal boundary;
                     # installed Python QL has no single-fixing accessor.
                     bma = bma_leg[1]
-                    start = coupon.accrualStartDate()
-                    fixing = bma.fixingCalendar().advance(
-                        start, -bma.fixingDays(), ql.Days, ql.Preceding)
-                    while not bma.isValidFixingDate(fixing) or bma.valueDate(fixing) > start:
-                        fixing -= 1
-                    schedule = tuple(bma.fixingSchedule(fixing, coupon.accrualEndDate()))
-                    if len(schedule) < 2:
-                        raise ValueError("BMA coupon has no source fixing schedule")
-                    fix_date = schedule[-2].to_date()
+                    fix_date = bma_coupon_last_fixing(
+                        bma, coupon.accrualStartDate(), coupon.accrualEndDate())
                     fix_value = (rate - float(floating.spread())) / float(floating.gearing())
                 else:
                     fix_date = floating.fixingDate().to_date()

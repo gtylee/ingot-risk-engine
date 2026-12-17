@@ -7,6 +7,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 from .context import ValuationContext
+from .fixings import FixingSelection
 from .trades import CapFloorTrade, FXForward, FXSwap, Swap, Trade
 from .validation import _text
 
@@ -36,6 +37,8 @@ class RunRequest:
     use_at_par_coupons_curves: bool = True
     ore_file: Path | None = None
     source_files: Mapping[str, Path] | None = None
+    fixing_cutoff: date | None = None
+    fixing_selection: FixingSelection | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -69,6 +72,18 @@ class RunRequest:
             raise ValueError("use_at_par_coupons_trades must be bool")
         if not isinstance(self.use_at_par_coupons_curves, bool):
             raise ValueError("use_at_par_coupons_curves must be bool")
+        if self.fixing_cutoff is not None and (
+                isinstance(self.fixing_cutoff, datetime) or not isinstance(self.fixing_cutoff, date)):
+            raise ValueError("fixing_cutoff must be a calendar date or None")
+        if self.fixing_selection is not None:
+            selection = self.fixing_selection
+            if (not isinstance(selection, FixingSelection)
+                    or selection.asof != self.context.asof
+                    or selection.imply_todays_fixings != self.imply_todays_fixings
+                    or selection.cutoff != self.fixing_cutoff
+                    or selection.source_path != (None if self.fixing_data_file is None
+                                                 else self.fixing_data_file.resolve())):
+                raise ValueError("fixing selection differs from RunRequest source or policy")
         settlements = dict(self.fx_settlement_dates or {})
         if (any(not isinstance(key, str) or not key.strip() for key in settlements)
                 or any(isinstance(day, datetime) or not isinstance(day, date)

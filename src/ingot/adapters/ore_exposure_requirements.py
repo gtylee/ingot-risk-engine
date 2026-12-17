@@ -31,19 +31,25 @@ class ExposurePortfolioRequirements:
     cross_currency_swap: bool
 
 
-def portfolio_market_requirements(portfolio: Path, base_currency: str) -> ExposurePortfolioRequirements:
+def portfolio_market_requirements(portfolio: Path, base_currency: str, *,
+                                  trade_ids: tuple[str, ...] | None = None) -> ExposurePortfolioRequirements:
     """Read source product families and market currencies, never the filename."""
     base = _currency(base_currency)
     root = ET.fromstring(portfolio.read_bytes())
     if root.tag != "Portfolio":
         raise ExposureMarketAssemblyError("Portfolio root is required")
     currencies, indexes, pairs, option_pairs, kinds, ids = set(), set(), set(), set(), set(), set()
+    selected = None if trade_ids is None else frozenset(trade_ids)
+    if selected is not None and (not selected or len(selected) != len(trade_ids)):
+        raise ExposureMarketAssemblyError("selected trades must be nonempty and unique")
     cross_currency_swap = False
     for trade in root.findall("./Trade"):
         identifier = (trade.get("id") or "").strip()
         if not identifier or identifier in ids:
             raise ExposureMarketAssemblyError("empty or duplicate source trade id")
         ids.add(identifier)
+        if selected is not None and identifier not in selected:
+            continue
         kind = (trade.findtext("TradeType") or "").strip()
         if kind not in SUPPORTED_MARKET_PRODUCTS:
             raise ExposureMarketAssemblyError(f"unsupported market product type {kind!r}")
@@ -70,6 +76,8 @@ def portfolio_market_requirements(portfolio: Path, base_currency: str) -> Exposu
             pairs.add(bought + sold)
             if kind == "FxOption":
                 option_pairs.add(bought + sold)
+    if selected is not None and not selected <= ids:
+        raise ExposureMarketAssemblyError("selected trades are missing from the source portfolio")
     if not kinds or not currencies:
         raise ExposureMarketAssemblyError("Portfolio has no supported trades or currencies")
     # Source report conversion is independent of which products use FX.

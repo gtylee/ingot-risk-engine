@@ -33,6 +33,7 @@ from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveBump, bump_ore_index_curve,
 )
 from ingot.adapters.ore_swap_portfolio import _text
+from ingot.adapters.ore_trade_input import _use_at_par_coupons_trades
 from ingot.adapters.product_inputs.ore_inflation_swap import read_ore_inflation_swaps
 from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import _cross_gamma_index_dependencies
 from ingot.adapters.source_binding import bind_source_file
@@ -56,6 +57,7 @@ def _nominal_ql(curve: DatedCurve):
 
 def build_source_inflation_risk_market(
     ore_xml: Path, *, include_cross_dependencies: bool = False,
+    require_trades: bool = True,
 ) -> SourceInflationRiskMarket:
     run = bind_source_file(Path(ore_xml), "ORE run")
     root = ET.fromstring(run.contents)
@@ -77,7 +79,8 @@ def build_source_inflation_risk_market(
         currencies = {contract.currency for contract in contracts}
         extra_indices = tuple(sorted(_cross_gamma_index_dependencies(sensitivity.path, currencies, live) - live))
     portfolio = build_source_inflation_portfolio(
-        ore_xml, market_role="sensitivity", additional_projection_indices=extra_indices)
+        ore_xml, market_role="sensitivity", additional_projection_indices=extra_indices,
+        require_trades=require_trades)
     if (run.sha256 != portfolio.source_hashes["ore_xml"]
             or conventions.sha256 != portfolio.source_hashes["conventionsFile"]):
         raise UnsupportedInputError("inflation source changed before sensitivity market construction")
@@ -139,7 +142,8 @@ def build_source_inflation_risk_market(
     if align:
         instruments = resolve_par_instruments(sensitivity.path, conventions.path, shift_specs, {},
                                               base_currency=portfolio.base_currency)
-        policy = portfolio.trades[0].market.use_at_par_coupons_trades
+        policy = (portfolio.trades[0].market.use_at_par_coupons_trades if portfolio.trades
+                  else _use_at_par_coupons_trades(root.find("Setup")))
         _, pillars = par_quotes_and_pillars(instruments, source_market, at_par=policy, value=False)
         for spec in instruments:
             destination = aligned_discount if spec.key.kind == "DISCOUNT_CURVE" else aligned_index

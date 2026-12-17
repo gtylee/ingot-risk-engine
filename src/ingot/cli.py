@@ -257,6 +257,20 @@ def _missing_publications(configuration: CliPublicationPlan) -> tuple[str, ...]:
 
 
 def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
+    from ingot.adapters.ordinary_calendar_dispatch import launch_if_needed
+
+    try:
+        result = launch_if_needed(ore_xml, scenario_backend)
+    except OSError as exc:
+        return _error(f"could not start isolated calendar worker: {exc}")
+    if result is not None:
+        return result
+    return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
+
+
+def _ordinary_run_inline(
+    ore_xml: Path, *, scenario_backend: str = "numpy", isolated_calendar: bool = False,
+) -> int:
     try:
         backend_options = {} if scenario_backend == "numpy" else {"scenario_backend": scenario_backend}
         dispatch = dispatch_ore_capability(
@@ -314,7 +328,25 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
                            configuration=configuration)
             return _error(f"INGOT computed bounded diagnostics; {message}")
 
-        result = run(ore_xml)
+        if isolated_calendar:
+            from ingot.adapters.ore_swap_request import (
+                read_configured_eur_swap_request, requires_fixing_aware_swap_contract,
+            )
+            from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
+
+            if requires_fixing_aware_swap_contract(ore_xml):
+                # Validate the narrower deterministic route before permitting
+                # any override. Other dispatch/publication paths stay guarded.
+                request = read_configured_eur_swap_request(ore_xml)
+                if request.calendar_adjustments:
+                    with _isolated_cli_calendar_worker():
+                        result = run(ore_xml)
+                else:
+                    result = run(ore_xml)
+            else:
+                result = run(ore_xml)
+        else:
+            result = run(ore_xml)
         missing = _missing_publications(configuration)
         if missing:
             message = f"Planned reports were not published: {', '.join(missing)}."

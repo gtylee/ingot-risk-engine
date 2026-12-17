@@ -1,7 +1,8 @@
 """Resolve the explicit single-forward/ATM-vol equity source and scenario nodes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from datetime import date
 from math import isfinite, log, sqrt
 from typing import Mapping
 from xml.etree import ElementTree as ET
@@ -10,6 +11,8 @@ import numpy as np
 import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.domain.equity_option import EquityOptionContract
+from ingot.market_types import ResolvedMarketRole
 from ingot.adapters.risk_inputs.ore_equity_risk_source import EquityRiskSource, EquityRiskTerms
 from ingot.market.ql_conventions import _day_counter, _source_calendar
 from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, QuoteKey, RiskFactorKey
@@ -17,7 +20,9 @@ from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
 
 @dataclass(frozen=True, slots=True)
-class EquityRiskNodeSpec:
+class EquitySourceQuoteSpec:
+    """Source market coordinate identity, independent of sensitivity scenarios."""
+
     underlying: str
     currency: str
     forecast_curve: str
@@ -27,13 +32,18 @@ class EquityRiskNodeSpec:
     dividend_clock: str
     vol_quote: str
     vol_clock: str
-    shifts: tuple[ResolvedShift, ...]
-    vol_expiry_dates: tuple[ql.Date, ...]
-    dividend_simulated: bool
+    volatility_curve: str
 
     @property
     def quote_ids(self) -> set[str]:
         return {self.spot_quote, self.forward_quote, self.vol_quote}
+
+
+@dataclass(frozen=True, slots=True)
+class EquityRiskNodeSpec(EquitySourceQuoteSpec):
+    shifts: tuple[ResolvedShift, ...]
+    vol_expiry_dates: tuple[ql.Date, ...]
+    dividend_simulated: bool
 
 
 def _selected_config(root, section, tag, identifier):
@@ -55,22 +65,16 @@ def _shift(node):
     return size, kind, scheme
 
 
-def resolve_equity_risk_nodes(source: EquityRiskSource, terms: EquityRiskTerms) -> EquityRiskNodeSpec:
-    contract = terms.contract
+def resolve_equity_source_quotes(
+    contract: EquityOptionContract, *, asof: date, market: ResolvedMarketRole, config: ET.Element,
+) -> EquitySourceQuoteSpec:
+    """Bind one configured ForwardPrice equity and its one-point ATM volatility."""
     name, ccy = contract.underlying_id, contract.currency
-    request = source.request
-    roles = resolve_market_roles(ET.parse(source.entrypoint).getroot(), request.market_config_file)
-    market = roles["pricing"]
-    for section in ("EquityCurves", "EquityVolatilities"):
-        if (market.objects[section].values.get(name) !=
-                roles.get("sensitivity", market).objects[section].values.get(name)):
-            raise UnsupportedSensitivityError("equity pricing and sensitivity role differ")
     equity_ref = market.objects["EquityCurves"].values.get(name, "")
     vol_ref = market.objects["EquityVolatilities"].values.get(name, "")
     ep, vp = equity_ref.split("/"), vol_ref.split("/")
     if len(ep) != 3 or ep[:2] != ["Equity", ccy] or len(vp) != 3 or vp[:2] != ["EquityVolatility", ccy]:
         raise UnsupportedSensitivityError("equity market role identity differs from contract")
-    config = ET.parse(request.curve_config_file).getroot()
     equity = _selected_config(config, "EquityCurves", "EquityCurve", ep[2])
     vol = _selected_config(config, "EquityVolatilities", "EquityVolatility", vp[2])
     if equity.findtext("Currency") != ccy or vol.findtext("Currency") != ccy:
@@ -79,13 +83,13 @@ def resolve_equity_risk_nodes(source: EquityRiskSource, terms: EquityRiskTerms) 
         raise UnsupportedSensitivityError("equity scope requires one forward and ATM volatility")
     quotes = [q.text for q in equity.findall("./Quotes/Quote")]
     spot = equity.findtext("SpotQuote")
-    if (len(quotes) != 1 or spot != f"EQUITY/PRICE/{ep[2]}/{ccy}" or
+    if (len(quotes) != 1 or not quotes[0] or spot != f"EQUITY/PRICE/{ep[2]}/{ccy}" or
             not quotes[0].startswith(f"EQUITY_FWD/PRICE/{ep[2]}/{ccy}/")):
         raise UnsupportedSensitivityError("equity forward or spot source identity is unsupported")
     forward = quotes[0]
-    asof = ql.Date.from_date(request.context.asof)
+    q_asof = ql.Date.from_date(asof)
     calendar = _source_calendar(equity.findtext("Calendar")) if equity.findtext("Calendar") else ql.NullCalendar()
-    forward_date = calendar.advance(asof, ql.Period(forward.rsplit("/", 1)[-1]))
+    forward_date = calendar.advance(q_asof, ql.Period(forward.rsplit("/", 1)[-1]))
     forecast = equity.findtext("ForecastingCurve")
     if not forecast:
         raise UnsupportedSensitivityError("equity forecast curve is required")
@@ -96,6 +100,25 @@ def resolve_equity_risk_nodes(source: EquityRiskSource, terms: EquityRiskTerms) 
     dividend_clock = equity.findtext("DayCounter") or "A365"
     vol_clock = vol.findtext("DayCounter") or "A365"
     _day_counter(dividend_clock); _day_counter(vol_clock)
+
+    return EquitySourceQuoteSpec(name, ccy, forecast, spot, forward, forward_date,
+                                 dividend_clock, vol_quote, vol_clock, vp[2])
+
+
+def resolve_equity_risk_nodes(source: EquityRiskSource, terms: EquityRiskTerms) -> EquityRiskNodeSpec:
+    contract = terms.contract
+    name, ccy = contract.underlying_id, contract.currency
+    request = source.request
+    roles = resolve_market_roles(ET.parse(source.entrypoint).getroot(), request.market_config_file)
+    market = roles["pricing"]
+    for section in ("EquityCurves", "EquityVolatilities"):
+        if (market.objects[section].values.get(name) !=
+                roles.get("sensitivity", market).objects[section].values.get(name)):
+            raise UnsupportedSensitivityError("equity pricing and sensitivity role differ")
+    selected = resolve_equity_source_quotes(
+        contract, asof=request.context.asof, market=market,
+        config=ET.parse(request.curve_config_file).getroot())
+    asof = ql.Date.from_date(request.context.asof)
 
     sensitivity = ET.parse(source.sensitivity_file).getroot()
     for pair in sensitivity.findall("./CrossGammaFilter/Pair"):
@@ -129,20 +152,21 @@ def resolve_equity_risk_nodes(source: EquityRiskSource, terms: EquityRiskTerms) 
     spot_size, spot_kind, spot_scheme = _shift(spot_node)
     vol_size, vol_kind, vol_scheme = _shift(vol_node)
     spot_key = RiskFactorKey("EQUITY_SPOT", name)
-    shifts = [ResolvedShift(spot_key, OREFactorLabel("EquitySpot", name, 0), QuoteKey(spot),
+    shifts = [ResolvedShift(spot_key, OREFactorLabel("EquitySpot", name, 0), QuoteKey(selected.spot_quote),
                             "EquityCurves", "spot", "currency_per_unit", ccy, "equity",
                             spot_size, spot_kind, spot_scheme)]
     for index, tenor in enumerate(vol_tenors):
         key = RiskFactorKey("EQUITY_VOLATILITY", name, {"expiry": tenor, "strike": "ATM"})
         shifts.append(ResolvedShift(
             key, OREFactorLabel("EquityVolatility", name, index),
-            BuiltNodeKey(f"equity-volatility/{vp[2]}/{tenor}/ATM"), "EquityVolatilities",
+            BuiltNodeKey(f"equity-volatility/{selected.volatility_curve}/{tenor}/ATM"), "EquityVolatilities",
             "lognormal_volatility", "decimal", ccy, "equity", vol_size, vol_kind, vol_scheme))
-    return EquityRiskNodeSpec(name, ccy, forecast, spot, forward, forward_date, dividend_clock,
-                              vol_quote, vol_clock, tuple(shifts), vol_dates, dividend_simulated)
+    return EquityRiskNodeSpec(
+        **{axis.name: getattr(selected, axis.name) for axis in fields(EquitySourceQuoteSpec)},
+        shifts=tuple(shifts), vol_expiry_dates=vol_dates, dividend_simulated=dividend_simulated)
 
 
-def source_dividend_rate(spec: EquityRiskNodeSpec, asof: ql.Date,
+def source_dividend_rate(spec: EquitySourceQuoteSpec, asof: ql.Date,
                          forecast_curve: ql.YieldTermStructure, values: Mapping[str, float]) -> float:
     spot, forward = values[spec.spot_quote], values[spec.forward_quote]
     time = _day_counter(spec.dividend_clock).yearFraction(asof, spec.forward_date)

@@ -85,12 +85,10 @@ def _configured_file(input_dir: Path, value: str, label: str) -> Path:
     return result.resolve()
 
 
-def resolve_exposure_source_files(
-    entrypoint: Path, run_root: ET.Element, report_request: OreReportRequest,
-) -> tuple[date, Mapping[str, Path], ExposureSimulationSource]:
-    """Resolve source files from one previously selected analytic contract."""
-    if not isinstance(report_request, OreReportRequest):
-        raise TypeError("resolved ORE analytics are required for Exposure source selection")
+def resolve_common_source_files(
+    entrypoint: Path, run_root: ET.Element,
+) -> tuple[date, Path, Mapping[str, Path]]:
+    """Resolve the raw source files shared by ordinary pricing and Exposure."""
     setup = run_root.find("./Setup")
     if setup is None:
         raise ExposureSourceError("ORE Setup is required")
@@ -113,6 +111,36 @@ def resolve_exposure_source_files(
     if calendar_adjustment:
         paths["calendarAdjustment"] = _configured_file(
             input_dir, calendar_adjustment, "calendarAdjustment")
+    return asof, input_dir, MappingProxyType(paths)
+
+
+def resolve_currency_configuration_path(entrypoint: Path, run_root: ET.Element) -> Path | None:
+    """Resolve the optional external currency registry file without mutating it."""
+    setup = run_root.find("./Setup")
+    if setup is None:
+        raise ExposureSourceError("ORE Setup is required")
+    value = _parameter(setup, "currencyConfiguration", default="")
+    if not value:
+        return None
+    input_value = _parameter(setup, "inputPath", default="Input")
+    case_root = entrypoint.parent.parent if entrypoint.parent.name == "Input" else entrypoint.parent
+    configured_input = Path(input_value)
+    input_dir = (configured_input if configured_input.is_absolute()
+                 else case_root / configured_input).resolve()
+    return _configured_file(input_dir, value, "currencyConfiguration")
+
+
+def resolve_exposure_source_files(
+    entrypoint: Path, run_root: ET.Element, report_request: OreReportRequest,
+) -> tuple[date, Mapping[str, Path], ExposureSimulationSource]:
+    """Resolve source files from one previously selected analytic contract."""
+    if not isinstance(report_request, OreReportRequest):
+        raise TypeError("resolved ORE analytics are required for Exposure source selection")
+    setup = run_root.find("./Setup")
+    if setup is None:
+        raise ExposureSourceError("ORE Setup is required")
+    asof, input_dir, common_paths = resolve_common_source_files(entrypoint, run_root)
+    paths = dict(common_paths)
     analytic = report_request.by_name.get("simulation")
     if analytic is None:
         raise ExposureSourceError("exactly one active simulation analytic is required")

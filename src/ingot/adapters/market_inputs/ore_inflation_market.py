@@ -181,7 +181,8 @@ def _fx_conversion(currency: str, base_currency: str, spots: Mapping[str, CcsFxS
 
 def build_source_inflation_portfolio(
     ore_xml: Path, *, market_role: str = "pricing", include_all_selected_curves: bool = True,
-    additional_projection_indices: tuple[str, ...] = (),
+    additional_projection_indices: tuple[str, ...] = (), require_trades: bool = True,
+    trade_ids: tuple[str, ...] | None = None,
 ) -> SourceInflationPortfolio:
     """Build CPI/YY swaps from unchanged ORE run inputs and selected market roles.
 
@@ -210,7 +211,7 @@ def build_source_inflation_portfolio(
     engines = [n for n in roots["pricingEnginesFile"].findall("Product") if n.get("type") == "Swap"]
     if (len(engines) != 1 or engines[0].findtext("Model") != "DiscountedCashflows"
             or engines[0].findtext("Engine") != "DiscountingSwapEngine"
-            or len(engines[0].find("ModelParameters"))):
+            or engines[0].findall("./ModelParameters/*")):
         raise UnsupportedInputError("selected swap engine is not supported discounted cashflows")
     npv = root.find("./Analytics/Analytic[@type='npv']")
     base_currency = _parameters(npv).get("baseCurrency")
@@ -234,7 +235,8 @@ def build_source_inflation_portfolio(
         if len(fields) != 3 or fields[0] != "FX" or "".join(fields[1:]) != pair:
             raise UnsupportedInputError("FX spot reference orientation mismatch")
         spot_ids[reference] = "FX/RATE/" + "/".join(fields[1:])
-    contracts = read_ore_inflation_swaps(sources["portfolioFile"].contents)
+    contracts = read_ore_inflation_swaps(
+        sources["portfolioFile"].contents, require_trades=require_trades, trade_ids=trade_ids)
     refs = set()
     selected_inflation = {}
     selected_discounts, selected_projections = {}, {}

@@ -14,7 +14,7 @@ from ingot.market.ql_conventions import _day_counter
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
     _basis_helper, _curve_reference, _deposit_helper, _deposit_index_and_terms, _fra_helper, _ois_helper,
     _convention, _one, _term_index,
-    _swap_helper,
+    _swap_helper, _read_quotes,
 )
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.adapters.ore_helper_policy import source_helper_policy
@@ -27,43 +27,34 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency import (
 from ingot.adapters.market_inputs.exposure_ccs_yield_validation import (
     validate_resettable_ccs_source_declarations,
 )
-from ingot.adapters.market_inputs.exposure_ccs_yield_types import CcsYieldRecipe
-from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
-from ingot.adapters.market_inputs.exposure_ccs_yield_basis_two import (
-    build_ccs_tenor_basis_two_curve,
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import (
+    CcsYieldRecipe,
 )
-from ingot.adapters.market_inputs.exposure_ccs_yield_bma import (
-    build_ccs_bma_basis_curve,
+from ingot.adapters.market_inputs.exposure_ccs_yield_currency_fields import (
+    selected_cross_currency_uses,
 )
+from ingot.adapters.market_inputs.exposure_ccs_yield_basis_recipes import (
+    build_ccs_yield_basis_recipe,
+)
+from ingot.domain.fixings import FixingSelection
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_curve import HelperPillar
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup, rate_helper_cashflows
-
-
-def _read_quotes(path: Path, asof: date, required: set[str], optional: set[str]) -> dict[str, float]:
-    selected = required | optional
-    try:
-        values, _duplicates = read_ore_market_quotes(path, asof, selected, require_all=False)
-    except ValueError as exc:
-        raise UnsupportedInputError(str(exc)) from exc
-    if any(not isfinite(value) for value in values.values()):
-        raise UnsupportedInputError("selected curve quote is nonfinite")
-    missing = required - values.keys()
-    if missing:
-        raise UnsupportedInputError(f"missing selected CCS curve quote {sorted(missing)[0]!r}")
-    return values
 
 
 def _build_ccs_source_yield_curve_impl(
     *, reference: str, asof: date, curve_config_file: Path,
     conventions_file: Path, market_file: Path,
     fixings_file: Path | None,
+    fixing_selection: FixingSelection | None,
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
     native_discount_references: Mapping[str, str] | None = None,
     capture_cashflows: bool = False,
     at_par_coupons: bool = True,
 ) -> CcsYieldRecipe:
+    fixing_args = ({"fixing_selection": fixing_selection}
+                   if fixing_selection is not None else {})
     fields = reference.split("/")
     if len(fields) != 3 or fields[0] != "Yield":
         raise UnsupportedInputError(f"invalid selected Yield reference {reference!r}")
@@ -94,7 +85,8 @@ def _build_ccs_source_yield_curve_impl(
             asof=asof,curve_id=curve_id,curve_config_file=curve_config_file,
             conventions_file=conventions_file,market_file=market_file,
             dependency_curves=dependency,capture_cashflows=capture_cashflows,
-            at_par_coupons=at_par_coupons,fixings_file=fixings_file)
+            at_par_coupons=at_par_coupons,fixings_file=fixings_file,
+            **fixing_args)
         return CcsYieldRecipe(closure.curve,closure.pillars,closure.cashflows)
     has_cross_currency = any(segment.tag == "CrossCurrency" for segment in segments)
     supported = ({"FX Forward", "Cross Currency Basis Swap",
@@ -146,43 +138,16 @@ def _build_ccs_source_yield_curve_impl(
             raise UnsupportedInputError("specialized curve recipe has unsupported explicit pillar policy")
         if not at_par_coupons:
             raise UnsupportedInputError("specialized source curve requires at-par coupon mode")
-    if "Tenor Basis Two Swaps" in segment_types:
-        if segment_types != {"Deposit", "Tenor Basis Two Swaps"}:
-            raise UnsupportedInputError(
-                "tenor-basis-two selected curve may contain only deposit and basis segments")
-        day_counter = _day_counter(
-            (curve_node.findtext("./YieldCurveDayCounter") or "A365").strip())
-        extrapolation = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
-        if extrapolation not in {"true", "yes", "1", "y", "false", "no", "0", "n"}:
-            raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid Extrapolation")
-        cashflows = [] if capture_cashflows else None
-        curve, pillars = build_ccs_tenor_basis_two_curve(
-            curve_node=curve_node, conventions=conventions, quote_values=quote_values,
-            currency=currency, curve_id=curve_id, asof=asof,
-            day_counter=day_counter, extrapolate=extrapolation in {"true", "yes", "1", "y"},
-            available_curves=available_curves, cashflows=cashflows,
-        )
-        return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
-    if "BMA Basis Swap" in segment_types:
-        if segment_types != {"BMA Basis Swap"}:
-            raise UnsupportedInputError("BMA selected curve cannot mix helper segment types")
-        if fixings_file is None:
-            raise UnsupportedInputError(
-                "BMA recipe requires the source fixingDataFile to price its first Ibor coupon")
-        day_counter = _day_counter(
-            (curve_node.findtext("./YieldCurveDayCounter") or "A365").strip())
-        extrapolation = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()
-        if extrapolation not in {"true", "yes", "1", "y", "false", "no", "0", "n"}:
-            raise UnsupportedInputError(f"selected curve {curve_id!r} has invalid Extrapolation")
-        cashflows = [] if capture_cashflows else None
-        curve, pillars = build_ccs_bma_basis_curve(
-            curve_node=curve_node, conventions=conventions, quote_values=quote_values,
-            currency=currency, curve_id=curve_id, asof=asof,
-            day_counter=day_counter, extrapolate=extrapolation in {"true", "yes", "1", "y"},
-            available_curves=available_curves, fixings_file=fixings_file,
-            cashflows=cashflows,
-        )
-        return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
+    basis_recipe = build_ccs_yield_basis_recipe(
+        reference=reference, asof=asof, curve_node=curve_node, conventions=conventions,
+        segments=segments, segment_types=segment_types, currency=currency, curve_id=curve_id,
+        curve_config_file=curve_config_file, conventions_file=conventions_file,
+        fixings_file=fixings_file, fixing_selection=fixing_selection,
+        available_curves=available_curves, quote_values=quote_values,
+        capture_cashflows=capture_cashflows,
+    )
+    if basis_recipe is not None:
+        return basis_recipe
 
     if any(segment.tag == "CrossCurrency" for segment in segments):
         day_counter = _day_counter(
@@ -200,9 +165,17 @@ def _build_ccs_source_yield_curve_impl(
             curve_config_file=curve_config_file, curve_config_root=root,
             conventions_file=conventions_file,
             fixings_file=fixings_file,
+            **fixing_args,
             cashflows=cashflows,
         )
-        return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()))
+        uses = selected_cross_currency_uses(
+            output_reference=reference, curve_node=curve_node,
+            conventions_root=conventions, pillars=pillars,
+            curve_config_file=curve_config_file, conventions_file=conventions_file,
+            available_references=frozenset(available_curves),
+        )
+        return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()),
+                              selected_currency_uses=uses)
 
     discount_id = (curve_node.findtext("./DiscountCurve") or "").strip()
     if "Future" in segment_types or any(segment.findtext("Type") == "Swap" and
@@ -220,6 +193,7 @@ def _build_ccs_source_yield_curve_impl(
             conventions_file=conventions_file, market_file=market_file,
             dependency_curves=dependencies, capture_cashflows=capture_cashflows,
             at_par_coupons=at_par_coupons, fixings_file=fixings_file,
+            **fixing_args,
         )
         return CcsYieldRecipe(closure.curve, closure.pillars, closure.cashflows)
     discount_curve = None
@@ -340,6 +314,7 @@ def build_ccs_source_yield_curve(
     *, reference: str, asof: date, curve_config_file: Path,
     conventions_file: Path, market_file: Path,
     fixings_file: Path | None = None,
+    fixing_selection: FixingSelection | None = None,
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot] | None = None,
     native_discount_references: Mapping[str, str] | None = None,
@@ -350,7 +325,7 @@ def build_ccs_source_yield_curve(
         return _build_ccs_source_yield_curve_impl(
             reference=reference, asof=asof, curve_config_file=curve_config_file,
             conventions_file=conventions_file, market_file=market_file,
-            fixings_file=fixings_file,
+            fixings_file=fixings_file, fixing_selection=fixing_selection,
             available_curves=available_curves,
             selected_spots=selected_spots or {}, capture_cashflows=capture_cashflows,
             native_discount_references=native_discount_references,

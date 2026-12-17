@@ -109,13 +109,21 @@ def _inflation_leg(node: ET.Element, number: int, kind: str):
     return InflationLegContract(**args)
 
 
-def read_ore_inflation_swaps(xml: str | bytes) -> tuple[InflationSwapContract, ...]:
+def read_ore_inflation_swaps(
+    xml: str | bytes, *, require_trades: bool = True,
+    trade_ids: tuple[str, ...] | None = None,
+) -> tuple[InflationSwapContract, ...]:
     """Select original inflation trades from a mixed portfolio, not by trade ID."""
     root = ET.fromstring(xml)
     if root.tag != "Portfolio":
         raise UnsupportedInputError("ORE Portfolio root is required")
+    selected = None if trade_ids is None else set(trade_ids)
+    if selected is not None and (not selected or "" in selected or len(selected) != len(trade_ids)):
+        raise UnsupportedInputError("inflation partition requires unique explicit source trade IDs")
     contracts = []
     for trade in root.findall("Trade"):
+        if selected is not None and trade.get("id") not in selected:
+            continue
         legs = trade.findall("./SwapData/LegData")
         kinds = [(item.findtext("LegType") or "").strip() for item in legs]
         if not ({"CPI", "YY"} & set(kinds)):
@@ -132,6 +140,8 @@ def read_ore_inflation_swaps(xml: str | bytes) -> tuple[InflationSwapContract, .
             else:
                 inflation = _inflation_leg(node, number, kind)
         contracts.append(InflationSwapContract(trade_id, inflation, floating))
-    if not contracts or len({c.trade_id for c in contracts}) != len(contracts):
+    ids = {c.trade_id for c in contracts}
+    if ((require_trades and not contracts) or len(ids) != len(contracts)
+            or (selected is not None and ids != selected)):
         raise UnsupportedInputError("no uniquely identified supported inflation swap trades")
     return tuple(contracts)

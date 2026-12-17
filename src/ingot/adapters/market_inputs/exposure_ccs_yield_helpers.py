@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import re
+from math import isfinite
+from pathlib import Path
+from datetime import date
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
 from ingot.adapters.ore_helper_policy import source_helper_policy
 from ingot.adapters.ore_index_inputs import index_override
 from ingot.adapters.ore_term_curve_inputs import _swap_convention
@@ -18,6 +22,20 @@ from ingot.market_builders.term_helper import build_term_swap_helper, build_term
 from ingot.market_builders.helper_pillars import ql_pillar_choice
 from ingot.market_builders.ois_helper import build_ois_rate_helper
 from ingot.market.ql_conventions import _bday, _day_counter, _period, _source_calendar
+
+
+def _read_quotes(path: Path, asof: date, required: set[str], optional: set[str]) -> dict[str, float]:
+    selected = required | optional
+    try:
+        values, _duplicates = read_ore_market_quotes(path, asof, selected, require_all=False)
+    except ValueError as exc:
+        raise UnsupportedInputError(str(exc)) from exc
+    if any(not isfinite(value) for value in values.values()):
+        raise UnsupportedInputError("selected curve quote is nonfinite")
+    missing = required - values.keys()
+    if missing:
+        raise UnsupportedInputError(f"missing selected CCS curve quote {sorted(missing)[0]!r}")
+    return values
 
 
 def _one(node: ET.Element, tag: str, *, optional: bool = False) -> str | None:

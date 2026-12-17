@@ -255,9 +255,12 @@ def _build_internal_adjusted(asof: date, curve_bytes: bytes, convention_bytes: b
 
 def _worker() -> None:
     """Run the bootstrap in a fresh QuantLib process with no ambient histories."""
+    from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
+
     arguments = pickle.load(sys.stdin.buffer)
     try:
-        result = (True, _build_internal(*arguments))
+        with _isolated_cli_calendar_worker():
+            result = (True, _build_internal(*arguments))
     except Exception as exc:
         result = (False, exc)
     pickle.dump(result, sys.stdout.buffer)

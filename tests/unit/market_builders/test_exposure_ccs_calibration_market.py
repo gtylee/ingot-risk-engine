@@ -714,6 +714,9 @@ def test_inccy_fallback_and_explicit_discount_by_both_market_assemblies(assembly
         name = node.get("name")
         if name in source:
             node.text = str(source[name])
+        elif name == "currencyConfiguration":
+            assert assembly.currency_configuration_evidence is not None
+            node.text = assembly.currency_configuration_evidence.source_path
     raw.find("./Markets/Parameter[@name='pricing']").text = "explicit-pricing-test"
     # The independent curves report selected default; it is not required
     # for this market-assembly regression.

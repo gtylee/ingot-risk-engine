@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-from math import exp, isfinite
+from math import exp, isfinite, log
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,9 +24,9 @@ from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.conventions.indices import resolve_index
 from ingot.market_types import SelectedCurveSpec
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
-from ingot.market_builders.root_finding import solve_bisection
 from ingot.market_builders.tenor_basis import prepare_tenor_basis_quote, tenor_basis_helper_cashflows
 from ingot.market_builders.rate_helper_cashflows import RateHelperCashflowGroup
+from ingot.market_builders.root_finding import solve_discount_pillar_ore_style
 
 
 class ExposureUsd6mSourceError(ValueError):
@@ -109,6 +109,24 @@ def _validate(sources: ExposureUsdSources) -> tuple[SelectedCurveSpec, dict[str,
 
 def _curve(days: list[ql.Date], dfs: list[float]) -> ql.YieldTermStructure:
     return DiscountCurveNodes.from_quantlib(days, dfs).to_quantlib(ql.Actual365Fixed())
+
+
+def _solve_native_discount_pillar(
+    fair_quote_from_log_discount, dates: list[ql.Date], discounts: list[float],
+    maturity: ql.Date,
+) -> tuple[float, float]:
+    """Use ORE's pinned local Discount-trait guess, bracket, and first solver.
+
+    ORE's QuantExt IterativeBootstrap uses a Brent solve on discount factors
+    with 1e-12 accuracy for this local LogLinear curve. Its Discount traits
+    extrapolate the prior zero rate for the guess and bound the next node by
+    +/- 100% continuous rates. The market recipe is frozen by ``_validate``;
+    these are source-level bootstrap rules, not fixture node values.
+    """
+    root_discount, residual = solve_discount_pillar_ore_style(
+        lambda discount: fair_quote_from_log_discount(log(discount)),
+        dates, discounts, maturity)
+    return log(root_discount), residual
 
 
 def build_exposure_usd6m_closure(
@@ -212,15 +230,13 @@ def _build_with_verified_dependencies(
             maturity = prepared.maturity
             if maturity <= dates[-1]:
                 raise ExposureUsd6mSourceError('basis pillar dates do not increase')
-            lower,upper = -2.0,0.1
             def fair(log_df: float) -> float:
                 return prepared.implied_quote(
                     _curve(dates + [maturity], dfs + [exp(log_df)]))
             try:
-                solved, _ = solve_bisection(
-                    lambda log_df: fair(log_df) - quotes[key],
-                    lower, upper, iterations=72)
-            except ValueError as exc:
+                solved, _ = _solve_native_discount_pillar(
+                    lambda log_df: fair(log_df) - quotes[key], dates, dfs, maturity)
+            except (ValueError, RuntimeError) as exc:
                 raise ExposureUsd6mSourceError(
                     f'basis quote {key} has no bracketed DF root') from exc
             implied = fair(solved)

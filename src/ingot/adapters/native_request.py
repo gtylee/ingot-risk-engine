@@ -86,9 +86,13 @@ def native_swap_request_from_ore(
         for key in built.fixings:
             if key[0] in indices and key[1] == asof and key not in snapshot.fixings:
                 raise UnsupportedAnalyticsError("native ordinary adapter requires sourced asof fixings")
+    # The source selection has already decided whether an as-of row is
+    # admitted by implyTodaysFixings and fixingCutoff. Do not discard an
+    # explicitly cutoff-admitted as-of observation here; the separate
+    # today_fixing setting still controls fallback projection when no row is
+    # selected.
     fixings = {key: value for key, value in built.fixings.items()
-               if key[0] in indices and key[1] <= asof
-               and (key[1] < asof or not request.imply_todays_fixings)}
+               if key[0] in indices and key[1] <= asof}
     source = sha256(repr(tuple(sorted(snapshot.source_sha256.items()))).encode()).hexdigest()
     return AnalyticsRequest(
         request.context, Portfolio(request.portfolio),

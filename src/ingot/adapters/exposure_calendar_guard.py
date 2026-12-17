@@ -74,7 +74,7 @@ _BOUND: ContextVar[ExposureCalendarPreflight | None] = ContextVar(
 @contextmanager
 def exposure_calendar_preflight(source: Path, capability: str) -> Iterator[None]:
     """Bind calendar bytes before economic dispatch and verify them before return."""
-    if not (capability.startswith("exposure_") or capability == "equity_mixed_xva"):
+    if not (capability.startswith("exposure_") or capability in {"equity_mixed_xva", "ordinary_ccs_pricing"}):
         yield
         return
     proof = preflight_exposure_calendars(source)

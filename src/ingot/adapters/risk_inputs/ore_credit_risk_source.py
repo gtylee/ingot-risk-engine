@@ -132,7 +132,7 @@ class CreditRiskSource:
             raise UnsupportedInputError("credit risk source changed during calculation")
 
 
-def read_credit_risk_source(entrypoint: Path):
+def read_credit_risk_source(entrypoint: Path, *, require_contracts: bool = True):
     source=Path(entrypoint).resolve();root=ET.parse(source).getroot()
     if root.tag!="ORE":raise UnsupportedInputError("ORE entrypoint required")
     setup=_params(root.find("Setup"));asof=_date(setup["asofDate"])
@@ -153,16 +153,18 @@ def read_credit_risk_source(entrypoint: Path):
     engines=ET.parse(paths["pricingEnginesFile"]).getroot()
     portfolio=ET.parse(paths["portfolioFile"]).getroot()
     selected=[]
-    for trade in portfolio.findall("Trade"):
-        kind=trade.findtext("TradeType")
-        if kind not in ("CreditDefaultSwap","IndexCreditDefaultSwap"):continue
-        matches=engines.findall(f"./Product[@type='{kind}']")
-        if len(matches)!=1:raise UnsupportedInputError("source CDS pricing engine not unique")
-        terms,template=_source_contract(trade,matches[0])
-        if terms.currency!=base:
-            raise UnsupportedInputError("credit risk currently requires reporting-currency CDS")
-        selected.append((terms,template))
-    if not selected or len({t.trade_id for t,_ in selected})!=len(selected):
+    if require_contracts:
+        for trade in portfolio.findall("Trade"):
+            kind=trade.findtext("TradeType")
+            if kind not in ("CreditDefaultSwap","IndexCreditDefaultSwap"):continue
+            matches=engines.findall(f"./Product[@type='{kind}']")
+            if len(matches)!=1:raise UnsupportedInputError("source CDS pricing engine not unique")
+            terms,template=_source_contract(trade,matches[0])
+            if terms.currency!=base:
+                raise UnsupportedInputError("credit risk currently requires reporting-currency CDS")
+            selected.append((terms,template))
+    if ((require_contracts and not selected)
+            or len({t.trade_id for t,_ in selected})!=len(selected)):
         raise UnsupportedInputError("source CDS contracts missing or duplicated")
     hashes=tuple(sorted((key,sha256(path.read_bytes()).hexdigest()) for key,path in paths.items()))
     return CreditRiskSource(asof,base,paths,role,tuple(selected),sensi,hashes)

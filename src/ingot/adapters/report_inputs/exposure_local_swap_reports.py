@@ -112,8 +112,15 @@ def price_local_exposure_swaps(assembly, portfolio: OreTermSwapPortfolio | None)
             curve = role.discount_curves[f.currency]
             fixing = None
             if f.index is not None:
+                key = (f.index, f.fixing_date)
                 if f.fixing_date < asof:
-                    fixing = history[f.index, f.fixing_date]
+                    fixing = history[key]
+                elif f.fixing_date == asof and key in history:
+                    # ORE loads an explicit as-of observation when
+                    # implyTodaysFixings is false (or the CSVLoader cutoff
+                    # admits it). If it is not selected, today's coupon is
+                    # projected as usual.
+                    fixing = history[key]
                 else:
                     projection = role.index_curves[f.index]
                     period = _coupon_period(portfolio.ibor_indices[f.index], f,

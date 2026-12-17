@@ -1,8 +1,10 @@
 """Small deterministic scalar solvers used by market bootstrap kernels."""
 from __future__ import annotations
 
-from math import isfinite
+from math import exp, isfinite, log
 from typing import Callable
+
+import QuantLib as ql
 
 
 def solve_bisection(
@@ -45,4 +47,44 @@ def solve_bisection(
     return root, residual
 
 
-__all__ = ["solve_bisection"]
+def solve_discount_pillar_ore_style(
+    function: Callable[[float], float], dates: list[ql.Date], discounts: list[float],
+    maturity: ql.Date, *, accuracy: float = 1e-12,
+) -> tuple[float, float]:
+    """Solve the next LogLinear Discount node with ORE's first-pass rules.
+
+    These are the pinned QuantLib ``Discount`` trait initial guess and
+    +/-100% continuous-rate bounds, followed by ORE's first-pass Brent solve.
+    ``function`` is evaluated in discount-factor space.
+    """
+    if (not callable(function) or not dates or len(dates) != len(discounts)
+            or maturity <= dates[-1] or not isfinite(accuracy) or accuracy <= 0
+            or any(not isfinite(value) or value <= 0 for value in discounts)):
+        raise ValueError("ORE-style discount pillar inputs are invalid")
+    dc = ql.Actual365Fixed()
+    t_next = dc.yearFraction(dates[0], maturity)
+    if len(dates) == 1:
+        guess = 1.0 / (1.0 + 0.05 * t_next)
+    else:
+        t_prev = dc.yearFraction(dates[0], dates[-1])
+        if t_prev <= 0.0:
+            raise ValueError("ORE-style discount pillar has an invalid prior time")
+        zero_rate = -log(discounts[-1]) / t_prev
+        guess = exp(-zero_rate * t_next)
+    dt = t_next - dc.yearFraction(dates[0], dates[-1])
+    lower = discounts[-1] * exp(-dt)
+    upper = discounts[-1] * exp(dt)
+    if guess >= upper:
+        guess = upper - (upper - lower) / 5.0
+    elif guess <= lower:
+        guess = lower + (upper - lower) / 5.0
+    solver = ql.Brent()
+    solver.setMaxEvaluations(100)
+    root = float(solver.solve(function, accuracy, guess, lower, upper))
+    residual = float(function(root))
+    if not isfinite(root) or root <= 0 or not isfinite(residual):
+        raise ValueError("ORE-style discount pillar returned an invalid root")
+    return root, residual
+
+
+__all__ = ["solve_bisection", "solve_discount_pillar_ore_style"]

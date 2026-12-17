@@ -10,6 +10,7 @@ from ingot.errors import UnsupportedInputError
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_market_selection import resolve_pricing_configuration
+from .ore_fixing_selection import fixing_cutoff_from_setup, select_fixing_source
 from .ore_fx_conventions import resolve_fx_trade_conventions, resolve_fx_trade_settlements
 from .ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades, _use_at_par_coupons_curves
 from .ore_xml import _active, _date_ore, _param, _resolve, _xml
@@ -147,6 +148,14 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     imply_today_text = _param(setup, "implyTodaysFixings", "N").strip().upper()
     if imply_today_text not in {"Y", "N"}:
         raise ValueError("implyTodaysFixings must be Y or N")
+    imply_today = imply_today_text == "Y"
+    fixing_cutoff = fixing_cutoff_from_setup(setup)
+    # Preserve the established request-parse contract for missing and symlinked
+    # configured inputs; the snapshot entry rejects them before using market data.
+    fixing_selection = None
+    if fixing_data is not None and fixing_data.is_file() and not fixing_data.is_symlink():
+        fixing_selection = select_fixing_source(
+            fixing_data, asof=asof, imply_today=imply_today, cutoff=fixing_cutoff)
     use_at_par_coupons_trades = _use_at_par_coupons_trades(setup)
     fx_settlement_dates = resolve_fx_trade_settlements(conventions, portfolio)
     fx_spot_conventions = resolve_fx_trade_conventions(conventions, portfolio)
@@ -154,8 +163,10 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                       portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
                       market_config, market_configuration, reports,
-                      imply_today_text == "Y", fx_settlement_dates,
+                      imply_today, fx_settlement_dates,
                       use_at_par_coupons_trades=use_at_par_coupons_trades,
                       use_at_par_coupons_curves=_use_at_par_coupons_curves(setup),
                       ore_file=ore_xml, source_files=source_files,
-                      fx_spot_conventions=fx_spot_conventions)
+                      fx_spot_conventions=fx_spot_conventions,
+                      fixing_cutoff=fixing_cutoff,
+                      fixing_selection=fixing_selection)

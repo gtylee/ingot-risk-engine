@@ -181,7 +181,9 @@ def _validate_source_portfolio(request: RunRequest) -> tuple[dict[str, FXForward
             )
     return source_trades, digest
 
-def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...], str]:
+def _source_fx_options(
+    request: RunRequest, *, trade_ids: tuple[str, ...] | None = None,
+) -> tuple[tuple[FxOptionContract, ...], str]:
     """Read supported European cash-settled FX option terms from configured XML."""
     path = _portfolio_path(request)
     try:
@@ -196,7 +198,11 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
     if root.tag != "Portfolio":
         raise ExposureFxAdditionalResultsError("configured FX portfolio source must have a Portfolio root")
     result: list[FxOptionContract] = []
+    if trade_ids is not None and (not trade_ids or len(set(trade_ids)) != len(trade_ids)):
+        raise ExposureFxAdditionalResultsError("FX option selection requires unique IDs")
     for node in root.findall("./Trade"):
+        if trade_ids is not None and node.get("id") not in trade_ids:
+            continue
         if (node.findtext("./TradeType") or "").strip().casefold() != "fxoption":
             continue
         trade_id = (node.get("id") or "").strip()
@@ -306,6 +312,8 @@ def _source_fx_options(request: RunRequest) -> tuple[tuple[FxOptionContract, ...
             raise ExposureFxAdditionalResultsError(
                 f"FX option {trade_id} is outside the supported European cash-at-expiry settlement/premium scope")
         result.append(terms)
-    if not result:
-        raise ExposureFxAdditionalResultsError("source FX portfolio has no FxOption trades")
+    if not result or (trade_ids is not None and (
+            len(result) != len(trade_ids)
+            or {terms.trade_id for terms in result} != set(trade_ids))):
+        raise ExposureFxAdditionalResultsError("selected FX options differ from source portfolio")
     return tuple(result), digest

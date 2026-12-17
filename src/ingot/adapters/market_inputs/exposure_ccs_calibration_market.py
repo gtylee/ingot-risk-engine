@@ -34,6 +34,8 @@ from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
 )
 from ingot.market_types import ResolvedMarketRole
 from ingot.adapters.market_inputs.exposure_ccs_target_volatility import target_volatility
+from ingot.adapters.market_inputs.exposure_ccs_yield_types import CcsYieldCurrencyField
+from ingot.adapters.market_inputs.exposure_ccs_yield_recipes import build_ccs_source_yield_curve
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +56,7 @@ class ExposureCcsCalibrationMarket:
     source_sha256: Mapping[str, str]
     rates_fx_marginal: bool = False
     role_curve_objects: Mapping[tuple[str, str], ql.YieldTermStructure] = field(default_factory=dict)
+    helper_currency_fields: tuple[CcsYieldCurrencyField, ...] = ()
 
     def __post_init__(self) -> None:
         swaps, fxvols, spots, curves, blockers, curve_quote_hashes, curve_residuals = (
@@ -62,12 +65,22 @@ class ExposureCcsCalibrationMarket:
             dict(self.curve_quote_key_sha256), dict(self.curve_max_abs_quote_residual))
         selected = tuple(self.selected_curve_references)
         role_curves = dict(self.role_curve_objects)
+        helper_fields = tuple(self.helper_currency_fields)
+        hashes = dict(self.source_sha256)
         if (not self.requests.requests or len(selected) != len(set(selected))
                 or set(curves) & set(blockers)
                 or set(curves) | set(blockers) != set(selected)
                 or any(not isinstance(key, tuple) or len(key) != 2
                        or key[0] not in {"DiscountingCurves", "IndexForwardingCurves"}
-                       or key[1] not in selected for key in role_curves)):
+                       or key[1] not in selected for key in role_curves)
+                or any(not isinstance(item, CcsYieldCurrencyField)
+                       or item.output_reference not in selected
+                       or item.output_reference not in curves
+                       or item.dependency_reference not in selected
+                       or item.source_sha256 != hashes.get(item.source_file)
+                       for item in helper_fields)
+                or len({(item.output_reference, item.source_file, item.source_path)
+                        for item in helper_fields}) != len(helper_fields)):
             raise ValueError("CCS curve selection must be completely built or explicitly blocked")
         targets = {key: tuple(values) for key, values in self.target_surface_volatilities.items()}
         if set(targets) != {request.factor for request in self.requests.requests}:
@@ -79,7 +92,6 @@ class ExposureCcsCalibrationMarket:
             if (selected_surface is None or len(values) != len(request.targets)
                     or any(not isfinite(value) or value <= 0 for value in values)):
                 raise ValueError(f"CCS selected surface is incomplete for {request.factor}")
-        hashes = dict(self.source_sha256)
         quote_hashes = dict(self.quote_key_sha256)
         if (not hashes or any(len(value) != 64 for value in hashes.values())
                 or any(len(value) != 64 for value in quote_hashes.values())
@@ -99,6 +111,7 @@ class ExposureCcsCalibrationMarket:
                              ("quote_key_sha256", quote_hashes), ("source_sha256", hashes),
                              ("role_curve_objects", role_curves)):
             object.__setattr__(self, name, MappingProxyType(values))
+        object.__setattr__(self, "helper_currency_fields", helper_fields)
 
     def curve_for(self, role: str, reference: str):
         """Return an explicitly role-bound scenario curve or base source curve."""
@@ -151,6 +164,7 @@ def build_exposure_ccs_calibration_market(
     market_roles: Mapping[str, ResolvedMarketRole],
     existing_curves: Mapping[str, ql.YieldTermStructure] | None = None,
     existing_curve_evidence: Mapping[str, tuple[str, float]] | None = None,
+    fixing_selection=None,
     rates_fx_marginal: bool = False,
 ) -> ExposureCcsCalibrationMarket:
     """Build selected CCS surfaces/spot quotes and expose every curve outcome."""
@@ -194,6 +208,45 @@ def build_exposure_ccs_calibration_market(
         if ref in curves:
             curve_quote_hashes[ref] = digest
             curve_residuals[ref] = residual
+    helper_currency_fields: list[CcsYieldCurrencyField] = []
+    for reference in references:
+        selected_curve = curves.get(reference)
+        if selected_curve is None:
+            continue
+        curve_id = reference.rsplit("/", 1)[-1]
+        configured = [node for node in config_root.findall("./YieldCurves/YieldCurve")
+                      if (node.findtext("./CurveId") or "").strip() == curve_id]
+        if len(configured) != 1 or not any(
+                (segment.findtext("./Type") or "").strip()
+                in {"BMA Basis Swap", "Tenor Basis Two Swaps"}
+                for segment in configured[0].findall("./Segments/*")):
+            continue
+        try:
+            recipe = build_ccs_source_yield_curve(
+                reference=reference, asof=asof,
+                curve_config_file=source_paths["curveConfigFile"],
+                conventions_file=source_paths["conventionsFile"],
+                market_file=source_paths["marketDataFile"],
+                fixings_file=source_paths.get("fixingDataFile"),
+                fixing_selection=fixing_selection, available_curves=curves,
+                selected_spots=spots, native_discount_references=native_discount_refs,
+            )
+        except (ValueError, KeyError, TypeError, ArithmeticError, RuntimeError):
+            continue
+        fields = tuple(recipe.helper_currency_fields)
+        if not fields:
+            continue
+        pillar_ids = {pillar.quote_key for pillar in recipe.pillars}
+        if any(item.output_reference != reference
+               or item.source_sha256 != source_hashes.get(item.source_file)
+               or not set(item.quote_ids) <= pillar_ids for item in fields):
+            continue
+        # Exact equality is a provenance gate only; this never changes the
+        # selected curve or relaxes a financial comparison tolerance.
+        dates = set(selected_curve.dates()) | set(recipe.curve.dates())
+        if all(float(selected_curve.discount(day)) == float(recipe.curve.discount(day))
+               for day in dates):
+            helper_currency_fields.extend(fields)
     target_values = {request.factor: target_volatility(request, swaps, fxvols, asof, convention_root)
                      for request in requests.requests}
     quote_hashes = {}
@@ -204,7 +257,7 @@ def build_exposure_ccs_calibration_market(
     return ExposureCcsCalibrationMarket(
         requests, swaps, fxvols, spots, curves, references, blockers,
         curve_quote_hashes, curve_residuals, target_values, quote_hashes, source_hashes,
-        rates_fx_marginal,
+        rates_fx_marginal, helper_currency_fields=tuple(helper_currency_fields),
     )
 
 

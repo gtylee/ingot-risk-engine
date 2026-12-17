@@ -6,7 +6,7 @@ from math import isfinite
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.ore_trade_input import _parse_portfolio
+from ingot.adapters.ore_trade_input import _parse_leg, _parse_portfolio
 from ingot.adapters.ore_run_validation import validate_pricing_engines
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
@@ -41,7 +41,8 @@ class MarketRiskRatesFxScope:
     par_sensitivity: bool
 
 
-def _select_trades(portfolio_path: Path, requested_ids: tuple[str, ...] | None):
+def _select_trades(portfolio_path: Path, requested_ids: tuple[str, ...] | None,
+                   *, include_ordinary_ois: bool = False):
     root = ET.parse(portfolio_path).getroot()
     selected, excluded = [], []
     source_ids = tuple(row.get("id") for row in root.findall("./Trade"))
@@ -62,11 +63,24 @@ def _select_trades(portfolio_path: Path, requested_ids: tuple[str, ...] | None):
             reason = "outside the selected linear rates/FX product and risk families"
         else:
             try:
-                trade, = _parse_portfolio(portfolio_path, trade_ids=(trade_id,))
+                if kind == "Swap" and include_ordinary_ois and _ordinary_ois_swap(node):
+                    data = node.find("./SwapData")
+                    envelope = node.find("./Envelope")
+                    cp = ((envelope.findtext("./CounterParty") or "UNKNOWN").strip()
+                          if envelope is not None else "UNKNOWN")
+                    ns = ((envelope.findtext("./NettingSetId") or cp).strip()
+                          if envelope is not None else "UNKNOWN")
+                    legs = tuple(_parse_leg(leg) for leg in data.findall("./LegData"))
+                    if len({(leg.currency, leg.start, leg.end, leg.notional) for leg in legs}) != 1:
+                        raise ValueError("term/OIS swap legs must share currency, dates, and constant notional")
+                    trade = Swap(trade_id, cp, ns, legs)
+                else:
+                    trade, = _parse_portfolio(portfolio_path, trade_ids=(trade_id,))
                 if isinstance(trade, Swap):
                     if (len(trade.legs) != 2 or len({leg.currency for leg in trade.legs}) != 1
                             or {leg.leg_type for leg in trade.legs} != {"float", "fixed"}
-                            or any(leg.index and resolve_index(leg.index).overnight for leg in trade.legs)):
+                            or any(leg.index and resolve_index(leg.index).overnight for leg in trade.legs)) and not (
+                            include_ordinary_ois and _ordinary_ois_swap(node)):
                         raise ValueError("requires single-currency fixed/term-floating swap")
                 elif not isinstance(trade, FXForward):
                     raise ValueError("unsupported typed product")
@@ -79,6 +93,34 @@ def _select_trades(portfolio_path: Path, requested_ids: tuple[str, ...] | None):
         else:
             selected.append(trade)
     return tuple(selected), tuple(excluded)
+
+
+def _ordinary_ois_swap(node: ET.Element) -> bool:
+    """Recognize the narrowly supported plain term/overnight two-float swap."""
+    data = node.find("./SwapData")
+    legs = data.findall("./LegData") if data is not None else []
+    if (node.findtext("TradeType") != "Swap" or data is None or data.attrib
+            or len(data) != 2 or len(legs) != 2
+            or any(leg.findtext("LegType") != "Floating" for leg in legs)
+            or len({leg.findtext("Currency") for leg in legs}) != 1
+            or any(leg.attrib for leg in legs)):
+        return False
+    indices = []
+    for leg in legs:
+        floating = leg.find("./FloatingLegData")
+        if (floating is None or floating.attrib or floating.find("./Gearings") is not None
+                or floating.find("./Caps") is not None or floating.find("./Floors") is not None
+                or len(leg.findall("./Notionals/Notional")) != 1
+                or len(floating.findall("./Spreads/Spread")) != 1
+                or any(child.tag not in {"Index", "Spreads", "IsInArrears", "FixingDays"}
+                       for child in floating)
+                or floating.findtext("IsInArrears") not in {"false", "False", "FALSE"}):
+            return False
+        indices.append((floating.findtext("Index") or "").strip())
+    try:
+        return sum(resolve_index(name).overnight for name in indices) == 1
+    except ValueError:
+        return False
 
 
 def _cross_gamma_index_dependencies(sensitivity_file: Path, currencies: set[str],
@@ -147,6 +189,7 @@ def build_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
     additional_index_names: tuple[str, ...] = (), include_swap_extensions: bool = False,
     additional_currencies: tuple[str, ...] = (),
+    include_ordinary_ois: bool = False,
 ) -> MarketRiskRatesFxScope:
     """Resolve selected plain swaps/FX forwards plus all par curve dependencies."""
     entrypoint = Path(ore_xml).resolve()
@@ -166,7 +209,8 @@ def build_market_risk_rates_fx_scope(
     sensitivity_file = _safe_input_file(input_dir, controls.get("sensitivityConfigFile", ""), "sensitivity config")
     simulation_file = _safe_input_file(input_dir, controls.get("marketConfigFile", ""), "sensitivity market")
     par, align = par_controls(controls)
-    selected, excluded = _select_trades(portfolio_path, trade_ids)
+    selected, excluded = _select_trades(portfolio_path, trade_ids,
+                                        include_ordinary_ois=include_ordinary_ois)
     fx_ids = tuple(trade.trade_id for trade in selected if isinstance(trade, FXForward))
     if par and not fx_ids:
         raise UnsupportedSensitivityError("expanded cross-currency risk slice requires selected FX forwards")

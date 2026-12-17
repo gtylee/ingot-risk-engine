@@ -104,3 +104,37 @@ def test_symlinked_fixing_file_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(UnsupportedInputError, match="regular raw file"):
         read_selected_fixings(_request(source))
+
+def test_dated_ore_selection_keeps_first_eligible_fixing(tmp_path: Path) -> None:
+    source = tmp_path / "fixings.txt"
+    source.write_text(
+        "20160204 EUR-EURIBOR-6M 0.012\n"
+        "20160204 EUR-EURIBOR-6M 0.013\n"
+        "20160206 EUR-EURIBOR-6M 0.014\n",
+        encoding="utf-8",
+    )
+    request = SimpleNamespace(
+        fixing_data_file=source,
+        context=SimpleNamespace(asof=date(2016, 2, 5)),
+        imply_todays_fixings=False,
+    )
+
+    parsed = read_selected_fixings(request)
+
+    assert dict(parsed.fixings) == {("EUR-EURIBOR-6M", date(2016, 2, 4)): 0.012}
+    assert parsed.source_sha256 == sha256(source.read_bytes()).hexdigest()
+
+
+def test_exposure_rejects_empty_typed_selection_without_legacy_fallback(tmp_path: Path) -> None:
+    from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
+
+    entrypoint = tmp_path / "ore.xml"
+    entrypoint.write_text("<ORE><Setup/></ORE>", encoding="utf-8")
+    assembly = SimpleNamespace(
+        asof=date(2016, 2, 5),
+        entrypoint=entrypoint,
+        fixing_selection=None,
+        assert_sources_unchanged=lambda: None,
+    )
+    with pytest.raises(UnsupportedInputError, match="differs from its bound source"):
+        load_exposure_fixings(assembly)
