@@ -134,6 +134,22 @@ def test_source_overnight_basis_uses_published_asof_fixings_and_restores_history
         end = ql.Date(11, 8, 2025)
         assert abs(observed.curve.discount(end) - absent.curve.discount(end)) > 1e-5
         assert all(abs(p.residual) < 1e-8 for p in observed.pillars)
+        assert {use.field_name: use.token for use in observed.currency_uses
+                if use.convention_id == "basis" and use.token_kind == "index"} == {
+                    "PayIndex": "USD-FedFunds", "ReceiveIndex": "USD-SOFR"}
+
+        import pytest
+        from ingot.adapters.market_inputs.ore_helper_curve import _selected_helper_currency_uses
+        from ingot.errors import UnsupportedInputError
+
+        original_xml = conventions.read_text()
+        for field, token, wrong_token in (("PayIndex", "USD-FedFunds", "USD-SOFR"),
+                                          ("ReceiveIndex", "USD-SOFR", "USD-FedFunds")):
+            element = f"<{field}>{token}</{field}>"
+            for replacement in ("", element * 2, f"<{field}>{wrong_token}</{field}>"):
+                conventions.write_text(original_xml.replace(element, replacement))
+                with pytest.raises(UnsupportedInputError, match=f"basis.*{field} differs"):
+                    _selected_helper_currency_uses(observed.spec, observed.pillars, config, conventions)
     finally:
         index.clearFixings()
         if original:

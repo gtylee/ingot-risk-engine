@@ -103,30 +103,40 @@ def _selected_helper_currency_uses(
                 f"selected helper convention {segment.convention_id!r} is missing or duplicated")
         for field_name, token in tokens:
             fields = conventions[0].findall(f"./{field_name}")
-            if len(fields) != 1 or (fields[0].text or "").strip() != token:
-                raise UnsupportedInputError(
-                    f"selected helper convention field {segment.convention_id!r}/{field_name} differs")
-            try:
-                resolved, _ = resolve_configured_index(
-                    convention_root, token, allow_overnight=True)
-            except ValueError:
-                quote_specs = {item.quote_id: item for item in spec.quote_specs}
-                selected_tenors = {quote_specs[quote].index_tenor for quote in quote_ids
-                                   if quote in quote_specs and quote_specs[quote].index_tenor}
-                if not selected_tenors:
-                    raise UnsupportedInputError(
-                        f"selected helper index {token!r} has ambiguous active tenors")
-                resolved_indexes = [resolve_configured_index(
-                    convention_root, token, tenor=tenor, allow_overnight=True)[0]
-                    for tenor in sorted(selected_tenors)]
-                currencies = {item.currency for item in resolved_indexes}
-                if len(currencies) != 1:
-                    raise UnsupportedInputError(
-                        f"selected helper index {token!r} resolves multiple currencies")
-                resolved = resolved_indexes[0]
+            raw_token = (fields[0].text or "").strip() if len(fields) == 1 else ""
+            differs = f"selected helper convention field {segment.convention_id!r}/{field_name} differs"
+            if not raw_token:
+                raise UnsupportedInputError(differs)
+            if field_name in {"PayIndex", "ReceiveIndex"}:
+                # Basis recipes store resolved names. Compare using the same
+                # source resolver, but record the literal field in the receipt.
+                resolved, override = resolve_configured_index(convention_root, raw_token)
+                if resolved.name != token or override != spec.index_overrides.get(token):
+                    raise UnsupportedInputError(differs)
+            else:
+                if raw_token != token:
+                    raise UnsupportedInputError(differs)
+                try:
+                    resolved, _ = resolve_configured_index(
+                        convention_root, token, allow_overnight=True)
+                except ValueError:
+                    quote_specs = {item.quote_id: item for item in spec.quote_specs}
+                    selected_tenors = {quote_specs[quote].index_tenor for quote in quote_ids
+                                       if quote in quote_specs and quote_specs[quote].index_tenor}
+                    if not selected_tenors:
+                        raise UnsupportedInputError(
+                            f"selected helper index {token!r} has ambiguous active tenors")
+                    resolved_indexes = [resolve_configured_index(
+                        convention_root, token, tenor=tenor, allow_overnight=True)[0]
+                        for tenor in sorted(selected_tenors)]
+                    currencies = {item.currency for item in resolved_indexes}
+                    if len(currencies) != 1:
+                        raise UnsupportedInputError(
+                            f"selected helper index {token!r} resolves multiple currencies")
+                    resolved = resolved_indexes[0]
             result.append(SelectedHelperCurrencyUse(
                 reference, segment.segment_type, segment.convention_id, quote_ids,
-                "conventionsFile", field_name, token,
+                "conventionsFile", field_name, raw_token,
                 f"{convention_tag}[Id='{segment.convention_id}']/{field_name}",
                 conventions_hash, "index", resolved.currency))
     return tuple(result)
