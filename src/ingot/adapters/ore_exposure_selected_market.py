@@ -237,7 +237,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                 curve, pillars = build_compounded_tenor_basis_curve(
                     asof, target_spec,
                     _market_quotes(paths["marketDataFile"], asof, quote_ids,
-                                   signed=frozenset(quote_ids)), dep_curves)
+                                   signed=frozenset(quote_ids)), dep_curves,
+                    use_ore_brent=False)
                 if currency_use_sink is not None:
                     from ingot.adapters.market_inputs.ore_helper_curve import (
                         _selected_helper_currency_uses,
