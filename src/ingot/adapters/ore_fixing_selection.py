@@ -76,7 +76,10 @@ def _from_bound_source(
         if asof is None:
             selected = {}
             for row in raw_rows:
-                selected.setdefault((row.name, row.date), row.value)
+                key = (row.name, row.date)
+                if key in selected:
+                    raise ValueError(f"duplicate fixing for {row.name} on {row.date}")
+                selected[key] = row.value
             observations = tuple(FixingObservation(day, name, value)
                                  for (name, day), value in sorted(
                                      selected.items(), key=lambda item: (item[0][1], item[0][0])))
@@ -89,7 +92,9 @@ def _from_bound_source(
                                  for row in selected_rows)
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         detail = str(exc)
-        if "non-finite" in detail:
+        if detail.startswith("duplicate fixing"):
+            message = detail
+        elif "non-finite" in detail:
             message = f"non-finite fixing: {detail}"
         else:
             message = f"invalid fixing record: {detail}"
@@ -101,7 +106,11 @@ def select_fixing_source(
     path: Path | None, *, asof: date | None,
     imply_today: bool | None, cutoff: date | None,
 ) -> FixingSelection:
-    """Select all loader-eligible raw IDs, retaining first duplicate and provenance."""
+    """Select fixing observations and retain their source provenance.
+
+    Dated ORE requests use CSVLoader first-observation semantics. Undated
+    raw reads have no loader policy and reject duplicate records.
+    """
     if path is None:
         return _from_bound_source(None, asof=asof, imply_today=imply_today, cutoff=cutoff)
     candidate = Path(path)
