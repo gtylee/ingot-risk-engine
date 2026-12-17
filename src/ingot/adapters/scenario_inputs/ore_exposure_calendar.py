@@ -8,10 +8,8 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.exposure_calendar_guard import exposure_calendar_source
-from ingot.adapters.ore_calendar_adjustments import parse_calendar_adjustments
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.calendars import resolve_calendar, calendar_tokens
-from ingot.conventions.ore_calendar_aliases import resolve_exact_ore_primitive_calendar
 
 
 def parse_source_date(value: str, label: str) -> date:
@@ -89,25 +87,16 @@ def resolve_process_calendar(tokens: tuple[str, ...], asof: date, grid_input, ad
 
 def read_calendar_adjustments(path: Path | None, tokens: tuple[str, ...], *,
                               entrypoint: Path | None = None):
-    raw, exact_source = exposure_calendar_source(path, entrypoint=entrypoint)
-    if raw is None:
+    raw, inert = exposure_calendar_source(path, entrypoint=entrypoint)
+    if raw is None or inert:
+        # Preserve source provenance without reparsing exact native aliases
+        # through the standalone model's normalized adjustment grammar.
         return (), raw
-    selected = {calendar.name() for token in calendar_tokens(",".join(tokens))
-                if (calendar := resolve_calendar(token)) is not None}
-    if exact_source:
-        rows = parse_calendar_adjustments(
-            raw, strict_iso_dates=True, exact_native_names=True)
-        values = []
-        for name, holidays, business in rows:
-            calendar = resolve_exact_ore_primitive_calendar(name)
-            if calendar is not None and calendar.name() in selected:
-                values.append((name,
-                               tuple(date.fromisoformat(value) for value in holidays),
-                               tuple(date.fromisoformat(value) for value in business)))
-        return tuple(values), raw
     root = ET.fromstring(raw)
     if root.tag != "CalendarAdjustments":
         raise UnsupportedInputError("calendar adjustment source must use CalendarAdjustments root")
+    selected = {calendar.name() for token in calendar_tokens(",".join(tokens))
+                if (calendar := resolve_calendar(token)) is not None}
     values = []
     seen = set()
     for node in root.findall("./Calendar"):

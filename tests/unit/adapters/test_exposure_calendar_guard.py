@@ -10,7 +10,6 @@ import QuantLib as ql
 
 from ingot.adapters import original_cli_reports as reports
 from ingot.adapters.exposure_calendar_guard import preflight_exposure_calendars
-from ingot.conventions.calendar_adjustments import applied_calendar_adjustments
 
 
 def _adjust(*, holidays="", business="", name="TARGET"):
@@ -111,9 +110,15 @@ def test_dirty_builtin_cannot_supply_pristine_noop_proof(tmp_path):
     source = _case(tmp_path, _INERT)
     target = ql.TARGET()
     prior = tuple(target.addedHolidays()), tuple(target.removedHolidays())
-    with applied_calendar_adjustments((("TARGET", ("2016-02-08",), ()),)):
+    # Model a pre-existing override by an unrelated QuantLib caller.
+    day = ql.Date(8, 2, 2016)
+    assert target.isBusinessDay(day)
+    target.addHoliday(day)
+    try:
         with pytest.raises(ValueError, match="cannot prove pristine calendar"):
             preflight_exposure_calendars(source)
+    finally:
+        target.removeHoliday(day)
     assert prior == (tuple(target.addedHolidays()), tuple(target.removedHolidays()))
 
 
