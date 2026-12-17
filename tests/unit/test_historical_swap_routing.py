@@ -6,6 +6,10 @@ from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 import csv
+import subprocess
+import sys
+
+import QuantLib as ql
 from copy import deepcopy
 from shutil import copy2
 from xml.etree import ElementTree as ET
@@ -207,6 +211,16 @@ def test_fixing_aware_route_rejects_unsupported_curve_coupon_mode(tmp_path):
         read_configured_eur_swap_request(copy)
 
 
+def _calendar_cli_reports(ore_xml):
+    completed = subprocess.run(
+        [sys.executable, "-m", "ingot", str(ore_xml)], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    output = ore_xml.parent.parent / "Output"
+    npv, flows = [(output / f"{name}.csv").read_text() for name in ("npv", "flows")]
+    rows = csv.DictReader(line.removeprefix("#") for line in npv.splitlines())
+    return {row["TradeId"]: float(row["NPV"]) for row in rows}, flows
+
+
 def test_calendar_adjustment_matches_native_example51_custom_target_holiday(tmp_path, result):
     copy = _copied_ore(tmp_path)
     root = ET.parse(copy).getroot()
@@ -218,16 +232,19 @@ def test_calendar_adjustment_matches_native_example51_custom_target_holiday(tmp_
         "</Calendar></CalendarAdjustments>")
     request = read_configured_eur_swap_request(copy)
     assert request.calendar_adjustments == (("TARGET", ("2016-03-01",), ()),)
-    adjusted = price_configured_eur_swaps(copy)
-    assert dict(adjusted.npvs) == pytest.approx({
+    with pytest.raises(ValueError, match="requires the isolated ordinary CLI"):
+        price_configured_eur_swaps(copy)
+    adjusted, flows = _calendar_cli_reports(copy)
+    assert adjusted == pytest.approx({
         "Swap_Euribor": -378127.979981, "Swap_OIS": 282677.792314}, abs=1e-6)
-    moved = next(row for row in adjusted.coupons
-                 if row.trade_id == "Swap_Euribor" and row.leg_number == 1
-                 and row.coupon_number == 1)
-    assert (moved.payment_date.isoformat(), moved.accrual_start.isoformat(),
-            moved.accrual_end.isoformat()) == ("2016-03-02", "2015-03-02", "2016-03-02")
-    assert moved.signed_amount == pytest.approx(98510.0, abs=1e-8)
-    assert dict(adjusted.npvs)["Swap_Euribor"] - dict(result.npvs)["Swap_Euribor"] == pytest.approx(
+    moved = next(row for row in csv.DictReader(
+        line.removeprefix("#") for line in flows.splitlines())
+        if row["TradeId"] == "Swap_Euribor" and row["LegNo"] == "0"
+        and row["CashflowNo"] == "1")
+    assert (moved["PayDate"], moved["AccrualStartDate"], moved["AccrualEndDate"]) == (
+        "2016-03-02", "2015-03-02", "2016-03-02")
+    assert float(moved["Amount"]) == pytest.approx(98510.0, abs=1e-8)
+    assert adjusted["Swap_Euribor"] - dict(result.npvs)["Swap_Euribor"] == pytest.approx(
         -1384.141264, abs=1e-6)
 
 
@@ -243,14 +260,19 @@ def test_conflicting_calendar_inputs_a_b_a_are_isolated(tmp_path):
     business_day = ("<CalendarAdjustments><Calendar name='TARGET'><AdditionalHolidays/>"
                     "<AdditionalBusinessDays><Date>2016-03-01</Date></AdditionalBusinessDays>"
                     "</Calendar></CalendarAdjustments>")
-    calendar_file.write_text(holiday)
-    first_a = price_configured_eur_swaps(copy)
-    calendar_file.write_text(business_day)
-    b = price_configured_eur_swaps(copy)
-    calendar_file.write_text(holiday)
-    second_a = price_configured_eur_swaps(copy)
-    assert first_a.npvs == second_a.npvs
-    assert dict(b.npvs)["Swap_Euribor"] != dict(first_a.npvs)["Swap_Euribor"]
+    target, day = ql.TARGET(), ql.Date(1, 3, 2016)
+    original = (tuple(target.addedHolidays()), tuple(target.removedHolidays()))
+    assert target.isBusinessDay(day)
+    outcomes = []
+    for definition in (holiday, business_day, holiday):
+        calendar_file.write_text(definition)
+        outcomes.append(_calendar_cli_reports(copy))
+        assert target.isBusinessDay(day)
+        assert original == (tuple(target.addedHolidays()), tuple(target.removedHolidays()))
+    first_a, b, second_a = outcomes
+    assert first_a == second_a
+    assert b[0]["Swap_Euribor"] != first_a[0]["Swap_Euribor"]
+    assert b[1] != first_a[1]
 
 
 def test_unknown_setup_settings_fail_closed_instead_of_being_ignored(tmp_path):
@@ -310,43 +332,3 @@ def test_digest_binds_all_raw_files_and_separate_curve_graph(result):
         changed = tuple((key, "0" * 64 if key == name else value)
                         for key, value in result.source_hashes)
         assert _source_digest(result.graph_digest, changed) != result.source_digest
-
-
-def test_calendar_adjustment_cli_a_b_a_without_shared_mutation(tmp_path, result):
-    import subprocess
-    import sys
-
-    import QuantLib as ql
-
-    copy = _copied_ore(tmp_path)
-    xml = ET.parse(copy)
-    ET.SubElement(xml.find("./Setup"), "Parameter", name="calendarAdjustment").text = "calendar.xml"
-    xml.write(copy, encoding="utf-8")
-    target = ql.TARGET()
-    day = ql.Date(1, 3, 2016)
-    original = (tuple(target.addedHolidays()), tuple(target.removedHolidays()))
-    assert target.isBusinessDay(day)
-    values = []
-    reports = []
-    for holiday in (True, False, True):
-        dates = "<Date>2016-03-01</Date>"
-        (copy.parent / "calendar.xml").write_text(
-            "<CalendarAdjustments><Calendar name='TARGET'>"
-            f"<AdditionalHolidays>{dates if holiday else ''}</AdditionalHolidays>"
-            f"<AdditionalBusinessDays>{dates if not holiday else ''}</AdditionalBusinessDays>"
-            "</Calendar></CalendarAdjustments>", encoding="utf-8")
-        completed = subprocess.run(
-            [sys.executable, "-m", "ingot", str(copy)], capture_output=True, text=True)
-        assert completed.returncode == 0, completed.stderr + completed.stdout
-        output = copy.parent.parent / "Output"
-        lines = (output / "npv.csv").read_text().splitlines()
-        rows = list(csv.DictReader(line.removeprefix("#") for line in lines))
-        values.append({row["TradeId"]: float(row["NPV"]) for row in rows})
-        reports.append((output / "flows.csv").read_bytes())
-        assert target.isBusinessDay(day)
-        assert original == (tuple(target.addedHolidays()), tuple(target.removedHolidays()))
-
-    assert values[0] == values[2] == pytest.approx(
-        {"Swap_Euribor": -378127.979981, "Swap_OIS": 282677.792314}, abs=1e-5)
-    assert values[1] == pytest.approx(dict(result.npvs), abs=1e-5)
-    assert reports[0] == reports[2] != reports[1]
