@@ -1,7 +1,7 @@
 """Optional Linux runner for operator-staged ORE jobs.
 
 This is a separate entry point so ordinary local CLI and Python API semantics
-remain unchanged. The operator supplies a trusted, dedicated runtime root.
+remain unchanged. The operator supplies a trusted, local image ID.
 """
 from __future__ import annotations
 
@@ -9,14 +9,15 @@ import argparse
 from dataclasses import dataclass
 import os
 from pathlib import Path, PurePosixPath
-import shutil
+import re
 import stat
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
-_BWRAP = Path("/usr/bin/bwrap")
-_PRLIMIT = Path("/usr/bin/prlimit")
+_DOCKER = Path("/usr/bin/docker")
+_DAEMON = ("--host", "unix:///var/run/docker.sock")
 _MIB = 1024 * 1024
 _MAX_FILES = 5_000
 _MAX_INPUT_BYTES = 512 * _MIB
@@ -88,57 +89,64 @@ def _check_tree(root: Path, *, max_files: int, max_bytes: int) -> None:
                 raise IsolatedJobError("job tree may contain only regular files and directories")
 
 
+def _bind(src: Path, dest: PurePosixPath, *, readonly: bool = False) -> str:
+    if any(c in str(src) + str(dest) for c in (",", '"', "\r", "\n")):
+        raise IsolatedJobError("mount paths contain unsupported characters")
+    return f"type=bind,source={src},destination={dest}" + (",readonly" if readonly else "")
+
+
 def _command(
-    runtime: Path, job: Path, staging: Path, entrypoint: PurePosixPath,
+    image: str, name: str, job: Path, staging: Path, entrypoint: PurePosixPath,
     output: PurePosixPath, limits: JobLimits,
 ) -> list[str]:
     return [
-        str(_PRLIMIT), f"--as={limits.memory_mib * _MIB}",
-        f"--cpu={limits.cpu_seconds}", f"--fsize={limits.file_mib * _MIB}",
-        "--nofile=256", "--core=0", "--", str(_BWRAP),
-        "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
-        "--cap-drop", "ALL", "--clearenv",
-        "--setenv", "PATH", "/usr/bin:/bin",
-        "--setenv", "HOME", "/tmp",
-        "--setenv", "PYTHONNOUSERSITE", "1",
-        "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-        "--setenv", "OPENBLAS_NUM_THREADS", "1",
-        "--setenv", "OMP_NUM_THREADS", "1",
-        "--setenv", "MKL_NUM_THREADS", "1",
-        "--ro-bind", str(runtime), "/",
-        "--dev", "/dev", "--proc", "/proc",
-        "--size", str(64 * _MIB), "--tmpfs", "/tmp",
-        "--ro-bind", str(job), str(_SANDBOX_JOB),
-        "--bind", str(staging), str(_SANDBOX_JOB / output),
-        "--chdir", str(_SANDBOX_JOB),
-        "--", str(_PYTHON), "-I", "-B", "-m", "ingot",
-        str(_SANDBOX_JOB / entrypoint),
+        str(_DOCKER), *_DAEMON, "run", "--rm", "--name", name, "--pull", "never",
+        "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges=true", "--pids-limit", "64",
+        "--memory", f"{limits.memory_mib}m", "--memory-swap", f"{limits.memory_mib}m",
+        "--cpus", "1", "--ulimit", f"cpu={limits.cpu_seconds}:{limits.cpu_seconds}",
+        "--ulimit", f"fsize={limits.file_mib * _MIB}:{limits.file_mib * _MIB}",
+        "--ulimit", "nofile=256:256", "--ulimit", "core=0:0",
+        "--user", f"{os.geteuid()}:{os.getegid()}", "--log-driver", "none",
+        "--env", "HOME=/tmp", "--env", "OPENBLAS_NUM_THREADS=1",
+        "--env", "OMP_NUM_THREADS=1", "--env", "MKL_NUM_THREADS=1",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
+        "--mount", _bind(job, _SANDBOX_JOB, readonly=True),
+        "--mount", _bind(staging, _SANDBOX_JOB / output),
+        "--workdir", str(_SANDBOX_JOB), "--entrypoint", str(_PYTHON),
+        image, "-I", "-B", "-m", "ingot", str(_SANDBOX_JOB / entrypoint),
     ]
 
 
+def _stop_container(name: str) -> None:
+    # The name is minted by this launch, never supplied by the job submitter.
+    try:
+        subprocess.run([str(_DOCKER), *_DAEMON, "rm", "--force", name],
+                       check=False, timeout=10, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={})
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def run_isolated_job(
-    *, runtime_root: Path, job_root: Path, entrypoint: str, output_relative: str,
+    *, runtime_image: str, job_root: Path, entrypoint: str, output_relative: str,
     publish_to: Path, limits: JobLimits = JobLimits(),
 ) -> Path:
     """Run a staged job or fail closed; do not expose partial outputs."""
-    if sys.platform != "linux" or not (_BWRAP.is_file() and _PRLIMIT.is_file()):
-        raise IsolatedJobError("isolated jobs require Linux, bubblewrap and prlimit")
-    runtime = _directory(runtime_root, "runtime root")
+    if sys.platform != "linux" or not _DOCKER.is_file() or os.geteuid() == 0:
+        raise IsolatedJobError("isolated jobs require a non-root Linux operator and local Docker")
+    if not isinstance(runtime_image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", runtime_image):
+        raise IsolatedJobError("runtime image must be a trusted, locally loaded image ID")
     job = _directory(job_root, "job root")
     parent = _directory(publish_to.parent, "publication parent")
     dest = parent / publish_to.name
     if dest.exists() or dest.is_symlink() or publish_to.name in ("", ".", ".."):
         raise IsolatedJobError("publication destination must be new")
-    if _within(runtime, job) or _within(runtime, parent) or _within(job, parent):
-        raise IsolatedJobError("runtime, staging inputs and publication parent must be disjoint")
+    if _within(job, parent):
+        raise IsolatedJobError("staging inputs and publication parent must be disjoint")
     parent_stat = parent.stat()
     if parent_stat.st_uid != os.geteuid() or parent_stat.st_mode & 0o022:
         raise IsolatedJobError("publication parent must be operator-owned and not shared-writable")
-    if not (runtime / str(_PYTHON).lstrip("/")).is_file():
-        raise IsolatedJobError("runtime must contain its installed Python")
-    if not all((runtime / name).is_dir() and not (runtime / name).is_symlink()
-               for name in ("job", "dev", "proc", "tmp")):
-        raise IsolatedJobError("runtime is missing isolation mountpoints")
     entry = _relative(entrypoint, "ORE entrypoint")
     out = _relative(output_relative, "ORE output path")
     if entry.is_relative_to(out):
@@ -154,12 +162,14 @@ def run_isolated_job(
     with tempfile.TemporaryDirectory(prefix=".ingot-job-", dir=parent) as temp:
         stage = Path(temp) / "results"
         stage.mkdir(mode=0o700)
-        command = _command(runtime, job, stage, entry, out, limits)
+        name = f"ingot-ore-{uuid4().hex}"
+        command = _command(runtime_image, name, job, stage, entry, out, limits)
         try:
             done = subprocess.run(command, check=False, timeout=limits.wall_seconds,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, close_fds=True, env={})
         except subprocess.TimeoutExpired as exc:
+            _stop_container(name)
             raise IsolatedJobError("isolated job exceeded its wall-clock budget") from exc
         except OSError as exc:
             raise IsolatedJobError("isolated worker could not start") from exc
@@ -176,7 +186,7 @@ def run_isolated_job(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runtime-root", required=True, type=Path)
+    parser.add_argument("--runtime-image", required=True)
     parser.add_argument("--job-root", required=True, type=Path)
     parser.add_argument("--entrypoint", required=True)
     parser.add_argument("--output-relative", required=True)

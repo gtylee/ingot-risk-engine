@@ -1,4 +1,4 @@
-"""Run Linux namespace acceptance using only the repo's public EUR swap."""
+"""Run Linux container acceptance using only the repo's public EUR swap."""
 
 from pathlib import Path
 import os
@@ -46,6 +46,12 @@ def build_ci_runtime(root: Path) -> None:
             shutil.copy2(path, dest)
 
 
+def import_ci_image(root: Path, work: Path) -> str:
+    archive = work / "runtime.tar"
+    subprocess.run(["tar", "-C", str(root), "-cf", str(archive), "."], check=True)
+    return subprocess.check_output(["docker", "import", str(archive)], text=True).strip()
+
+
 def main() -> None:
     if sys.platform != "linux" or os.geteuid() == 0:
         raise RuntimeError("run this acceptance as an unprivileged Linux user")
@@ -67,12 +73,16 @@ def main() -> None:
         shutil.copytree(staged, oracle)
         subprocess.run([sys.executable, "-I", "-m", "ingot", str(oracle / "Input/ore.xml")],
                        check=True, timeout=90)
-        actual = run_isolated_job(runtime_root=runtime, job_root=staged, entrypoint="Input/ore.xml",
-                                  output_relative="Output", publish_to=pub / "eur-swap")
-        for report in ("npv.csv", "flows.csv"):
-            assert (actual / report).is_file()
-            assert (actual / report).read_bytes() == (oracle / "Output" / report).read_bytes(), report
-        assert not list((staged / "Output").iterdir())
+        image = import_ci_image(runtime, work)
+        try:
+            actual = run_isolated_job(runtime_image=image, job_root=staged, entrypoint="Input/ore.xml",
+                                      output_relative="Output", publish_to=pub / "eur-swap")
+            for report in ("npv.csv", "flows.csv"):
+                assert (actual / report).is_file()
+                assert (actual / report).read_bytes() == (oracle / "Output" / report).read_bytes(), report
+            assert not list((staged / "Output").iterdir())
+        finally:
+            subprocess.run(["docker", "image", "rm", image], check=False)
         print("Installed isolated ORE run matched both pricing reports byte-for-byte.")
 
 

@@ -12,12 +12,7 @@ def staged(tmp_path, monkeypatch):
     monkeypatch.setattr(job.sys, "platform", "linux")
     fake_exe = tmp_path / "operator-binary"
     fake_exe.touch()
-    monkeypatch.setattr(job, "_BWRAP", fake_exe)
-    monkeypatch.setattr(job, "_PRLIMIT", fake_exe)
-    runtime = tmp_path / "runtime"
-    for p in ("job", "dev", "proc", "tmp", "usr/bin"):
-        (runtime / p).mkdir(parents=True, exist_ok=True)
-    (runtime / "usr/bin/python3").touch()
+    monkeypatch.setattr(job, "_DOCKER", fake_exe)
     inputs = tmp_path / "uploaded"
     (inputs / "Examples/Case/Input").mkdir(parents=True)
     (inputs / "Examples/Case/Output").mkdir()
@@ -26,24 +21,24 @@ def staged(tmp_path, monkeypatch):
     (inputs / "Examples/Input/market.txt").write_text("public test input\n")
     parent = tmp_path / "published"
     parent.mkdir(mode=0o700)
-    return dict(runtime_root=runtime, job_root=inputs,
+    return dict(runtime_image="sha256:" + "a" * 64, job_root=inputs,
                 entrypoint="Examples/Case/Input/ore.xml",
                 output_relative="Examples/Case/Output", publish_to=parent / "run-1")
 
 
 def test_mount_and_limit_contract_and_successful_publication(staged, monkeypatch):
     def run(command, **opts):
-        assert "--unshare-all" in command and "--share-net" not in command
-        assert all(x in command for x in ("--clearenv", "--disable-userns",
-                                          "--die-with-parent", "--cap-drop"))
-        assert f"--as={2048 * 1024**2}" in command
-        assert command.count("--ro-bind") == 2
-        assert command.count("--bind") == 1
+        expected = {"--network": "none", "--cap-drop": "ALL", "--pull": "never",
+                    "--memory": "2048m", "--memory-swap": "2048m", "--pids-limit": "64"}
+        assert all(command[command.index(k) + 1] == v for k, v in expected.items())
+        assert "--read-only" in command and "no-new-privileges=true" in command
         assert opts["timeout"] == 120 and opts["env"] == {} and opts["close_fds"]
-        w = command.index("--bind")
-        assert command[w + 2] == "/job/Examples/Case/Output"
+        mounts = [command[i+1] for i, v in enumerate(command) if v == "--mount"]
+        assert len(mounts) == 2 and mounts[0].endswith("destination=/job,readonly")
+        fields = dict(x.split("=", 1) for x in mounts[1].split(","))
+        assert fields["destination"] == "/job/Examples/Case/Output"
         assert command[-1] == "/job/Examples/Case/Input/ore.xml"
-        (Path(command[w + 1]) / "npv.csv").write_text("trade,npv\npublic_fixture,0\n")
+        (Path(fields["source"]) / "npv.csv").write_text("trade,npv\npublic_fixture,0\n")
         return CompletedProcess(command, 0)
 
     monkeypatch.setattr(job.subprocess, "run", run)
@@ -55,7 +50,11 @@ def test_mount_and_limit_contract_and_successful_publication(staged, monkeypatch
 @pytest.mark.parametrize("timeout", [False, True])
 def test_worker_failure_never_publishes_partial_output(staged, monkeypatch, timeout):
     def run(command, **opts):
-        (Path(command[command.index("--bind") + 1]) / "partial.csv").touch()
+        if "rm" in command:
+            return CompletedProcess(command, 0)
+        mounts = [command[i+1] for i, v in enumerate(command) if v == "--mount"]
+        fields = dict(x.split("=", 1) for x in mounts[1].split(","))
+        (Path(fields["source"]) / "partial.csv").touch()
         if timeout:
             raise TimeoutExpired(command, opts["timeout"])
         return CompletedProcess(command, 255)
@@ -69,7 +68,7 @@ def test_worker_failure_never_publishes_partial_output(staged, monkeypatch, time
 
 def test_unavailable_backend_never_falls_back(staged, monkeypatch):
     monkeypatch.setattr(job.sys, "platform", "darwin")
-    with pytest.raises(job.IsolatedJobError, match="require Linux"):
+    with pytest.raises(job.IsolatedJobError, match="require a non-root Linux"):
         job.run_isolated_job(**staged)
 
 
@@ -97,3 +96,9 @@ def test_limits_must_be_explicit_positive_bounded_integers():
         job.JobLimits(wall_seconds=0)
     with pytest.raises(job.IsolatedJobError, match="memory_mib"):
         job.JobLimits(memory_mib=True)
+
+
+def test_cannot_select_a_remote_or_mutable_image(staged):
+    staged["runtime_image"] = "python:latest"
+    with pytest.raises(job.IsolatedJobError, match="locally loaded image ID"):
+        job.run_isolated_job(**staged)
