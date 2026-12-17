@@ -44,11 +44,11 @@ The historical lane was also run independently for the minimal EUR swap and pass
 
 ## Imported raw XML seeds and provenance
 
-The six directories under `tests/fixtures/fast_validation/pythonore_ported/` are **imported seeds**, not runnable validation cases. Their manifest includes the original entrypoint, dependency closure, PythonORE and ORE commit pins, per-file SHA-256, and a separate runnable matrix. Their coverage is EUR swap, EUR swaption, GBP/USD forward, cap/floor/collar, mixed rates/FX without CSA, and active CSA with sticky-date 2W MPOR. CSA/MPOR were future-gated at this checkpoint; later source lanes are documented separately. The EUR swap product is supported, but its unmodified seed XML also requests active curves, simulation, and XVA analytics; a parser test confirms the fast path rejects that full request explicitly instead of stripping those analytics. Supported EUR swap NPV/cashflow pricing is exercised in the separate six-swap matrix.
+The ported fixture directory retains four complete imported reference cases and two partial references, not runnable validation cases. The manifest records entrypoints, dependency closure, pinned source commits and per-file SHA-256. A separate test uses a synthetic EUR request to check that unsupported active analytics are rejected explicitly; EUR swap NPV and cashflows are exercised by the six-swap matrix.
 
 `raw_eur_component_manifest.json` records a separate INGOT raw EUR single-curve scenario, with hashes for its seven input files. The raw orchestration tests directly verify its as-of date, EUR discount/forwarding mappings, four quoted zero rates, two observed fixings, single swap identity, and a finite deterministic scenario price. This is a component verification only; it does not assert PythonORE or native ORE parity, or generated ORE reports.
 
-Of the 53 files imported from the pinned PythonORE case set, 46 match ORE commit `bf423b2bfe863914618ff8062a28c58038a0d0ab` byte for byte. Their original paths, commit, and hashes are recorded as provenance, alongside [the included ORE license text](third-party/ORE-LICENSE.txt); this manifest makes no independent claim about redistribution rights. Seven custom or modified files do not match that ORE commit. They are marked `UNRESOLVED_LOCAL_ONLY` with hashes and excluded from Git archive exports and Python source distributions pending rights review. Additional exact upstream files close the raw fixture dependency trees.
+Of 53 original PythonORE imports, 46 match pinned ORE commit `bf423b2bfe863914618ff8062a28c58038a0d0ab` byte for byte and retain their [upstream ORE licence](third-party/ORE-LICENSE.txt). Seven custom or modified files without verified provenance were removed from the v0.2.1 snapshot. Additional exact upstream files supply dependencies for the retained complete cases.
 
 ## Analytic checks and performance
 
@@ -69,7 +69,7 @@ On macOS 26.5 arm64 with Python 3.12.13, NumPy 2.5.5, and QuantLib 1.44, the fou
 
 Across the four runs, state paths matched exactly. The largest absolute numerical residual was `0.0654296875` in the numeraire arrays; the maximum error across all checked arrays used `0.03093%` of its declared tolerance. Cold import medians were 0.07901 s for INGOT and 0.07590 s for PythonORE. Peak RSS is from each separate memory worker, including its interpreter, warm-up, and profiled compute. These are workload-specific Python kernel measurements, not XML end-to-end or native ORE speed claims.
 
-The seven unresolved imported files are each marked `export-ignore` in `.gitattributes` and exactly excluded in `MANIFEST.in`. Git archive verification omits all seven while retaining source-exact fixtures. A Python source distribution build could not be run because setuptools and `build` are not installed in the selected Python environment; the exact `MANIFEST.in` exclusions are present for setuptools builds.
+The seven removed files are absent from this release tree. The manifest retains paths and hashes for audit; archive exclusions provide a second check against accidental reintroduction.
 
 ## Test results
 
