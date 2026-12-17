@@ -18,6 +18,9 @@ from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_basis import (
     _basis_quote_curve,
 )
+from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fixed_float import (
+    _fixed_float_curve,
+)
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_fx import (
     _required_curve, _source_curve, _spot_for,
 )

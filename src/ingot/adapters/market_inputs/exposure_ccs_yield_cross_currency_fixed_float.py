@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date
 import math
 from pathlib import Path
+from typing import Mapping
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
@@ -34,6 +35,7 @@ def _fixed_float_curve(
     available_curves: Mapping[str, ql.YieldTermStructure],
     selected_spots: Mapping[str, CcsFxSpot],
     fixings_file: Path | None,
+    fixing_selection: FixingSelection | None,
     cashflows: list[RateHelperCashflowGroup] | None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Build the source-selected single fixed/float cross-currency segment."""

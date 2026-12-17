@@ -71,6 +71,7 @@ __all__ = ["bma_basis_currency_fields", "tenor_basis_two_currency_fields"]
 def selected_cross_currency_uses(
     *, output_reference: str, curve_node: ET.Element, conventions_root: ET.Element,
     pillars, curve_config_file: Path, conventions_file: Path,
+    available_references: frozenset[str],
 ) -> tuple[SelectedHelperCurrencyUse, ...]:
     """Bind only FX/XCCY fields belonging to segments that produced pillars."""
     config_raw = Path(curve_config_file).read_bytes()
@@ -102,8 +103,12 @@ def selected_cross_currency_uses(
         if not quote_ids:
             continue
         convention_id = (segment.findtext("./Conventions") or "").strip()
-        convention_tag = "FX" if segment_type == "FX Forward" else "CrossCurrencyBasis"
-        if segment_type not in {"FX Forward", "Cross Currency Basis Swap"}:
+        convention_tag = {
+            "FX Forward": "FX",
+            "Cross Currency Basis Swap": "CrossCurrencyBasis",
+            "Cross Currency Fix Float Swap": "CrossCurrencyFixFloat",
+        }.get(segment_type)
+        if convention_tag is None:
             raise ValueError(f"unsupported selected cross-currency provenance type {segment_type!r}")
         convention_nodes = [node for node in conventions_root.findall(f"./{convention_tag}")
                             if (node.findtext("./Id") or "").strip() == convention_id]
@@ -113,13 +118,17 @@ def selected_cross_currency_uses(
         add(segment_type, convention_id, quote_ids, "curveConfigFile", "Currency",
             currency, f"YieldCurves/YieldCurve[CurveId='{curve_id}']/Currency",
             config_hash, currency)
-        for field_name in (("SourceCurrency", "TargetCurrency") if convention_tag == "FX"
-                           else ("FlatIndex", "SpreadIndex")):
+        floating_currency = None
+        for field_name in {
+            "FX": ("SourceCurrency", "TargetCurrency"),
+            "CrossCurrencyBasis": ("FlatIndex", "SpreadIndex"),
+            "CrossCurrencyFixFloat": ("FixedCurrency", "Index"),
+        }[convention_tag]:
             values = convention.findall(f"./{field_name}")
             if len(values) != 1 or not (values[0].text or "").strip():
                 raise ValueError(f"selected convention {convention_id!r}/{field_name} is missing or ambiguous")
             token = (values[0].text or "").strip()
-            if field_name in {"SourceCurrency", "TargetCurrency"}:
+            if field_name in {"SourceCurrency", "TargetCurrency", "FixedCurrency"}:
                 effective = token.upper()
             else:
                 try:
@@ -128,10 +137,12 @@ def selected_cross_currency_uses(
                         conventions_root, token, tenor=tenor, allow_overnight=True)[0].currency
                 except (ValueError, KeyError, TypeError):
                     raise ValueError(f"selected XCCY index {token!r} has no unique currency resolution")
+            if field_name == "Index":
+                floating_currency = effective.upper()
             add(segment_type, convention_id, quote_ids, "conventionsFile", field_name,
                 token, f"{convention_tag}[Id='{convention_id}']/{field_name}",
                 convention_hash, effective,
-                "index" if field_name in {"FlatIndex", "SpreadIndex"} else "currency")
+                "index" if field_name in {"FlatIndex", "SpreadIndex", "Index"} else "currency")
         for field_name in ("DiscountCurve", "ProjectionCurveDomestic", "ProjectionCurveForeign"):
             fields = segment.findall(f"./{field_name}")
             if not fields:
@@ -143,16 +154,22 @@ def selected_cross_currency_uses(
                 continue
             dependency_nodes = [node for node in ET.fromstring(config_raw).findall("./YieldCurves/YieldCurve")
                                 if (node.findtext("./CurveId") or "").strip() == token]
-            if len(dependency_nodes) != 1:
+            if len(dependency_nodes) == 1:
+                dependency_currency = (dependency_nodes[0].findtext("./Currency") or "").strip().upper()
+            elif (not dependency_nodes and floating_currency
+                  and field_name in {"DiscountCurve", "ProjectionCurveForeign"}
+                  and f"Yield/{floating_currency}/{token}" in available_references):
+                dependency_currency = floating_currency
+            else:
                 raise ValueError(f"selected XCCY dependency curve {token!r} is missing or ambiguous")
-            dependency_currency = (dependency_nodes[0].findtext("./Currency") or "").strip().upper()
             if len(dependency_currency) != 3:
                 raise ValueError(f"selected XCCY dependency curve {token!r} has no currency")
             add(segment_type, convention_id, quote_ids, "curveConfigFile", field_name,
                 token, f"YieldCurves/YieldCurve[CurveId='{curve_id}']/Segments/CrossCurrency[Type='{segment_type}']/{field_name}",
                 config_hash, dependency_currency, "curve-reference")
-            add(segment_type, convention_id, quote_ids, "curveConfigFile", "Currency",
-                dependency_currency,
-                f"YieldCurves/YieldCurve[CurveId='{token}']/Currency",
-                config_hash, dependency_currency)
+            if dependency_nodes:
+                add(segment_type, convention_id, quote_ids, "curveConfigFile", "Currency",
+                    dependency_currency,
+                    f"YieldCurves/YieldCurve[CurveId='{token}']/Currency",
+                    config_hash, dependency_currency)
     return tuple(uses)

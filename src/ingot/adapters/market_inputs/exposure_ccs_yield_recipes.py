@@ -172,6 +172,7 @@ def _build_ccs_source_yield_curve_impl(
             output_reference=reference, curve_node=curve_node,
             conventions_root=conventions, pillars=pillars,
             curve_config_file=curve_config_file, conventions_file=conventions_file,
+            available_references=frozenset(available_curves),
         )
         return CcsYieldRecipe(curve, pillars, tuple(cashflows or ()),
                               selected_currency_uses=uses)
