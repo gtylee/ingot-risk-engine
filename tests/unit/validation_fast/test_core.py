@@ -295,50 +295,52 @@ def test_ported_pythonore_raw_fixture_manifest_and_xml_are_complete():
     assert manifest["upstream_ore_commit"] == "bf423b2bfe863914618ff8062a28c58038a0d0ab"
     assert len(manifest["cases"]) == 6
     imports=[x for x in manifest["files"] if x["source_class"]=="pythonore_import"]
-    assert len(imports)==53
+    assert len(imports)==46
     assert sum(x["upstream_ore_match"] for x in imports)==46
     assert len(manifest["unresolved_modified_files"])==7
     for case in manifest["cases"]:
         case_root = root / case["case_id"]
-        entry=case_root/case["entrypoint"]
-        assert entry.is_file()
-        assert case["classification"]=="imported_seed"
+        if case["dependency_closed"]:
+            assert (case_root / case["entrypoint"]).is_file()
+            assert case["classification"] == "imported_seed"
+        else:
+            assert case["classification"] == "partial_source_reference"
+            assert not (case_root / case["original_entrypoint"]).exists()
         assert case["runnable_in_fast_harness"] is False
         for xml in case_root.rglob("*.xml"):
             ET.parse(xml)
         assert not any("ExpectedOutput" in p.parts or "OreReference" in p.parts
                        for p in case_root.rglob("*"))
-        guard_input_tree(case_root,case["entrypoint"])
+        if case["dependency_closed"]:
+            guard_input_tree(case_root, case["entrypoint"])
     for file_record in manifest["files"]:
         path=root/file_record["path"]
         import hashlib
         assert hashlib.sha256(path.read_bytes()).hexdigest()==file_record["sha256"]
 
 
-def test_imported_eur_swap_seed_rejects_unsupported_active_analytics(tmp_path):
+def test_synthetic_eur_request_rejects_unsupported_active_analytics(tmp_path):
     import shutil
     from ingot.adapters.ore_input import read_request
     from ingot.errors import UnsupportedInputError
 
     repo = Path(__file__).resolve().parents[3]
-    fixture = repo / "tests/fixtures/fast_validation/pythonore_ported/eur_swap/Input"
-    staged_input = tmp_path / "eur_swap" / "Input"
-    staged_input.mkdir(parents=True)
-    for item in fixture.iterdir():
-        if item.name != "Run":
-            target = staged_input / item.name
-            if item.is_dir():
-                shutil.copytree(item, target)
-            else:
-                shutil.copyfile(item, target)
-    raw_entrypoint = fixture / "Run/ore.xml"
-    staged_entrypoint = staged_input / "ore.xml"
-    shutil.copyfile(raw_entrypoint, staged_entrypoint)
-    assert staged_entrypoint.read_bytes() == raw_entrypoint.read_bytes()
+    fixtures = repo / "tests/fixtures/fast_validation"
+    manifest = json.loads((fixtures / "raw_eur_component_manifest.json").read_text())
+    entry = repo / manifest["entrypoint"]
+    staged = tmp_path / "Input"
+    shutil.copytree(entry.parent, staged)
+    request = staged / entry.name
+    configuration = ET.parse(request)
+    analytics = configuration.getroot().find("Analytics")
+    assert analytics is not None
+    curves = ET.SubElement(analytics, "Analytic", type="curves")
+    ET.SubElement(curves, "Parameter", name="active").text = "Y"
+    configuration.write(request)
 
     with pytest.raises(UnsupportedInputError,
                        match="active analytic 'curves' is outside the initial pricing slice"):
-        read_request(staged_entrypoint)
+        read_request(request)
 
 
 def test_unresolved_fixture_files_are_excluded_from_archive_and_sdist():
@@ -350,5 +352,6 @@ def test_unresolved_fixture_files_are_excluded_from_archive_and_sdist():
     archive_rules = set((repo / ".gitattributes").read_text().splitlines())
     sdist_rules = set((repo / "MANIFEST.in").read_text().splitlines())
     assert len(paths) == 7
+    assert all(not (repo / path).exists() for path in paths)
     assert archive_rules == {f"{path} export-ignore" for path in paths}
     assert sdist_rules == {f"exclude {path}" for path in paths}

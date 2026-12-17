@@ -239,3 +239,7 @@ never supplied to INGOT as pricing inputs.
 
 Validate your own source/model/product combinations independently before
 relying on this engine in any risk or production workflow.
+
+## Licence
+
+Ingot’s original code is released under [BSD 3-Clause](LICENSE). Third-party material retains its own terms; see [Third-party notices](THIRD_PARTY_NOTICES.md).

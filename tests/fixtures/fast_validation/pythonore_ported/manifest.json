@@ -3,7 +3,7 @@
   "source_repository": "PythonOreRunner case inputs, compared to Open Source Risk Engine fixtures",
   "source_commit": "e2dff507ce68d30a8f23aa067f4a7112270bf635",
   "source_checkout": "/private/tmp/pythonore-e2dff507c",
-  "license_status": "The pinned PythonORE checkout contains no license file or SPDX declaration. Of 53 imported case files, 46 byte-match the recorded upstream ORE paths and commit; this source attribution and the included ORE license text record provenance only and do not independently determine redistribution rights. Seven modified/custom files are LOCAL_ONLY and excluded from Git archive exports and Python source distributions. No PythonORE implementation code was copied.",
+  "license_status": "The pinned PythonORE checkout declares no licence. All 46 retained PythonORE imports match the recorded ORE commit byte for byte; see the included upstream ORE licence. Seven unverified custom files were removed from this release snapshot. No PythonORE implementation code was copied.",
   "cases": [
     {
       "case_id": "eur_swap",
@@ -14,11 +14,11 @@
         "cashflows"
       ],
       "ingot_state": "product_supported_scenario_unsupported",
-      "reason": "The fixed/float EUR swap product is supported, but this unmodified XML also enables active curves, simulation, and XVA analytics outside the fast pricing slice, so the parser must reject the full scenario. The supported NPV/cashflow path is covered by the separate six-swap matrix and raw EUR component test; the source XML is not narrowed or rewritten.",
-      "entrypoint": "Input/Run/ore.xml",
-      "classification": "imported_seed",
+      "reason": "Unverified input files omitted from the release. Exact upstream source files retained for provenance; not a runnable fixture.",
+      "classification": "partial_source_reference",
       "runnable_in_fast_harness": false,
-      "dependency_closed": true
+      "dependency_closed": false,
+      "original_entrypoint": "Input/Run/ore.xml"
     },
     {
       "case_id": "eur_swaption",
@@ -44,11 +44,11 @@
         "NPV"
       ],
       "ingot_state": "supported_narrowly",
-      "reason": "GBP/USD forward valuation exists; ORE shared-input path layout is not yet integrated into the fast staged runner.",
-      "entrypoint": "Input/ore.xml",
-      "classification": "imported_seed",
+      "reason": "Unverified input files omitted from the release. Exact upstream source files retained for provenance; not a runnable fixture.",
+      "classification": "partial_source_reference",
       "runnable_in_fast_harness": false,
-      "dependency_closed": true
+      "dependency_closed": false,
+      "original_entrypoint": "Input/ore.xml"
     },
     {
       "case_id": "capfloor_collar",
@@ -364,15 +364,6 @@
       "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
-      "path": "eur_swap/Input/Run/ore.xml",
-      "sha256": "6c70f82ec28c02051b352f4c63b859e8fa15c4341b41347802f9fae74f4f0f98",
-      "pythonore_path": "Examples/MinimalSetup/Input/ore.xml",
-      "source_class": "pythonore_import",
-      "upstream_ore_path": null,
-      "upstream_ore_match": false,
-      "redistribution": "UNRESOLVED_LOCAL_ONLY"
-    },
-    {
       "path": "eur_swap/Input/conventions.xml",
       "sha256": "0df963e4eb840944a7a1c4e8a48f11840cf56f52cccf111863cb7fef3c881f62",
       "pythonore_path": "Examples/MinimalSetup/Input/conventions.xml",
@@ -526,42 +517,6 @@
       "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
     },
     {
-      "path": "gbpusd_fxforward/Input/ore.xml",
-      "sha256": "b2c35ca0ee697c14dd5450712d9f6f8b34801205f293dcc9a921a929627fc120",
-      "pythonore_path": "Examples/InputOnlyFx/Input/ore.xml",
-      "source_class": "pythonore_import",
-      "upstream_ore_path": null,
-      "upstream_ore_match": false,
-      "redistribution": "UNRESOLVED_LOCAL_ONLY"
-    },
-    {
-      "path": "gbpusd_fxforward/Input/portfolio.xml",
-      "sha256": "84e011b38e082386893b986e180668869cbdb701d83f0c619845bc60cf400bc5",
-      "pythonore_path": "Examples/InputOnlyFx/Input/portfolio.xml",
-      "source_class": "pythonore_import",
-      "upstream_ore_path": null,
-      "upstream_ore_match": false,
-      "redistribution": "UNRESOLVED_LOCAL_ONLY"
-    },
-    {
-      "path": "gbpusd_fxforward/SharedInput/conventions.xml",
-      "sha256": "da435bf6b6cbdf5e4bb87555f42ee04ab5653d6b38dd521fdff53e4cb06ec31a",
-      "pythonore_path": "Examples/InputOnlyFx/SharedInput/conventions.xml",
-      "source_class": "pythonore_import",
-      "upstream_ore_path": null,
-      "upstream_ore_match": false,
-      "redistribution": "UNRESOLVED_LOCAL_ONLY"
-    },
-    {
-      "path": "gbpusd_fxforward/SharedInput/curveconfig.xml",
-      "sha256": "905f348064fba6ef98604f3d48b1420e037a319c535bca1f3ccaa9bf76c2399e",
-      "pythonore_path": "Examples/InputOnlyFx/SharedInput/curveconfig.xml",
-      "source_class": "pythonore_import",
-      "upstream_ore_path": null,
-      "upstream_ore_match": false,
-      "redistribution": "UNRESOLVED_LOCAL_ONLY"
-    },
-    {
       "path": "gbpusd_fxforward/SharedInput/fixings_20160205.txt",
       "sha256": "3278d52f4fc1d8befe98273c20bc5b89f2f5684b593cf96b95ea47f6cd11b9f7",
       "pythonore_path": "Examples/InputOnlyFx/SharedInput/fixings_20160205.txt",
@@ -578,24 +533,6 @@
       "upstream_ore_path": "Examples/Input/market_20160205.txt",
       "upstream_ore_match": true,
       "redistribution": "SOURCE_EXACT_RIGHTS_NOT_ASSESSED"
-    },
-    {
-      "path": "gbpusd_fxforward/SharedInput/pricingengine.xml",
-      "sha256": "15d9c7f3ac5d550b7c65a10b94fbc180e3fdcd583f923a10e8038b0d6772d420",
-      "pythonore_path": "Examples/InputOnlyFx/SharedInput/pricingengine.xml",
-      "source_class": "pythonore_import",
-      "upstream_ore_path": null,
-      "upstream_ore_match": false,
-      "redistribution": "UNRESOLVED_LOCAL_ONLY"
-    },
-    {
-      "path": "gbpusd_fxforward/SharedInput/todaysmarket.xml",
-      "sha256": "c6d1146cbc4a07b90913efa5a0c9705ff065e54ac6b501ec9df32ae6bcf1b68e",
-      "pythonore_path": "Examples/InputOnlyFx/SharedInput/todaysmarket.xml",
-      "source_class": "pythonore_import",
-      "upstream_ore_path": null,
-      "upstream_ore_match": false,
-      "redistribution": "UNRESOLVED_LOCAL_ONLY"
     },
     {
       "path": "mixed_rates_fx_no_csa/Input/NoCSA/ore.xml",
