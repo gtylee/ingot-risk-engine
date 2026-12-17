@@ -264,6 +264,14 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
         return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
     if any((node.text or "").strip() for node in
            root.findall("./Setup/Parameter[@name='calendarAdjustment']")):
+        from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
+
+        # Only the fixing-aware deterministic EUR lane can apply a calendar
+        # override in the worker. Other original lanes keep their own dispatch
+        # and calendar preflight rather than being restarted speculatively.
+        if not requires_fixing_aware_swap_contract(ore_xml):
+            return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
+
         try:
             child = subprocess.run([
                 sys.executable, "-m", "ingot._calendar_worker", str(ore_xml),

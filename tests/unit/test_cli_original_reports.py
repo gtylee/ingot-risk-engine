@@ -211,6 +211,12 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
     """No pricing or calibration here: real source selector and writer remain active."""
     source = _stage(tmp_path, relative)
     calls = []
+    # The fixture may declare calendarAdjustment; an original Exposure route
+    # must still reach its own preflight and not the EUR swap worker.
+    if ET.parse(source).getroot().findtext("./Setup/Parameter[@name='calendarAdjustment']"):
+        def unexpected_calendar_worker(*_args, **_kwargs):
+            pytest.fail("ineligible original report tried to start the EUR swap calendar worker")
+        monkeypatch.setattr(cli_module.subprocess, "run", unexpected_calendar_worker)
     report_content = {name: f"source,{name}\n" for name in files}
 
     def builder(path, selected):
