@@ -7,15 +7,14 @@ enable third-party uploads, or fall back to an unsandboxed run.
 
 ## Operator prerequisites
 
-- A dedicated, least-privilege Linux worker with a supported bubblewrap build,
-  enabled user namespaces, and util-linux `prlimit`. A failed namespace setup
-  is a job failure. Do not weaken host or organisation policy to make it run.
-- A minimal, trusted runtime root built and pinned by the deployment operator.
-  It contains the installed Ingot wheel and dependencies in system Python
-  (`/usr/bin/python3`), plus real directories `/job`, `/dev`, `/proc` and
-  `/tmp`. It must not contain tenant data, credentials, host sockets or other
-  unrelated software. Do **not** point it at an existing host filesystem or
-  accept this location from a job submitter.
+- A dedicated Linux worker with Docker configured for its trusted non-root
+  operator. The daemon socket is not mounted into any job. Keep normal host
+  security policies in place. This does not install or start Docker on Macs.
+- A minimal, trusted local image built by the deployment operator. Use its
+  immutable `sha256:…` image ID. It must contain the installed Ingot wheel and
+  dependencies in `/usr/bin/python3`, and must not contain tenant data,
+  credentials, host sockets, volumes or unrelated software. The runner
+  never pulls images or allows the submitter to choose the runtime.
 - Stage regular files into a fresh operator-owned directory, preserving their
   relative layout. Untrusted clients must have no ability to change staging
   files or mount filesystems while the job is running. Do not pass them access
@@ -34,15 +33,15 @@ empty directory. Pass the matching paths:
 
 ```sh
 python -m ingot.isolated_job \
-  --runtime-root /opt/ingot-runtime \
+  --runtime-image sha256:<trusted-locally-loaded-image-id> \
   --job-root /srv/ingot/staged/run-001 \
   --entrypoint Examples/Legacy/Example_51/Input/ore.xml \
   --output-relative Examples/Legacy/Example_51/Output \
   --publish-to /srv/ingot/reports/run-001
 ```
 
-The runtime and full input tree mount read-only. The worker gets a private
-network namespace, minimal devices, empty inherited environment, bounded
+The runtime and full input tree are read-only. The worker has no network,
+no added capabilities, a fixed environment from the trusted image, bounded
 temporary space, and a single writable result mount. Existing relative shared
 input layouts continue to work inside the same staged job. Defaults are 120
 seconds wall time, 90 seconds CPU, 2 GiB address space and 64 MiB per output file.
@@ -53,8 +52,9 @@ must not supply publication or runtime paths from the upload.
 ## Acceptance before production
 
 The portable test suite verifies wrapper configuration, refusal and publication
-behavior. Before enabling uploads, exercise the installed wheel on the actual
-Linux deployment with namespaces and quotas enabled. Compare a known public
+behavior. GitHub Actions exercises the installed wheel in its standard Linux
+container runtime. Before enabling uploads, repeat that check on the actual
+deployment with disk quotas enabled. Compare a known public
 ORE job, including its shared inputs, against a trusted run; exercise a
 worker refusal and a timeout; and confirm audit logging, resource accounting
 and no published partial result. Passing the portable unit tests alone is not
