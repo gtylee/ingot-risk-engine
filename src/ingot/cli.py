@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from importlib.metadata import version as _distribution_version
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from xml.etree import ElementTree as ET
@@ -258,6 +259,26 @@ def _missing_publications(configuration: CliPublicationPlan) -> tuple[str, ...]:
 
 def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
     try:
+        root = ET.parse(ore_xml).getroot()
+    except (OSError, ET.ParseError):
+        return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
+    if any((node.text or "").strip() for node in
+           root.findall("./Setup/Parameter[@name='calendarAdjustment']")):
+        try:
+            child = subprocess.run([
+                sys.executable, "-m", "ingot._calendar_worker", str(ore_xml),
+                "--scenario-backend", scenario_backend,
+            ], check=False)
+            return child.returncode
+        except OSError as exc:
+            return _error(f"could not start isolated calendar worker: {exc}")
+    return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
+
+
+def _ordinary_run_inline(
+    ore_xml: Path, *, scenario_backend: str = "numpy", isolated_calendar: bool = False,
+) -> int:
+    try:
         backend_options = {} if scenario_backend == "numpy" else {"scenario_backend": scenario_backend}
         dispatch = dispatch_ore_capability(
             ore_xml, working_directory=_case_root(Path(ore_xml)), **backend_options)
@@ -314,7 +335,25 @@ def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
                            configuration=configuration)
             return _error(f"INGOT computed bounded diagnostics; {message}")
 
-        result = run(ore_xml)
+        if isolated_calendar:
+            from ingot.adapters.ore_swap_request import (
+                read_configured_eur_swap_request, requires_fixing_aware_swap_contract,
+            )
+            from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
+
+            if requires_fixing_aware_swap_contract(ore_xml):
+                # Validate the narrower deterministic route before permitting
+                # any override. Other dispatch/publication paths stay guarded.
+                request = read_configured_eur_swap_request(ore_xml)
+                if request.calendar_adjustments:
+                    with _isolated_cli_calendar_worker():
+                        result = run(ore_xml)
+                else:
+                    result = run(ore_xml)
+            else:
+                result = run(ore_xml)
+        else:
+            result = run(ore_xml)
         missing = _missing_publications(configuration)
         if missing:
             message = f"Planned reports were not published: {', '.join(missing)}."

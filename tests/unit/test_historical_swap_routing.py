@@ -310,3 +310,43 @@ def test_digest_binds_all_raw_files_and_separate_curve_graph(result):
         changed = tuple((key, "0" * 64 if key == name else value)
                         for key, value in result.source_hashes)
         assert _source_digest(result.graph_digest, changed) != result.source_digest
+
+
+def test_calendar_adjustment_cli_a_b_a_without_shared_mutation(tmp_path, result):
+    import subprocess
+    import sys
+
+    import QuantLib as ql
+
+    copy = _copied_ore(tmp_path)
+    xml = ET.parse(copy)
+    ET.SubElement(xml.find("./Setup"), "Parameter", name="calendarAdjustment").text = "calendar.xml"
+    xml.write(copy, encoding="utf-8")
+    target = ql.TARGET()
+    day = ql.Date(1, 3, 2016)
+    original = (tuple(target.addedHolidays()), tuple(target.removedHolidays()))
+    assert target.isBusinessDay(day)
+    values = []
+    reports = []
+    for holiday in (True, False, True):
+        dates = "<Date>2016-03-01</Date>"
+        (copy.parent / "calendar.xml").write_text(
+            "<CalendarAdjustments><Calendar name='TARGET'>"
+            f"<AdditionalHolidays>{dates if holiday else ''}</AdditionalHolidays>"
+            f"<AdditionalBusinessDays>{dates if not holiday else ''}</AdditionalBusinessDays>"
+            "</Calendar></CalendarAdjustments>", encoding="utf-8")
+        completed = subprocess.run(
+            [sys.executable, "-m", "ingot", str(copy)], capture_output=True, text=True)
+        assert completed.returncode == 0, completed.stderr + completed.stdout
+        output = copy.parent.parent / "Output"
+        lines = (output / "npv.csv").read_text().splitlines()
+        rows = list(csv.DictReader(line.removeprefix("#") for line in lines))
+        values.append({row["TradeId"]: float(row["NPV"]) for row in rows})
+        reports.append((output / "flows.csv").read_bytes())
+        assert target.isBusinessDay(day)
+        assert original == (tuple(target.addedHolidays()), tuple(target.removedHolidays()))
+
+    assert values[0] == values[2] == pytest.approx(
+        {"Swap_Euribor": -378127.979981, "Swap_OIS": 282677.792314}, abs=1e-5)
+    assert values[1] == pytest.approx(dict(result.npvs), abs=1e-5)
+    assert reports[0] == reports[2] != reports[1]

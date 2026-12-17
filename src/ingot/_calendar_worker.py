@@ -13,8 +13,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     from ingot.cli import _ordinary_run_inline
-    from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
-
-    with _isolated_cli_calendar_worker():
-        raise SystemExit(_ordinary_run_inline(
-            args.ore_xml, scenario_backend=args.scenario_backend))
+    raise SystemExit(_ordinary_run_inline(
+        args.ore_xml, scenario_backend=args.scenario_backend, isolated_calendar=True))
