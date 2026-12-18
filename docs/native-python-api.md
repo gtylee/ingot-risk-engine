@@ -32,6 +32,14 @@ Source quote identity and discount dependency identity are hashed into each
 built curve. Quote bootstraps and deterministic coupons restore the caller's
 QuantLib settings and do not read arbitrary global fixing history.
 
+For deterministic swap pricing and sensitivity, pass
+`run(request, demand_scoped_market=True)` to build only the portfolio's
+discount and projection curves and their transitive bootstrap prerequisites.
+The same selection applies to every sensitivity bump. The returned market
+contains the built subset and its corresponding role bindings. The default
+call builds and returns the full supplied market. Requests for simulation,
+exposure or XVA require the default market scope.
+
 The deterministic lane prices fixed and registered term-IBOR or overnight
 swaps. Exported `FXForward` and `CapFloorTrade` types are not a guarantee that this native analytics dispatcher accepts them; those products currently use the represented source-file lanes. All legs must be in the reporting currency. Overnight coupons use
 their explicitly selected named-index forwarding curve, including when it

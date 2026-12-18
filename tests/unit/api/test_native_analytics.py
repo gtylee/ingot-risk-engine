@@ -1,4 +1,5 @@
 """Independent native API scenario, pricing, curve and finite-difference checks."""
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 from math import exp, log
@@ -15,6 +16,7 @@ from ingot import (
     native_quote_factor, native_zero_node_factor, run, prepare, simulate, value,
 )
 from ingot.credit import HazardRateNodes
+from ingot.market import native_recipes
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.sensitivity.arithmetic import ShiftSpec
 from ingot.simulation.lgm import LGMParams
@@ -204,6 +206,89 @@ def _recipe_market():
     ), "ACT/365F", discount_curve_id=DISCOUNT)
     # Reverse the order deliberately: build the dependency first.
     return MarketInputs(ASOF, (projection, deposit), {}, "constructed raw GBP market quotes")
+
+
+def _demand_scoped_request():
+    projection, deposit = _recipe_market().curves
+    funding = replace(deposit, curve_id="bootstrap-discount")
+    discount = replace(projection, curve_id=DISCOUNT, day_count=deposit.day_count,
+                       discount_curve_id=funding.curve_id)
+    unused = replace(deposit, curve_id="unused-projection")
+    req = _request(full=False)
+    dependency_quote = native_quote_factor(funding.curve_id, "deposit-3Y")
+    projection_quote = native_quote_factor(PROJECTION, "swap-2y")
+    return replace(
+        req,
+        market=replace(req.market, curves=(projection, unused, discount, funding)),
+        market_configuration=replace(req.market_configuration, projection_curves={
+            INDEX: PROJECTION, "GBP-LIBOR-6M": unused.curve_id,
+        }),
+        analytics=AnalyticsSelection(sensitivity=True),
+        risk=NativeSensitivityConfiguration(
+            (ShiftSpec(dependency_quote, .0001), ShiftSpec(projection_quote, .0001)),
+            ((dependency_quote, projection_quote),),
+        ),
+    )
+
+
+def test_demand_scoped_market_matches_cold_base_and_every_bump(monkeypatch):
+    request = _demand_scoped_request()
+    builds = []
+    real_build = native_recipes.build_native_curve
+
+    def count_build(asof, recipe, **kwargs):
+        builds.append(recipe.curve_id)
+        return real_build(asof, recipe, **kwargs)
+
+    monkeypatch.setattr(native_recipes, "build_native_curve", count_build)
+    full = run(request)
+    assert Counter(builds) == {key: 6 for key in
+                               (DISCOUNT, PROJECTION, "bootstrap-discount", "unused-projection")}
+    builds.clear()
+    scoped = run(request, demand_scoped_market=True)
+    assert builds == ["bootstrap-discount", DISCOUNT, PROJECTION] * 6
+    assert scoped.pricing == full.pricing
+    assert scoped.pricing.cashflows
+    assert scoped.sensitivity == full.sensitivity
+    assert tuple(s.kind for s in scoped.sensitivity.scenarios) == (
+        "base", "up", "down", "up", "down", "joint_up",
+    )
+    assert scoped.sensitivity.scenarios[1].npv != scoped.sensitivity.base_npv
+    assert scoped.market.projection_roles == ((INDEX, PROJECTION),)
+    assert dict(full.market.projection_roles)["GBP-LIBOR-6M"] == "unused-projection"
+    for name in ("built_curves", "curve_calibrations"):
+        assert getattr(scoped.market, name) == tuple(
+            entry for entry in getattr(full.market, name) if entry.curve_id != "unused-projection")
+
+
+def test_demand_scoped_market_only_skips_unused_builder_failure(monkeypatch):
+    request = _demand_scoped_request()
+    real_build = native_recipes.build_native_curve
+    poisoned = "unused-projection"
+
+    def poison(asof, recipe, **kwargs):
+        if recipe.curve_id == poisoned:
+            raise ValueError(f"fixture builder failure: {poisoned}")
+        return real_build(asof, recipe, **kwargs)
+
+    monkeypatch.setattr(native_recipes, "build_native_curve", poison)
+    with pytest.raises(ValueError, match="fixture builder failure: unused-projection"):
+        run(request)
+    assert run(request, demand_scoped_market=True).sensitivity is not None
+    poisoned = "bootstrap-discount"
+    with pytest.raises(ValueError, match="fixture builder failure: bootstrap-discount"):
+        run(request, demand_scoped_market=True)
+
+
+def test_demand_scoped_market_rejects_scenarios_and_unselected_risk_axis():
+    with pytest.raises(UnsupportedAnalyticsError, match="deterministic swap"):
+        run(_request(), demand_scoped_market=True)
+    request = _demand_scoped_request()
+    unused = native_quote_factor("unused-projection", "deposit-3Y")
+    request = replace(request, risk=NativeSensitivityConfiguration((ShiftSpec(unused, .0001),)))
+    for scoped in (False, True):
+        with pytest.raises(ValueError, match="risk factor must identify a selected native curve"):
+            run(request, demand_scoped_market=scoped)
 
 
 def test_quote_curve_recipes_reprice_helpers_and_raw_quote_risk_rebuilds_dependencies():
