@@ -17,7 +17,7 @@ from ingot.adapters.ore_index_inputs import index_override
 from ingot.adapters.ore_term_curve_inputs import _swap_convention
 from ingot.adapters.ore_ois_inputs import resolve_ois_convention
 from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
-from ingot.conventions.indices import make_index, make_overnight_index, resolve_index
+from ingot.conventions.indices import IndexOverrideSpec, make_index, make_overnight_index, resolve_index
 from ingot.market_builders.term_helper import build_term_swap_helper, build_term_fra_helper
 from ingot.market_builders.helper_pillars import ql_pillar_choice
 from ingot.market_builders.ois_helper import build_ois_rate_helper
@@ -56,6 +56,28 @@ def _convention(root: ET.Element, tag: str, identifier: str) -> ET.Element:
         raise UnsupportedInputError(
             f"selected {tag} convention {identifier!r} is missing or duplicated")
     return matches[0]
+
+
+def _basis_index_overrides(
+    conventions: ET.Element, convention_id: str, currency: str,
+    domestic_projection: str, foreign_projection: str,
+) -> dict[str, dict[str, IndexOverrideSpec]]:
+    """Resolve index declarations for already built resettable-basis projections."""
+    basis = _convention(conventions, "CrossCurrencyBasis", convention_id)
+    overrides: dict[str, dict[str, IndexOverrideSpec]] = {
+        domestic_projection: {}, foreign_projection: {},
+    }
+    for role in ("FlatIndex", "SpreadIndex"):
+        index_id = _one(basis, role)
+        try:
+            index = resolve_index(index_id)
+        except ValueError as exc:
+            raise UnsupportedInputError(f"unsupported resettable basis index {index_id!r}") from exc
+        override = index_override(conventions, index.name)
+        if override is not None:
+            projection = domestic_projection if index.currency == currency else foreign_projection
+            overrides[projection][index.name] = override
+    return overrides
 
 
 def _frequency(name: str) -> int:

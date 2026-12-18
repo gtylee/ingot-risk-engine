@@ -10,14 +10,13 @@ import QuantLib as ql
 from ingot.adapters.risk_inputs.ore_cross_currency_declarations import (
     ConfiguredCrossCurrencySegment, _currency_pair, _source_flag,
 )
-from ingot.conventions.indices import make_index, resolve_index
+from ingot.conventions.indices import IndexOverrideSpec, make_index, resolve_index
 from ingot.market.ql_conventions import _bday, _date, _day_counter, _period, _source_calendar
 from ingot.market_builders.helper_curve import HelperPillar, bootstrap_helper_curve
 from ingot.market_builders.resettable_cross_currency import (
     ResettableBasisPillar, ResettableBasisQuote,
     bootstrap_resettable_cross_currency_basis_curve,
 )
-from ingot.market_types import SelectedCurveSpec
 from ingot.sensitivity.types import UnsupportedSensitivityError
 from ingot.adapters.market_inputs.ore_helper_fixings import selected_index_history
 from ingot.domain.fixings import FixingSelection
@@ -127,7 +126,8 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
                  segment: ConfiguredCrossCurrencySegment,
                  basis_fields: Mapping[str, str], fx_fields: Mapping[str, str],
                  quote_values: Mapping[str, float], curve_currencies: Mapping[str, str],
-                 dependencies: Mapping[str, ql.YieldTermStructure], specs,
+                 dependencies: Mapping[str, ql.YieldTermStructure],
+                 index_overrides: Mapping[str, Mapping[str, IndexOverrideSpec]],
                  fx_curve: ql.YieldTermStructure, day_counter: ql.DayCounter,
                  fixing_selection: FixingSelection | None = None):
     source, target = _currency_pair(segment.spot_rate_id)
@@ -162,7 +162,6 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
         if (not projection_id or curve_currencies.get(projection_id) != convention.currency
                 or projection_id not in dependencies):
             raise UnsupportedSensitivityError(f"basis projection curve for {index_id!r} is inconsistent")
-    flat_spec, spread_spec = specs[flat_curve_id], specs[spread_curve_id]
     # ORE selects the opposite-currency discount from the basis segment,
     # not from either projection curve's own bootstrap recipe. It can be
     # an IborFallback or another already-built source curve. The calibrated
@@ -178,10 +177,10 @@ def _basis_curve(asof: ql.Date, curve_currency: str,
 
     flat_index = make_index(
         flat_id, forwarding_curve=ql.YieldTermStructureHandle(dependencies[flat_curve_id]),
-        override=flat_spec.index_overrides.get(flat_convention.name))
+        override=index_overrides[flat_curve_id].get(flat_convention.name))
     spread_index = make_index(
         spread_id, forwarding_curve=ql.YieldTermStructureHandle(dependencies[spread_curve_id]),
-        override=spread_spec.index_overrides.get(spread_convention.name))
+        override=index_overrides[spread_curve_id].get(spread_convention.name))
     basis_calendar = _source_calendar(basis_fields.get("SettlementCalendar"))
     fx_calendar = _source_calendar(fx_fields.get("AdvanceCalendar"))
     if basis_calendar is None or fx_calendar is None:
@@ -250,7 +249,8 @@ def build_cross_currency_curve(
     basis_segment: ConfiguredCrossCurrencySegment,
     fx_fields: Mapping[str, str], basis_fields: Mapping[str, str],
     quote_values: Mapping[str, float], curve_currencies: Mapping[str, str],
-    dependencies: Mapping[str, ql.YieldTermStructure], specs,
+    dependencies: Mapping[str, ql.YieldTermStructure],
+    index_overrides: Mapping[str, Mapping[str, IndexOverrideSpec]],
     day_counter_name: str, extrapolate: bool,
     fixing_selection: FixingSelection | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...], tuple[ResettableBasisPillar, ...]]:
@@ -278,7 +278,7 @@ def build_cross_currency_curve(
         basis_curve, basis_pillars = _basis_curve(
             _date(asof), curve_currency, basis_segment, basis_fields,
             {**fx_fields, "SpotRate": fx_segment.spot_rate_id}, quote_values,
-            curve_currencies, dependencies, specs, fx_curve,
+            curve_currencies, dependencies, index_overrides, fx_curve,
             _day_counter(day_counter_name), fixing_selection)
         if extrapolate:
             basis_curve.enableExtrapolation()

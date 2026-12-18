@@ -148,7 +148,9 @@ def build_equity_risk_curves(source: EquityCurveSource, currencies: set[str],
                     fx_fields=_configured_convention(request.conventions_file, fx.convention_id, "FX"),
                     basis_fields=fields, quote_values=chosen_quotes,
                     curve_currencies={key: configs[key].findtext("Currency") for key in {*curves, identifier}},
-                    dependencies=curves, specs=specs, day_counter_name=node.findtext("YieldCurveDayCounter") or "A365",
+                    dependencies=curves,
+                    index_overrides={key: spec.index_overrides for key, spec in specs.items()},
+                    day_counter_name=node.findtext("YieldCurveDayCounter") or "A365",
                     extrapolate=(node.findtext("Extrapolation") or "true").casefold() in {"y", "true", "1"})
                 curves[identifier] = result
                 visiting.remove(identifier)
