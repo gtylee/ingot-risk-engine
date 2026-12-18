@@ -1,12 +1,15 @@
 # Native Python pricing and analytics
 
-This is the guide for file-free `ingot.run(AnalyticsRequest(...))` calls and the separately prepared `CompressedAnalyticsRequest` near the end. It does not describe every ORE-file route or the [explicit AAD APIs](aad-architecture.md). Those have a different, broader source scope; compare [current status](current-status.md). Start with the examples and [notebooks](../notebooks/README.md).
+`ingot.run(request=...)` takes a typed portfolio, valuation date, market
+and curve selections. For a first example, [price a two-curve USD swap](../README.md#get-started).
+Inspect `result.pricing.trades` for NPVs and `result.pricing.cashflows` for
+the contractual flows. The [GBP XVA example](../examples/native_python_xva.py)
+adds quote bootstrapping, simulated exposure, static credit and sensitivity.
 
-INGOT exposes a native, in-memory pricing and analytics entrypoint. Callers
-provide typed portfolio contracts, market inputs, fixing history, selected
-market bindings and optional scenario, credit and risk configuration. The
-request/result boundary contains no QuantLib handles and requires neither
-XML/CSV files nor an output directory.
+The request and result use in-memory data. For file inputs or adjoint risk,
+see the [ORE XML CLI](cli-compatibility.md) or [AAD guide](aad-architecture.md).
+The [capability matrix](current-status.md) identifies the products and
+analytics verified for each interface.
 
 ## Market and portfolio
 
@@ -32,13 +35,18 @@ Source quote identity and discount dependency identity are hashed into each
 built curve. Quote bootstraps and deterministic coupons restore the caller's
 QuantLib settings and do not read arbitrary global fixing history.
 
-For deterministic swap pricing and sensitivity, pass
-`run(request, demand_scoped_market=True)` to build only the portfolio's
-discount and projection curves and their transitive bootstrap prerequisites.
-The same selection applies to every sensitivity bump. The returned market
-contains the built subset and its corresponding role bindings. The default
-call builds and returns the full supplied market. Requests for simulation,
-exposure or XVA require the default market scope.
+### Full or selected market
+
+By default, `run(request)` builds and returns every supplied curve. On main
+after v0.2.1, deterministic swap pricing and sensitivity can opt in with
+`run(request, demand_scoped_market=True)`. The base and each bump build the
+swaps' discount and projection curves plus their transitive bootstrap
+dependencies. The result contains only those curves, their calibration
+records and the corresponding role bindings. All declared curve dependencies
+must still be valid. Use the default for a full market inventory, non-swap
+portfolios, simulation, exposure or XVA.
+
+### Supported swaps
 
 The deterministic lane prices fixed and registered term-IBOR or overnight
 swaps. Exported `FXForward` and `CapFloorTrade` types are not a guarantee that this native analytics dispatcher accepts them; those products currently use the represented source-file lanes. All legs must be in the reporting currency. Overnight coupons use
@@ -297,6 +305,8 @@ failure.
 
 ## Run the examples
 
+Run these from the checkout root in the [activated environment](../README.md#get-started).
+
 ```bash
 python examples/native_python_pricing.py
 python examples/native_python_xva.py
@@ -306,9 +316,10 @@ python examples/native_equity_option.py
 python examples/native_convertible_bond.py
 ```
 
-All use explicitly constructed sample inputs, not market data. For a step-by-step runnable explanation, see [native swap portfolio, XVA and quote risk](../notebooks/12_native_swap_portfolio_xva_and_risk.ipynb) and [native mixed bond and equity portfolio](../notebooks/13_native_mixed_portfolio_pricing.ipynb). Both need no ORE app or raw input files. Import the request and result classes from the public package (for example, from ingot import AnalyticsRequest, AnalyticsResult, run); their implementation is separated in domain/analytics_request.py and domain/analytics_results.py rather than a single analytics module. The XVA
-example uses different discount/projection clocks, GBP rate quotes, seeded
-LGM paths, explicit credit curves and rebootstrap-based quote sensitivities.
+These scripts use synthetic inputs. For a step-by-step explanation, open
+[swap portfolio XVA and quote risk](../notebooks/12_native_swap_portfolio_xva_and_risk.ipynb)
+or [mixed bond and equity pricing](../notebooks/13_native_mixed_portfolio_pricing.ipynb).
+Both run without an ORE executable or external data.
 
 Validation includes independent QuantLib swap and helper instruments,
 zero-volatility pathwise cashflow discounting and static credit integration,
@@ -340,7 +351,7 @@ replay a selected native policy; they do not differentiate the decisions.
 The ordinary installation and NumPy forward path do not load Torch.
 
 ```sh
-python -m pip install -e '.[aad,test]'
+uv sync --locked --extra aad
 python examples/native_python_aad.py
 python examples/native_python_aad.py --numpy-only
 ```

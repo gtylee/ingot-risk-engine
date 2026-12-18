@@ -1,12 +1,22 @@
 # Command-line compatibility
 
-INGOT accepts the ordinary ORE entrypoint as one positional XML path. It keeps
-its own name and version. Unsupported core calculations fail; the
-original-report dispatcher can publish complete core analytics with explicitly
-incomplete supplemental coverage. The checked-in CLI tests cover missing and extra
-arguments, version and hash switches, the native `--help` behavior, invalid
-XML, working-directory-relative paths, configured output names, and the actual
-Python module entrypoint on the raw Example 51 input.
+## Try the included EUR swap
+
+From the repository root, with the [checkout environment active](../README.md#get-started),
+copy the raw input to a temporary case directory so its relative paths resolve:
+
+```sh
+CASE=$(mktemp -d)
+cp -R tests/fixtures/minimal_eur_swap/Input "$CASE/"
+(cd "$CASE" && ingot Input/ore.xml)
+head -n 2 "$CASE/Output/npv.csv" "$CASE/Output/flows.csv"
+```
+
+For this input, the first report shows an NPV of EUR 1,335.21 for
+`Swap_20y`. The second lists signed cashflows and their present values. The [fixture](third-party/README.md) is adapted from
+ORE MinimalSetup and requests only these analytics. To run your own supported
+case, keep its configured input layout and call `ingot Input/ore.xml` from
+the case directory. The Python equivalent is `python -m ingot Input/ore.xml`.
 
 ## Native command behavior
 
@@ -27,9 +37,8 @@ $ ore missing.xml
 an error occurred: Failed to open file missing.xml
 ```
 
-INGOT follows that channel and status. Its usage names INGOT, version output is
-`INGOT version 0.2.0`, and `--help` remains an input path to match the native
-surface. For `--hash`, this Python build says that no source hash is embedded;
+INGOT uses the same channel and exit status. Its `--version` switch prints
+the installed INGOT distribution version. It treats `--help` as an input path. For `--hash`, this Python build says that no source hash is embedded;
 it does not print an ORE version or claim an unavailable revision.
 
 ## Interpreting completion
@@ -191,6 +200,12 @@ allowed when it remains inside the output folder. These checks happen before
 valuation and before any existing destination can be replaced. MinimalSetup
 dispatch resolves its relative input files from the same XML case root, even
 when the command is launched from another working directory.
+
+On main after v0.2.1, the generic CSV writer restores the previous files on
+a recoverable replacement failure. Each file is replaced separately. A
+concurrent reader can see intermediate filenames or a mixture of generations.
+Serialize readers and writers if a consumer needs a consistent set. The
+original-report routes have the separate receipt protocol below.
 
 ## Original report generation receipt
 
