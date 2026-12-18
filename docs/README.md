@@ -1,41 +1,18 @@
 # INGOT documentation
 
-Use this index to navigate the implementation and its evidence. Start at the [repository README](../README.md) or [notebook journey](../notebooks/README.md) if you want to run the engine. Read [current status](current-status.md) before using a historical note as a capability claim. [Folder ownership rules](../AGENTS.md) apply to changes across all layers.
-
-## Where should I start?
-
-| What you want | Read first |
-| --- | --- |
-| Get running or try examples | [Repository README](../README.md), [notebook journey](../notebooks/README.md) |
-| Check a product/analytic capability | [Current capability and evidence matrix](current-status.md) |
-| Use typed Python or existing XML | [Native Python](native-python-api.md), [XML CLI](cli-compatibility.md) |
-| Understand the numerical engine | [Architecture](architecture.md), [developer walkthrough](developer-walkthrough.md) |
-| Compute adjoint risk or large net-only analytics | [AAD](aad-architecture.md), [compression](super-swap-compression.md) |
-| Compute physical market risk, VaR/ES and adaptive repricing | [Exact and adaptive market risk](market-risk-tail.md), [importance sampling](market-risk-importance-sampling.md), [notebook 17](../notebooks/17_market_risk_and_adaptive_tail.ipynb) |
-| Estimate exposure tails and means under a pricing budget | [PFE sampling and estimator contract](proxy-stratified-pfe.md), [combined notebook 18](../notebooks/18_budgeted_pfe_sampling.ipynb), [EPE/ES replicate receipt](benchmark-results/pfe-tail-means-1210.json) |
-| Reproduce a benchmark or validate changes | [Performance](performance.md), [test suites](parallel-unit-tests.md), [architecture gate](architecture-gates.md) |
-
-The detailed notes below include historical checkpoints and diagnostic
-comparisons with their original scopes. They are not an alternative feature
-list. The [third-party attribution](third-party/README.md) covers the retained
-source fixture.
-
 ## Start here
 
-These explain the current supported use, API and engineering workflow.
+| Goal | Guide |
+| --- | --- |
+| Install INGOT and price a first swap | [First run](../README.md#get-started) · [Release artifacts and optional dependencies](packaging.md) |
+| Price a portfolio or run an XML case | [Native Python API](native-python-api.md) · [XML CLI and report completion](cli-compatibility.md) |
+| Work through an example | [Notebook guide](../notebooks/README.md) |
+| Check what has matched native ORE | [Capability matrix, evidence labels and limitations](current-status.md) |
+| Understand or change the engine | [Developer walkthrough](developer-walkthrough.md) · [Architecture](architecture.md) · [Folder ownership](../AGENTS.md) |
+| Check correctness or speed | [Independent validation](validation-infrastructure.md) · [Tests](parallel-unit-tests.md) · [Architecture gate](architecture-gates.md) · [Performance measurements](performance.md) |
 
-- [Current capability and verification status](current-status.md)
-- [10 December source-compatibility integration](ore-parity-wave-integration-1210.md)
-- [INGOT architecture](architecture.md)
-- [INGOT developer walkthrough](developer-walkthrough.md)
-- [Native Python pricing and analytics](native-python-api.md)
-- [Native exact-event compounded overnight paths](native-overnight-paths.md)
-- [Command-line compatibility](cli-compatibility.md)
-- [ORE report-dispatch and completion contract](architecture/ore-report-dispatch-contract.md)
-- [Performance: matched workload, not a marketing speed claim](performance.md)
-- [Test suites and parallel runs](parallel-unit-tests.md)
-- [Automated architecture gate](architecture-gates.md)
-- [Independent native validation and historical comparisons](validation-infrastructure.md)
+The topic notes below include dated checkpoints. Read each comparison with its
+inputs, requested reports and tolerances. [Source fixture attribution](third-party/README.md)
 
 ## Optional tensor and adjoint risk
 
@@ -115,6 +92,7 @@ Product math, resolved cashflows and source contract restrictions.
 
 Mathematical kernels, clocks, measures and path/curve contracts; some documents describe retained narrower components.
 
+- [Native exact-event compounded overnight paths](native-overnight-paths.md)
 - [LGM swaption calibration](lgm-calibration.md)
 - [Dual-curve EUR LGM swaption calibration](lgm-dual-curve-calibration.md)
 - [Simulation kernels](simulation-kernels.md)
@@ -178,6 +156,7 @@ Physical P-measure loss-tail risk is a separate native workflow from Q-measure X
 - [Original MarketRisk European swaption risk](market-risk-swaption.md)
 - [SensiSmile native comparison and dispatcher boundary](market-risk-swaption-native-reconciliation.md)
 - [Raw MarketRisk CDS and index CDS node scope](ore-market-risk-credit.md)
+- [ORE report dispatch and completion](architecture/ore-report-dispatch-contract.md)
 - [ORE-format report contracts](ore-report-contracts.md)
 - [Bounded ORE curves report contract](ore-curves-report-contract.md)
 - [Scoped CurveBuilding reports](curvebuilding-scoped-reports.md)
@@ -223,6 +202,7 @@ Recorded intermediate diagnostics and later source-specific work; do not treat o
 
 These retain earlier results and design decisions rather than replacing them with present-day claims.
 
+- [10 December source-compatibility integration](ore-parity-wave-integration-1210.md)
 - [Initial acceptance — 4 Dec 2026](acceptance.md)
 - [Historical Bermudan native-report comparison](bermudan-native-report-comparison.md)
 - [Deferred option-only combined risk dispatcher proposal](market-risk-option-only-dispatch-contract.md)

@@ -1,21 +1,30 @@
 # Packaging and release checks
 
-## v0.2.0 release notes
+## Install the checkout or a release
 
-- Added reproducible locked runtime, test, notebook-kernel, and optional CPU
-  AAD dependency environments.
-- Made installed distribution metadata the CLI version source.
-- Added clean wheel and sdist install checks and a small pricing example to
-  the package workflow (see current coverage below).
+For the checkout, follow the [first swap example](../README.md#get-started).
+The lock includes NumPy and QuantLib. The runtime requires Python 3.11+,
+NumPy 1.24+ and QuantLib-Python 1.44+. The source cap/floor helpers need the
+QuantLib binding for the effective date and first caplet. Artifact smoke
+tests exercise Python 3.11 and 3.12.
 
-`pyproject.toml` is the single version source. The CLI reads the installed
-distribution metadata, so `ingot --version` reports the version from the
-wheel or sdist that was installed. Python 3.11 and 3.12 are supported. The
-runtime requires NumPy 1.24+ and QuantLib-Python 1.44+.
+For a release, download the wheel from [GitHub Releases](https://github.com/gtylee/ingot-risk-engine/releases).
+In a virtual environment with pip, install the downloaded file by path. For example,
+with the v0.2.1 wheel in the current directory:
 
-The public PyPI distribution named `ingot` is unrelated to this project.
-Install a local checkout or an explicit artifact path; do not run bare
-`pip install ingot` or `uv add ingot`.
+```sh
+python -m pip install ./ingot-0.2.1-py3-none-any.whl
+ingot --version
+```
+
+Use the explicit file path to avoid selecting an unrelated distribution by
+name. The examples and notebooks live in the source checkout. Use the
+matching tag for a released wheel. The CLI reads the installed package
+version from distribution metadata. Later main commits can carry the same
+version as the tag.
+
+The v0.2.0 release introduced the dependency lock, installed-version reporting
+and clean wheel and sdist checks.
 
 ## Locked environments
 
@@ -50,7 +59,7 @@ first and then request INGOT's AAD extra in the same clean environment:
 
 ```sh
 python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.7'
-python -m pip install 'dist/ingot-0.2.0-py3-none-any.whl[aad]'
+python -m pip install 'dist/ingot-0.2.1-py3-none-any.whl[aad]'
 python -m pip check
 python -c 'import torch; assert torch.version.cuda is None; print(torch.__version__)'
 ```
@@ -62,7 +71,7 @@ dependencies and put the wheel into that environment without re-resolving:
 
 ```sh
 UV_PROJECT_ENVIRONMENT=/tmp/ingot-aad-smoke uv sync --locked --python 3.12 --no-install-project --extra aad
-uv pip install --python /tmp/ingot-aad-smoke/bin/python --no-deps dist/ingot-0.2.0-py3-none-any.whl
+uv pip install --python /tmp/ingot-aad-smoke/bin/python --no-deps dist/ingot-0.2.1-py3-none-any.whl
 uv pip check --python /tmp/ingot-aad-smoke/bin/python
 ```
 
