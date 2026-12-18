@@ -1,11 +1,19 @@
 # INGOT notebook journey
 
-Start with the two native, file-free lessons **12 typed quote curves and swap portfolio XVA/risk → 13 mixed portfolio pricing** if you already know Python and want to use INGOT directly. For the source-file and model-component route, read **01 pricing → 02 market building → 06 sensitivity → 03 scenarios → 04 synthetic exposure/deflation → 07 calibration and XVA → 11 CSA closeout**. Each step adds one inspectable market or valuation layer. For a detailed look at calibration conventions and model selection, see **16 curve and volatility calibration → 22 calibrated two-factor rates XVA**. For practical performance and risk, continue with **14 CPU AAD → 15 exact portfolio compression → 17 exact/adaptive market risk and importance sampling → 18 budgeted PFE sampling (stratification, importance sampling and digital control) → 19 ten-currency native XVA → 20 incremental analytics → 21 market and default stress**.
+After the [first swap example](../README.md#get-started), open
+[12 · Swap portfolio XVA and quote risk](12_native_swap_portfolio_xva_and_risk.ipynb).
+It follows two swaps from input quotes to signed cashflows, netted exposure
+and credit adjustments. The sample data are included.
+
+For the XML workflow, start with [01 · Pricing from raw ORE files](01_raw_ore_pricing.ipynb)
+and continue to [02 · Market curves and optionlets](02_market_curves_and_optionlets.ipynb).
+Use the table to choose a topic and check the evidence behind its outputs.
+[Kernel setup and execution](#run-in-fresh-kernels)
 
 | Notebook | Business question and output | Measure and horizon | Evidence status |
 |---|---|---|---|
-| `12_native_swap_portfolio_xva_and_risk.ipynb` | How do typed deposit/swap quotes become a curve graph, a two-swap portfolio, common paths, netted exposure, CVA/DVA and 1bp raw-quote risk? | Q-measure XVA paths; trade life and t0 raw-quote bumps | Synthetic native demonstration with cashflow, deflation, independent survival integration and bump-reprice checks. |
-| `13_native_mixed_portfolio_pricing.ipynb` | How do fixed/FRN, callable, convertible and equity contracts reuse one typed market while retaining different result types? | Deterministic t0 pricing; contract maturity | Deterministic standalone reconciliation, independent Black formula and callable economics; convertible lattice convergence. Non-swap scenario/risk is explicitly rejected. |
+| [12_native_swap_portfolio_xva_and_risk.ipynb](12_native_swap_portfolio_xva_and_risk.ipynb) | How do typed deposit/swap quotes become a curve graph, a two-swap portfolio, common paths, netted exposure, CVA/DVA and 1bp raw-quote risk? | Q-measure XVA paths; trade life and t0 raw-quote bumps | Synthetic native demonstration with cashflow, deflation, independent survival integration and bump-reprice checks. |
+| [13_native_mixed_portfolio_pricing.ipynb](13_native_mixed_portfolio_pricing.ipynb) | How do fixed/FRN, callable, convertible and equity contracts reuse one typed market while retaining different result types? | Deterministic t0 pricing; contract maturity | Deterministic standalone reconciliation, independent Black formula and callable economics; convertible lattice convergence. Non-swap scenario/risk is explicitly rejected. |
 | [14_native_cpu_aad_and_xva.ipynb](14_native_cpu_aad_and_xva.ipynb) | How do we differentiate a swap NPV, mixed-currency portfolio XVA and a physical model parameter? | Q-measure pathwise XVA; t0 price/market/model gradients | Synthetic, CPU float64 AAD; separate market/model risk, independent common-random-number bumps, explicit supported-scope limits. Requires optional Torch. |
 | [15_exact_portfolio_compression.ipynb](15_exact_portfolio_compression.ipynb) | How can repeated swap cashflows share calculation work without changing legal netting or economic exposure? | Q-measure pathwise exposure; exact linear book life | Synthetic exact linear aggregation, uncompressed native repricing comparison and per-trade drilldown. Net-only/static credit scope; no active CSA, nonlinear products or compressed AAD claim. |
 | [16_curve_and_volatility_calibration.ipynb](16_curve_and_volatility_calibration.ipynb) | How do quote conventions, overnight averaging/compounding, futures fixings, secondary curves, swaption premium clocks and cap/floor stripping affect calibration? | Risk-neutral t0 curve/option pricing; expiry and tenor grid | Synthetic typed calibration lessons, historical normal/Black swaption-grid diagnostic, explicit tenor-shifted Black pricing and a recorded native mixed-basket comparison (55 helpers, 1,442 checked coupons); per-quote premium receipts and started overnight caplets. No native ORE executable required by the notebook. |
@@ -15,13 +23,13 @@ Start with the two native, file-free lessons **12 typed quote curves and swap po
 | [19_ten_currency_native_xva.ipynb](19_ten_currency_native_xva.ipynb) | Ten currencies, one future: source-selected curves, exposure, PFE, XVA, proxy-stratified tail sampling, active cash CSA/MPOR and funding. | Q-measure multi-date exposure/credit and funding | Two separate synthetic native 19-factor, 2,048-path experiments: 26-trade controlled book with independent QuantLib checks and stratified PFE, then a 41-trade source-calibrated mixed IRS/OIS/FX/resettable CCS book with explicit same-path unsecured/active collateral and funding, independent residual/credit checks, and an independent same-grid, fixed-model 19-trade native ORE reconciliation. The active 41-trade experiment is a separate native calculation, not full native ORE parity. |
 | [20_incremental_analytics.ipynb](20_incremental_analytics.ipynb) | Can we amend one of 100 swaps without repricing the other 99, and change static credit without recomputing paths? | Deterministic t0 edits and Q-measure exposure/credit reuse | Executed native quote-built swap benchmark with exact fresh full-result comparisons, actual rebuild/reuse stage counts, sequential edit rollback, bounded cache and QuantLib runtime guard; a separate two-currency static-credit book compares every mark and profile. Includes the actual market dependency graph and selective same-grid block-backed marks; see the current [incremental-session contract](../docs/incremental-session.md). |
 | [21_stress_search_and_conditional_default.ipynb](21_stress_search_and_conditional_default.ipynb) | How can a risk manager express scoped stress limits, search for losses in a fixed budget, and estimate loss if a named dealer defaults under specified market scenarios? | User-defined stress domain; t0 repricing and explicit named-default gap | Synthetic executed native pricing: scoped selectors, exact reverse stress, matched-budget direct/proxy policies for linear and nonlinear books, finer-lattice exact checks, signed conditional closeout and explicit reweighting. No global optimum, calibrated default law, contagion or ORE parity claim. |
-| `01_raw_ore_pricing.ipynb` | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic t0 cashflows/NPV | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
-| `02_market_curves_and_optionlets.ipynb` | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Risk-neutral t0 curves and volatility surface | Raw-source curve and EUR normal stripping walkthrough; lesson 16 demonstrates fuller typed premium, mixed-surface and started-caplet receipts. |
-| `06_xml_sensitivity_and_streams.ipynb` | What changes when selected raw quotes move? Rebuilt swap and FX values and one stress. | Deterministic t0 raw quote bumps | Raw-quote teaching diagnostic; separate source-bound MarketRisk implementations cover selected built-node and par risks. |
-| `03_lgm_simulation.ipynb` | What do the simulated factor, conditional bond, and numeraire mean? | Q-measure simulation through model dates | Component demonstration; no ORE pathwise or random-stream parity claim. |
+| [01_raw_ore_pricing.ipynb](01_raw_ore_pricing.ipynb) | How do raw ORE files become signed cashflows and NPV? Generated reports and PV reconciliation. | Deterministic t0 cashflows/NPV | Deterministic pricing has bounded recorded/native evidence for specific cases. The notebook is a teaching walkthrough. |
+| [02_market_curves_and_optionlets.ipynb](02_market_curves_and_optionlets.ipynb) | How do selected quote roles build curves and optionlets? Dated discount, forward, and volatility plots. | Risk-neutral t0 curves and volatility surface | Raw-source curve and EUR normal stripping walkthrough; lesson 16 demonstrates fuller typed premium, mixed-surface and started-caplet receipts. |
+| [06_xml_sensitivity_and_streams.ipynb](06_xml_sensitivity_and_streams.ipynb) | What changes when selected raw quotes move? Rebuilt swap and FX values and one stress. | Deterministic t0 raw quote bumps | Raw-quote teaching diagnostic; separate source-bound MarketRisk implementations cover selected built-node and par risks. |
+| [03_lgm_simulation.ipynb](03_lgm_simulation.ipynb) | What do the simulated factor, conditional bond, and numeraire mean? | Q-measure simulation through model dates | Component demonstration; no ORE pathwise or random-stream parity claim. |
 | [04_synthetic_exposure_xva.ipynb](04_synthetic_exposure_xva.ipynb) | How do invented trade marks become netted exposure, deflation and credit adjustments? | Q-measure model numeraire over synthetic exposure dates | Synthetic arithmetic and model-numeraire diagnostic; no source-engine acceptance claim. |
 | [05_fx_model_clock_and_carry.ipynb](05_fx_model_clock_and_carry.ipynb) | What currency orientation and time clock drive FX carry? | Q-measure future FX state and carry | Independent deterministic carry and random-path moment checks. |
-| `07_calibrated_eur_swap_xva.ipynb` | How do raw quote fits, paths, closeout, credit, and funding connect? | Q-measure model/exposure dates and static credit | One-trade constructed diagnostic; the independent mixed native calibration and ten-currency same-grid source gates are separate. |
+| [07_calibrated_eur_swap_xva.ipynb](07_calibrated_eur_swap_xva.ipynb) | How do raw quote fits, paths, closeout, credit, and funding connect? | Q-measure model/exposure dates and static credit | One-trade constructed diagnostic; the independent mixed native calibration and ten-currency same-grid source gates are separate. |
 | [08_raw_exposure_capfloor.ipynb](08_raw_exposure_capfloor.ipynb) | How do historical and projected cap/floor cashflows differ? | Deterministic t0 and coupon fixing/payment dates | Reviewed original Exposure raw input; separate mixed optionlet/IRS native XVA and started overnight caplet gates are linked. External raw input required. |
 | [09_resettable_ccs_cashflows.ipynb](09_resettable_ccs_cashflows.ipynb) | How do FX resets change a cross-currency swap notional? | Deterministic t0 and contractual FX reset dates | Reviewed original Exposure raw input; independent forward/reset arithmetic. External raw input required. |
 | [10_minimalsetup_dual_clock_xva.ipynb](10_minimalsetup_dual_clock_xva.ipynb) | Why can the scenario model and calibration use different clocks? | Q-measure model/calibration clocks over exposure dates | Historical dual-clock diagnostic; current same-grid source validation in lesson 19 is separate. This lesson requires external raw input roots. |
@@ -86,9 +94,18 @@ Use explicit keyword arguments for INGOT constructors and function calls, includ
 
 ## Run in fresh kernels
 
-Requires Python 3.11+, INGOT from this checkout, QuantLib, NumPy, SciPy (lesson 22), pandas with Jinja2 (styled tables), matplotlib, Jupyter, `nbformat`, and `nbclient`. After installing INGOT, install the notebook dependencies with `python -m pip install scipy pandas jinja2 matplotlib jupyter nbformat nbclient ipykernel`. The historical clean-kernel execution environment was Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0, and ipykernel 7.4.0.
+From the checkout, install the kernel and plotting dependencies in the same
+environment as INGOT. The notebook extra supplies the kernel. The following
+command also installs the front end, execution tools, styled-table dependency
+and SciPy (used in lesson 22):
 
-From the repository root, run the self-contained native and core lessons (including compression in 15, calibration in 16, market risk in 17, the combined sampled-PFE lesson in 18, ten-currency XVA in 19, incremental edits in 20, stress in 21 and calibrated two-factor rates in 22) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, install the optional `.[aad]` extra into the kernel environment and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
+```sh
+uv sync --locked --extra test --extra notebook
+. .venv/bin/activate
+uv pip install jupyter nbformat nbclient jinja2 scipy
+```
+
+From the repository root, run the self-contained native and core lessons (including compression in 15, calibration in 16, market risk in 17, the combined sampled-PFE lesson in 18, ten-currency XVA in 19, incremental edits in 20, stress in 21 and calibrated two-factor rates in 22) in fresh kernels. Executed results are written outside the source tree; kernel working directories are explicitly the repository root. To include AAD lesson 14, add `--extra aad` to the sync command above and set `INGOT_NOTEBOOK_AAD=1` before running this command. Use a CPU-compatible Torch installation.
 
 ```sh
 RUN_DIR=$(mktemp -d /tmp/ingot-notebook-run.XXXXXX)
@@ -148,6 +165,8 @@ The expanded lesson 19 also runs a 41-trade source-calibrated active collateral/
 
 
 ## Recorded execution evidence (historical clean kernels)
+
+The historical clean-kernel environment included Python 3.14.6, QuantLib 1.44, NumPy 2.5.5, pandas 3.1.2, matplotlib 3.11.2, nbformat 5.11.1, nbclient 0.11.0 and ipykernel 7.4.0. Later runs below identify their own versions.
 
 At the historical release checkpoint `332aa2ec21a3574cf0cdbf0f3e6e7f0c5860256b`
 (8 December 2026), all **13 notebooks passed** in independent fresh kernels
