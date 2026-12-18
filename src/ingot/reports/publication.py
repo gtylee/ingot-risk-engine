@@ -7,7 +7,7 @@ receipt last. Roll back all moves on a recoverable publication failure.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from hashlib import sha256
 import json
 import os
@@ -159,6 +159,82 @@ def _stage_file(path: Path, content: ReportContent) -> str:
     return digest.hexdigest()
 
 
+class _ReportRollbackError(RuntimeError):
+    """Publication failed and the staged backups require manual recovery."""
+
+
+def _replace_report_files(
+    backups: Iterable[tuple[Path, Path]],
+    replacements: Iterable[tuple[Path, Path]],
+    *,
+    recovery_location: Path | str,
+    check_backup: Callable[[Path, Path], None] | None = None,
+) -> None:
+    """Move originals aside, publish staged files, and undo moves on failure."""
+    moved = []
+    published = []
+    try:
+        for target, backup in backups:
+            if target.exists() or target.is_symlink():
+                os.replace(target, backup)
+                moved.append((target, backup))
+                if check_backup is not None:
+                    check_backup(target, backup)
+        for staged, target in replacements:
+            os.replace(staged, target)
+            published.append(target)
+    except BaseException:
+        try:
+            for target in reversed(published):
+                target.unlink(missing_ok=True)
+            for target, backup in reversed(moved):
+                os.replace(backup, target)
+        except BaseException as rollback_error:
+            raise _ReportRollbackError(
+                f"report publication and rollback failed; recover the previous generation from {recovery_location}"
+            ) from rollback_error
+        raise
+
+
+def publish_report_files(reports: Mapping[Path, str]) -> None:
+    """Publish explicit CSV paths with rollback and no ownership receipt.
+
+    Each file replacement is atomic. Readers can observe intermediate
+    filenames during publication, so callers must serialize access if they
+    need a consistent view of the full set.
+    """
+    stages = []
+    backups = []
+    replacements = []
+    preserve_for_recovery = False
+    try:
+        for target, content in reports.items():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() and not target.is_file() and not target.is_symlink():
+                raise IsADirectoryError(f"report destination must be a file: {target}")
+            stage = Path(tempfile.mkdtemp(prefix=".ingot-csv-", dir=target.parent))
+            stages.append(stage)
+            staged = stage / "new"
+            descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            backup_dir = stage / "previous"
+            backup_dir.mkdir()
+            backups.append((target, backup_dir / target.name))
+            replacements.append((staged, target))
+        _replace_report_files(
+            backups, replacements, recovery_location=", ".join(map(str, stages)))
+    except _ReportRollbackError:
+        preserve_for_recovery = True
+        raise
+    finally:
+        if not preserve_for_recovery:
+            for stage in stages:
+                shutil.rmtree(stage, ignore_errors=True)
+
+
 def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: Path, *,
                               manifest_name: str, schema: str,
                               metadata: Mapping[str, object],
@@ -248,36 +324,29 @@ def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: 
             retained_unowned=tuple(sorted(set(retained))))
         _stage_file(new / manifest_name, receipt)
 
-        moved: list[str] = []
-        published: list[str] = []
-        try:
-            # Remove the old commit marker before altering any report bytes.
-            backup_names = (*[existing_targets[name] for name in (manifest_name, *reports)],
-                            *verified)
+        # Move the old receipt first and publish the new one last. Reverse
+        # rollback order restores the old receipt only after its reports.
+        backup_names = (*[existing_targets[name] for name in (manifest_name, *reports)],
+                        *verified)
+
+        def backup_paths():
             for name in backup_names:
                 target = output_dir / name
                 _regular_destination(target)
-                if target.exists():
-                    os.replace(target, backup / name)
-                    moved.append(name)
-                    if name in verified and _file_digest(backup / name) != previous[name]:
-                        raise ValueError(f"obsolete report changed during publication: {name}")
-            for name in targets:  # current receipt is always last
-                os.replace(new / name, output_dir / name)
-                published.append(name)
+                yield target, backup / name
+
+        def check_backup(target, saved):
+            name = target.name
+            if name in verified and _file_digest(saved) != previous[name]:
+                raise ValueError(f"obsolete report changed during publication: {name}")
+
+        try:
+            _replace_report_files(
+                backup_paths(), ((new / name, output_dir / name) for name in targets),
+                recovery_location=stage, check_backup=check_backup)
             committed = True
-        except BaseException:
-            try:
-                for name in reversed(published):
-                    (output_dir / name).unlink(missing_ok=True)
-                # Restore the previous receipt last, after all of its files.
-                for name in reversed(moved):
-                    os.replace(backup / name, output_dir / name)
-            except BaseException as rollback_error:
-                preserve_for_recovery = True
-                raise RuntimeError(
-                    f"report publication and rollback failed; recover the previous generation from {stage}"
-                ) from rollback_error
+        except _ReportRollbackError:
+            preserve_for_recovery = True
             raise
         return targets
     finally:

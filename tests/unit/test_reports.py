@@ -72,3 +72,91 @@ def test_report_path_traversal_rejected_before_writing(tmp_path):
     with pytest.raises(ValueError, match="stay within"):
         write_reports(sample_result(), tmp_path, {"npv": "../escape.csv"})
     assert list(tmp_path.iterdir()) == []
+
+
+def test_new_nested_reports_match_rendered_bytes_and_mode(tmp_path):
+    import stat
+
+    from ingot.reports.ore_csv import (
+        render_pricing_result_cashflow_csv, render_pricing_result_npv_csv,
+    )
+
+    output = tmp_path / "new-output"
+    result = sample_result()
+    assert write_reports(result, output, {
+        "npv": "pricing/daily/price.csv", "flows": "cashflows/flows.csv",
+    }) is None
+    expected = {
+        "pricing/daily/price.csv": render_pricing_result_npv_csv(result),
+        "cashflows/flows.csv": render_pricing_result_cashflow_csv(result),
+    }
+    assert {str(path.relative_to(output)) for path in output.rglob("*") if path.is_file()} == set(expected)
+    for name, content in expected.items():
+        path = output / name
+        assert path.read_bytes() == content.encode("utf-8")
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("existing, failure", [(False, "publish"), (True, "publish"), (True, "backup")])
+def test_second_replace_failure_restores_previous_files(tmp_path, monkeypatch, existing, failure):
+    import stat
+
+    from ingot.reports import publication
+
+    reports = {"npv": "prices.csv", "cashflow": "nested/flows.csv"}
+    old = {"notes.txt": b"user file", "nested/notes.txt": b"nested user file"}
+    if existing:
+        old.update({"prices.csv": b"prior prices\r\n", "nested/flows.csv": b"prior flows\n"})
+    for name, content in old.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o640)
+
+    original_replace = publication.os.replace
+    count = 0
+
+    def failing_replace(source, target):
+        nonlocal count
+        is_publication = Path(source).name == "new"
+        is_backup = Path(target).parent.name == "previous"
+        if (failure == "publish" and is_publication) or (failure == "backup" and is_backup):
+            count += 1
+            if count == 2:
+                raise OSError("injected second replace failure")
+        return original_replace(source, target)
+
+    monkeypatch.setattr(publication.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="injected second replace failure"):
+        write_reports(sample_result(), tmp_path, reports)
+    assert count == 2
+    assert {str(p.relative_to(tmp_path)): p.read_bytes()
+            for p in tmp_path.rglob("*") if p.is_file()} == old
+    assert not list(tmp_path.rglob(".ingot-csv-*"))
+    assert all(stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o640 for name in old)
+
+
+def test_failed_csv_rollback_keeps_named_recovery_copies(tmp_path, monkeypatch):
+    from ingot.reports import publication
+
+    prior = {"npv.csv": b"prior prices", "flows.csv": b"prior flows"}
+    for name, content in prior.items():
+        (tmp_path / name).write_bytes(content)
+    sentinel = tmp_path / "user.txt"
+    sentinel.write_bytes(b"user file")
+    original_replace = publication.os.replace
+
+    def failing_replace(source, target):
+        source, target = Path(source), Path(target)
+        if (source.name == "new" and target.name == "flows.csv"
+                or source.parent.name == "previous"):
+            raise OSError("injected publication and rollback failure")
+        return original_replace(source, target)
+
+    monkeypatch.setattr(publication.os, "replace", failing_replace)
+    with pytest.raises(RuntimeError, match="recover the previous generation"):
+        write_reports(sample_result(), tmp_path, {"npv": "npv.csv", "flows": "flows.csv"})
+    assert not any((tmp_path / name).exists() for name in prior)
+    assert sentinel.read_bytes() == b"user file"
+    assert {path.name: path.read_bytes()
+            for path in tmp_path.glob(".ingot-csv-*/previous/*")} == prior
