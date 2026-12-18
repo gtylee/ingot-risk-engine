@@ -8,6 +8,7 @@ import pytest
 @pytest.mark.parametrize("preface", [
     "import ingot.cashflows.ql_evaluation_worker",
     "import ingot.exposure.kernels",
+    "import importlib, ingot; importlib.reload(ingot)",
 ])
 def test_worker_imports_and_staged_exposure_export(preface):
     code = f"""
