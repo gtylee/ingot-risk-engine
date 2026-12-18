@@ -236,7 +236,10 @@ def load_market_snapshot(request: RunRequest, *,
                     f"{curve_spec.currency}/{curve_id}")
     selected_volatility = capfloor_quote_selections(request)
     raw: dict[str, float] = {}
-    asof_text = request.context.asof.strftime("%Y%m%d")
+    # The bounded fixed-leg ordinary route also accepts ORE's ISO quote dates.
+    single_fixed = bool(request.portfolio) and all(
+        isinstance(trade, Swap) and len(trade.legs) == 1
+        and trade.legs[0].leg_type == "fixed" for trade in request.portfolio)
     for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
         line = line.partition("#")[0].strip()
         if not line:
@@ -250,13 +253,14 @@ def load_market_snapshot(request: RunRequest, *,
         if (qid not in required_quote_ids and not qid.startswith("FX/RATE/")
                 and not any(selector.coordinate(qid) is not None for selector in selected_volatility)):
             continue
+        date_format = "%Y-%m-%d" if single_fixed and "-" in qdate else "%Y%m%d"
         try:
-            qdate_obj = datetime.strptime(qdate, "%Y%m%d").date()
+            qdate_obj = datetime.strptime(qdate, date_format).date()
         except ValueError as exc:
             raise ValueError(f"invalid market date on line {line_no}: {qdate!r}") from exc
-        if qdate_obj.strftime("%Y%m%d") != qdate:
+        if qdate_obj.strftime(date_format) != qdate:
             raise ValueError(f"invalid market date on line {line_no}: {qdate!r}")
-        if qdate != asof_text:
+        if qdate_obj != request.context.asof:
             continue
         if qid in raw:
             raise ValueError(f"duplicate market quote {qid!r} for {qdate}")

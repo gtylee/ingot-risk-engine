@@ -31,9 +31,12 @@ def build_ccs_yield_basis_recipe(
     quote_values: Mapping[str, float], capture_cashflows: bool,
 ) -> CcsYieldRecipe | None:
     if "Tenor Basis Two Swaps" in segment_types:
-        if segment_types != {"Deposit", "Tenor Basis Two Swaps"}:
+        if segment_types not in (
+            {"Deposit", "Tenor Basis Two Swaps"},
+            {"Deposit", "FRA", "Tenor Basis Two Swaps"},
+        ):
             raise UnsupportedInputError(
-                "tenor-basis-two selected curve may contain only deposit and basis segments")
+                "tenor-basis-two selected curve requires deposits and basis, with optional FRAs")
         day_counter = _day_counter(
             (curve_node.findtext("./YieldCurveDayCounter") or "A365").strip())
         extrapolation = (curve_node.findtext("./Extrapolation") or "true").strip().casefold()

@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _convention, _curve_calendar, _curve_reference, _deposit_helper, _deposit_index_and_terms, _one, _term_index,
+    _convention, _curve_calendar, _curve_reference, _deposit_helper, _deposit_index_and_terms, _fra_helper, _one, _term_index,
 )
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _bday, _day_counter, _period
@@ -62,30 +62,26 @@ def build_ccs_tenor_basis_two_curve(
     available_curves: Mapping[str, ql.YieldTermStructure],
     cashflows: list[RateHelperCashflowGroup] | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
-    """Build configured deposit nodes followed by long/short par-swap spread nodes."""
+    """Build configured deposit and FRA nodes followed by long/short par-swap spread nodes."""
     segments = curve_node.findall("./Segments/*")
     if not segments or any(segment.tag not in {"Simple", "TenorBasis"} for segment in segments):
         raise UnsupportedInputError("tenor-basis-two curve has unsupported segment containers")
-    deposit_segments = []
-    basis_segments = []
-    for segment in segments:
-        kind = (_one(segment, "Type")).strip()
-        if segment.tag == "Simple" and kind == "Deposit":
-            deposit_segments.append(segment)
-        elif segment.tag == "TenorBasis" and kind == "Tenor Basis Two Swaps":
-            basis_segments.append(segment)
-        else:
-            raise UnsupportedInputError(
-                f"selected tenor-basis-two curve segment {kind!r} is unsupported")
-    if len(deposit_segments) != 1 or len(basis_segments) != 1:
+    kinds = [(segment.tag, _one(segment, "Type")) for segment in segments]
+    deposit = ("Simple", "Deposit")
+    fra = ("Simple", "FRA")
+    basis = ("TenorBasis", "Tenor Basis Two Swaps")
+    if kinds not in ([deposit, basis], [basis, deposit], [deposit, fra, basis]):
         raise UnsupportedInputError(
-            "tenor-basis-two recipe requires one deposit segment and one basis segment")
+            "tenor-basis-two requires ordered deposit, optional FRA and basis segments")
 
-    deposit_segment, basis_segment = deposit_segments[0], basis_segments[0]
-    forward_id = _one(deposit_segment, "ProjectionCurve")
-    if forward_id != curve_id:
-        raise UnsupportedInputError(
-            "tenor-basis-two deposit projection must reference the curve being built")
+    basis_segment = segments[kinds.index(basis)]
+    seed_segments = [segment for segment in segments if segment is not basis_segment]
+    mixed = fra in kinds
+    for segment in seed_segments:
+        projection = _one(segment, "ProjectionCurve", optional=mixed and segment is seed_segments[0])
+        if projection not in {None, curve_id}:
+            raise UnsupportedInputError(
+                "tenor-basis-two deposit and FRA projections must reference the curve being built")
     convention = _convention(
         conventions, "TenorBasisTwoSwap", _one(basis_segment, "Conventions"))
     long_name = _one(convention, "LongIndex")
@@ -103,6 +99,11 @@ def build_ccs_tenor_basis_two_curve(
     if long_given == short_given:
         raise UnsupportedInputError(
             "tenor-basis-two recipe requires exactly one selected index curve to bootstrap")
+    index_conventions = conventions if mixed else None
+    if mixed:
+        fra_convention = _convention(conventions, "FRA", _one(seed_segments[-1], "Conventions"))
+        if _one(fra_convention, "Index") != (short_name if long_given else long_name):
+            raise UnsupportedInputError("tenor-basis-two FRA index must be the calibrated basis index")
     if long_given:
         long_projection = _required_curve(
             available_curves, _curve_reference(currency, long_projection_id))
@@ -119,42 +120,49 @@ def build_ccs_tenor_basis_two_curve(
 
     ql_asof = ql.Date.from_date(asof)
     forwarding = ql.RelinkableYieldTermStructureHandle()
-    deposit_helpers = []
-    deposit_quotes = []
-    for quote_node in deposit_segment.findall("./Quotes/Quote"):
-        quote_id = (quote_node.text or "").strip()
-        if quote_id not in quote_values:
-            raise UnsupportedInputError(f"missing selected deposit quote {quote_id!r}")
-        quote = quote_values[quote_id]
-        helper = _deposit_helper(
-            deposit_segment, conventions, quote_id, quote, forwarding)
-        deposit_helpers.append(helper)
-        deposit_quotes.append((quote_id, quote))
-    if not deposit_helpers:
-        raise UnsupportedInputError("tenor-basis-two curve has no deposit seed quotes")
+    seed_helpers = []
+    for segment in seed_segments:
+        is_deposit = _one(segment, "Type") == "Deposit"
+        helper_factory = _deposit_helper if is_deposit else _fra_helper
+        for quote_node in segment.findall("./Quotes/Quote"):
+            quote_id = (quote_node.text or "").strip()
+            if quote_id not in quote_values:
+                raise UnsupportedInputError(f"missing selected seed quote {quote_id!r}")
+            quote = quote_values[quote_id]
+            helper = helper_factory(segment, conventions, quote_id, quote, forwarding)
+            index = None
+            if cashflows is not None:
+                if is_deposit:
+                    index, _, _ = _deposit_index_and_terms(
+                        segment, conventions, quote_id, quote, forwarding)
+                else:
+                    fra_convention = _convention(conventions, "FRA", _one(segment, "Conventions"))
+                    index = _term_index(_one(fra_convention, "Index"), forwarding, conventions=conventions)
+            seed_helpers.append((quote_id, quote, helper, index))
+    if not seed_helpers:
+        raise UnsupportedInputError("tenor-basis-two curve has no seed quotes")
 
-    curve = ql.PiecewiseLogLinearDiscount(ql_asof, deposit_helpers, day_counter)
+    curve = ql.PiecewiseLogLinearDiscount(
+        ql_asof, [helper for _, _, helper, _ in seed_helpers], day_counter)
     if extrapolate:
         curve.enableExtrapolation()
     curve.discount(curve.maxDate())
     forwarding.linkTo(curve)
     pillars = []
-    for (quote_id, quote), helper in zip(deposit_quotes, deposit_helpers):
+    for quote_id, quote, helper, index in seed_helpers:
         implied = float(helper.impliedQuote())
-        maturity = helper.latestDate()
+        maturity = helper.pillarDate()
         pillars.append(HelperPillar(
             quote_id, quote,
             date(maturity.year(), maturity.month(), maturity.dayOfMonth()),
             implied, implied - quote,
         ))
         if cashflows is not None:
-            index, _, _ = _deposit_index_and_terms(
-                deposit_segment, conventions, quote_id, quote, forwarding)
             cashflows.append(rate_helper_cashflows(
                 curve_id, quote_id, quote, helper, index, asof=ql_asof,
                 curve=curve, discount_curve=curve, base_currency=currency))
     if any(abs(pillar.residual) > 1e-8 for pillar in pillars):
-        raise ArithmeticError("selected tenor-basis-two deposit quotes failed repricing")
+        raise ArithmeticError("selected tenor-basis-two seed quotes failed repricing")
     nodes = DiscountCurveNodes.from_quantlib(
         tuple(curve.dates()), tuple(float(curve.discount(day)) for day in curve.dates()))
     curve = nodes.to_quantlib(day_counter, extrapolate=extrapolate)
@@ -183,9 +191,11 @@ def build_ccs_tenor_basis_two_curve(
         short_tenor, long_tenor, swap_tenor = (
             _period(fields[2]), _period(fields[3]), _period(fields[5]))
         long_template = _term_index(long_name, ql.YieldTermStructureHandle(
-            long_projection if long_projection is not None else curve))
+            long_projection if long_projection is not None else curve),
+            conventions=index_conventions)
         short_template = _term_index(short_name, ql.YieldTermStructureHandle(
-            short_projection if short_projection is not None else curve))
+            short_projection if short_projection is not None else curve),
+            conventions=index_conventions)
         if long_tenor != long_template.tenor() or short_tenor != short_template.tenor():
             raise UnsupportedInputError(
                 f"tenor-basis-two quote index tenors differ from convention for {quote_id!r}")
@@ -197,8 +207,8 @@ def build_ccs_tenor_basis_two_curve(
                 candidate.enableExtrapolation()
             long_curve = candidate if not long_given else long_projection
             short_curve = candidate if not short_given else short_projection
-            long_index = _term_index(long_name, ql.YieldTermStructureHandle(long_curve))
-            short_index = _term_index(short_name, ql.YieldTermStructureHandle(short_curve))
+            long_index = long_template.clone(ql.YieldTermStructureHandle(long_curve))
+            short_index = short_template.clone(ql.YieldTermStructureHandle(short_curve))
             long_rate, _ = par_swap_rate(
                 asof=ql_asof, tenor=swap_tenor, calendar=calendar,
                 index=long_index, discount=discount_curve,
@@ -245,9 +255,9 @@ def build_ccs_tenor_basis_two_curve(
         ))
         if cashflows is not None:
             long_index = _term_index(long_name, ql.YieldTermStructureHandle(
-                long_projection if long_given else curve))
+                long_projection if long_given else curve), conventions=index_conventions)
             short_index = _term_index(short_name, ql.YieldTermStructureHandle(
-                short_projection if short_given else curve))
+                short_projection if short_given else curve), conventions=index_conventions)
             long_swap = resolved_vanilla_swap(
                 asof=ql_asof, tenor=swap_tenor, calendar=calendar,
                 index=long_index, discount=discount_curve,

@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import date
 import math
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
@@ -12,7 +11,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
-    _curve_calendar, _curve_reference, _day_counter, _frequency, _one,
+    _basis_index_overrides, _curve_calendar, _curve_reference, _day_counter, _frequency, _one,
     _term_index, validate_inccy_discount_reference,
 )
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency_basis import (
@@ -35,7 +34,7 @@ from ingot.market_builders.fixed_float_cross_currency import (
 )
 from ingot.market.ql_conventions import _period, _bday
 from ingot.adapters.market_inputs.ore_helper_fixings import (
-    fixing_policy_request, index_history, selected_index_fixings,
+    index_history, selected_index_fixings,
 )
 from ingot.domain.fixings import FixingSelection
 
@@ -97,7 +96,7 @@ def build_ccs_cross_currency_curve(
                 basis_convention_id=basis_convention_id,
                 selected_spots=selected_spots,
                 native_discount_references=native_discount_references or {},
-                curve_config_file=curve_config_file, conventions_file=conventions_file,
+                curve_config_file=curve_config_file,
                 fixing_selection=fixing_selection,
             )
     curve = None
@@ -151,12 +150,10 @@ def _build_resettable_curve(
     fx_convention_id: str, basis_convention_id: str,
     selected_spots: Mapping[str, CcsFxSpot],
     native_discount_references: Mapping[str, str],
-    curve_config_file, conventions_file,
+    curve_config_file,
     fixing_selection: FixingSelection | None = None,
 ) -> tuple[ql.YieldTermStructure, tuple[HelperPillar, ...]]:
     """Use the shared resettable basis kernel for the source-selected roles."""
-    from ingot.adapters.ore_curve_inputs import resolve_curve_specs
-
     def config_fields(tag: str, identifier: str) -> dict[str, str]:
         node = _convention(conventions, tag, identifier)
         return {child.tag: (child.text or "").strip() for child in node}
@@ -190,18 +187,11 @@ def _build_resettable_curve(
         known_currency, _curve_reference(known_currency, basis_discount_id), root)
     if (curve_node.findtext("./DiscountCurve") or "").strip() not in {"", curve_id}:
         raise UnsupportedInputError("resettable basis requires a self-discounting calibrated curve")
-    # The selected FX discount is already a source-built curve. Its recipe
-    # may be an IborFallback or another non-helper type; parsing it again as
-    # a projection helper spec loses that source role. Only the explicitly
-    # selected projection curves need index convention overrides here.
-    selected_ids = {
-        _one(basis_segment, "ProjectionCurveDomestic"),
-        _one(basis_segment, "ProjectionCurveForeign"),
-    }
-    source_request = fixing_policy_request(
-        fixing_selection, curve_config_file=curve_config_file,
-        conventions_file=conventions_file)
-    selected_specs = resolve_curve_specs(source_request, selected_ids)
+    projection_domestic = _one(basis_segment, "ProjectionCurveDomestic")
+    projection_foreign = _one(basis_segment, "ProjectionCurveForeign")
+    selected_ids = {projection_domestic, projection_foreign}
+    index_overrides = _basis_index_overrides(
+        conventions, basis_convention_id, currency, projection_domestic, projection_foreign)
     curve_currencies = {}
     # The full configured mapping is needed to validate both sides of the FX
     # pair; roles and dependencies still supply the actual curve objects.
@@ -209,7 +199,11 @@ def _build_resettable_curve(
         configured_id = (node.findtext("./CurveId") or "").strip()
         configured_currency = (node.findtext("./Currency") or "").strip().upper()
         if configured_id and configured_currency:
+            if configured_id in selected_ids and configured_id in curve_currencies:
+                raise UnsupportedInputError(f"duplicate selected projection curve {configured_id!r}")
             curve_currencies[configured_id] = configured_currency
+    if not selected_ids <= curve_currencies.keys():
+        raise UnsupportedInputError("resettable basis selected projection configuration is missing")
 
     fx = ConfiguredCrossCurrencySegment(
         "FX Forward", fx_convention_id,
@@ -220,8 +214,7 @@ def _build_resettable_curve(
         "Cross Currency Basis Swap", basis_convention_id,
         tuple((item.text or "").strip() for item in basis_segment.findall("./Quotes/Quote")),
         basis_discount_id, _one(basis_segment, "SpotRate"),
-        _one(basis_segment, "ProjectionCurveDomestic"),
-        _one(basis_segment, "ProjectionCurveForeign"),
+        projection_domestic, projection_foreign,
     )
     dependencies = {
         identifier: available_curves[reference]
@@ -238,7 +231,7 @@ def _build_resettable_curve(
         fx_fields=config_fields("FX", fx_convention_id),
         basis_fields=config_fields("CrossCurrencyBasis", basis_convention_id),
         quote_values=raw_quotes, curve_currencies=curve_currencies,
-        dependencies=dependencies, specs=selected_specs,
+        dependencies=dependencies, index_overrides=index_overrides,
         day_counter_name=(curve_node.findtext("./YieldCurveDayCounter") or "A365").strip(),
         extrapolate=extrapolate, fixing_selection=fixing_selection,
     )

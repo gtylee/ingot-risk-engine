@@ -201,7 +201,9 @@ def _build_target_curve(target, request, quote_values, curve_ccys, dependency_cu
             asof=request.context.asof, curve_id=curve_id, curve_currency=currency,
             fx_segment=target.fx, basis_segment=target.basis, fx_fields=fx_fields,
             basis_fields=basis_fields, quote_values=quote_values, curve_currencies=curve_ccys,
-            dependencies=dependency_curves, specs=specs, day_counter_name=dc, extrapolate=extrapolate)
+            dependencies=dependency_curves,
+            index_overrides={key: spec.index_overrides for key, spec in specs.items()},
+            day_counter_name=dc, extrapolate=extrapolate)
         quote_nodes = tuple(QuoteNodeProvenance(p.quote_key,"FX Forward",p.maturity,p.quote,p.implied_quote,p.residual) for p in fx)
         quote_nodes += tuple(QuoteNodeProvenance(p.key,"Cross Currency Basis Swap",p.maturity,p.quote,p.implied_quote,p.residual) for p in basis)
         recipe = "configured-fx-forward-resettable-basis"

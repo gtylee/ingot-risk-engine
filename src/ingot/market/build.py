@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
+from typing import Mapping
 try:
     import QuantLib as ql
 except ImportError as exc:
@@ -10,10 +11,21 @@ except ImportError as exc:
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index_from_map, find_index_override
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
-from ingot.market_types import BuiltMarket, MarketSnapshot
+from ingot.market_types import BuiltMarket, FXSpotConventionSpec, MarketSnapshot
 from .ql_conventions import _date, _source_calendar
 from .curves import _make_curve
 from .fixings import _project_asof_fixing
+
+
+def normalize_fx_spot(asof: date, pair: tuple[str, str], market_spot: float,
+                      convention: FXSpotConventionSpec, discounts: Mapping) -> float:
+    """Roll a spot-settlement quote to the valuation date using both role curves."""
+    calendar = _source_calendar(convention.advance_calendar, fallback=ql.NullCalendar())
+    assert calendar is not None
+    spot_date = calendar.advance(_date(asof), convention.spot_days, ql.Days, ql.Following)
+    if pair[0] not in discounts or pair[1] not in discounts:
+        raise UnsupportedInputError(f"FX spot {pair[0]}/{pair[1]} requires both currency discount curves")
+    return market_spot * discounts[pair[1]].discount(spot_date) / discounts[pair[0]].discount(spot_date)
 
 
 def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
@@ -188,14 +200,8 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
         if convention is None:
             raise UnsupportedInputError(
                 f"FX spot {pair[0]}/{pair[1]} lacks a resolved source convention")
-        calendar = _source_calendar(convention.advance_calendar, fallback=ql.NullCalendar())
-        assert calendar is not None
-        spot_date = calendar.advance(_date(request.context.asof), convention.spot_days,
-                                     ql.Days, ql.Following)
-        if pair[0] not in discounts or pair[1] not in discounts:
-            raise UnsupportedInputError(f"FX spot {pair[0]}/{pair[1]} requires both currency discount curves")
-        # Raw ORE quotes are CCY2 per CCY1 for the pair's spot settlement date.
-        fx_asof[pair] = market_spot * discounts[pair[1]].discount(spot_date) / discounts[pair[0]].discount(spot_date)
+        fx_asof[pair] = normalize_fx_spot(request.context.asof, pair, market_spot,
+                                          convention, discounts)
     return BuiltMarket(snapshot.asof, snapshot.base_currency, discounts, forwards,
                        fx_asof, fixings, provenance, snapshot.index_overrides, stripping,
                        snapshot.fx_spots)
