@@ -10,14 +10,14 @@ from ingot.conventions.daycounts import year_fraction
 from ingot.domain.analytics_request import AnalyticsRequest
 from ingot.market.native_inputs import DatedCurve, MarketInputs
 from ingot.market.native_recipe_types import NativeCurveRecipe
+from ingot.market_graph.planning import MarketDependencyGraph
+from ingot.market_graph.types import DependencyEdge, DependencyNode
 from ingot.risk_factors import RiskFactorKey
 from ingot.sensitivity.arithmetic import SensitivityResult, bump_and_reprice
 
 
-def _base_factor_values(request: AnalyticsRequest) -> Mapping[RiskFactorKey, float]:
-    specs = {curve.curve_id: curve for curve in request.market.curves}
-    # Only bind risk to curves selected by this portfolio or their transitive
-    # bootstrap dependencies, not an unselected similarly named market object.
+def selected_swap_curve_ids(request: AnalyticsRequest) -> frozenset[str]:
+    """Resolve the physical discount, projection and bootstrap dependencies."""
     selected = {
         request.market_configuration.discount_curves[leg.currency]
         for trade in request.portfolio.trades for leg in trade.legs
@@ -25,16 +25,26 @@ def _base_factor_values(request: AnalyticsRequest) -> Mapping[RiskFactorKey, flo
         request.market_configuration.projection_curves[leg.index]
         for trade in request.portfolio.trades for leg in trade.legs if leg.leg_type == "float"
     }
+    specs = request.market.curves
+    graph = MarketDependencyGraph(
+        (DependencyNode(spec.curve_id, spec.curve_id, "native-curve", "declared")
+         for spec in specs),
+        (DependencyEdge(spec.discount_curve_id, spec.curve_id) for spec in specs
+         if isinstance(spec, NativeCurveRecipe) and spec.discount_curve_id is not None),
+    )
+    prerequisites = graph.reverse_dependencies
     pending = list(selected)
     while pending:
-        spec = specs[pending.pop()]
-        if isinstance(spec, NativeCurveRecipe) and spec.discount_curve_id is not None:
-            dependency = spec.discount_curve_id
-            if dependency not in specs:
-                raise ValueError("missing curve recipe dependency")
+        for dependency in prerequisites[pending.pop()]:
             if dependency not in selected:
                 selected.add(dependency)
                 pending.append(dependency)
+    return frozenset(selected)
+
+
+def _base_factor_values(request: AnalyticsRequest,
+                        selected: frozenset[str]) -> Mapping[RiskFactorKey, float]:
+    specs = {curve.curve_id: curve for curve in request.market.curves}
     asof, result = request.context.asof, {}
     for shift in request.risk.shifts:
         factor = shift.key
@@ -88,11 +98,13 @@ def _bumped_market(market: MarketInputs, base: Mapping[RiskFactorKey, float],
 def run_native_sensitivity(
     request: AnalyticsRequest, *, base_npv: float,
     price_market: Callable[[MarketInputs], float],
+    selected_curve_ids: frozenset[str] | None = None,
 ) -> SensitivityResult[RiskFactorKey]:
     """Rebuild dependent quote recipes per bumped state, never mutate the base."""
     if request.risk is None:
         raise ValueError("explicit native sensitivity configuration required")
-    base = _base_factor_values(request)
+    selected = selected_swap_curve_ids(request) if selected_curve_ids is None else selected_curve_ids
+    base = _base_factor_values(request, selected)
 
     def evaluate(values):
         if values == base:

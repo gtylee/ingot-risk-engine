@@ -30,7 +30,7 @@ from ingot.native_product_pricing import (
 from ingot.errors import UnsupportedAnalyticsError
 from ingot.market.native_recipes import resolve_native_curves
 from ingot.native_scenarios import run_native_scenario
-from ingot.native_risk import run_native_sensitivity
+from ingot.native_risk import run_native_sensitivity, selected_swap_curve_ids
 from ingot.portfolio_compression import (
     CompressedAnalyticsRequest, CompressedAnalyticsResult, execute_compressed,
 )
@@ -48,8 +48,10 @@ def _market_result(request: AnalyticsRequest, curves, built, calibrations) -> Ma
     ))
     return MarketResult(request.market_configuration.configuration_id,
                         identities,
-                        tuple(sorted(request.market_configuration.discount_curves.items())),
-                        tuple(sorted(request.market_configuration.projection_curves.items())),
+                        tuple(sorted((role, key) for role, key in
+                                     request.market_configuration.discount_curves.items() if key in built)),
+                        tuple(sorted((role, key) for role, key in
+                                     request.market_configuration.projection_curves.items() if key in built)),
                         request.market.provenance, tuple(built.values()), calibrations,
                         request.product_market, request.market.index_conventions)
 
@@ -134,7 +136,7 @@ def _price(request: AnalyticsRequest, curves, built, *, cashflows_requested: boo
 
 
 @overload
-def run(request: AnalyticsRequest) -> AnalyticsResult: ...
+def run(request: AnalyticsRequest, *, demand_scoped_market: bool = False) -> AnalyticsResult: ...
 
 
 @overload
@@ -145,13 +147,22 @@ def run(request: CompressedAnalyticsRequest) -> CompressedAnalyticsResult: ...
 def run(request: ExposureRequest) -> ExposureResult: ...
 
 
-def run(request: AnalyticsRequest | CompressedAnalyticsRequest | ExposureRequest) -> AnalyticsResult | CompressedAnalyticsResult | ExposureResult:
+def run(
+    request: AnalyticsRequest | CompressedAnalyticsRequest | ExposureRequest,
+    *, demand_scoped_market: bool = False,
+) -> AnalyticsResult | CompressedAnalyticsResult | ExposureResult:
     """Run requested typed pricing, exact-event LGM exposure/XVA and NPV risk.
 
     Curve quote recipes bootstrap once in the base market. Risk reprices
     against each independently rebuilt shifted market. Scenario dependencies
     (paths and, for XVA, exposure) are returned with their explicit identity.
+    With demand_scoped_market, deterministic swap runs build and return only
+    the portfolio's required curves and their bootstrap dependencies.
     """
+    if type(demand_scoped_market) is not bool:
+        raise TypeError("demand_scoped_market must be bool")
+    if demand_scoped_market and not isinstance(request, AnalyticsRequest):
+        raise UnsupportedAnalyticsError("demand-scoped markets require a native AnalyticsRequest")
     if isinstance(request, ExposureRequest):
         return run_exposure(request)
     if isinstance(request, CompressedAnalyticsRequest):
@@ -190,7 +201,21 @@ def run(request: AnalyticsRequest | CompressedAnalyticsRequest | ExposureRequest
         raise UnsupportedAnalyticsError("XVA requires explicit static netting-set credit configuration")
     if analytics.sensitivity and request.risk is None:
         raise UnsupportedAnalyticsError("sensitivity requires explicit native factor shifts")
-    built, calibrations = resolve_native_curves(request.market)
+    selected_curve_ids = None
+    if demand_scoped_market:
+        if (non_swaps or not request.portfolio.trades or scenario_requested
+                or not (analytics.pricing or analytics.sensitivity)):
+            raise UnsupportedAnalyticsError(
+                "demand-scoped markets require deterministic swap pricing or sensitivity")
+        selected_curve_ids = selected_swap_curve_ids(request)
+
+    def resolve(market):
+        if selected_curve_ids is not None:
+            market = replace(market, curves=tuple(
+                spec for spec in market.curves if spec.curve_id in selected_curve_ids))
+        return resolve_native_curves(market)
+
+    built, calibrations = resolve(request.market)
     curves = {curve_id: curve.resolve(request.context.asof) for curve_id, curve in built.items()}
     market_result = _market_result(request, curves, built, calibrations)
     pricing = (_price(request, curves, built, cashflows_requested=analytics.cashflows)
@@ -201,12 +226,13 @@ def run(request: AnalyticsRequest | CompressedAnalyticsRequest | ExposureRequest
     if analytics.sensitivity:
         def price_market(market):
             shifted = replace(request, market=market)
-            resolved, _ = resolve_native_curves(market)
+            resolved, _ = resolve(market)
             inputs = {key: curve.resolve(request.context.asof) for key, curve in resolved.items()}
             return sum(_price(shifted, inputs, resolved, cashflows_requested=False).npvs.values())
 
         sensitivity = run_native_sensitivity(
-            request, base_npv=sum(pricing.npvs.values()), price_market=price_market)
+            request, base_npv=sum(pricing.npvs.values()), price_market=price_market,
+            selected_curve_ids=selected_curve_ids)
     return AnalyticsResult(pricing if analytics.pricing else None, market_result,
                            paths, exposure, xva, sensitivity)
 
