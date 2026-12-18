@@ -89,9 +89,11 @@ def build_eur_usd_physical_market(request: RunRequest) -> BuiltMarket | None:
     spot_ref = spots[PAIR]
     spot = CcsFxSpot(spot_ref, "EURUSD", spot_key, quotes[spot_key])
     sources = request.source_files
+    if request.fixing_data_file is not None and request.fixing_selection is None:
+        raise UnsupportedInputError("USD-IN-EUR fixing source is missing or is not a regular source file")
     curves, blockers, quote_hashes, residuals = _build_curve_closure(
         (EUR_DISCOUNT, USD_DOMESTIC, *PROJECTIONS.values(), USD_DISCOUNT),
-        sources, asof, {}, {spot_ref: spot}, native,
+        sources, asof, {}, {spot_ref: spot}, native, fixing_selection=request.fixing_selection,
     )
     if blockers:
         raise UnsupportedInputError("USD-IN-EUR source closure failed: " + "; ".join(

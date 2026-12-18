@@ -1,5 +1,9 @@
 import csv
 from datetime import date, datetime
+from decimal import Decimal
+from math import fsum
+import os
+import subprocess
 from pathlib import Path
 from shutil import copytree
 from xml.etree import ElementTree as ET
@@ -30,6 +34,7 @@ def test_source_fx_ordinary_and_one_window_reconcile_both_legs(tmp_path):
 
     entry = ET.parse(inputs / "ore_histsimvar.xml")
     entry.find("./Setup/Parameter[@name='portfolioFile']").text = "mixed.xml"
+    entry.find(".//Parameter[@name='historicalPeriod']").text = "2017-01-17,2017-01-17"
     historical = tmp_path / "historical.xml"
     entry.write(historical)
     analytics = entry.find("./Analytics")
@@ -40,6 +45,11 @@ def test_source_fx_ordinary_and_one_window_reconcile_both_legs(tmp_path):
     ordinary = tmp_path / "ordinary.xml"
     entry.write(ordinary)
 
+    cli = os.getenv("INGOT_TEST_WHEEL_CLI")
+    if cli:
+        subprocess.run([cli, str(ordinary)], check=True, cwd=tmp_path)
+        with (tmp_path / "Output/HistSimVar/npv.csv").open(newline="") as stream:
+            assert {row["#TradeId"] for row in csv.DictReader(stream)} == {"Swap_20y", forward_id}
     marked = run(ordinary)
     assert set(marked.npvs) == {"Swap_20y", forward_id}
     assert next(v for v in marked.valuations if v.trade_id == forward_id).maturity == date(2026, 3, 3)
@@ -49,6 +59,13 @@ def test_source_fx_ordinary_and_one_window_reconcile_both_legs(tmp_path):
     actual = run_fixed_historical(historical, ordinary, **window)
     assert actual["discount_references"] == {"EUR": "Yield/EUR/EUR-EONIA", "USD": "Yield/USD/USD-IN-EUR"}
     assert actual["asof"] == "2019-12-30"
+    # Pinned native All/All report rows. Compare at the report's six decimals.
+    pnl = {key: row["pnl"] for key, row in actual["trades"].items()}
+    quantum = Decimal("0.000001")
+    assert {key: Decimal(str(value)).quantize(quantum) for key, value in pnl.items()} == {
+        "Swap_20y": Decimal("-11814.705342"), forward_id: Decimal("9577.749441"),
+    }
+    assert Decimal(str(fsum(pnl.values()))).quantize(quantum) == Decimal("-2236.955901")
     assert len(actual["factor_inventory"]) == 85
     assert sum(factor["use"] == "discount" for factor in actual["factor_inventory"]) == 24
     fx, = (factor for factor in actual["factor_inventory"] if factor["key"] == "FXSpot/USDEUR/0")
@@ -73,7 +90,26 @@ def test_source_fx_ordinary_and_one_window_reconcile_both_legs(tmp_path):
     assert all(unchanged["trades"][trade]["base"] == actual["trades"][trade]["base"]
                for trade in marked.npvs)
 
+    wrong_fx_key = "FXSpot/EURUSD/0"
+    simulation = market / "simulation.xml"
+    original_simulation = simulation.read_text()
+    simulation.write_text(original_simulation.replace(">USDEUR<", ">EURUSD<"))
+    with archive.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerows([[wrong_fx_key if key == fx["key"] else key for key in rows[0]], start, end])
+    with pytest.raises(UnsupportedInputError, match="single native USDEUR"):
+        run_fixed_historical(historical, ordinary, **window)
+    simulation.write_text(original_simulation)
+
     config = market / "todaysmarket.xml"
+    original_config = config.read_text()
+    tree = ET.parse(config)
+    index_roles = tree.find("./IndexForwardingCurves[@id='default']")
+    index_roles.remove(index_roles.find("./Index[@name='EUR-EURIBOR-3M']"))
+    tree.write(config)
+    with pytest.raises(UnsupportedInputError, match="selected EUR and USD projections"):
+        run(ordinary)
+    config.write_text(original_config)
     config.write_text(config.read_text().replace("Yield/USD/USD-IN-EUR", "Yield/USD/USD-FedFunds"))
     with pytest.raises(UnsupportedInputError, match="selected USD-IN-EUR"):
         run(ordinary)
