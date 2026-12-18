@@ -10,9 +10,7 @@ contract.
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
-import tempfile
 
 from ingot.domain import EvaluatedFXForward, PricingResult
 from ingot.domain import CapFloorTrade, FXForward, FXSwap, Swap
@@ -22,6 +20,7 @@ from ingot.reports.ore_cashflow import (
 )
 from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
 from ingot.reports.ore_csv_schema import _maturity_time
+from ingot.reports.publication import publish_report_files
 
 
 def _render_npv(result: PricingResult) -> str:
@@ -156,12 +155,7 @@ def render_pricing_result_cashflow_csv(
 
 
 def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str]) -> None:
-    """Render then atomically publish requested reports after validating names.
-
-    Every report is rendered before any final destination is replaced. Temporary
-    files are created beside their targets so replacement is atomic on the
-    destination filesystem; failures clean up staged files.
-    """
+    """Render all requested CSVs before publishing them with rollback."""
     unsupported = set(reports) - {"npv", "cashflow", "flows"}
     if unsupported:
         raise ValueError(f"unsupported report(s): {', '.join(sorted(unsupported))}")
@@ -182,19 +176,4 @@ def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, st
         rendered[path] = source_swap[analytic] if source_swap is not None else (
             _render_npv(result) if analytic == "npv" else _render_flows(result))
 
-    # Prepare all contents first; stage files beside destinations before exposing
-    # any final filename. This avoids partial output on request/render failures.
-    staged: list[tuple[Path, Path]] = []
-    try:
-        for target, content in rendered.items():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-            temp_path = Path(temporary)
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-                stream.write(content)
-            staged.append((temp_path, target))
-        for temporary, target in staged:
-            os.replace(temporary, target)
-    finally:
-        for temporary, _ in staged:
-            temporary.unlink(missing_ok=True)
+    publish_report_files(rendered)
