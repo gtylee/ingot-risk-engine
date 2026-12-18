@@ -15,7 +15,7 @@ import QuantLib as ql
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _period, _swaption_surface
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.risk_inputs.market_risk_swaption_surface import (
-    _tenor_length, source_swaption_volatility, swaption_tenor_times,
+    _tenor_length, read_raw_swaption_smile_quotes, source_swaption_volatility, swaption_tenor_times,
 )
 from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, RiskFactorKey
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
@@ -140,39 +140,8 @@ def _tenor_grid(node, name):
     return values
 
 
-def _raw_smile_quotes(path, asof, currency, expiries, terms, strikes):
-    prefix = f"SWAPTION/RATE_NVOL/{currency}/"
-    selected, values = {}, {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError) as exc:
-        raise UnsupportedSensitivityError("swaption raw smile source is unavailable") from exc
-    for line in lines:
-        fields = line.partition("#")[0].split()
-        if len(fields) != 3 or not fields[1].startswith(prefix):
-            continue
-        parts = fields[1][len(prefix):].split("/")
-        if len(parts) != 4 or parts[2] != "Smile":
-            continue
-        expiry, term, _, raw_spread = parts
-        if expiry not in expiries or term not in terms:
-            continue
-        try:
-            spread, value = float(raw_spread), float(fields[2])
-        except ValueError as exc:
-            raise UnsupportedSensitivityError("invalid raw swaption smile quote") from exc
-        if spread not in strikes:
-            raise UnsupportedSensitivityError("raw swaption smile quote is outside configured strike spreads")
-        if fields[0] != asof.strftime("%Y%m%d") or (expiry, term, spread) in values:
-            raise UnsupportedSensitivityError("duplicate or wrong-date raw swaption smile quote")
-        if not isfinite(value) or value < 0:
-            raise UnsupportedSensitivityError("invalid raw swaption smile quote value")
-        values[expiry, term, spread] = value
-        selected[fields[1]] = value
-    return values, tuple(sorted(selected))
-
-
-def build_market_risk_swaption_volatility(scope, currency: str, template: str) -> SwaptionRiskVolatility:
+def build_market_risk_swaption_volatility(scope, currency: str, template: str, *,
+                                         allow_lognormal: bool = False) -> SwaptionRiskVolatility:
     """Read normal ATM source and simulation matrix, preserving distinct risk grids."""
     request = scope.request
     paths = (scope.entrypoint, request.curve_config_file, request.market_config_file,
@@ -200,8 +169,9 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
     raw = _swaption_surface(ref, config, request.market_data_file, request.context.asof,
         {"curveConfigFile": hashes[1][1], "marketDataFile": hashes[3][1]})
     surface = raw.surface
-    if raw.qualifier != currency or surface.volatilityType() != ql.Normal:
-        raise UnsupportedSensitivityError("normal ATM swaption sensitivity needs matching currency")
+    supported_types = {ql.Normal, ql.ShiftedLognormal} if allow_lognormal else {ql.Normal}
+    if raw.qualifier != currency or surface.volatilityType() not in supported_types:
+        raise UnsupportedSensitivityError("swaption sensitivity volatility type is outside the selected scope")
     smile_expiries, smile_terms, smile_strikes, smile_grid = (), (), (), ()
     smile_quote_keys = ()
     if dimension == "smile":
@@ -214,7 +184,7 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
             raise UnsupportedSensitivityError("invalid configured swaption smile strike spreads") from exc
         if any(not isfinite(value) for value in smile_strikes):
             raise UnsupportedSensitivityError("non-finite configured swaption smile strike spreads")
-        raw_smile_quotes, smile_quote_keys = _raw_smile_quotes(
+        raw_smile_quotes, smile_quote_keys = read_raw_swaption_smile_quotes(
             request.market_data_file, request.context.asof, currency,
             smile_expiries, smile_terms, smile_strikes)
         rows = []
@@ -307,12 +277,16 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
                        for term in st) for expiry in se)
     if any(not isfinite(v) or v <= 0.0 for row in base for v in row):
         raise UnsupportedSensitivityError("source swaption volatility matrix must be finite and positive")
-    handles = [[ql.QuoteHandle(ql.SimpleQuote(v)) for v in row] for row in base]
-    sim_surface = ql.SwaptionVolatilityMatrix(asof, surface.calendar(), surface.businessDayConvention(),
-        [_period(v) for v in se], [_period(v) for v in st], handles, dc, flat, ql.Normal)
-    sim_surface.enableExtrapolation()
+    if allow_lognormal:
+        simulation_surface = surface
+    else:
+        handles = [[ql.QuoteHandle(ql.SimpleQuote(v)) for v in row] for row in base]
+        simulation_surface = ql.SwaptionVolatilityMatrix(
+            asof, surface.calendar(), surface.businessDayConvention(),
+            [_period(v) for v in se], [_period(v) for v in st], handles, dc, flat, ql.Normal)
+        simulation_surface.enableExtrapolation()
     simulation_vols = tuple(tuple(tuple(source_swaption_volatility(surface, smile_expiries, smile_terms,
-        smile_strikes, smile_grid, sim_surface.optionDateFromTenor(_period(expiry)), _period(term), strike)
+        smile_strikes, smile_grid, simulation_surface.optionDateFromTenor(_period(expiry)), _period(term), strike)
         for strike in simulation_spreads) for term in st) for expiry in se)
     shifts, nodes = [], {}
     for i, expiry in enumerate(e):
@@ -326,7 +300,7 @@ def build_market_risk_swaption_volatility(scope, currency: str, template: str) -
                     BuiltNodeKey(f"swaption-volatility/{ref}/{expiry}/{term}/{strike_label}"),
                     "SwaptionVolatilities", "normal_volatility", "decimal", None,
                     "rate", size, kind, scheme))
-                option_date = sim_surface.optionDateFromTenor(_period(expiry))
+                option_date = simulation_surface.optionDateFromTenor(_period(expiry))
                 nodes[key] = source_swaption_volatility(surface, smile_expiries, smile_terms, smile_strikes,
                     smile_grid, option_date, _period(term), strike)
     if any(sha256(Path(path).read_bytes()).hexdigest() != digest for path, digest in hashes):

@@ -97,8 +97,10 @@ def _selected_curves(scope, section: str, tag: str, sensitivity_names: tuple[str
     return resolved, tuple(omitted), market_source.sha256
 
 
-def build_configured_cds_vol_inventory(ore_xml: Path, *, trade_ids: tuple[str, ...]) -> ConfiguredCreditVolInventory:
-    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids)
+def build_configured_cds_vol_inventory(ore_xml: Path, *, trade_ids: tuple[str, ...],
+                                       market_only_par: bool = False) -> ConfiguredCreditVolInventory:
+    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
+                                             market_only_par=market_only_par)
     simulation, sensitivity = ET.parse(scope.simulation_file).getroot(), ET.parse(scope.sensitivity_file).getroot()
     curve_source = bind_source_file(scope.request.curve_config_file, "curve configuration")
     curves = ET.fromstring(curve_source.contents)
@@ -193,8 +195,10 @@ def build_configured_cds_vol_inventory(ore_xml: Path, *, trade_ids: tuple[str, .
     return ConfiguredCreditVolInventory(tuple(entries), tuple(sorted(set(omitted))))
 
 
-def build_configured_base_correlation_inventory(ore_xml: Path, *, trade_ids: tuple[str, ...]) -> ConfiguredCreditVolInventory:
-    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids)
+def build_configured_base_correlation_inventory(ore_xml: Path, *, trade_ids: tuple[str, ...],
+                                                market_only_par: bool = False) -> ConfiguredCreditVolInventory:
+    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
+                                             market_only_par=market_only_par)
     simulation, sensitivity = ET.parse(scope.simulation_file).getroot(), ET.parse(scope.sensitivity_file).getroot()
     curve_source = bind_source_file(scope.request.curve_config_file, "curve configuration")
     curves = ET.fromstring(curve_source.contents)

@@ -2,12 +2,46 @@
 from __future__ import annotations
 
 from math import isfinite
+from pathlib import Path
 
 import numpy as np
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import _period
 from ingot.sensitivity.types import UnsupportedSensitivityError
+
+
+def read_raw_swaption_smile_quotes(path, asof, currency, expiries, terms, strikes):
+    """Read exact-dated source quotes for the configured swaption smile grid."""
+    prefix = f"SWAPTION/RATE_NVOL/{currency}/"
+    selected, values = {}, {}
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise UnsupportedSensitivityError("swaption raw smile source is unavailable") from exc
+    for line in lines:
+        fields = line.partition("#")[0].split()
+        if len(fields) != 3 or not fields[1].startswith(prefix):
+            continue
+        parts = fields[1][len(prefix):].split("/")
+        if len(parts) != 4 or parts[2] != "Smile":
+            continue
+        expiry, term, _, raw_spread = parts
+        if expiry not in expiries or term not in terms:
+            continue
+        try:
+            spread, value = float(raw_spread), float(fields[2])
+        except ValueError as exc:
+            raise UnsupportedSensitivityError("invalid raw swaption smile quote") from exc
+        if spread not in strikes:
+            raise UnsupportedSensitivityError("raw swaption smile quote is outside configured strike spreads")
+        if fields[0] != asof.strftime("%Y%m%d") or (expiry, term, spread) in values:
+            raise UnsupportedSensitivityError("duplicate or wrong-date raw swaption smile quote")
+        if not isfinite(value) or value < 0:
+            raise UnsupportedSensitivityError("invalid raw swaption smile quote value")
+        values[expiry, term, spread] = value
+        selected[fields[1]] = value
+    return values, tuple(sorted(selected))
 
 
 def swaption_tenor_times(asof, day_counter, tenors):

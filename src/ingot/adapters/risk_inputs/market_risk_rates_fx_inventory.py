@@ -37,7 +37,7 @@ class MarketRiskRateFxInventory:
 
 
 def build_market_risk_rates_fx_inventory(
-    ore_xml: Path, *, trade_ids: tuple[str, ...]
+    ore_xml: Path, *, trade_ids: tuple[str, ...], market_only_par: bool = False
 ) -> MarketRiskRateFxInventory:
     """Reconstruct every configured discount/index/FX node in ORE's aligned sim market.
 
@@ -46,7 +46,8 @@ def build_market_risk_rates_fx_inventory(
     builds the same expanded market and alignment without repricing the selected
     trade sensitivities or deriving factors from their nonzero rows.
     """
-    base = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids)
+    base = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
+                                            market_only_par=market_only_par)
     simulation = ET.parse(base.simulation_file).getroot()
     sensitivity = ET.parse(base.sensitivity_file).getroot()
     declared_currencies = tuple(dict.fromkeys(
@@ -71,7 +72,8 @@ def build_market_risk_rates_fx_inventory(
     expanded = build_market_risk_rates_fx_scope(
         ore_xml, trade_ids=trade_ids,
         additional_currencies=tuple(sorted(available_currencies)),
-        additional_index_names=tuple(sorted(available_indices)))
+        additional_index_names=tuple(sorted(available_indices)),
+        market_only_par=market_only_par)
     shifts = expanded.sensitivity.shifts
     rate_shifts = tuple(shift for shift in shifts if shift.key.kind != "FX_SPOT")
     if any(shift.kind != "absolute" or shift.scheme != "forward" for shift in rate_shifts):

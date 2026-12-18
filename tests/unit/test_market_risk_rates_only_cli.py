@@ -25,7 +25,7 @@ def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle
     baseline = entry.read_bytes()
 
     for name, risk_active, toggle, exit_code in (
-        ("ordinary", "N", "N", 0), ("combined", "Y", "N", 255), ("default", "Y", None, 255)
+        ("ordinary", "N", "N", 0), ("combined", "Y", "N", 0), ("default", "Y", None, 0)
     ):
         root = ET.fromstring(baseline)
         root.find("./Setup/Parameter[@name='outputPath']").text = f"Output/{name}"
@@ -46,11 +46,15 @@ def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle
         with (out / "parsensitivity.csv").open() as f:
             assert len(list(csv.DictReader(f))) == 11
         manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
-        assert not manifest["complete"]
+        assert manifest["complete"] == (toggle == "N")
         calibration = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
         assert calibration["status"] == ("DEFERRED" if toggle is None else "NOT_REQUESTED")
         assert not list(out.glob("todaysmarketcalibration*.csv"))
-        assert not (out / "jacobi.csv").exists()
+        assert (out / "jacobi.csv").exists()
+        for filename, count in (("scenario.csv", 1491), ("scenario_par_rates.csv", 80),
+                                ("jacobi.csv", 869), ("jacobi_inverse.csv", 912),
+                                ("sensitivity_config.csv", 436)):
+            assert len((out / filename).read_text().splitlines()) == count + 1
 
 
 def test_mixed_and_fx_requests_keep_the_existing_market_risk_owner(monkeypatch, tmp_path):
@@ -73,3 +77,22 @@ def test_mixed_and_fx_requests_keep_the_existing_market_risk_owner(monkeypatch, 
     monkeypatch.setattr(_portfolio_types.__module__ + "._portfolio_types", lambda *_: ("fxforward",))
     with pytest.raises(UnsupportedInputError, match="missing FX spot quote"):
         market_risk_rates_only_cli.build_market_risk_reports(entry)
+
+
+def test_rates_closure_refuses_cross_selector_outside_selected_market(tmp_path):
+    from types import SimpleNamespace
+    from ingot.adapters.report_inputs.market_risk_rates_only_cli import _supported_rate_closure
+
+    config = tmp_path / "sensitivity.xml"
+    config.write_text("""
+    <SensitivityAnalysis>
+        <DiscountCurves><DiscountCurve ccy="EUR"/></DiscountCurves>
+        <IndexCurves><IndexCurve index="EUR-EURIBOR-6M"/></IndexCurves>
+        <CrossGammaFilter><Pair>DiscountCurve/EUR,FXSpot/EURUSD</Pair></CrossGammaFilter>
+    </SensitivityAnalysis>
+    """)
+    shifts = [
+        SimpleNamespace(key=SimpleNamespace(kind="DISCOUNT_CURVE", qualifier="EUR")),
+        SimpleNamespace(key=SimpleNamespace(kind="INDEX_CURVE", qualifier="EUR-EURIBOR-6M")),
+    ]
+    assert not _supported_rate_closure(config, "EUR", shifts)

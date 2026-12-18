@@ -17,7 +17,8 @@ from ingot.adapters.source_binding import bind_source_file
 from ingot.ore_definitions.curves import CurvesRequest
 from ingot.pricing import price
 from ingot.reports.native_market_risk import (
-    NativeRateFxTradeRisk, render_native_rate_fx_scenarios, render_native_rate_fx_sensitivities,
+    NativeRateFxTradeRisk, render_native_rate_fx_par_reports, render_native_rate_fx_scenarios,
+    render_native_rate_fx_sensitivities,
 )
 from ingot.reports.ore_csv import render_pricing_result_cashflow_csv, render_pricing_result_npv_csv
 from ingot.reports.publication import report_filename
@@ -36,6 +37,31 @@ def build_market_risk_reports(source: Path):
     from ingot.adapters.report_inputs.market_risk_cli import build_market_risk_cli_reports
 
     return build_market_risk_cli_reports(source)
+
+
+def _supported_rate_closure(sensitivity_file: Path, currency: str, shifts) -> bool:
+    """Check that every explicit cross selector is covered by this rates market."""
+    root = ET.parse(sensitivity_file).getroot()
+    selected = {
+        ("DiscountCurve/" if shift.key.kind == "DISCOUNT_CURVE" else "IndexCurve/")
+        + shift.key.qualifier for shift in shifts
+    }
+    configured = {
+        "DiscountCurve/" + node.get("ccy", "")
+        for node in root.findall("./DiscountCurves/DiscountCurve")
+        if node.get("ccy") == currency
+    } | {
+        "IndexCurve/" + name
+        for node in root.findall("./IndexCurves/IndexCurve")
+        if (name := node.get("index", "")).startswith(currency + "-")
+    }
+    if selected != configured:
+        return False
+    for pair in root.findall("./CrossGammaFilter/Pair"):
+        for selector in (part.strip() for part in (pair.text or "").split(",")):
+            if selector not in {f"DiscountCurve/{currency}", f"IndexCurve/{currency}"} | selected:
+                return False
+    return True
 
 
 def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id: str):
@@ -94,6 +120,9 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     if risk.parameter("outputJacobi", "N").casefold() in {"y", "yes", "1", "true"}:
         names["jacobian"] = risk.parameter("jacobiOutputFile", "jacobi.csv")
         names["inverse"] = risk.parameter("jacobiInverseOutputFile", "jacobi_inverse.csv")
+    names["inventory"] = "sensitivity_config.csv"
+    if "par" in names:
+        names["quotes"] = "scenario_par_rates.csv"
     reserved = ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")
     destinations = (*names.values(), *reserved)
     if any(not report_filename(name) for name in destinations) or len(
@@ -111,7 +140,7 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     market = build_source_bound_market(ordinary, snapshot)
     specs = compile_cashflow_specs(ordinary, index_overrides=snapshot.index_overrides)
     priced = price(ordinary.context, ordinary.portfolio, evaluate_cashflows(ordinary, specs, market), market)
-    valuation = reprice_market_risk_rates_scope(source, trade_ids=(trade_id,))
+    valuation = reprice_market_risk_rates_scope(source, trade_ids=(trade_id,), include_cross_dependencies=True)
     result = valuation.pricing.result
     deltas = valuation.par.delta_pnl if valuation.par is not None else {}
     trade = NativeRateFxTradeRisk(trade_id, valuation.pricing.currency, 1., result, deltas)
@@ -129,24 +158,44 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     for kind, render in ordinary_writers.items():
         if kind in names:
             add(kind, render(priced), analytic=kind, status="COMPLETE")
-    reason = "selected discount and projection risk only; request-wide scenario and par helper closure is deferred"
-    add("raw", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=False), reason=reason)
-    add("scenario", render_native_rate_fx_scenarios((trade,), threshold), reason=reason)
+    from ingot.adapters.report_inputs.market_risk_configured_inventory import render_configured_factor_inventory
+
+    complete_risk = (
+        risk.parameter("optimiseRiskFactors", "N").casefold() in {"y", "yes", "1", "true"}
+        and valuation.scope.align_pillars and valuation.par is not None
+        and _supported_rate_closure(valuation.scope.sensitivity_file, ccy, valuation.scope.sensitivity.shifts)
+    )
+    reason = "" if complete_risk else "request-wide rates scenario and par helper closure is unavailable"
+    status = "COMPLETE" if complete_risk else "PARTIAL"
+    add("raw", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=False),
+        status=status, reason=reason)
+    add("scenario", render_native_rate_fx_scenarios((trade,), threshold), status=status, reason=reason)
     if "par" in names:
         if valuation.par is None:
             raise ValueError("requested rates-only par valuation is missing")
-        add("par", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=True), reason=reason)
-    for kind in ("curves", "jacobian", "inverse"):
-        if kind in names:
+        add("par", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=True),
+            status=status, reason=reason)
+    if complete_risk:
+        add("inventory", render_configured_factor_inventory(source), status=status)
+        matrices = render_native_rate_fx_par_reports(
+            valuation.par.jacobian, valuation.par.base_rates, valuation.scope.sensitivity.shifts,
+            include_matrices="jacobian" in names)
+        for kind, key in (("quotes", "scenario_par_rates"), ("jacobian", "jacobi"),
+                          ("inverse", "jacobi_inverse")):
+            if kind in names:
+                add(kind, matrices[key], status=status)
+    for kind in ("curves", "inventory", "quotes", "jacobian", "inverse"):
+        if kind in names and names[kind] not in files:
             analytic = "curves" if kind == "curves" else "sensitivity"
+            blocker = "rates-only curves output is unavailable" if kind == "curves" else reason
             artifacts.append(dict(name=f"analytic_output:{analytic}/{names[kind]}", analytic=analytic,
-                                  requested=True, status="DEFERRED", output_files=(), blockers=(reason,)))
+                                  requested=True, status="DEFERRED", output_files=(), blockers=(blocker,)))
     artifacts.append(dict(name="analytic:sensitivity", analytic="sensitivity", requested=True,
-                          status="PARTIAL", output_files=(), blockers=(reason,)))
+                          status=status, output_files=(), blockers=(reason,) if reason else ()))
     artifacts.append(dict(name="market_calibration", analytic="curves", requested=calibration,
                           status="DEFERRED" if calibration else "NOT_REQUESTED", output_files=(),
                           blockers=("complete today's-market companion coverage is unavailable",) if calibration else ()))
     for item in receipts:
         if item != bind_source_file(item.path, "rates-only MarketRisk input"):
             raise ValueError("rates-only MarketRisk source changed during report preparation")
-    return files, active, False, "source-selected single-currency rates sensitivity", artifacts
+    return files, active, complete_risk and not calibration and "curves" not in names, "source-selected single-currency rates sensitivity", artifacts
