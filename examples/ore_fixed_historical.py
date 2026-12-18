@@ -1,4 +1,4 @@
-"""Replay one real ORE historical window on a local fixed-leg portfolio."""
+"""Replay one real ORE historical window on a fixed-leg portfolio with an optional deliverable FX forward."""
 from argparse import ArgumentParser
 from datetime import date, datetime
 import json

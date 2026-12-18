@@ -8,7 +8,7 @@ from ingot.domain import CapFloorTrade, Swap, SwapLeg, Trade
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
 from .ore_trade_validation import UnsupportedTradeTerm, validate_leg
-from .product_inputs.ore_fx_forward import parse_fx_forward_data
+from .product_inputs.ore_fx_forward import is_eur_usd_deliverable, parse_fx_forward_data
 from .product_inputs.ore_fx_swap import parse_fx_swap_data
 from .ore_xml import _date_ore, _single_text, _xml
 
@@ -255,8 +255,10 @@ def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
             trades.append(_parse_capfloor(trade, trade_id, cp, ns))
         else:
             raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap, FxForward, FxSwap and CapFloor")
-    if any(isinstance(trade, Swap) and len(trade.legs) == 1 for trade in trades) and not all(
-            isinstance(trade, Swap) and len(trade.legs) == 1 for trade in trades):
+    single_fixed = sum(isinstance(trade, Swap) and len(trade.legs) == 1 for trade in trades)
+    if (single_fixed and single_fixed != len(trades)
+            and not (single_fixed == 1 and len(trades) == 2
+                     and any(is_eur_usd_deliverable(trade) for trade in trades))):
         raise UnsupportedInputError("ordinary single-fixed-leg swaps require a fixed-leg-only portfolio")
     if selected_ids is not None and {trade.trade_id for trade in trades} != set(selected_ids):
         raise UnsupportedInputError("selected portfolio trades could not be parsed")

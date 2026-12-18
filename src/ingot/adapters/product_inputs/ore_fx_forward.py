@@ -21,6 +21,11 @@ from ingot.market.ql_conventions import _bday, _calendar, _period
 from ingot.adapters.ore_xml import _date_ore, _single_text
 
 
+def is_eur_usd_deliverable(trade) -> bool:
+    return (isinstance(trade, FXForward) and trade.settlement == "Physical"
+            and (trade.bought_currency, trade.sold_currency) == ("EUR", "USD"))
+
+
 def parse_fx_forward_data(node: ET.Element, *, trade_id: str, counterparty: str,
                           netting_set: str, conventions_file: Path | None = None) -> FXForward:
     """Parse one FX forward; explicit SettlementData/Date wins over Rules."""

@@ -1,4 +1,4 @@
-"""Replay one archived ORE historical window on a fixed-leg discount role."""
+"""Replay one archived ORE historical window on selected fixed-leg and FX roles."""
 import csv
 from dataclasses import replace
 from datetime import date, datetime
@@ -9,13 +9,16 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.market_inputs.ore_physical_fx_market import (
+    build_eur_usd_physical_market, is_local_fixed,
+)
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.adapters.ore_xml import _date_ore, _param
 from ingot.conventions.calendars import resolve_calendar
-from ingot.domain import Swap
+from ingot.adapters.risk_inputs.ore_historical_fx import replay_historical_fx
 from ingot.errors import UnsupportedInputError
 from ingot.market.contracts import compile_cashflow_specs
 from ingot.market.evaluation import evaluate_cashflows
@@ -104,15 +107,15 @@ def _hash(path):
 
 def run_fixed_historical(historical_xml: Path, ordinary_xml: Path, *,
                          start: date, end: date, available_at: datetime, cutoff: datetime) -> dict:
-    """Use the native absolute scenario grid at frozen as-of for one rates slice."""
+    """Use the native absolute scenario grid at frozen as-of for supported holdings."""
     request = read_request(ordinary_xml, allow_single_fixed=True)
     code = request.context.base_currency
     asof = request.context.asof
-    if not request.portfolio or any(
-            not isinstance(trade, Swap) or len(trade.legs) != 1
-            or trade.legs[0].leg_type != "fixed" or trade.legs[0].currency != code
-            for trade in request.portfolio):
-        raise UnsupportedInputError("historical slice requires local single fixed legs only")
+    fixed_only = bool(request.portfolio) and all(
+        is_local_fixed(trade, code) for trade in request.portfolio)
+    if not fixed_only and (len(request.portfolio) != 2
+                           or sum(is_local_fixed(trade, code) for trade in request.portfolio) != 1):
+        raise UnsupportedInputError("historical slice requires local fixed legs or one fixed leg and one physical FX forward")
     historical_xml = Path(historical_xml)
     xml = ET.parse(historical_xml).getroot()
     setup = xml.find("Setup")
@@ -155,6 +158,26 @@ def run_fixed_historical(historical_xml: Path, ordinary_xml: Path, *,
     tenors, keys = _inventory(simulation.market)
     archive = folder / _param(analytic, "historicalScenarioFile")
     before, after = _read_window(archive, keys, start, end)
+
+    if not fixed_only:
+        portfolio_hash = _hash(request.source_files["portfolioFile"])
+        if portfolio_hash != _hash(folder / _param(setup, "portfolioFile")):
+            raise UnsupportedInputError("historical FX requires identical ordinary and historical holdings")
+        simulation_role = roles.get("simulation")
+        discount_role = roles["pricing"].objects["DiscountingCurves"].values
+        if (simulation.market.base_currency != code or simulation_role is None
+                or simulation_role.objects["DiscountingCurves"].values != discount_role):
+            raise UnsupportedInputError("historical FX requires consistent pricing and simulation discount roles")
+        market = build_eur_usd_physical_market(request)
+        if market is None:
+            raise UnsupportedInputError("historical slice requires the supported EUR/USD physical forward market")
+        result = replay_historical_fx(request, market, tenors, keys, before, after, discount_role)
+        return dict(asof=str(asof), start=str(start), end=str(end), available_at=available_at.isoformat(),
+                    cutoff=cutoff.isoformat(), currency=code, calendar=calendar_name, business_days=horizon,
+                    overlap=True, historical_period=[str(first), str(last)], scaling=1., displacement=0.,
+                    hashes={**hashes, "archive": _hash(archive), "simulation": _hash(simulation_file),
+                            "historical_config": _hash(historical_xml), "held_portfolio": portfolio_hash},
+                    **result)
 
     snapshot = load_market_snapshot(request)
     market = build_source_bound_market(request, snapshot)
