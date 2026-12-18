@@ -193,7 +193,8 @@ def _parse_capfloor(trade: ET.Element, trade_id: str, cp: str, ns: str) -> CapFl
 
 def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
                      conventions_file: Path | None = None,
-                     allow_empty: bool = False) -> tuple[Trade, ...]:
+                     allow_empty: bool = False,
+                     allow_single_fixed: bool = False) -> tuple[Trade, ...]:
     root = _xml(path)
     if root.tag != "Portfolio":
         raise UnsupportedInputError("portfolio root must be <Portfolio>")
@@ -223,6 +224,15 @@ def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
             if data is None:
                 raise ValueError("Swap trade is missing SwapData")
             legs = tuple(_parse_leg(leg) for leg in data.findall("./LegData"))
+            if allow_single_fixed and len(legs) == 1:
+                if (legs[0].leg_type != "fixed" or data.attrib
+                        or len(data) != 1 or any(
+                            child.tag not in {"Envelope", "TradeType", "SwapData"}
+                            for child in trade)):
+                    raise UnsupportedInputError(
+                        "ordinary single-leg Swap requires one plain fixed coupon leg")
+                trades.append(Swap(trade_id, cp, ns, legs))
+                continue
             if len(legs) != 2 or {leg.leg_type for leg in legs} != {"fixed", "float"}:
                 raise UnsupportedInputError("supported Swap requires exactly one fixed and one floating leg")
             if len({(leg.currency, leg.start, leg.end, leg.notional) for leg in legs}) != 1:
@@ -245,6 +255,9 @@ def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
             trades.append(_parse_capfloor(trade, trade_id, cp, ns))
         else:
             raise UnsupportedInputError(f"unsupported trade type {kind!r}; supported types are Swap, FxForward, FxSwap and CapFloor")
+    if any(isinstance(trade, Swap) and len(trade.legs) == 1 for trade in trades) and not all(
+            isinstance(trade, Swap) and len(trade.legs) == 1 for trade in trades):
+        raise UnsupportedInputError("ordinary single-fixed-leg swaps require a fixed-leg-only portfolio")
     if selected_ids is not None and {trade.trade_id for trade in trades} != set(selected_ids):
         raise UnsupportedInputError("selected portfolio trades could not be parsed")
     return tuple(trades)

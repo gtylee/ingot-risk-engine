@@ -16,7 +16,7 @@ from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.capfloor import CapFloorMarket, price_capfloor, build_optionlet_market
-from ingot.domain import CapFloorTrade, PricingResult, TradeValuation
+from ingot.domain import Swap, CapFloorTrade, PricingResult, TradeValuation
 from ingot.adapters.ore_capfloor_vol import capfloor_calibration_specs
 from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
                            evaluate_cashflows,
@@ -227,10 +227,17 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
         result = price_configured_eur_swaps(Path(ore_xml))
         write_reports(result, result.request.output_dir, result.request.reports)
         return result
-    request = read_request(Path(ore_xml))
+    request = read_request(Path(ore_xml), allow_single_fixed=True)
     snapshot = load_market_snapshot(request)
     built_market = build_source_bound_market(request, snapshot)
     specs = compile_cashflow_specs(request, index_overrides=snapshot.index_overrides)
+    # Ordinary ORE fixed-leg marks and default cashflow reports are ex-payment.
+    # Keep contractual row numbering by filtering after schedule compilation.
+    single_fixed_ids = {trade.trade_id for trade in request.portfolio
+                        if isinstance(trade, Swap) and len(trade.legs) == 1}
+    if single_fixed_ids:
+        specs = tuple(spec for spec in specs if spec.trade_id not in single_fixed_ids
+                      or spec.pay_date > request.context.asof)
     flows = evaluate_cashflows(request, specs, built_market)
     linear_trades = tuple(t for t in request.portfolio if not isinstance(t, CapFloorTrade))
     linear_result = price(request.context, linear_trades, flows, built_market)

@@ -19,7 +19,8 @@ from .ore_xml import _active, _date_ore, _param, _resolve, _xml
 def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                  trade_ids: tuple[str, ...] | None = None,
                  allow_empty_portfolio: bool = False,
-                 allow_external_pricing_engines: bool = False) -> RunRequest:
+                 allow_external_pricing_engines: bool = False,
+                 allow_single_fixed: bool = False) -> RunRequest:
     """Parse raw ORE inputs and reject unsupported active features early.
 
     The input layout is resolved relative to a case root (normally with
@@ -100,7 +101,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         raise ValueError("at least one supported active analytic is required")
     portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids,
                                  conventions_file=conventions,
-                                 allow_empty=allow_empty_portfolio)
+                                 allow_empty=allow_empty_portfolio,
+                                 allow_single_fixed=allow_single_fixed and analytic_scope is None)
     try:
         external_engine_root = case_root.parent if case_root.name.casefold() == "marketrisk" else case_root
         validate_pricing_engines(setup, input_dir,
@@ -138,6 +140,10 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         if (len(base_currency) != 3 or not base_currency.isascii()
                 or not base_currency.isalpha()):
             raise ValueError(f"invalid NPV baseCurrency {base_currency!r}")
+    if any(isinstance(trade, Swap) and len(trade.legs) == 1 for trade in portfolio):
+        declared_currency = _param(setup, "baseCurrency", base_currency).upper()
+        if portfolio_currencies != {base_currency} or declared_currency != base_currency:
+            raise UnsupportedInputError("ordinary single-fixed-leg swaps require the reporting currency")
     markets = root.find("./Markets")
     if markets is None:
         raise ValueError("ORE input is missing Markets configuration")
