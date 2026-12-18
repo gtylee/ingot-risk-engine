@@ -13,13 +13,13 @@ from ingot.adapters.original_cli_source import (
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete
-from ingot.adapters.original_cli_publisher import publish_original_cli_reports as _publish
+from ingot.adapters.original_cli_publisher import (
+    MANIFEST_FILENAME, publish_original_cli_reports as _publish,
+)
 
 from ingot.reports.chunks import ReportChunks, ReportContent
 from ingot.reports.publication import report_filename
 
-
-MANIFEST_FILENAME = "ingot_original_report_manifest.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,9 +335,9 @@ def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:
 
 
 def _build_market_risk(source: Path) -> OriginalCliReportBundle:
-    from ingot.adapters.report_inputs.market_risk_cli import build_market_risk_cli_reports
+    from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_reports
 
-    reports, active, complete, description, artifacts = build_market_risk_cli_reports(source)
+    reports, active, complete, description, artifacts = build_market_risk_reports(source)
     return _bundle("market_risk_sensitivity", source, active, reports, complete, description, artifacts)
 
 

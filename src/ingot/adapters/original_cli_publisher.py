@@ -4,11 +4,13 @@ from pathlib import Path
 
 from ingot.reports.publication import publish_report_generation
 
+MANIFEST_FILENAME = "ingot_original_report_manifest.json"
+
 
 def publish_original_cli_reports(bundle, output_dir: Path) -> dict[str, object]:
     output_dir = Path(output_dir).resolve()
     names = publish_report_generation(
-        bundle.reports, output_dir, manifest_name="ingot_original_report_manifest.json",
+        bundle.reports, output_dir, manifest_name=MANIFEST_FILENAME,
         schema="ingot-original-cli-report-manifest-v2",
         legacy_schema="ingot-original-cli-report-manifest-v1",
         metadata=bundle.generation_metadata)
