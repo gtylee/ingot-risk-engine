@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
+from ingot.adapters.risk_inputs.market_risk_cross_gamma import cross_gamma_index_dependencies
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.ore_market import RawPricingSensitivity
@@ -292,7 +293,7 @@ def reprice_market_risk_node_scope(ore_xml: Path) -> MarketRiskNodeValuation:
 
 
 def build_market_risk_rates_scope(
-    ore_xml: Path, *, trade_ids: tuple[str, ...],
+    ore_xml: Path, *, trade_ids: tuple[str, ...], include_cross_dependencies: bool = False,
 ) -> MarketRiskRatesScope:
     """Resolve selected plain swaps and their configured rate nodes from ORE XML.
 
@@ -350,6 +351,8 @@ def build_market_risk_rates_scope(
     needed_currencies = {leg.currency.upper() for trade in request.portfolio for leg in trade.legs}
     needed_indices = {leg.index for trade in request.portfolio for leg in trade.legs
                       if leg.leg_type == "float" and leg.index}
+    if include_cross_dependencies:
+        needed_indices = cross_gamma_index_dependencies(sensitivity_file, needed_currencies, needed_indices)
     selected = resolve_market_risk_sensitivity_scope(
         sensitivity_file, audit, request, set(), needed_currencies, needed_indices)
     par, align = par_controls(sensitivity_values)
@@ -367,10 +370,10 @@ def build_market_risk_rates_scope(
 
 def reprice_market_risk_rates_scope(
     ore_xml: Path,
-    *, trade_ids: tuple[str, ...],
+    *, trade_ids: tuple[str, ...], include_cross_dependencies: bool = False,
 ) -> MarketRiskRatesValuation:
     """Reprice selected plain swaps on the original configured sensitivity grid."""
-    scope = build_market_risk_rates_scope(ore_xml, trade_ids=trade_ids)
+    scope = build_market_risk_rates_scope(ore_xml, trade_ids=trade_ids, include_cross_dependencies=include_cross_dependencies)
     result = reprice_market_risk_rate_nodes(
         scope.entrypoint, scope.request, shifts=scope.sensitivity.shifts,
         registry=scope.registry, layout_version="market-risk-configured-nodes-v1",

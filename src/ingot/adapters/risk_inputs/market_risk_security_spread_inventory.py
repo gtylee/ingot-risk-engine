@@ -81,10 +81,11 @@ def _shift(node: ET.Element) -> tuple[float, str, str]:
 
 
 def build_configured_security_spread_inventory(
-    ore_xml: Path, *, trade_ids: tuple[str, ...],
+    ore_xml: Path, *, trade_ids: tuple[str, ...], market_only_par: bool = False,
 ) -> ConfiguredSecuritySpreadInventory:
     """Resolve simulated security spreads through selected market aliases and curve quotes."""
-    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids)
+    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
+                                             market_only_par=market_only_par)
     sensitivity = ET.parse(scope.sensitivity_file).getroot()
     simulation = ET.parse(scope.simulation_file).getroot()
     market_source = bind_source_file(scope.request.market_config_file, "market configuration")

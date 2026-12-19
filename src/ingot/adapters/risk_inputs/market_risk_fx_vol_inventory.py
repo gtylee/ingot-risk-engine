@@ -34,10 +34,11 @@ class ConfiguredFxVolInventory:
 
 
 def build_configured_fx_vol_inventory(
-    ore_xml: Path, *, trade_ids: tuple[str, ...],
+    ore_xml: Path, *, trade_ids: tuple[str, ...], market_only_par: bool = False,
 ) -> ConfiguredFxVolInventory:
     """Build only pairs with a selected source, simulation and shift definition."""
-    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids)
+    scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
+                                             market_only_par=market_only_par)
     simulation = ET.parse(scope.simulation_file).getroot()
     sensitivity = ET.parse(scope.sensitivity_file).getroot()
     simulated = tuple(dict.fromkeys(

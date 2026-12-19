@@ -35,7 +35,7 @@ class ConfiguredEquitySpotInventory:
 
 def build_configured_equity_spot_inventory(ore_xml: Path) -> ConfiguredEquitySpotInventory:
     """Resolve spot bases from selected physical equity curves and raw quotes."""
-    source = build_equity_risk_source(ore_xml)
+    source = build_equity_risk_source(ore_xml, require_terms=False)
     root = ET.parse(source.entrypoint).getroot()
     roles = resolve_market_roles(root, source.request.market_config_file)
     sensitivity = ET.parse(source.sensitivity_file).getroot()
