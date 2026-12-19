@@ -42,7 +42,7 @@ def build_configured_inflation_inventory(ore_xml: Path) -> ConfiguredInflationIn
     This adapter samples only configured simulation names and uses the same
     helper-aligned tenor dates as the established inflation sensitivity path.
     """
-    state = build_source_inflation_risk_market(ore_xml)
+    state = build_source_inflation_risk_market(ore_xml, require_trades=False)
     simulation = ET.parse(state.source_paths["simulation_file"]).getroot()
     sensitivity = ET.parse(state.source_paths["sensitivity_file"]).getroot()
     conventions = ET.parse(state.source_paths["conventions_file"]).getroot()

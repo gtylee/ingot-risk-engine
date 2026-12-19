@@ -33,7 +33,7 @@ class ConfiguredCreditInventory:
 
 def build_configured_credit_inventory(ore_xml: Path) -> ConfiguredCreditInventory:
     """Sample source HazardRate curves on ORE's aligned configured grid."""
-    source = read_credit_risk_source(ore_xml)
+    source = read_credit_risk_source(ore_xml, require_contracts=False)
     sensitivity = ET.parse(source.paths["sensitivityFile"]).getroot()
     simulation = ET.parse(source.paths["simulationFile"]).getroot()
     _, align = par_controls(source.sensitivity_parameters)

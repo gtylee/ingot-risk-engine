@@ -10,6 +10,7 @@ from ingot.adapters.ore_trade_input import _parse_leg, _parse_portfolio
 from ingot.adapters.ore_run_validation import validate_pricing_engines
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
+from ingot.adapters.risk_inputs.market_risk_cross_gamma import cross_gamma_index_dependencies
 from ingot.adapters.risk_inputs.market_risk_scope import (
     _active_analytic_nodes, _parameters, _safe_input_file, _output_names,
 )
@@ -39,6 +40,7 @@ class MarketRiskRatesFxScope:
     threshold: float
     align_pillars: bool
     par_sensitivity: bool
+    market_only_par: bool = False
 
 
 def _select_trades(portfolio_path: Path, requested_ids: tuple[str, ...] | None,
@@ -123,30 +125,6 @@ def _ordinary_ois_swap(node: ET.Element) -> bool:
         return False
 
 
-def _cross_gamma_index_dependencies(sensitivity_file: Path, currencies: set[str],
-                                    indices: set[str]) -> set[str]:
-    """Include configured projection axes used by selected cross-gamma filters."""
-    source = ET.parse(sensitivity_file).getroot()
-    pairs = tuple(tuple(part.strip() for part in (item.text or "").split(","))
-                  for item in source.findall("./CrossGammaFilter/Pair"))
-    candidates = {node.get("index", "") for node in source.findall("./IndexCurves/IndexCurve")}
-    candidates = {name for name in candidates if name.split("-", 1)[0] in currencies}
-    result = set(indices)
-    while True:
-        selected = {f"DiscountCurve/{ccy}" for ccy in currencies} | {
-            f"IndexCurve/{index}" for index in result}
-        additional = set()
-        for pair in pairs:
-            if len(pair) != 2:
-                raise UnsupportedSensitivityError("invalid configured cross-gamma pair")
-            for left, right in (pair, pair[::-1]):
-                if any(item.startswith(left) for item in selected):
-                    additional.update(name for name in candidates if f"IndexCurve/{name}".startswith(right))
-        if additional <= result:
-            return result
-        result.update(additional)
-
-
 def _option_only_dependencies(portfolio_path: Path, base_currency: str):
     """Resolve currencies, FX pairs, and projection indices from option contracts."""
     root = ET.parse(portfolio_path).getroot()
@@ -190,6 +168,7 @@ def build_market_risk_rates_fx_scope(
     additional_index_names: tuple[str, ...] = (), include_swap_extensions: bool = False,
     additional_currencies: tuple[str, ...] = (),
     include_ordinary_ois: bool = False,
+    market_only_par: bool = False,
 ) -> MarketRiskRatesFxScope:
     """Resolve selected plain swaps/FX forwards plus all par curve dependencies."""
     entrypoint = Path(ore_xml).resolve()
@@ -211,8 +190,10 @@ def build_market_risk_rates_fx_scope(
     par, align = par_controls(controls)
     selected, excluded = _select_trades(portfolio_path, trade_ids,
                                         include_ordinary_ois=include_ordinary_ois)
+    if market_only_par and (not par or trade_ids != () or selected):
+        raise UnsupportedSensitivityError("market-only par mode requires an explicit empty trade selection and par conversion")
     fx_ids = tuple(trade.trade_id for trade in selected if isinstance(trade, FXForward))
-    if par and not fx_ids:
+    if par and not fx_ids and not market_only_par:
         raise UnsupportedSensitivityError("expanded cross-currency risk slice requires selected FX forwards")
     option_currencies, option_pairs, option_indices = (set(), set(), set()) if par else _option_only_dependencies(
         portfolio_path, (source.findtext("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']") or "").strip().upper())
@@ -220,9 +201,10 @@ def build_market_risk_rates_fx_scope(
     # Resolve the same file and FX settlements first, then attach parsed,
     # engine-validated plain swap terms to the risk-only typed request.
     request = read_request(entrypoint, analytic_scope=frozenset({"npv"}),
-                           trade_ids=fx_ids if par else (), allow_empty_portfolio=not par,
-                           allow_external_pricing_engines=not par)
-    if par:
+                           trade_ids=fx_ids if par and not market_only_par else (),
+                           allow_empty_portfolio=not par or market_only_par,
+                           allow_external_pricing_engines=not par or market_only_par)
+    if par and not market_only_par:
         validate_pricing_engines(setup, request.input_dir,
                                  {"Swap", "FxForward"} if any(isinstance(t, Swap) for t in selected)
                                  else {"FxForward"})
@@ -278,7 +260,7 @@ def build_market_risk_rates_fx_scope(
         currencies, par_indices = cross_currency_par_dependencies(
             sensitivity_file, request.conventions_file, currencies, sim_base)
         indices.update(par_indices)
-    indices = _cross_gamma_index_dependencies(sensitivity_file, currencies, indices)
+    indices = cross_gamma_index_dependencies(sensitivity_file, currencies, indices)
     pairs = ({frozenset((sim_base, currency)) for currency in currencies if currency != sim_base}
              if par else option_pairs)
     risk = resolve_market_risk_sensitivity_scope(
@@ -297,4 +279,4 @@ def build_market_risk_rates_fx_scope(
     return MarketRiskRatesFxScope(
         entrypoint, request, sensitivity_file, simulation_file, risk.registry, risk.sensitivity,
         tuple(t.trade_id for t in selected), excluded, excluded_factors, outputs,
-        tuple(controls.items()), threshold, align, par)
+        tuple(controls.items()), threshold, align, par, market_only_par)

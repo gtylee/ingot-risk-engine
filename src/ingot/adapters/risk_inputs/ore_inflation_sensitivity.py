@@ -35,7 +35,7 @@ from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
 from ingot.adapters.ore_swap_portfolio import _text
 from ingot.adapters.ore_trade_input import _use_at_par_coupons_trades
 from ingot.adapters.product_inputs.ore_inflation_swap import read_ore_inflation_swaps
-from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import _cross_gamma_index_dependencies
+from ingot.adapters.risk_inputs.market_risk_cross_gamma import cross_gamma_index_dependencies
 from ingot.adapters.source_binding import bind_source_file
 from ingot.conventions.daycounts import day_counter
 from ingot.conventions.indices import resolve_index
@@ -77,7 +77,7 @@ def build_source_inflation_risk_market(
         contracts = read_ore_inflation_swaps(raw_portfolio.contents)
         live = {contract.floating_leg.terms.index_name for contract in contracts}
         currencies = {contract.currency for contract in contracts}
-        extra_indices = tuple(sorted(_cross_gamma_index_dependencies(sensitivity.path, currencies, live) - live))
+        extra_indices = tuple(sorted(cross_gamma_index_dependencies(sensitivity.path, currencies, live) - live))
     portfolio = build_source_inflation_portfolio(
         ore_xml, market_role="sensitivity", additional_projection_indices=extra_indices,
         require_trades=require_trades)
