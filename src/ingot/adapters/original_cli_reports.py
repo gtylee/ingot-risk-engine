@@ -13,7 +13,7 @@ from ingot.adapters.original_cli_source import (
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot.errors import UnsupportedScenarioRuleError
-from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete
+from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete, artifacts_complete
 from ingot.adapters.original_cli_publisher import (
     MANIFEST_FILENAME, publish_original_cli_reports as _publish,
 )
@@ -316,9 +316,8 @@ def _build_linear_lgm(source: Path) -> OriginalCliReportBundle:
             raise ValueError("native linear and ordinary report filenames collide")
         reports.update(computed)
         artifacts.extend(path_artifacts)
-    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
     return cal.attach_source_calibration_reports(_bundle(lane, source, ordinary.requested_analytics,
-                   reports, complete,
+                   reports, artifacts_complete(artifacts),
                    ("active CSA CVA diagnostic"
                     if any(r["name"]=="active_csa_native_xva" for r in artifacts) else
                     "original raw FX/FRA/capfloor inactive-CSA static credit and named funding"),
@@ -330,8 +329,8 @@ def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:
         build_observation_exercise_cli_artifacts,
     )
     reports, artifacts, requested = build_observation_exercise_cli_artifacts(source)
-    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
-    return _bundle("exposure_observation_exercise", source, requested, reports, complete,
+    return _bundle("exposure_observation_exercise", source, requested, reports,
+                   artifacts_complete(artifacts),
                    "source-configured observation exercise and unilateral CVA, complete or explicitly scoped", artifacts)
 
 
@@ -347,8 +346,7 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
 
     reports, artifacts, requested = build_mpor_cli_artifacts(source, manifest_name=MANIFEST_FILENAME)
     capability = select_original_cli_capability(source)
-    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
-    return _bundle(capability, source, requested, reports, complete,
+    return _bundle(capability, source, requested, reports, artifacts_complete(artifacts),
                    "source-bound predecessor and native Symmetric collateral static XVA", artifacts)
 
 

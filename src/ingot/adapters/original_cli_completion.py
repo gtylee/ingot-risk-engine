@@ -3,6 +3,11 @@
 from collections.abc import Mapping, Sequence
 
 
+def artifacts_complete(artifacts: Sequence[Mapping[str, object]]) -> bool:
+    """Check the status of every requested artifact, including supplemental outputs."""
+    return all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+
+
 def core_analytics_complete(
     requested_analytics: Sequence[str], artifacts: Sequence[Mapping[str, object]],
 ) -> bool:

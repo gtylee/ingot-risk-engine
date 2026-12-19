@@ -5,6 +5,7 @@ from math import isfinite
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.original_cli_completion import artifacts_complete
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
@@ -200,5 +201,5 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     for item in receipts:
         if item != bind_source_file(item.path, "rates-only MarketRisk input"):
             raise ValueError("rates-only MarketRisk source changed during report preparation")
-    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+    complete = artifacts_complete(artifacts)
     return files, active, complete, "source-selected single-currency rates sensitivity", artifacts
