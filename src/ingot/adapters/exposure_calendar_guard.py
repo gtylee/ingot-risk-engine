@@ -1,7 +1,7 @@
 """Reject unrepresented calendar adjustments before original Exposure valuation."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,18 +11,25 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_calendar_adjustments import parse_calendar_adjustments
 from ingot.adapters.ore_exposure_source import _parameter
 from ingot.adapters.source_binding import BoundSourceFile, bind_source_file
-from ingot.conventions.calendar_adjustments import require_inert_calendar_adjustments
+from ingot.conventions.calendar_adjustments import (
+    CalendarAdjustment, EffectiveCalendarAdjustment, _in_isolated_cli_calendar_worker,
+    applied_calendar_adjustments, require_inert_calendar_adjustments,
+)
 from ingot.conventions.ore_calendar_aliases import resolve_exact_ore_primitive_calendar
 from ingot.errors import UnsupportedInputError
 
 
+LINEAR_EXPOSURE = "exposure_linear_lgm_original"
+
+
 @dataclass(frozen=True, slots=True)
 class ExposureCalendarPreflight:
-    """The raw entrypoint and optional inert calendar bytes proved before pricing."""
+    """The raw entrypoint and optional calendar bytes proved before pricing."""
 
     entrypoint: BoundSourceFile
     calendar_path: Path | None = None
     calendar: BoundSourceFile | None = None
+    adjustments: tuple[CalendarAdjustment, ...] = ()
 
     def assert_sources_unchanged(self) -> None:
         current = bind_source_file(self.entrypoint.path, "Exposure entrypoint")
@@ -34,8 +41,8 @@ class ExposureCalendarPreflight:
                 raise UnsupportedInputError("Exposure calendarAdjustment changed after preflight")
 
 
-def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
-    """Prove absent or strictly inert raw Exposure calendar setup before valuation."""
+def _bind_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
+    """Bind and validate the raw Exposure calendar input without mutating calendars."""
     entry = bind_source_file(source, "Exposure entrypoint")
     root = ET.fromstring(entry.contents)
     setups = root.findall("Setup")
@@ -58,12 +65,31 @@ def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
         adjustments = parse_calendar_adjustments(
             calendar.contents, strict_iso_dates=True, exact_native_names=True,
         )
-        require_inert_calendar_adjustments(
-            adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar,
-        )
     except (ET.ParseError, ValueError, TypeError, OSError) as exc:
         raise UnsupportedInputError(f"Exposure calendarAdjustment preflight: {exc}") from exc
-    return ExposureCalendarPreflight(entry, calendar_path, calendar)
+    return ExposureCalendarPreflight(entry, calendar_path, calendar, adjustments)
+
+
+def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
+    """Prove absent or strictly inert raw Exposure calendar setup before valuation."""
+    proof = _bind_exposure_calendars(source)
+    try:
+        require_inert_calendar_adjustments(
+            proof.adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar,
+        )
+    except ValueError as exc:
+        raise UnsupportedInputError(f"Exposure calendarAdjustment preflight: {exc}") from exc
+    return proof
+
+
+def needs_exposure_calendar_worker(source: Path) -> bool:
+    try:
+        preflight_exposure_calendars(source)
+    except UnsupportedInputError as exc:
+        if isinstance(exc.__cause__, EffectiveCalendarAdjustment):
+            return True
+        # The ordinary Exposure preflight owns malformed-source diagnostics.
+    return False
 
 # Immutable data for the current public report preparation only. Standalone
 # source/model reads have no binding and retain their existing behavior.
@@ -77,19 +103,24 @@ def exposure_calendar_preflight(source: Path, capability: str) -> Iterator[None]
     if not (capability.startswith("exposure_") or capability in {"equity_mixed_xva", "ordinary_ccs_pricing"}):
         yield
         return
-    proof = preflight_exposure_calendars(source)
-    token = _BOUND.set(proof)
-    try:
-        yield
-        proof.assert_sources_unchanged()
-    finally:
-        _BOUND.reset(token)
+    isolated = capability == LINEAR_EXPOSURE and _in_isolated_cli_calendar_worker()
+    proof = _bind_exposure_calendars(source) if isolated else preflight_exposure_calendars(source)
+    scope = applied_calendar_adjustments(
+        proof.adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar, require_pristine=True,
+    ) if isolated else nullcontext()
+    with scope:
+        token = _BOUND.set(proof)
+        try:
+            yield
+            proof.assert_sources_unchanged()
+        finally:
+            _BOUND.reset(token)
 
 
 def exposure_calendar_source(
     path: Path | None, *, entrypoint: Path | None = None,
 ) -> tuple[bytes | None, bool]:
-    """Return raw source and whether this transaction proved it inert."""
+    """Return raw source and whether the transaction proved it inert or has already applied it."""
     proof = _BOUND.get()
     if proof is None or entrypoint is None or entrypoint.resolve() != proof.entrypoint.path:
         return (None if path is None else path.read_bytes()), False

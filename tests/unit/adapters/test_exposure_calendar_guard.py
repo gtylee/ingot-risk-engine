@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from hashlib import sha256
 from pathlib import Path
 
@@ -241,3 +243,68 @@ def test_deterministic_adjustment_parser_retains_its_existing_name_handling(tmp_
     assert read_calendar_adjustments(source.with_name("adjustments.xml")) == (
         ("target", ("2016-02-06",), ("2016-02-08",)),
     )
+
+
+def test_effective_chf_is_selected_for_only_the_linear_exposure_worker(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from ingot.adapters import ordinary_calendar_dispatch
+    from ingot.adapters import ore_swap_request
+
+    source = _case(tmp_path, _adjust(name="CHF", holidays="<Date>2019-12-24</Date>"))
+    monkeypatch.setattr(ore_swap_request, "requires_fixing_aware_swap_contract", lambda _: False)
+    monkeypatch.setattr(reports, "select_original_cli_capability", lambda _: "market_risk_sensitivity")
+    launches = []
+    monkeypatch.setattr(ordinary_calendar_dispatch.subprocess, "run",
+                        lambda args, **kwargs: launches.append(args) or SimpleNamespace(returncode=0))
+    assert ordinary_calendar_dispatch.launch_if_needed(source, "numpy") is None
+    monkeypatch.setattr(reports, "select_original_cli_capability", lambda _: "exposure_linear_lgm_original")
+    assert ordinary_calendar_dispatch.launch_if_needed(source, "numpy") == 0
+    assert launches == [[sys.executable, "-m", "ingot._calendar_worker", str(source),
+                         "--scenario-backend", "numpy"]]
+    assert ql.Switzerland().isBusinessDay(ql.Date(24, 12, 2019))
+
+
+def test_isolated_chf_override_reaches_the_process_calendar_and_restores(tmp_path):
+    import ingot
+
+    data = _adjust(name="CHF", holidays="<Date>2019-12-24</Date>")
+    source = _case(tmp_path, data)
+    child = """
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import QuantLib as ql
+from ingot.adapters.exposure_calendar_guard import exposure_calendar_preflight
+from ingot.adapters.scenario_inputs.ore_exposure_calendar import (
+    read_calendar_adjustments, resolve_process_calendar,
+)
+from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
+
+source = Path(sys.argv[1])
+holiday = ql.Date(24, 12, 2019)
+swiss = ql.Switzerland()
+assert swiss.isBusinessDay(holiday)
+grid = SimpleNamespace(kind="uniform", count=1, spacing=SimpleNamespace(amount=1, unit="M"))
+try:
+    with _isolated_cli_calendar_worker():
+        with exposure_calendar_preflight(source, "exposure_linear_lgm_original"):
+            assert swiss.isHoliday(holiday)
+            adjustments, raw = read_calendar_adjustments(
+                source.with_name("adjustments.xml"), ("CHF",), entrypoint=source,
+            )
+            assert adjustments == () and raw == source.with_name("adjustments.xml").read_bytes()
+            calendar = resolve_process_calendar(("CHF",), date(2019, 12, 23), grid, adjustments)
+            assert calendar.advance(ql.Date(23, 12, 2019), 1, ql.Days) == ql.Date(27, 12, 2019)
+            raise RuntimeError("exercise cleanup")
+except RuntimeError as exc:
+    assert str(exc) == "exercise cleanup"
+assert swiss.isBusinessDay(holiday)
+"""
+    package = Path(ingot.__file__).resolve().parent.parent
+    bootstrap = f"import sys; sys.path.insert(0, {str(package)!r})\n"
+    result = subprocess.run([sys.executable, "-I", "-c", bootstrap + child, str(source)],
+                            capture_output=True, text=True, check=False, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert ql.Switzerland().isBusinessDay(ql.Date(24, 12, 2019))

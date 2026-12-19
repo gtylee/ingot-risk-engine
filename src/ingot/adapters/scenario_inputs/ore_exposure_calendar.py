@@ -87,10 +87,10 @@ def resolve_process_calendar(tokens: tuple[str, ...], asof: date, grid_input, ad
 
 def read_calendar_adjustments(path: Path | None, tokens: tuple[str, ...], *,
                               entrypoint: Path | None = None):
-    raw, inert = exposure_calendar_source(path, entrypoint=entrypoint)
-    if raw is None or inert:
-        # Preserve source provenance without reparsing exact native aliases
-        # through the standalone model's normalized adjustment grammar.
+    raw, handled = exposure_calendar_source(path, entrypoint=entrypoint)
+    if raw is None or handled:
+        # The report transaction proved a no-op or already adjusted the base
+        # calendars. Preserve provenance and avoid applying an override twice.
         return (), raw
     root = ET.fromstring(raw)
     if root.tag != "CalendarAdjustments":
