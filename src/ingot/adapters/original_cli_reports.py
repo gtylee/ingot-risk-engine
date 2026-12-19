@@ -12,6 +12,7 @@ from ingot.adapters.original_cli_source import (
     configured_curvebuilding_scope, equity_mixed_xva_candidate, generic_linear_exposure_candidate,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
+from ingot.errors import UnsupportedScenarioRuleError
 from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete
 from ingot.adapters.original_cli_publisher import (
     MANIFEST_FILENAME, publish_original_cli_reports as _publish,
@@ -406,11 +407,15 @@ def build_original_cli_reports(
 
     try:
         with exposure_calendar_preflight(source, capability):
+            if not linear:
+                return prepare()
             try:
                 bundle = prepare()
             except Exception as exc:
                 bundle = failed(exc)
-            return loader.attach_source_loader_snapshots(bundle) if linear else bundle
+            return loader.attach_source_loader_snapshots(bundle)
+    except UnsupportedScenarioRuleError:
+        raise
     except Exception as exc:
         return failed(exc)
 

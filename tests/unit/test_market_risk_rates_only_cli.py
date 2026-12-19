@@ -1,14 +1,21 @@
 """Public CLI coverage for the rates-only MarketRisk publication boundary."""
+from hashlib import sha256
 from pathlib import Path
 import csv
 import json
+import os
 import shutil
+import subprocess
+import sys
 from xml.etree import ElementTree as ET
+
+import pytest
 
 from ingot.cli import main
 
 
-def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle(tmp_path):
+@pytest.fixture
+def rates_only_case(tmp_path):
     fixtures = Path(__file__).resolve().parents[1] / "fixtures"
     examples = tmp_path / "Examples"
     shutil.copytree(fixtures / "ore_mpor_predecessor/Examples/Input", examples / "Input")
@@ -22,36 +29,59 @@ def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle
             portfolio.getroot().remove(trade)
     assert len(portfolio.getroot()) == 1
     portfolio.write(p)
-    baseline = entry.read_bytes()
+    return entry
 
+
+def _configure_case(entry, risk_active, toggle, destination):
+    root = ET.parse(entry)
+    root.find("./Setup/Parameter[@name='outputPath']").text = f"Output/{destination}"
+    root.find("./Analytics/Analytic[@type='sensitivity']/Parameter[@name='active']").text = risk_active
+    curves = root.find("./Analytics/Analytic[@type='curves']")
+    curves.find("Parameter[@name='active']").text = "N"
+    if toggle is not None:
+        ET.SubElement(curves, "Parameter", name="outputTodaysMarketCalibration").text = toggle
+    path = entry.with_name(f"{destination}.xml")
+    root.write(path)
+    return path
+
+
+def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle(rates_only_case):
+    inputs = rates_only_case.parent
     for name, risk_active, toggle, exit_code in (
         ("ordinary", "N", "N", 0), ("combined", "Y", "N", 0), ("default", "Y", None, 0)
     ):
-        root = ET.fromstring(baseline)
-        root.find("./Setup/Parameter[@name='outputPath']").text = f"Output/{name}"
-        root.find("./Analytics/Analytic[@type='sensitivity']/Parameter[@name='active']").text = risk_active
-        curves = root.find("./Analytics/Analytic[@type='curves']")
-        curves.find("Parameter[@name='active']").text = "N"
-        if toggle is not None:
-            ET.SubElement(curves, "Parameter", name="outputTodaysMarketCalibration").text = toggle
-        ET.ElementTree(root).write(entry)
+        entry = _configure_case(rates_only_case, risk_active, toggle, name)
         assert main([str(entry)]) == exit_code
         out = inputs.parent / "Output" / name
         if name == "ordinary":
             ordinary = {key: (out / key).read_bytes() for key in ("npv.csv", "flows.csv")}
             continue
         assert all((out / key).read_bytes() == value for key, value in ordinary.items())
-        with (out / "sensitivity.csv").open() as f:
-            assert len(list(csv.DictReader(f))) == 67
-        with (out / "parsensitivity.csv").open() as f:
-            assert len(list(csv.DictReader(f))) == 11
+        # All printed rows and headers of the pinned bf423b2b ORE reports.
+        # Sort records so row ordering and platform line endings are immaterial.
+        for filename, count, expected in (
+            ("sensitivity.csv", 67, "fb502336c8f1957ac0e6899180233d47a086fc1b982994f1eeaaeaf34738eae3"),
+            ("parsensitivity.csv", 11, "b05049980c990479b1cec728bc9287806036e5d4cbd8659a26f82344b61c1604"),
+            ("scenario.csv", 1491, "ffe02570927a9429c69a8c883586208f0e02da4cb628ff707849788f69438725"),
+        ):
+            with (out / filename).open(newline="") as stream:
+                header, *rows = csv.reader(stream)
+            canonical = json.dumps([header, *sorted(rows)], separators=(",", ":")).encode()
+            assert len(rows) == count and sha256(canonical).hexdigest() == expected, filename
         manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
+        assert manifest["core_analytics_complete"] is True
         assert manifest["complete"] == (toggle == "N")
+        assert manifest["complete"] == all(a["status"] == "COMPLETE" for a in manifest["artifacts"]
+                                          if a["requested"])
         calibration = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
         assert calibration["status"] == ("DEFERRED" if toggle is None else "NOT_REQUESTED")
+        assert calibration["requested"] == (toggle is None)
+        assert calibration["deferred_files"] == (["todaysmarketcalibration.csv",
+                                                  "todaysmarketcalibration_cashflows.csv"] if toggle is None else [])
+        assert calibration["output_files"] == []
         assert not list(out.glob("todaysmarketcalibration*.csv"))
         assert (out / "jacobi.csv").exists()
-        for filename, count in (("scenario.csv", 1491), ("scenario_par_rates.csv", 80),
+        for filename, count in (("scenario_par_rates.csv", 80),
                                 ("jacobi.csv", 869), ("jacobi_inverse.csv", 912),
                                 ("sensitivity_config.csv", 436)):
             assert len((out / filename).read_text().splitlines()) == count + 1
@@ -61,7 +91,6 @@ def test_mixed_and_fx_requests_keep_the_existing_market_risk_owner(monkeypatch, 
     from ingot.adapters.original_cli_source import _portfolio_types
     from ingot.adapters.report_inputs import market_risk_cli, market_risk_rates_only_cli
     from ingot.errors import UnsupportedInputError
-    import pytest
 
     entry = tmp_path / "ore.xml"
     entry.write_text("<ORE/>")
@@ -96,3 +125,75 @@ def test_rates_closure_refuses_cross_selector_outside_selected_market(tmp_path):
         SimpleNamespace(key=SimpleNamespace(kind="INDEX_CURVE", qualifier="EUR-EURIBOR-6M")),
     ]
     assert not _supported_rate_closure(config, "EUR", shifts)
+
+
+def test_selected_curve_algebra_refuses_before_replacing_any_outputs(rates_only_case, capsys):
+    entry = _configure_case(rates_only_case, "Y", "N", "guard")
+    market = entry.with_name("simulation.xml")
+    root = ET.parse(market)
+    algebra = ET.SubElement(root.find("Market"), "CurveAlgebra")
+    algebra.append(ET.fromstring(
+        "<Curve><Key>DiscountCurve/EUR</Key><Operation><Type>Spreaded</Type><Arguments>"
+        "<Argument>IndexCurve/EUR-EURIBOR-6M,-0.40</Argument></Arguments></Operation></Curve>"
+    ))
+    root.write(market)
+    output = entry.parent.parent / "Output/guard"
+    for existing in (False, True):
+        if existing:
+            output.mkdir(parents=True)
+            (output / "npv.csv").write_bytes(b"previous pricing")
+            (output / "ingot_original_report_manifest.json").write_bytes(b"previous generation")
+        before = {p.name: p.read_bytes() for p in output.glob("*")}
+        assert main([str(entry)]) != 0
+        assert "active CurveAlgebra" in capsys.readouterr().out
+        assert output.exists() == existing
+        assert {p.name: p.read_bytes() for p in output.glob("*")} == before
+
+
+def _keyed_rows(path, keys):
+    with path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    keyed = {tuple(row[k] for k in keys): row for row in rows}
+    assert len(keyed) == len(rows), path
+    return keyed
+
+
+@pytest.mark.skipif(not os.environ.get("INGOT_RATES_ONLY_ORE_REPORTS"),
+                    reason="requires the pinned one-swap ORE reference reports and installed wheel")
+def test_installed_rates_only_cli_against_pinned_reports(rates_only_case):
+    """Point INGOT_RATES_ONLY_ORE_REPORTS at the public one-swap native Output/Sensi."""
+    oracle = Path(os.environ["INGOT_RATES_ONLY_ORE_REPORTS"])
+    cli = Path(sys.executable).with_name("ingot")
+    case = rates_only_case.parent.parent
+    ordinary = {}
+    for name, risk, flag in (("ordinary", "N", "N"), ("off", "Y", "N"), ("default", "Y", None)):
+        entry = _configure_case(rates_only_case, risk, flag, name)
+        env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        subprocess.run([cli, entry.relative_to(case)], cwd=case, env=env, check=True)
+        out = case / "Output" / name
+        pricing = {f: (out / f).read_bytes() for f in ("npv.csv", "flows.csv")}
+        if name == "ordinary":
+            ordinary = pricing
+            continue
+        assert ordinary == pricing
+        rows = _keyed_rows(out / "flows.csv", ("#TradeId", "LegNo", "CashflowNo", "PayDate", "FlowType"))
+        assert len(rows) == 60
+        manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
+        assert manifest["core_analytics_complete"] and manifest["complete"] == (flag == "N")
+        assert manifest["report_sha256"] == {f.name: sha256(f.read_bytes()).hexdigest() for f in out.glob("*.csv")}
+        for filename, keys, count in (
+            ("scenario.csv", ("#TradeId", "Factor", "Up/Down"), 1491),
+            ("sensitivity.csv", ("#TradeId", "Factor_1", "Factor_2"), 67),
+            ("parsensitivity.csv", ("#TradeId", "Factor_1", "Factor_2"), 11),
+            ("scenario_par_rates.csv", ("#ParKey",), 80),
+            ("sensitivity_config.csv", ("#Key",), 436),
+        ):
+            actual = _keyed_rows(out / filename, keys)
+            assert len(actual) == count and actual == _keyed_rows(oracle / filename, keys)
+        for filename, keys, field, count, tolerance in (
+            ("jacobi.csv", ("#ParFactor", "RawFactor"), "ParSensitivity", 869, 5e-12),
+            ("jacobi_inverse.csv", ("#RawFactor(z)", "ParFactor(c)"), "dz/dc", 912, 2e-9),
+        ):
+            reference, actual = (_keyed_rows(d / filename, keys) for d in (oracle, out))
+            assert len(actual) == count and actual.keys() == reference.keys()
+            assert max(abs(float(row[field]) - float(reference[k][field])) for k, row in actual.items()) < tolerance

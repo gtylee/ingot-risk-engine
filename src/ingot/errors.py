@@ -5,6 +5,10 @@ class UnsupportedInputError(ValueError):
     """A request uses an input feature outside the implemented contract."""
 
 
+class UnsupportedScenarioRuleError(UnsupportedInputError):
+    """The selected scenario rule has no valuation owner; abort before publication."""
+
+
 class MarketSelectionError(ValueError):
     """A selected ORE market role is ambiguous or lacks a declared object."""
 

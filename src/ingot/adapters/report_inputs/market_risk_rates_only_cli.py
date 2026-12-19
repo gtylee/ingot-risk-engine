@@ -14,6 +14,7 @@ from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.risk_inputs.market_risk_scope import _safe_input_file, reprice_market_risk_rates_scope
 from ingot.adapters.source_binding import bind_source_file
+from ingot.errors import UnsupportedScenarioRuleError
 from ingot.ore_definitions.curves import CurvesRequest
 from ingot.pricing import price
 from ingot.reports.native_market_risk import (
@@ -98,14 +99,9 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     threshold = float(risk.parameter("outputSensitivityThreshold", "0.000001"))
     if not isfinite(threshold) or threshold < 0:
         raise ValueError("invalid rates-only MarketRisk output threshold")
-    curve_nodes = root.findall("./Analytics/Analytic[@type='curves']")
-    if len(curve_nodes) > 1:
-        raise ValueError("ambiguous curves analytic")
-    # Pinned ORE reads this flag even when curves itself is inactive.
-    curve_params = {n.get("name"): (n.text or "").strip()
-                    for node in curve_nodes for n in node.findall("./Parameter")}
-    if len(curve_params) != sum(len(node.findall("./Parameter")) for node in curve_nodes):
-        raise ValueError("ambiguous curves parameters")
+    # ORE reads the companion flag even on an inactive curves analytic.
+    curves = report.by_name.get("curves")
+    curve_params = curves.parameters if curves else {}
     calibration = CurvesRequest.from_parameters({**curve_params, "active": "Y"}).output_todays_market_calibration
     if root.findtext("./Setup/Parameter[@name='calendarAdjustment']"):
         raise ValueError("rates-only MarketRisk does not support calendar overrides")
@@ -123,18 +119,22 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     names["inventory"] = "sensitivity_config.csv"
     if "par" in names:
         names["quotes"] = "scenario_par_rates.csv"
-    reserved = ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")
-    destinations = (*names.values(), *reserved)
+    calibration_files = ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")
+    destinations = (*names.values(), *calibration_files)
     if any(not report_filename(name) for name in destinations) or len(
         {name.casefold() for name in destinations}
     ) != len(destinations):
         raise ValueError("unsafe or colliding rates-only report destinations")
 
+    scenario_market = _safe_input_file(ordinary.input_dir, risk.parameter("marketConfigFile", ""), "sensitivity market")
     receipts = tuple(bind_source_file(path, "rates-only MarketRisk input") for path in (
         source, *ordinary.source_files.values(),
         _safe_input_file(ordinary.input_dir, risk.parameter("sensitivityConfigFile", ""), "sensitivity config"),
-        _safe_input_file(ordinary.input_dir, risk.parameter("marketConfigFile", ""), "sensitivity market"),
+        scenario_market,
     ))
+    if any(len(section) or (section.text or "").strip()
+           for section in ET.parse(scenario_market).findall("./Market/CurveAlgebra")):
+        raise UnsupportedScenarioRuleError("rates-only MarketRisk does not own active CurveAlgebra")
     # Same pricing market, contractual projection and renderers as ordinary CLI.
     snapshot = load_market_snapshot(ordinary)
     market = build_source_bound_market(ordinary, snapshot)
@@ -184,18 +184,21 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
                           ("inverse", "jacobi_inverse")):
             if kind in names:
                 add(kind, matrices[key], status=status)
-    for kind in ("curves", "inventory", "quotes", "jacobian", "inverse"):
-        if kind in names and names[kind] not in files:
-            analytic = "curves" if kind == "curves" else "sensitivity"
+    for kind, filename in names.items():
+        if filename not in files:
+            analytic = kind if kind in {"npv", "cashflow", "curves"} else "sensitivity"
             blocker = "rates-only curves output is unavailable" if kind == "curves" else reason
-            artifacts.append(dict(name=f"analytic_output:{analytic}/{names[kind]}", analytic=analytic,
-                                  requested=True, status="DEFERRED", output_files=(), blockers=(blocker,)))
+            artifacts.append(dict(name=f"analytic_output:{analytic}/{filename}", analytic=analytic,
+                                  requested=True, status="DEFERRED", output_files=(), deferred_files=(filename,),
+                                  blockers=(blocker or "requested report is unavailable",)))
     artifacts.append(dict(name="analytic:sensitivity", analytic="sensitivity", requested=True,
                           status=status, output_files=(), blockers=(reason,) if reason else ()))
     artifacts.append(dict(name="market_calibration", analytic="curves", requested=calibration,
                           status="DEFERRED" if calibration else "NOT_REQUESTED", output_files=(),
+                          deferred_files=calibration_files if calibration else (),
                           blockers=("complete today's-market companion coverage is unavailable",) if calibration else ()))
     for item in receipts:
         if item != bind_source_file(item.path, "rates-only MarketRisk input"):
             raise ValueError("rates-only MarketRisk source changed during report preparation")
-    return files, active, complete_risk and not calibration and "curves" not in names, "source-selected single-currency rates sensitivity", artifacts
+    complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+    return files, active, complete, "source-selected single-currency rates sensitivity", artifacts
