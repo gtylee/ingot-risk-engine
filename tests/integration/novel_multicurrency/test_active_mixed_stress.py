@@ -93,7 +93,14 @@ def test_native_active_mixed_netting_economics(original_sources,tmp_path,variant
     raw,native_xva,profiles,collateral_activity = _native_scope(native,trades,samples)
     out = case/"Output"
     receipt=json.loads((out/"ingot_original_report_manifest.json").read_text())
-    assert run.returncode == 0 and receipt["error"] is None and receipt["complete"]
+    assert run.returncode == 0 and receipt["error"] is None
+    assert receipt["core_analytics_complete"] and not receipt["complete"]
+    calibration = next(row for row in receipt["artifacts"] if row["name"] == "market_calibration")
+    assert calibration["status"] == "DEFERRED"
+    assert not calibration["output_files"]
+    assert set(calibration["unavailable_native_outputs"]) == {
+        "todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv",
+    }
     active_report=next(row for row in receipt["artifacts"] if row["name"]=="active_csa_native_xva")
     assert active_report["status"]=="COMPLETE"
     assert (out/"xva.csv").is_file() and (out/"netcube.csv").is_file()
