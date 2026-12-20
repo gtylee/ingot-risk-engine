@@ -47,6 +47,29 @@ def _report_pass(roots, graph, sections, already_reported):
     return tuple(rows)
 
 
+_REPORT_SECTIONS = ("DiscountingCurves", "YieldCurves", "IndexForwardingCurves")
+
+
+def _common_default_report_sections(assembly, pricing, xva):
+    """Prove the actual independent root receipts share native report maps."""
+    market_path = assembly.source_files["marketConfigFile"]
+    market = resolve_pricing_configuration(market_path, "default")
+    defaults = {key: market.objects[key].values for key in _REPORT_SECTIONS}
+    # In pinned ORE, PricingAnalyticImpl/XvaAnalyticImpl each take
+    # inputs_->todaysMarketParams(); MarketCalibrationReportBase maps the
+    # three nominal families against Market::defaultConfiguration. Limit the
+    # replay to role maps that agree exactly with those default bindings;
+    # we do not infer what alternate-role lazy lookups might build.
+    for role_name, inventory in (("pricing", pricing), ("simulation", xva)):
+        role = assembly.roles[role_name].selector
+        if (role.requested_configuration != role.selected_configuration
+                or inventory.configuration != role.selected_configuration
+                or inventory.market_config_sha256 != assembly.source_sha256["marketConfigFile"]
+                or any(role.objects[key].values != default for key, default in defaults.items())):
+            raise ValueError(f"unproved native nominal report mapping for {role_name}")
+    return defaults
+
+
 def nominal_report_lookup_evidence(assembly, pricing, xva):
     """Explain nominal selection from completed paths and successful build edges.
 
@@ -55,8 +78,7 @@ def nominal_report_lookup_evidence(assembly, pricing, xva):
     """
     try:
         assembly.assert_sources_unchanged()
-        market = resolve_pricing_configuration(assembly.source_files["marketConfigFile"], "default")
-        defaults = {key: mapping.values for key, mapping in market.objects.items()}
+        defaults = _common_default_report_sections(assembly, pricing, xva)
         graph = assembly.selected_curve_dependencies
         reported = set()
         rows = {}

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.ore_equity_source_xml import source_boolean
+from ingot.adapters.ore_equity_source_xml import source_boolean, unique_node
 
 from ingot.adapters.report_inputs.source_calibration_reports import (
     CALIBRATION_COVERAGE_FILENAME, build_requested_source_calibration_reports,
@@ -13,6 +13,19 @@ from ingot.adapters.report_inputs.source_calibration_reports import (
 from ingot.adapters.report_inputs.source_calibration_canonical import assemble_canonical_calibration
 from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
+
+
+def _deferred_lazy_market_blocker(source: ET.Element) -> str | None:
+    """Do not measure a demand-only subset as though eager inventory were known."""
+    try:
+        for flag, required in (("lazyMarketBuilding", True), ("entireMarket", False)):
+            node = unique_node(source, f"./Setup/Parameter[@name='{flag}']")
+            if node is not None and (set(node.attrib) != {"name"} or len(node)
+                                     or source_boolean((node.text or "").strip(), flag) != required):
+                raise ValueError(f"deferred calibration evidence does not cover Setup {flag}={node.text!r}")
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def _defer_explicit_calibration_without_curves(bundle, *, pricing_assembly=None, generated_paths=None):
@@ -39,7 +52,10 @@ def _defer_explicit_calibration_without_curves(bundle, *, pricing_assembly=None,
                     status=status, output_files=(), row_count=None, blockers=(reason,),
                     unavailable_native_outputs=(MARKET_CALIBRATION_FILENAME,
                                                 MARKET_CALIBRATION_CASHFLOWS_FILENAME))
-    if status == "DEFERRED" and pricing_assembly is not None:
+    market_blocker = _deferred_lazy_market_blocker(root) if status == "DEFERRED" else None
+    if market_blocker is not None:
+        artifact["blockers"] = (*artifact["blockers"], market_blocker)
+    if status == "DEFERRED" and market_blocker is None and pricing_assembly is not None:
         from ingot.adapters.report_inputs.pricing_calibration_inventory import completed_pricing_curve_roots
 
         if pricing_assembly.source_sha256["oreXml"] == bundle.source_sha256:

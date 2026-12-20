@@ -1,0 +1,2 @@
+# Fixtures reproduce byte-identical native replay input, including whitespace.
+Case/Input/*.xml -text whitespace=-trailing-space

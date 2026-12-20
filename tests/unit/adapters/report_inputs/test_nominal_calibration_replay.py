@@ -48,3 +48,41 @@ def test_successful_object_reads_not_probes_are_dependencies():
     assert reads.get("absent") is None
     assert reads.get("read") is value
     assert reads.references == {"read"}
+
+
+def test_nominal_report_only_replays_roles_proved_equivalent_to_default_mappings(tmp_path):
+    from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+
+    market = tmp_path / "today.xml"
+    market.write_text("""<TodaysMarket>
+      <Configuration id="default"><DiscountingCurvesId>base</DiscountingCurvesId></Configuration>
+      <Configuration id="pricing"><DiscountingCurvesId>alias</DiscountingCurvesId></Configuration>
+      <Configuration id="simulation"><DiscountingCurvesId>alternate</DiscountingCurvesId></Configuration>
+      <DiscountingCurves id="base"><DiscountingCurve currency="EUR">Yield/EUR/BASE</DiscountingCurve></DiscountingCurves>
+      <DiscountingCurves id="alias"><DiscountingCurve currency="EUR">Yield/EUR/BASE</DiscountingCurve></DiscountingCurves>
+      <DiscountingCurves id="alternate"><DiscountingCurve currency="EUR">Yield/EUR/CHANGED</DiscountingCurve></DiscountingCurves>
+    </TodaysMarket>""")
+    ref = "Yield/EUR/BASE"
+    assembly = SimpleNamespace(
+        source_files={"marketConfigFile": market},
+        source_sha256={"marketConfigFile": "bound", "curveConfigFile": "curves"},
+        selected_curve_dependencies={ref: ()},
+        assert_sources_unchanged=lambda: None,
+    )
+
+    def receipt(role):
+        return SimpleNamespace(configuration=role, market_config_sha256="bound",
+                               metadata=lambda: {"physical_references": (ref,)})
+
+    def selected(role):
+        return SimpleNamespace(selector=resolve_pricing_configuration(market, role))
+
+    assembly.roles = {"pricing": selected("pricing"), "simulation": selected("default")}
+    result = nominal_report_lookup_evidence(assembly, receipt("pricing"), receipt("default"))
+    assert [x["reference"] for x in result["first_reported"]["PRICING"]] == [ref]
+    assert not result["first_reported"]["XVA"]
+
+    # Different selector IDs can be equivalent; different physical maps
+    # cannot. This is not an assertion that the first analytic failed.
+    assembly.roles["simulation"] = selected("simulation")
+    assert nominal_report_lookup_evidence(assembly, receipt("pricing"), receipt("simulation")) is None
