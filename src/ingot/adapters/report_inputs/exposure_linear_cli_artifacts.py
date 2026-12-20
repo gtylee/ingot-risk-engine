@@ -11,7 +11,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import (
     ExposureLinearLgmXvaRun, build_original_exposure_linear_lgm_xva,
 )
 from ingot.adapters.report_inputs.exposure_linear_lgm_reports import (
-    render_original_exposure_linear_lgm_reports,
+    render_linear_collateral_companions, render_original_exposure_linear_lgm_reports,
 )
 from ingot.adapters.report_inputs.cva_sensitivity_source import build_source_cva_sensitivity_reports
 from ingot.adapters.scenario_inputs.exposure_linear_fx_scope import (
@@ -96,6 +96,11 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         publish("scenario_cube", "simulation", {cube_name: cube})
         publish("aggregation_scenario_data", "simulation", {scenario_name: scenario})
 
+    native_active_wire = (
+        not run.double_precision_cubes
+        and bool(run.active_exposure_by_netting_set)
+        and run.paired_closeout_raw_cube is None
+    )
     if run.paired_closeout_raw_cube is not None:
         raw = stream_ore_paired_raw_cube(
             run.discounted_cube, run.paired_closeout_raw_cube, run.assignments)
@@ -108,7 +113,8 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
         )
         raw, net = stream_ore_cube_reports(
             run.discounted_cube, run.assignments, double_precision=run.double_precision_cubes,
-            native_ties=native_fx_wire, canonical_display_zero=native_fx_wire)
+            native_ties=native_fx_wire or native_active_wire,
+            canonical_display_zero=native_fx_wire or native_active_wire)
     publish("raw_npv_cube", "xva", {raw_name: raw}, requested=xva_requested)
     if run.paired_closeout_raw_cube is not None:
         artifacts[-1].update({
@@ -124,12 +130,15 @@ def build_linear_cli_path_artifacts(source: Path, *, run: ExposureLinearLgmXvaRu
     if run.active_exposure_by_netting_set:
         active_net = stream_ore_net_cube_with_collateral(
             run.discounted_cube, run.assignments, run.active_exposure_by_netting_set,
-            closeout_depth=run.paired_closeout_raw_cube is not None)
+            closeout_depth=run.paired_closeout_raw_cube is not None, native_ties=native_active_wire)
         publish("netting_cube", "xva", {net_name: active_net}, requested=xva_requested)
         if run.paired_closeout_raw_cube is not None:
             artifacts[-1]["future_depth_semantics"]="paired default-date closeout exposure after settled collateral"
         publish("active_csa_native_xva", "xva",
                 render_original_exposure_linear_lgm_reports(run), requested=xva_requested)
+        if xva_requested:
+            publish("netting_collateral_companions", "xva",
+                    render_linear_collateral_companions(run, cva_sensitivity_active=cva_sensi))
         if cva_sensi:
             cva_reports = build_source_cva_sensitivity_reports(
                 assembly, netting_sets=tuple(sorted(run.profiles_by_netting_set)),

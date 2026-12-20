@@ -7,6 +7,7 @@ from ingot.adapters.report_inputs.exposure_linear_lgm_xva import ExposureLinearL
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
     read_allocation_controls, require_requested_adjustments_computed,
 )
+from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
@@ -61,3 +62,20 @@ def render_active_linear_csa_diagnostic_reports(run: ExposureLinearLgmXvaRun) ->
         discount_reference=run.base_currency_discount_reference,
         currency=run.raw_cube.currency,
     )
+
+
+
+def render_linear_collateral_companions(run: ExposureLinearLgmXvaRun, *, cva_sensitivity_active: bool):
+    """Render the default-date collateral ledger and respect the CVA request."""
+    dates = run.discounted_cube.dates
+    zero_intervals = (0.0,) * (len(dates) - 1)
+    reports = {}
+    for net in sorted(run.profiles_by_netting_set):
+        active = run.active_exposure_by_netting_set.get(net)
+        expected = active.expected_collateral[1:] if active is not None else zero_intervals
+        increments = run.active_collateral_increments_by_netting_set.get(net, (zero_intervals, zero_intervals))
+        _, companion = render_active_csa_side_reports(net, dates, expected, *increments)
+        if cva_sensitivity_active:
+            del companion[f"cva_sensitivity_nettingset_{net}.csv"]
+        reports.update(companion)
+    return reports
