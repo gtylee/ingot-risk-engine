@@ -203,7 +203,7 @@ jobs:
         run: |
           python scripts/stage_test_sources.py --ore-repo .ci-ore-source --output "$RUNNER_TEMP/ingot-test-sources"
           echo "INGOT_TEST_SOURCE_ROOT=$RUNNER_TEMP/ingot-test-sources" >> "$GITHUB_ENV"
-      - name: Verify one-window historical FX replay from the built wheel
+      - name: Verify historical FX and deferred calibration from the built wheel
         shell: bash
         run: |
           set -euo pipefail
@@ -214,6 +214,7 @@ jobs:
           "$env/bin/python" -m pip install --no-deps --ignore-installed "$wheel_dir"/ingot-*.whl
           "$env/bin/python" -c 'import ingot, sys; from pathlib import Path; assert Path(ingot.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())'
           INGOT_TEST_WHEEL_CLI="$env/bin/ingot" "$env/bin/python" -m pytest -q tests/unit/market_risk/test_historical_fx_replay.py
+          INGOT_TEST_DEFERRED_WHEEL_CLI="$env/bin/ingot" "$env/bin/python" -m pytest -q tests/integration/novel_multicurrency/test_deferred_linear16_installed.py
       - name: Run non-native integration
         env:
           INGOT_ORIGINAL_CLI_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_original_dispatch && '1' || '0' }}

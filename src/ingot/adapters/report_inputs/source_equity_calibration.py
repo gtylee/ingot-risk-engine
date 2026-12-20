@@ -71,6 +71,7 @@ def _artifact(*, hashes, blockers, filename=None, count=None, objects=()) -> dic
 
 def build_source_equity_calibration(
     assembly: ExposureMarketAssembly, *, precision: int, capture: CalibrationCapture | None = None,
+    bound_calendars: bool = False,
 ) -> tuple[dict[str, str], tuple[dict[str, object], ...]]:
     """Return a separately scoped report and manifest; never change core gates."""
     assembly.assert_sources_unchanged()
@@ -81,7 +82,7 @@ def build_source_equity_calibration(
     try:
         run = ET.parse(assembly.entrypoint).getroot()
         simulation = ET.parse(assembly.simulation_source.path).getroot()
-        demand = equity_report_demand(assembly, run, simulation)
+        demand = equity_report_demand(assembly, run, simulation, bound_calendars=bound_calendars)
     except _SOURCE_ERRORS as exc:
         return {}, (_artifact(hashes=hashes, blockers=(str(exc),)),)
     if not demand.requested:

@@ -80,7 +80,7 @@ def _physical(role, section: str, name: str, prefix: str) -> str:
     return reference
 
 
-def equity_report_demand(assembly, run: ET.Element, simulation: ET.Element) -> EquityReportDemand:
+def equity_report_demand(assembly, run: ET.Element, simulation: ET.Element, *, bound_calendars: bool = False) -> EquityReportDemand:
     """Select only model/scenario-consumed objects, never every declared object.
 
     Exact common-role physical bindings are covered. If active role bindings
@@ -105,7 +105,7 @@ def equity_report_demand(assembly, run: ET.Element, simulation: ET.Element) -> E
         return EquityReportDemand()
     if _setup_value(run, "dividendDataFile"):
         return EquityReportDemand(blockers=("announced-dividend source files are outside scoped equity calibration",))
-    if "calendarAdjustment" in assembly.source_files:
+    if "calendarAdjustment" in assembly.source_files and not bound_calendars:
         return EquityReportDemand(blockers=("custom calendar adjustments are outside scoped equity calibration",))
     if set(assembly.product_types) - {"Swap", "FxForward", "ForwardRateAgreement", "CapFloor", "Swaption",
                                        "CallableSwap", "FxOption"}:

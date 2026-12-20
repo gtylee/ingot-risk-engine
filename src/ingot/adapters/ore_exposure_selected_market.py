@@ -73,7 +73,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                                    report_columns, *, include_simulation_index_curves=False,
                                    fixing_selection=None,
                                    use_ore_brent=True,
-                                   currency_use_sink: list[SelectedHelperCurrencyUse] | None = None):
+                                   currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
+                                   dependency_sink: dict[str, tuple[str, ...]] | None = None):
     """Read source mappings; the assembly itself never assumes a currency pair."""
     refs = {
         reference
@@ -211,7 +212,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         ordinary_refs = tuple(sorted(ref for ref in refs if ref not in targets))
         curves, blockers, hashes, residuals = _build_curve_closure(
             ordinary_refs, paths, asof, existing, spots, native_discount_refs,
-            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink)
+            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
+            dependency_sink=dependency_sink)
         pending = dict(targets)
         while pending:
             progressed = False
@@ -247,6 +249,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                     currency_use_sink.extend(_selected_helper_currency_uses(
                         target_spec, pillars, paths["curveConfigFile"], paths["conventionsFile"]))
                 curves[target_ref] = curve
+                if dependency_sink is not None:
+                    dependency_sink[target_ref] = tuple(sorted(dependency_refs.values()))
                 hashes[target_ref] = sha256(
                     "\n".join(p.quote_key for p in pillars).encode()).hexdigest()
                 residuals[target_ref] = max(abs(p.residual) for p in pillars)
@@ -260,7 +264,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
     else:
         curves, blockers, hashes, residuals = _build_curve_closure(
             tuple(sorted(refs)), paths, asof, existing, spots, native_discount_refs,
-            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink)
+            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
+            dependency_sink=dependency_sink)
     # FX/BFRR discount targets can depend on a selected inCcy curve whose own
     # source recipe contains a compounded tenor-basis segment. Build that
     # selected basis dependency first, then retry only cross-currency targets.
@@ -276,7 +281,8 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         retry_refs = tuple(sorted(retry_targets | curves.keys()))
         retry_curves, retry_blockers, retry_hashes, retry_residuals = _build_curve_closure(
             retry_refs, paths, asof, curves, spots, native_discount_refs,
-            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink)
+            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
+            dependency_sink=dependency_sink)
         curves.update(retry_curves)
         blockers.update(retry_blockers)
         for reference in retry_curves:

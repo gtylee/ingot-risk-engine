@@ -1,6 +1,7 @@
 """Resolve and construct the selected source yield-curve dependency closure."""
 from __future__ import annotations
 
+from collections.abc import Mapping as LookupMapping
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -95,6 +96,27 @@ def _validate_selected_curve_roles(
                 f"in {roles_text}")
 
 
+class _CurveReads(LookupMapping):
+    """Record actual available-curve lookups during a successful recipe."""
+    def __init__(self, curves):
+        self.curves = curves
+        self.references: set[str] = set()
+
+    def __getitem__(self, reference):
+        result = self.curves[reference]
+        self.references.add(reference)
+        return result
+
+    def __contains__(self, reference):
+        return reference in self.curves
+
+    def __iter__(self):
+        return iter(self.curves)
+
+    def __len__(self):
+        return len(self.curves)
+
+
 def _build_curve_closure_impl(
     references: tuple[str, ...], sources: Mapping[str, Path], asof: date,
     existing: Mapping[str, ql.YieldTermStructure],
@@ -102,6 +124,7 @@ def _build_curve_closure_impl(
     native_discount_references: Mapping[str, str] | None = None,
     fixing_selection=None,
     currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
+    dependency_sink: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     curves = {reference: curve for reference, curve in existing.items()
@@ -153,6 +176,8 @@ def _build_curve_closure_impl(
                     curve = DiscountCurveNodes.from_quantlib(dates, discounts).to_quantlib(
                         replacement_curve.dayCounter(), extrapolate=True)
                     curves[reference] = curve
+                    if dependency_sink is not None:
+                        dependency_sink[reference] = (replacement_ref,)
                     quote_hashes[reference] = quote_hashes.get(replacement_ref, sha256(
                         f"fallback:{replacement_ref}".encode()).hexdigest())
                     residuals[reference] = residuals.get(replacement_ref, 0.0)
@@ -185,6 +210,8 @@ def _build_curve_closure_impl(
                 if currency_use_sink is not None:
                     currency_use_sink.extend(built.currency_uses)
                 curves[reference] = built.curve
+                if dependency_sink is not None:
+                    dependency_sink[reference] = (ready[0],) if dependencies else ()
                 quote_hashes[reference] = sha256(
                     "\n".join(pillar.quote_key for pillar in built.pillars).encode()).hexdigest()
                 residuals[reference] = max(abs(pillar.residual) for pillar in built.pillars)
@@ -194,6 +221,7 @@ def _build_curve_closure_impl(
             except (ValueError, UnsupportedInputError, KeyError, TypeError,
                     ArithmeticError, RuntimeError) as exc:
                 reason = str(exc) or type(exc).__name__
+                reads = _CurveReads(curves) if dependency_sink is not None else curves
                 try:
                     config_root = ET.parse(sources["curveConfigFile"]).getroot()
                     if is_selected_fx_forward_curve(config_root, reference):
@@ -204,7 +232,7 @@ def _build_curve_closure_impl(
                             market_file=sources["marketDataFile"],
                             fixings_file=sources.get("fixingDataFile"),
                             fixing_selection=fixing_selection,
-                            available_curves=curves, selected_spots=selected_spots,
+                            available_curves=reads, selected_spots=selected_spots,
                             native_discount_references=native_discount_references or {},
                         )
                     else:
@@ -215,7 +243,7 @@ def _build_curve_closure_impl(
                             market_file=sources["marketDataFile"],
                             fixings_file=sources.get("fixingDataFile"),
                             fixing_selection=fixing_selection,
-                            available_curves=curves, selected_spots=selected_spots,
+                            available_curves=reads, selected_spots=selected_spots,
                         )
                 except (ValueError, UnsupportedInputError, KeyError,
                         TypeError, ArithmeticError, RuntimeError) as recipe_exc:
@@ -238,6 +266,8 @@ def _build_curve_closure_impl(
                                 # spec must remain uncovered, never invented.
                                 pass
                     curves[reference] = recipe.curve
+                    if dependency_sink is not None:
+                        dependency_sink[reference] = tuple(sorted(reads.references))
                     quote_hashes[reference] = sha256(
                         "\n".join(pillar.quote_key for pillar in recipe.pillars).encode()
                     ).hexdigest()
@@ -260,9 +290,10 @@ def _build_curve_closure(
     native_discount_references: Mapping[str, str] | None = None,
     fixing_selection=None,
     currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
+    dependency_sink: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     with source_curve_ql_state(asof, at_par_coupons=True):
         return _build_curve_closure_impl(
             references, sources, asof, existing, selected_spots,
-            native_discount_references, fixing_selection, currency_use_sink)
+            native_discount_references, fixing_selection, currency_use_sink, dependency_sink)
