@@ -15,7 +15,7 @@ from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
 
 
-def _defer_explicit_calibration_without_curves(bundle):
+def _defer_explicit_calibration_without_curves(bundle, *, pricing_assembly=None):
     """The native calibration switch is independent of the curves grid."""
     if bundle.capability != "exposure_linear_lgm_original":
         return bundle
@@ -39,6 +39,13 @@ def _defer_explicit_calibration_without_curves(bundle):
                     status=status, output_files=(), row_count=None, blockers=(reason,),
                     unavailable_native_outputs=(MARKET_CALIBRATION_FILENAME,
                                                 MARKET_CALIBRATION_CASHFLOWS_FILENAME))
+    if status == "DEFERRED" and pricing_assembly is not None:
+        from ingot.adapters.report_inputs.pricing_calibration_inventory import completed_pricing_curve_roots
+
+        if pricing_assembly.source_sha256["oreXml"] == bundle.source_sha256:
+            inventory = completed_pricing_curve_roots(pricing_assembly, artifacts=bundle.artifacts)
+            if inventory is not None:
+                artifact["pricing_nominal_root_evidence"] = inventory.metadata()
     return replace(bundle, artifacts=(*bundle.artifacts, artifact), complete=False)
 
 
@@ -47,7 +54,7 @@ def attach_source_calibration_reports(bundle, *, volatility_assembly=None, calib
     if bundle.error or not bundle.reports:
         return bundle
     if "curves" not in bundle.requested_analytics:
-        return _defer_explicit_calibration_without_curves(bundle)
+        return _defer_explicit_calibration_without_curves(bundle, pricing_assembly=volatility_assembly)
     expected_names = {MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME}
     try:
         requested = requested_source_calibration_spec(bundle.entrypoint.read_bytes())
