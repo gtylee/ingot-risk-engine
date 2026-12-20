@@ -52,6 +52,12 @@ def _defer_explicit_calibration_without_curves(bundle, *, pricing_assembly=None,
                 xva_roots = completed_scenario_curve_roots(pricing_assembly, generated_paths, artifacts=bundle.artifacts)
                 if xva_roots is not None:
                     artifact["xva_scenario_nominal_root_evidence"] = xva_roots.metadata()
+                    if inventory is not None:
+                        from ingot.adapters.report_inputs.nominal_calibration_replay import nominal_report_lookup_evidence
+
+                        replay = nominal_report_lookup_evidence(pricing_assembly, inventory, xva_roots)
+                        if replay is not None:
+                            artifact["nominal_report_lookup_evidence"] = replay
     return replace(bundle, artifacts=(*bundle.artifacts, artifact), complete=False)
 
 

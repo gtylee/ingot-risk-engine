@@ -147,12 +147,13 @@ def assemble_exposure_market(
     if kinds != {"CapFloor"} and capfloor_case is not None:
         raise ExposureMarketAssemblyError("a CapFloor contract was supplied for another portfolio")
     selected_helper_currency_uses: list[SelectedHelperCurrencyUse] = []
+    selected_curve_dependencies: dict[str, tuple[str, ...]] = {}
     selected_market = build_selected_exposure_market(
         source_files, asof, roles, requirements, curve_columns,
         include_simulation_index_curves=include_simulation_index_curves,
         fixing_selection=fixing_selection,
         use_ore_brent=False,
-        currency_use_sink=selected_helper_currency_uses)
+        currency_use_sink=selected_helper_currency_uses, dependency_sink=selected_curve_dependencies)
     available = dict(selected_market.curves)
     quote_key_digests = dict(selected_market.curve_quote_hashes)
     spots = {ref: spot.value for ref, spot in selected_market.spots.items()}
@@ -297,6 +298,7 @@ def assemble_exposure_market(
         curve_quote_key_sha256=quote_key_digests,
         product_types=tuple(sorted(kinds)), curve_report_blockers=blockers,
         curve_quote_evidence=selected_market.curve_quote_evidence,
+        selected_curve_dependencies=selected_curve_dependencies,
         cubic_optionlet_diagnostic=cubic_optionlets,
         ccs_calibration_market=ccs_calibration_market,
         currency_configuration_evidence=currency_configuration_evidence,

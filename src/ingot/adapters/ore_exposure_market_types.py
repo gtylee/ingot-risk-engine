@@ -80,6 +80,7 @@ class ExposureMarketAssembly:
     ccs_calibration_market: ExposureCcsCalibrationMarket | None = None
     currency_configuration_evidence: CurrencyConfigurationSourceEvidence | None = None
     selected_helper_currency_uses: tuple[SelectedHelperCurrencyUse, ...] = ()
+    selected_curve_dependencies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         required_files = {
@@ -115,6 +116,11 @@ class ExposureMarketAssembly:
         ):
             raise ValueError("selected curve quote evidence differs from assembly provenance")
         object.__setattr__(self, "curve_quote_evidence", MappingProxyType(evidence))
+        dependencies = {ref: tuple(deps) for ref, deps in self.selected_curve_dependencies.items()}
+        if any(ref not in evidence or ref in deps or len(deps) != len(set(deps))
+               or any(dep not in available for dep in deps) for ref, deps in dependencies.items()):
+            raise ValueError("selected dependency graph differs from built Exposure curves")
+        object.__setattr__(self, "selected_curve_dependencies", MappingProxyType(dependencies))
         fx_volatilities = dict(self.available_fx_volatilities)
         ccs_market = self.ccs_calibration_market
         currency_evidence = self.currency_configuration_evidence
