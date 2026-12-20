@@ -210,4 +210,5 @@ def build_heterogeneous_cli_bundle(source, lane, bundle, *, xva_sensitivity_base
              "source-selected linear portfolio on shared paths and static credit")
     result = bundle(lane, source, active, reports,
                     all(row["status"] == "COMPLETE" for row in statuses if row["requested"]), scope, statuses)
-    return attach_source_calibration_reports(result, volatility_assembly=assembly, calibration_capture=capture)
+    return attach_source_calibration_reports(result, volatility_assembly=assembly, calibration_capture=capture,
+                                             generated_paths=run.source.calibrated_run.generated_paths)
