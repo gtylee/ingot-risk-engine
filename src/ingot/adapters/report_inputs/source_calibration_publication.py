@@ -57,6 +57,11 @@ def _defer_explicit_calibration_without_curves(bundle, *, pricing_assembly=None,
                     commodity_price = deferred_commodity_price_evidence(pricing_assembly, root)
                     if commodity_price is not None:
                         artifact["commodity_price_evidence"] = commodity_price
+                    from ingot.adapters.report_inputs.deferred_equity import deferred_equity_evidence
+
+                    equity = deferred_equity_evidence(pricing_assembly, root)
+                    if equity is not None:
+                        artifact["equity_evidence"] = equity
                     if inventory is not None:
                         from ingot.adapters.report_inputs.nominal_calibration_replay import nominal_report_lookup_evidence
 

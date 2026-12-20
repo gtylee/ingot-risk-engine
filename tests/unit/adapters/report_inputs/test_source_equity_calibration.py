@@ -128,3 +128,37 @@ def test_equity_dividend_cannot_duplicate_a_native_yield_report_id(tmp_path):
     report = equity_report_demand(assembly, ET.fromstring("<ORE/>"), sim)
     assert [item.name for item in report.selected] == ["OTHER"]
     assert report.blockers == ("ACTIVE: equity dividend shares a native yieldCurve report identity",)
+
+
+def test_equity_overlay_requires_preflight_bound_calendar_and_preserves_its_atm_roll(tmp_path):
+    from ingot.adapters.exposure_calendar_guard import LINEAR_EXPOSURE, exposure_calendar_preflight
+    from ingot.adapters.report_inputs.deferred_equity import _require_bound_calendar
+    from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
+
+    result, asof, _, market, source = _build_from_quotes(tmp_path, "DividendYield")
+    entry = tmp_path / "ore.xml"
+    entry.write_text("""<ORE><Setup><Parameter name="inputPath">.</Parameter>
+        <Parameter name="calendarAdjustment">calendar.xml</Parameter></Setup></ORE>""")
+    calendar = tmp_path / "calendar.xml"
+    assembly = SimpleNamespace(entrypoint=entry, source_files={"calendarAdjustment": calendar})
+
+    def amend(name):
+        calendar.write_text(f"""<CalendarAdjustments><Calendar name="{name}">
+            <AdditionalHolidays><Date>2025-06-16</Date></AdditionalHolidays><AdditionalBusinessDays/>
+            </Calendar></CalendarAdjustments>""")
+
+    args = dict(reference="EquityVolatility/CAD/TEST_EQUITY", dividend=result,
+                asof=asof, market_file=market)
+    amend("CAD")
+    assert build_source_equity_atm(source, **args).point.expiry == date(2025, 6, 16)
+    with pytest.raises(ValueError, match="requires preflight-bound"):
+        _require_bound_calendar(assembly)
+    with _isolated_cli_calendar_worker(), exposure_calendar_preflight(entry, LINEAR_EXPOSURE):
+        assert _require_bound_calendar(assembly)
+        assert build_source_equity_atm(source, **args).point.expiry == date(2025, 6, 17)
+    assert build_source_equity_atm(source, **args).point.expiry == date(2025, 6, 16)
+
+    amend("UNMAPPED")   # literal native alias of the shared WeekendsOnly quote calendar
+    with _isolated_cli_calendar_worker(), exposure_calendar_preflight(entry, LINEAR_EXPOSURE):
+        with pytest.raises(ValueError, match="amended WeekendsOnly"):
+            _require_bound_calendar(assembly)
