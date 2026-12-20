@@ -211,12 +211,13 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
     """No pricing or calibration here: real source selector and writer remain active."""
     source = _stage(tmp_path, relative)
     calls = []
-    # The fixture may declare calendarAdjustment; an original Exposure route
-    # must still reach its own preflight and not the EUR swap worker.
+    # This test replaces pricing in-process to exercise publication. The
+    # isolated Exposure route has its own focused calendar tests.
     if ET.parse(source).getroot().findtext("./Setup/Parameter[@name='calendarAdjustment']"):
         def unexpected_calendar_worker(*_args, **_kwargs):
             pytest.fail("ineligible original report tried to start the EUR swap calendar worker")
         monkeypatch.setattr("ingot.adapters.ordinary_calendar_dispatch.subprocess.run", unexpected_calendar_worker)
+        monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda _: False)
     report_content = {name: f"source,{name}\n" for name in files}
 
     def builder(path, selected):
@@ -245,6 +246,8 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
 
 def test_cli_succeeds_for_complete_core_with_truthful_supplemental_gap(tmp_path, monkeypatch, capsys):
     source = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
+    monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda _: False)
+
     def builder(path, selected):
         reports = {"npv.csv": "npv\n", "flows.csv": "flows\n",
                    "additional_results.csv": "additional\n",

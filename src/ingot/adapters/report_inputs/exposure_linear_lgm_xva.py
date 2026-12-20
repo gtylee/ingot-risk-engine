@@ -69,7 +69,7 @@ class ExposureLinearLgmXvaRun:
     unsupported_outputs: tuple[str, ...]
     credit_provenance: str
     active_exposure_by_netting_set: Mapping[str, OreSymmetricDefaultExposure] = field(default_factory=dict)
-    active_collateral_adjustments_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    active_collateral_increments_by_netting_set: Mapping[str, tuple[tuple[float, ...], tuple[float, ...]]] = field(default_factory=dict)
     paired_closeout_raw_cube: TradeMarkCube | None = None
     double_precision_cubes: bool = False
 
@@ -95,8 +95,8 @@ class ExposureLinearLgmXvaRun:
         )
         validate_paired_closeout_cube(closeout_cube,self.raw_cube,identity)
         active = dict(self.active_exposure_by_netting_set)
-        collateral_adjustments = {key: MappingProxyType(dict(value)) for key, value in
-                                  self.active_collateral_adjustments_by_netting_set.items()}
+        collateral_increments = {key: tuple(tuple(intervals) for intervals in value)
+                                 for key, value in self.active_collateral_increments_by_netting_set.items()}
         net_maturities = self.netting_maturities if active else {}
         if (not set(active) <= set(self.profiles_by_netting_set)
                 or any(value.profiles != self.profiles_by_netting_set[net]
@@ -107,14 +107,13 @@ class ExposureLinearLgmXvaRun:
                        for net, value in active.items())):
             raise ValueError("active linear CSA exposure does not match its assigned source net")
         object.__setattr__(self, "active_exposure_by_netting_set", MappingProxyType(active))
-        if (set(collateral_adjustments) != set(active)
-                or any(set(value) != {"COLVA", "CollateralFloor"}
-                       or any(not np.isfinite(amount) for amount in value.values())
-                       for value in collateral_adjustments.values())):
-            if active or collateral_adjustments:
-                raise ValueError("active CSA collateral adjustments must match selected agreements")
-        object.__setattr__(self, "active_collateral_adjustments_by_netting_set",
-                           MappingProxyType(collateral_adjustments))
+        if (set(collateral_increments) != set(active)
+                or any(len(value) != 2 or any(
+                    len(intervals) != len(self.raw_cube.dates) - 1 or not np.isfinite(intervals).all()
+                    for intervals in value) for value in collateral_increments.values())):
+            raise ValueError("active CSA collateral increments must match selected agreements and dates")
+        object.__setattr__(self, "active_collateral_increments_by_netting_set",
+                           MappingProxyType(collateral_increments))
         for name in ("maturity_by_trade", "credit_by_netting_set", "profiles_by_netting_set", "profiles_by_trade",
                      "adjustments_by_netting_set", "adjustments_by_trade"):
             object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
@@ -123,6 +122,13 @@ class ExposureLinearLgmXvaRun:
                 key: MappingProxyType(dict(value)) for key, value in getattr(self, name).items()
             }))
 
+
+    @property
+    def active_collateral_adjustments_by_netting_set(self) -> Mapping[str, Mapping[str, float]]:
+        return MappingProxyType({
+            net: MappingProxyType({"COLVA": sum(colva), "CollateralFloor": sum(floor)})
+            for net, (colva, floor) in self.active_collateral_increments_by_netting_set.items()
+        })
 
     @property
     def netting_maturities(self) -> Mapping[str, date]:
@@ -258,7 +264,7 @@ def build_original_exposure_linear_lgm_xva(
         raise UnsupportedInputError("active source CSA has no live trade marks")
     net_maturities = {net: max(marks.maturity_by_trade[key] for key in ids if bindings[key][0] == net)
                       for net in net_profiles}
-    active_exposures, active_collateral_adjustments = build_linear_active_exposures(
+    active_exposures, active_collateral_increments = build_linear_active_exposures(
         assembly, source.calibrated_run.pricing_market, stored, assignments,
         active_terms, credit_by_net, net_maturities, quantile=quantile,
         calculation_type=params.get("calculationType", "Symmetric"),
@@ -319,5 +325,5 @@ def build_original_exposure_linear_lgm_xva(
         net_xva, trade_xva, net_funding, trade_funding, assignments, credit_by_net,
         {key: marks.maturity_by_trade[key] for key in ids}, expired, factors, discount_ref,
         tuple(sorted(hashes.items())), requested, computed, tuple(unsupported), credit_digest,
-        active_exposures, active_collateral_adjustments, paired_closeout_raw_cube,
+        active_exposures, active_collateral_increments, paired_closeout_raw_cube,
         double_precision_cubes=double_precision)

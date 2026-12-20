@@ -9,7 +9,7 @@ from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
     active_terms_from_source, _source_remuneration_ledger,
     build_active_csa_mpor_netting_result,
 )
-from ingot.collateral.active_adjustments import active_collateral_adjustments
+from ingot.collateral.active_adjustments import active_collateral_increments
 from ingot.errors import UnsupportedInputError
 
 
@@ -97,5 +97,5 @@ def build_linear_active_exposures(assembly, market, stored, assignments, terms,
         result[net] = active
         # Match ORE NettedExposureCalculator: signed collateral spread and CSA
         # index floor are integrated pathwise on the simulation date intervals.
-        adjustments[net] = active_collateral_adjustments(active, term, ledger, numeraires)
+        adjustments[net] = active_collateral_increments(active, term, ledger, numeraires)
     return result, adjustments

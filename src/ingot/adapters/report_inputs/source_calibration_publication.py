@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from xml.etree import ElementTree as ET
+
+from ingot.adapters.ore_equity_source_xml import source_boolean
 
 from ingot.adapters.report_inputs.source_calibration_reports import (
     CALIBRATION_COVERAGE_FILENAME, build_requested_source_calibration_reports,
@@ -12,12 +15,39 @@ from ingot.reports.market_calibration import MARKET_CALIBRATION_FILENAME
 from ingot.reports.market_calibration_full import MARKET_CALIBRATION_CASHFLOWS_FILENAME
 
 
+def _defer_explicit_calibration_without_curves(bundle):
+    """The native calibration switch is independent of the curves grid."""
+    if bundle.capability != "exposure_linear_lgm_original":
+        return bundle
+    root = ET.parse(bundle.entrypoint).getroot()
+    controls = root.findall(
+        "./Analytics/Analytic[@type='curves']/Parameter[@name='outputTodaysMarketCalibration']")
+    if not controls:
+        # This gate covers explicit demand only; it does not change default
+        # request handling on other supported original CLI paths.
+        return bundle
+    status = "DEFERRED"
+    reason = "native calibration inventory is not verified without the active curves grid"
+    try:
+        if len(controls) != 1 or len(controls[0]):
+            raise ValueError("ambiguous outputTodaysMarketCalibration")
+        if not source_boolean((controls[0].text or "").strip(), "outputTodaysMarketCalibration"):
+            return bundle
+    except ValueError as exc:
+        status, reason = "UNSUPPORTED", str(exc)
+    artifact = dict(name="market_calibration", analytic="curves", requested=True,
+                    status=status, output_files=(), row_count=None, blockers=(reason,),
+                    unavailable_native_outputs=(MARKET_CALIBRATION_FILENAME,
+                                                MARKET_CALIBRATION_CASHFLOWS_FILENAME))
+    return replace(bundle, artifacts=(*bundle.artifacts, artifact), complete=False)
+
+
 def attach_source_calibration_reports(bundle, *, volatility_assembly=None, calibration_capture=None):
     """Keep publication transactional and explicitly distinguish scoped results."""
     if bundle.error or not bundle.reports:
         return bundle
     if "curves" not in bundle.requested_analytics:
-        return bundle
+        return _defer_explicit_calibration_without_curves(bundle)
     expected_names = {MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME}
     try:
         requested = requested_source_calibration_spec(bundle.entrypoint.read_bytes())

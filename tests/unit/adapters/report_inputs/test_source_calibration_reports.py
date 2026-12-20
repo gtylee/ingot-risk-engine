@@ -169,6 +169,49 @@ def test_explicitly_disabled_companion_does_not_call_builder(tmp_path, monkeypat
     assert publication.attach_source_calibration_reports(bundle) is bundle
 
 
+@pytest.mark.parametrize(("switch", "status"), [
+    ("Y", "DEFERRED"), (" true ", "DEFERRED"), ("N", None),
+    ("wrong", "UNSUPPORTED"), (None, None),
+])
+def test_linear_exposure_defers_explicit_native_calibration_without_curves(
+        tmp_path, monkeypatch, switch, status):
+    from ingot.adapters.original_cli_reports import OriginalCliReportBundle
+    from ingot.adapters.report_inputs import source_calibration_publication as publication
+
+    source = tmp_path / "ore.xml"
+    flag = ("" if switch is None else
+            f'<Parameter name="outputTodaysMarketCalibration">{switch}</Parameter>')
+    source.write_text(f"""
+    <ORE><Analytics><Analytic type="curves"><Parameter name="active">N</Parameter>
+    {flag}</Analytic></Analytics></ORE>
+    """)
+    bundle = OriginalCliReportBundle(
+        "exposure_linear_lgm_original", source, "a"*64, ("npv", "xva"),
+        {"npv.csv": "pricing", "xva.csv": "exposure"}, True, "linear exposure",
+        tuple({"name": name, "analytic": name, "status": "COMPLETE"}
+              for name in ("npv", "xva")),
+    )
+
+    def fail(_):
+        pytest.fail("must not build or publish an unverified calibration inventory")
+
+    monkeypatch.setattr(publication, "build_requested_source_calibration_reports", fail)
+    result = publication.attach_source_calibration_reports(bundle)
+    assert dict(result.reports) == dict(bundle.reports)
+    assert result.core_analytics_complete
+    if status is None:
+        assert result is bundle
+    else:
+        assert not result.complete
+        artifact = result.artifacts[-1]
+        assert artifact["name"] == "market_calibration"
+        assert artifact["status"] == status
+        assert artifact["output_files"] == ()
+        assert set(artifact["unavailable_native_outputs"]) == {
+            MARKET_CALIBRATION_FILENAME, MARKET_CALIBRATION_CASHFLOWS_FILENAME,
+        }
+
+
 def test_special_helper_capture_uses_segment_roles_not_curve_names(raw_source, tmp_path):
     """Rename actual selected curve IDs without changing their helper economics.
 

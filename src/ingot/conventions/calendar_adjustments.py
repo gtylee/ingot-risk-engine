@@ -17,6 +17,14 @@ _ISOLATED_CLI_WORKER: ContextVar[bool] = ContextVar(
     "ingot_isolated_calendar_adjustment_worker", default=False)
 
 
+class EffectiveCalendarAdjustment(ValueError):
+    """An otherwise valid directive changes a pristine calendar."""
+
+
+def _in_isolated_cli_calendar_worker() -> bool:
+    return _ISOLATED_CLI_WORKER.get()
+
+
 @contextmanager
 def _isolated_cli_calendar_worker() -> Iterator[None]:
     """Permit global QuantLib overrides only inside the private CLI child."""
@@ -45,7 +53,7 @@ def require_inert_calendar_adjustments(
                         day = ql.Date.from_date(date.fromisoformat(value))
                         if bool(calendar.isBusinessDay(day)) != must_be_business:
                             mode = "holiday" if not must_be_business else "business day"
-                            raise ValueError(
+                            raise EffectiveCalendarAdjustment(
                                 f"effective calendarAdjustment on {name!r}: {value} as {mode} "
                                 "requires isolated ordinary CLI execution")
                 if calendar.addedHolidays() or calendar.removedHolidays():
@@ -88,12 +96,10 @@ def applied_calendar_adjustments(
         try:
             require_inert_calendar_adjustments(
                 adjustments, calendar_resolver=calendar_resolver)
-        except ValueError as exc:
-            if str(exc).startswith("effective calendarAdjustment"):
-                raise ValueError(
-                    "effective calendarAdjustment requires the isolated ordinary CLI; "
-                    "in-process QuantLib calendar mutation is unsupported") from exc
-            raise
+        except EffectiveCalendarAdjustment as exc:
+            raise ValueError(
+                "effective calendarAdjustment requires the isolated ordinary CLI; "
+                "in-process QuantLib calendar mutation is unsupported") from exc
         yield
         return
 
