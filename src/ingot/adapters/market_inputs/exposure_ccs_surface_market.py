@@ -80,9 +80,9 @@ def _one(node: ET.Element, tag: str, *, required: bool = True) -> str:
 
 
 def _market_quotes(path: Path, asof: date, selected: set[str], *, nonnegative: frozenset[str] = frozenset(),
-                   signed: frozenset[str] = frozenset()) -> dict[str, float]:
+                   signed: frozenset[str] = frozenset(), require_all: bool = True) -> dict[str, float]:
     try:
-        result, duplicates = read_ore_market_quotes(path, asof, selected)
+        result, duplicates = read_ore_market_quotes(path, asof, selected, require_all=require_all)
     except ValueError as exc:
         raise ExposureCcsMarketError(str(exc)) from exc
     for duplicate in duplicates:

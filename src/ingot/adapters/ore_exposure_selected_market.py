@@ -100,7 +100,7 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             for segment in nodes[0].findall("./Segments/*")
         ):
             basis_refs.append(reference)
-    basis_specs = []
+    targets = {}
     for reference in basis_refs:
         curve_id = reference.rsplit("/", 1)[-1]
         try:
@@ -115,82 +115,85 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                and segment.projection_curve_pay == spec.curve_id
                and segment.projection_curve_receive is not None
                for segment in spec.helper_segments):
-            basis_specs.append((reference, spec))
-    if basis_specs:
-        targets = {reference: spec for reference, spec in basis_specs}
-        ordinary_refs = tuple(ref for ref in refs if ref not in targets)
-        curves, blockers, hashes, residuals = _build_curve_closure(
-            ordinary_refs, paths, asof, existing, spots, native_discount_refs,
-            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
-            dependency_sink=dependency_sink, config_root=config)
-        pending = dict(targets)
-        while pending:
-            progressed = False
-            for target_ref, target_spec in tuple(pending.items()):
-                target_segment = next(s for s in target_spec.helper_segments
-                                      if s.segment_type == "Tenor Basis Swap")
-                dependency_ids = {target_segment.projection_curve_receive}
-                if target_spec.discount_curve_id:
-                    dependency_ids.add(target_spec.discount_curve_id)
-                if (None in dependency_ids or target_spec.curve_id in dependency_ids
-                        or target_segment.projection_curve_receive == target_spec.curve_id):
-                    blockers[target_ref] = "selected compounded basis dependencies are incomplete"
-                    pending.pop(target_ref)
-                    progressed = True
-                    continue
-                dependency_refs = {ref.rsplit("/", 1)[-1]: ref for ref in refs
-                                   if ref.rsplit("/", 1)[-1] in dependency_ids}
-                dep_curves = {curve_id: curves[reference]
-                              for curve_id, reference in dependency_refs.items()
-                              if reference in curves}
-                if set(dep_curves) != dependency_ids:
-                    continue
-                quote_ids = {item.quote_id for item in target_spec.quote_specs}
-                curve, pillars = build_compounded_tenor_basis_curve(
-                    asof, target_spec,
-                    _market_quotes(paths["marketDataFile"], asof, quote_ids,
-                                   signed=frozenset(quote_ids)), dep_curves,
-                    use_ore_brent=use_ore_brent)
-                if currency_use_sink is not None:
-                    from ingot.adapters.market_inputs.ore_helper_curve import (
-                        _selected_helper_currency_uses,
-                    )
-                    currency_use_sink.extend(_selected_helper_currency_uses(
-                        target_spec, pillars, paths["curveConfigFile"], paths["conventionsFile"]))
-                curves[target_ref] = curve
-                if dependency_sink is not None:
-                    dependency_sink[target_ref] = tuple(sorted(dependency_refs.values()))
-                hashes[target_ref] = sha256(
-                    "\n".join(p.quote_key for p in pillars).encode()).hexdigest()
-                residuals[target_ref] = max(abs(p.residual) for p in pillars)
-                blockers.pop(target_ref, None)
-                pending.pop(target_ref)
-                progressed = True
-            if not progressed:
-                for target_ref in pending:
-                    blockers[target_ref] = "selected compounded basis dependency curve did not build"
-                break
-    else:
-        curves, blockers, hashes, residuals = _build_curve_closure(
-            refs, paths, asof, existing, spots, native_discount_refs,
-            fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
-            dependency_sink=dependency_sink, config_root=config)
-    # FX/BFRR discount targets can depend on a selected inCcy curve whose own
-    # source recipe contains a compounded tenor-basis segment. Build that
-    # selected basis dependency first, then retry only cross-currency targets.
-    retry_targets = plan.cross_currency_references.difference(curves)
-    if retry_targets:
-        retry_refs = tuple(sorted(retry_targets | curves.keys()))
-        retry_curves, retry_blockers, retry_hashes, retry_residuals = _build_curve_closure(
+            targets[reference] = spec
+    ordinary_refs = tuple(ref for ref in refs if ref not in targets)
+    curves, blockers, hashes, residuals = _build_curve_closure(
+        ordinary_refs, paths, asof, existing, spots, native_discount_refs,
+        fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
+        dependency_sink=dependency_sink, config_root=config)
+
+    def retry_ordinary(references: set[str]) -> None:
+        if not references:
+            return
+        retry_refs = tuple(sorted(references | curves.keys()))
+        built, blocked, quote_hashes, quote_residuals = _build_curve_closure(
             retry_refs, paths, asof, curves, spots, native_discount_refs,
             fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
             dependency_sink=dependency_sink, config_root=config)
-        curves.update(retry_curves)
-        blockers.update(retry_blockers)
-        for reference in retry_curves:
+        curves.update(built)
+        blockers.update(blocked)
+        for reference in built:
             blockers.pop(reference, None)
-        hashes.update(retry_hashes)
-        residuals.update(retry_residuals)
+        hashes.update(quote_hashes)
+        residuals.update(quote_residuals)
+
+    pending = dict(targets)
+    basis_built = False
+    while pending:
+        progressed = False
+        for target_ref, target_spec in tuple(pending.items()):
+            target_segment = next(s for s in target_spec.helper_segments
+                                  if s.segment_type == "Tenor Basis Swap")
+            dependency_ids = {target_segment.projection_curve_receive}
+            if target_spec.discount_curve_id:
+                dependency_ids.add(target_spec.discount_curve_id)
+            if None in dependency_ids or target_spec.curve_id in dependency_ids:
+                blockers[target_ref] = "selected compounded basis dependencies are incomplete"
+                pending.pop(target_ref)
+                continue
+            dependency_refs = {ref.rsplit("/", 1)[-1]: ref for ref in refs
+                               if ref.rsplit("/", 1)[-1] in dependency_ids}
+            dep_curves = {curve_id: curves[reference]
+                          for curve_id, reference in dependency_refs.items() if reference in curves}
+            if set(dep_curves) != dependency_ids:
+                continue
+            pending.pop(target_ref)
+            quote_ids = {item.quote_id for item in target_spec.quote_specs}
+            quotes = _market_quotes(paths["marketDataFile"], asof, quote_ids,
+                                    signed=frozenset(quote_ids), require_all=False)
+            missing = quote_ids - quotes.keys()
+            if missing:
+                blockers[target_ref] = f"selected ORE market quote is missing: {min(missing)}"
+                continue
+            try:
+                curve, pillars = build_compounded_tenor_basis_curve(
+                    asof, target_spec, quotes, dep_curves, use_ore_brent=use_ore_brent)
+            except (ValueError, ArithmeticError, RuntimeError) as exc:
+                blockers[target_ref] = str(exc) or type(exc).__name__
+                continue
+            if currency_use_sink is not None:
+                from ingot.adapters.market_inputs.ore_helper_curve import (
+                    _selected_helper_currency_uses,
+                )
+                currency_use_sink.extend(_selected_helper_currency_uses(
+                    target_spec, pillars, paths["curveConfigFile"], paths["conventionsFile"]))
+            curves[target_ref] = curve
+            if dependency_sink is not None:
+                dependency_sink[target_ref] = tuple(sorted(dependency_refs.values()))
+            hashes[target_ref] = sha256(
+                "\n".join(p.quote_key for p in pillars).encode()).hexdigest()
+            residuals[target_ref] = max(abs(p.residual) for p in pillars)
+            blockers.pop(target_ref, None)
+            progressed = True
+        if not progressed:
+            for target_ref in pending:
+                blockers[target_ref] = "selected compounded basis dependency curve did not build"
+            break
+        basis_built = True
+        # A newly built basis curve can unlock ordinary or FX/BFRR curves.
+        retry_ordinary(set(ordinary_refs).difference(curves))
+    if not basis_built:
+        retry_ordinary(set(plan.cross_currency_references).difference(curves, targets))
     for reference, digest in hashes.items():
         curve_id = reference.rsplit("/", 1)[-1]
         if curve_id in evidence and evidence[curve_id] != digest:
