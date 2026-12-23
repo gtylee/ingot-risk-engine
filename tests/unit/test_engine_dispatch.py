@@ -23,7 +23,7 @@ def test_original_eleven_entrypoints_dispatch_source_bounded_capabilities(monkey
         called.append(("curvebuilding_discount_ratio", source.resolve()))
         return ratio_result
 
-    def original_builder(source, capability):
+    def original_builder(source, capability, *, root, report_request):
         called.append((capability, source.resolve()))
         return OriginalCliReportBundle(capability, source.resolve(),
             sha256(source.read_bytes()).hexdigest(), ("npv",), {}, False, "route test")
@@ -121,7 +121,7 @@ def test_engine_runner_fails_closed_for_unsupported_analytics_before_generic_par
     def unexpected(*args, **kwargs):
         raise AssertionError("unsupported source request must not reach generic parsing or valuation")
 
-    monkeypatch.setattr(engine, "read_request", unexpected)
+    monkeypatch.setattr(engine, "resolve_pricing_request", unexpected)
     monkeypatch.setattr(
         "ingot.adapters.minimal_setup_original_cli.run_original_minimal_setup_cli",
         unexpected,

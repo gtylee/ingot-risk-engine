@@ -335,13 +335,6 @@ def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:
                    "source-configured observation exercise and unilateral CVA, complete or explicitly scoped", artifacts)
 
 
-def _build_market_risk(source: Path, root: ET.Element | None, report: OreReportRequest | None) -> OriginalCliReportBundle:
-    from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_reports
-
-    reports, active, complete, description, artifacts = build_market_risk_reports(source, root=root, report=report)
-    return _bundle("market_risk_sensitivity", source, active, reports, complete, description, artifacts)
-
-
 def _build_mpor(source: Path) -> OriginalCliReportBundle:
     from ingot.adapters.scenario_inputs.ore_mpor_cli_artifacts import build_mpor_cli_artifacts
 
@@ -362,6 +355,7 @@ def build_original_cli_reports(
     )
     from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
     from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
+    from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_bundle
 
     builders = {
         "equity_mixed_xva": lambda path: build_equity_xva_bundle(path, _bundle),
@@ -369,7 +363,7 @@ def build_original_cli_reports(
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,
         "exposure_capfloor_deterministic": _build_capfloor,
-        "market_risk_sensitivity": lambda path: _build_market_risk(path, root, report_request),
+        "market_risk_sensitivity": lambda path: build_market_risk_bundle(path, _bundle, root, report_request),
         "exposure_ccs_original": _build_ccs,
         "exposure_linear_lgm_original": _build_linear_lgm,
         "exposure_observation_exercise": _build_observation_exercise,

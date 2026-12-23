@@ -220,7 +220,7 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
         monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda _: False)
     report_content = {name: f"source,{name}\n" for name in files}
 
-    def builder(path, selected):
+    def builder(path, selected, *, root, report_request):
         calls.append((path.resolve(), selected))
         return OriginalCliReportBundle(selected, path.resolve(),
             sha256(path.read_bytes()).hexdigest(), ("npv",), report_content,
@@ -248,7 +248,7 @@ def test_cli_succeeds_for_complete_core_with_truthful_supplemental_gap(tmp_path,
     source = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
     monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda _: False)
 
-    def builder(path, selected):
+    def builder(path, selected, *, root, report_request):
         reports = {"npv.csv": "npv\n", "flows.csv": "flows\n",
                    "additional_results.csv": "additional\n",
                    "curves_supported.csv": "curve\n", "curves_coverage.csv": "coverage\n"}
@@ -339,7 +339,7 @@ def test_single_term_swap_uses_typed_linear_dispatch_after_source_mutations(
     assert select_original_cli_capability(renamed) == "exposure_linear_lgm_original"
     monkeypatch.setattr(
         "ingot.adapters.original_cli_reports.build_original_cli_reports",
-        lambda path, capability: OriginalCliReportBundle(
+        lambda path, capability, *, root, report_request: OriginalCliReportBundle(
             capability, path.resolve(), "0" * 64, ("npv",), {}, False,
             "dispatcher contract test"),
     )

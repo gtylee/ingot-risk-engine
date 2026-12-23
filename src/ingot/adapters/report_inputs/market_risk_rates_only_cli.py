@@ -25,6 +25,12 @@ from ingot.reports.ore_csv import render_pricing_result_cashflow_csv, render_pri
 from ingot.reports.publication import report_filename
 
 
+def build_market_risk_bundle(source: Path, bundle, root: ET.Element | None, report: OreReportRequest | None):
+    """Assemble the ordinary MarketRisk publication bundle."""
+    reports, active, complete, description, artifacts = build_market_risk_reports(source, root=root, report=report)
+    return bundle("market_risk_sensitivity", source, active, reports, complete, description, artifacts)
+
+
 def build_market_risk_reports(source: Path, *, root: ET.Element | None = None,
                               report: OreReportRequest | None = None):
     """Select the single-currency swap lane and retain the existing mixed route."""
