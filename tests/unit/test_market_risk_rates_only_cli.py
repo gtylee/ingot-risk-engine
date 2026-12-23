@@ -14,8 +14,7 @@ import pytest
 from ingot.cli import main
 
 
-@pytest.fixture
-def rates_only_case(tmp_path):
+def _single_trade_case(tmp_path, trade_id):
     fixtures = Path(__file__).resolve().parents[1] / "fixtures"
     examples = tmp_path / "Examples"
     shutil.copytree(fixtures / "ore_mpor_predecessor/Examples/Input", examples / "Input")
@@ -25,11 +24,78 @@ def rates_only_case(tmp_path):
     p = inputs / "portfolio_parsensi.xml"
     portfolio = ET.parse(p)
     for trade in list(portfolio.getroot()):
-        if trade.get("id") != "SWAP_EUR":
+        if trade.get("id") != trade_id:
             portfolio.getroot().remove(trade)
     assert len(portfolio.getroot()) == 1
     portfolio.write(p)
     return entry
+
+@pytest.fixture
+def rates_only_case(tmp_path):
+    return _single_trade_case(tmp_path, "SWAP_EUR")
+
+
+@pytest.mark.parametrize(("trade_id", "kind", "axis", "tenors"), [
+    ("SWAP_EUR", "DISCOUNT_CURVE", "pillar", ("2Y", "5Y")),
+    ("SWAP_EUR", "INDEX_CURVE", "tenor", ("2Y", "5Y")),
+    ("FXFWD_EURUSD_10Y", "DISCOUNT_CURVE", "pillar", ("5Y", "10Y")),
+])
+def test_market_risk_receipts_distinguish_swapped_pillars(
+    tmp_path, monkeypatch, trade_id, kind, axis, tenors,
+):
+    from ingot.adapters.risk_inputs import ore_market_risk_pricing, ore_market_risk_rates
+    from ingot.adapters.risk_inputs.market_risk_scope import (
+        reprice_market_risk_node_scope, reprice_market_risk_rates_scope,
+    )
+
+    entry = _single_trade_case(tmp_path, trade_id)
+    rates = trade_id == "SWAP_EUR"
+
+    class CheckedValuation(Exception):
+        pass
+
+    def check(*, base_values, evaluate, **_):
+        # Drive the real callback directly; the CLI tests cover the full shock sweep.
+        qualifier = "EUR" if kind == "DISCOUNT_CURVE" else "EUR-EURIBOR-6M"
+        first, second = (next(key for key in base_values
+                              if key.kind == kind and key.qualifier == qualifier
+                              and key.coordinate_value(axis) == tenor)
+                         for tenor in tenors)
+        low = (base_values[first] + base_values[second]) / 2
+        left = {**base_values, first: low, second: low + 0.0001}
+        right = {**left, first: left[second], second: left[first]}
+
+        left_result, right_result = evaluate(left), evaluate(right)
+        assert abs(left_result.npv - right_result.npv) > 0.01
+        assert left_result.fingerprint != right_result.fingerprint
+        assert left_result == evaluate(dict(reversed(left.items())))
+        assert evaluate(base_values) == evaluate(dict(reversed(base_values.items())))
+        raise CheckedValuation
+
+    module = ore_market_risk_rates if rates else ore_market_risk_pricing
+    monkeypatch.setattr(module, "reprice_factor_sensitivities", check)
+    with pytest.raises(CheckedValuation):
+        if rates:
+            reprice_market_risk_rates_scope(entry, trade_ids=(trade_id,))
+        else:
+            reprice_market_risk_node_scope(entry)
+
+
+def test_node_receipt_keeps_axis_type_fx_orientation_and_context():
+    from ingot.adapters.risk_inputs.ore_market_risk_pricing import _node_state_fingerprint
+    from ingot.risk_factors import RiskFactorKey
+
+    def receipt(key, context=("market",)):
+        return _node_state_fingerprint({key: 1.0}, context=context)
+
+    base = RiskFactorKey("INDEX_CURVE", "CAD-CORRA", {"tenor": "2"})
+    same = RiskFactorKey("INDEX_CURVE", "CAD-CORRA", {"TENOR": "2"})
+    assert receipt(base) == receipt(same)
+    assert receipt(base) != receipt(RiskFactorKey("INDEX_CURVE", "CAD-CORRA", {"tenor": 2}))
+    assert receipt(base) != receipt(RiskFactorKey("INDEX_CURVE", "CAD-CORRA", {"pillar": "2"}))
+    assert receipt(base) != receipt(base, context=("other_market",))
+    assert receipt(RiskFactorKey("FX_SPOT", "CAD/USD")) != receipt(
+        RiskFactorKey("FX_SPOT", "USD/CAD"))
 
 
 def _configure_case(entry, risk_active, toggle, destination):

@@ -12,6 +12,7 @@ from ingot.adapters.risk_inputs.ore_market import (
     RawPricingSensitivity, _coupon_policy, _verify_layout,
 )
 from ingot.adapters.risk_inputs.ore_market_risk_pricing import (
+    _bumped_node_state_fingerprint, _node_state_fingerprint,
     _selected_projection_dependencies, _simulation_market_fingerprint,
 )
 from ingot.adapters.risk_inputs.ore_sensitivity_market import (
@@ -25,7 +26,6 @@ from ingot.domain import RunRequest, Swap
 from ingot.adapters.risk_inputs.ore_par_instruments import resolve_par_instruments, par_quotes_and_pillars
 from ingot.market import compile_cashflow_specs, evaluate_cashflows
 from ingot.market.build import build_market_from_snapshot
-from ingot.market_graph.cache import stable_digest
 from ingot.pricing import price
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.coupon_mode import coupon_mode
@@ -173,10 +173,8 @@ def reprice_market_risk_rate_nodes(
 
     base_npv = value_market(sensitivity_market.market)
     simulation_fingerprint = _simulation_market_fingerprint(simulation_market_file, sensitivity_market)
-    base_fingerprint = stable_digest((tuple(sorted(snapshot.source_sha256.items())),
-                                      simulation_fingerprint,
-                                      tuple(sorted((key.kind, key.qualifier, value)
-                                                   for key, value in base_values.items()))))
+    base_fingerprint = _node_state_fingerprint(
+        base_values, context=(tuple(sorted(snapshot.source_sha256.items())), simulation_fingerprint))
 
     def scenario_state(factor_values: Mapping[RiskFactorKey, float]) -> ORESensitivityMarket:
         scenario = sensitivity_market
@@ -205,9 +203,8 @@ def reprice_market_risk_rate_nodes(
         if dict(factor_values) == base_values:
             return ScenarioValuation(base_npv, base_fingerprint, rebuilt=1)
         scenario = scenario_state(factor_values)
-        fingerprint = stable_digest((base_fingerprint,
-                                     tuple(sorted((key.kind, key.qualifier, value)
-                                                  for key, value in factor_values.items()))))
+        fingerprint = _bumped_node_state_fingerprint(
+            factor_values, base_values=base_values, base_fingerprint=base_fingerprint)
         return ScenarioValuation(value_market(scenario.market), fingerprint, rebuilt=1)
 
     scenario_result = reprice_factor_sensitivities(
