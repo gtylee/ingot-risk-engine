@@ -71,3 +71,11 @@ def test_ore_fx_orientation_must_target_the_ordered_domestic_currency():
         '<CrossCcyLGM foreignCcy="CAD"><DomesticCcy>JPY</DomesticCcy>')
     with pytest.raises(ValueError, match="another domestic currency"):
         parse_ore_simulation_model(source)
+
+
+def test_cross_asset_process_defaults_and_sobol_enum_validation():
+    xml = _simulation_xml()
+    absent = xml.replace("<Scenario>Simple</Scenario>", "")
+    assert parse_ore_simulation_model(absent).process == parse_ore_simulation_model(xml).process
+    with pytest.raises(ValueError, match="Ordering"):
+        parse_ore_simulation_model(absent.replace("</Parameters>", "<Ordering/></Parameters>"))
