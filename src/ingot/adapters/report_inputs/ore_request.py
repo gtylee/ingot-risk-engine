@@ -8,6 +8,16 @@ from ingot.reports.ore_request import OreAnalyticRequest, OreReportRequest, OreR
 
 def read_ore_report_request(root: ET.Element) -> OreReportRequest:
     """Project existing ORE Analytics XML into its typed report contract."""
+    setup_blocks = root.findall("./Setup")
+    if len(setup_blocks) > 1:
+        raise OreReportRequestError("ORE request contains duplicate Setup blocks")
+    setup_parameters: dict[str, str] = {}
+    if setup_blocks:
+        for parameter in setup_blocks[0].findall("./Parameter"):
+            key = (parameter.get("name") or "").strip()
+            if not key or key in setup_parameters:
+                raise OreReportRequestError("ORE Setup contains duplicate or empty parameters")
+            setup_parameters[key] = (parameter.text or "").strip()
     analytics: list[OreAnalyticRequest] = []
     names: set[str] = set()
     for node in root.findall("./Analytics/Analytic"):
@@ -29,6 +39,6 @@ def read_ore_report_request(root: ET.Element) -> OreReportRequest:
         active_flag = parameters.get("active") or None
         analytics.append(OreAnalyticRequest(name, active_flag, parameters))
     try:
-        return OreReportRequest(tuple(analytics))
+        return OreReportRequest(tuple(analytics), setup_parameters)
     except OreReportRequestError:
         raise
