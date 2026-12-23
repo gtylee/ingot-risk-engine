@@ -27,9 +27,14 @@ def _yield_reference(reference: str, label: str) -> tuple[str, str]:
 
 def _selected_mappings(request: RunRequest, *,
                        risk_factor_keys: tuple[RiskFactorKey, ...] | None = None,
-                       market_role: str = "pricing") -> tuple[
+                       market_role: str = "pricing",
+                       pricing_role: ResolvedMarketRole | None = None) -> tuple[
         ResolvedMarketRole, dict[str, str], dict[str, str], dict[tuple[str, str], str]]:
-    if market_role == "pricing":
+    if pricing_role is not None:
+        if market_role != pricing_role.role or request.market_configuration != pricing_role.requested_configuration:
+            raise UnsupportedInputError("resolved pricing market differs from the request selector")
+        pricing = pricing_role
+    elif market_role == "pricing":
         pricing = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
     else:
         if request.ore_file is None:
@@ -136,7 +141,8 @@ def _selected_mappings(request: RunRequest, *,
 
 
 def load_market_snapshot(request: RunRequest, *,
-                         risk_factor_keys: tuple[RiskFactorKey, ...] | None = None) -> MarketSnapshot:
+                         risk_factor_keys: tuple[RiskFactorKey, ...] | None = None,
+                         pricing_role: ResolvedMarketRole | None = None) -> MarketSnapshot:
     """Read only the selected configuration's raw quotes, mappings and fixings.
 
     The snapshot is the immutable boundary between source files and curve
@@ -149,7 +155,7 @@ def load_market_snapshot(request: RunRequest, *,
     selected market.
     """
     pricing, discounts, forwards, spot_refs = _selected_mappings(
-        request, risk_factor_keys=risk_factor_keys)
+        request, risk_factor_keys=risk_factor_keys, pricing_role=pricing_role)
     capfloor_specs = capfloor_calibration_specs(request)
     stripping = {index: spec.stripping_discount_reference.rsplit("/",1)[-1]
                  for index,spec in capfloor_specs.items()}

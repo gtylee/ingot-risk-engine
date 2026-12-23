@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_input import resolve_pricing_request
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.capfloor import CapFloorMarket, price_capfloor, build_optionlet_market
@@ -69,8 +69,9 @@ def _entrypoint_working_directory(
     return entrypoint.parent
 
 
-def report_output_directory(ore_xml: Path) -> Path:
-    root = ET.parse(Path(ore_xml)).getroot()
+def report_output_directory(ore_xml: Path, *, root: ET.Element | None = None) -> Path:
+    if root is None:
+        root = ET.parse(Path(ore_xml)).getroot()
     setups = root.findall("./Setup")
     if len(setups) != 1:
         raise ValueError("one ORE Setup block is required for output publication")
@@ -102,7 +103,7 @@ def publish_resolved_report_route(dispatch: EngineCapabilityDispatch, output_dir
 
 def dispatch_ore_capability(
     ore_xml: Path, *, working_directory: Path | None = None,
-    scenario_backend: str = "numpy",
+    scenario_backend: str = "numpy", root: ET.Element | None = None,
 ) -> EngineCapabilityDispatch:
     """Resolve source-bounded engine capabilities before generic ORE parsing.
 
@@ -186,15 +187,18 @@ def dispatch_ore_capability(
     from ingot.adapters.original_cli_reports import (
         build_original_cli_reports, select_original_cli_capability,
     )
-    original_capability = select_original_cli_capability(Path(ore_xml))
+    original_capability = select_original_cli_capability(Path(ore_xml), root=root)
     if double_cubes and original_capability != "exposure_linear_lgm_original":
         return EngineCapabilityDispatch("xva_cube_precision", EngineCapabilityStatus.INVALID_SUPPORTED,
             error="useDoublePrecisionCubes is supported only by the ordinary linear LGM XVA route")
     if original_capability is not None:
         from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
-        report_request = read_ore_report_request(ET.parse(Path(ore_xml)).getroot())
-        prepared = build_original_cli_reports(Path(ore_xml), original_capability)
+        if root is None:
+            root = ET.parse(Path(ore_xml)).getroot()
+        report_request = read_ore_report_request(root)
+        prepared = build_original_cli_reports(Path(ore_xml), original_capability,
+                                              root=root, report_request=report_request)
         return EngineCapabilityDispatch(
             "original_cli_reports", EngineCapabilityStatus.RESOLVED,
             prepared_result=prepared, report_request=report_request)
@@ -222,13 +226,18 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
 
         return run_original_minimal_setup_cli(Path(ore_xml), request=dispatch.request)
 
+    return run_ordinary_pricing(ore_xml)
+
+
+def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
+    """Run generic pricing after source-bound capability dispatch has finished."""
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
-    if requires_fixing_aware_swap_contract(Path(ore_xml)):
+    if requires_fixing_aware_swap_contract(Path(ore_xml), root=root):
         from ingot.adapters.ore_swap_pricing import price_configured_eur_swaps
         result = price_configured_eur_swaps(Path(ore_xml))
         write_reports(result, result.request.output_dir, result.request.reports)
         return result
-    request = read_request(Path(ore_xml), allow_single_fixed=True)
+    request, roles = resolve_pricing_request(Path(ore_xml), root=root, allow_single_fixed=True)
     from ingot.adapters.market_inputs.ore_physical_fx_market import build_eur_usd_physical_market
 
     single_fixed_ids = {trade.trade_id for trade in request.portfolio
@@ -239,7 +248,7 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
         raise UnsupportedInputError("mixed single-fixed-leg pricing requires the selected USD-IN-EUR physical market")
     snapshot = None
     if built_market is None:
-        snapshot = load_market_snapshot(request)
+        snapshot = load_market_snapshot(request, pricing_role=roles["pricing"])
         built_market = build_source_bound_market(request, snapshot)
     specs = compile_cashflow_specs(request, index_overrides=built_market.index_overrides)
     # Ordinary ORE fixed-leg marks and default cashflow reports are ex-payment.

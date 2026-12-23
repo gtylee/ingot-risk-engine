@@ -7,6 +7,7 @@ module plans their destinations, writes an INGOT run log, and reports status.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.metadata import version as _distribution_version
 import os
@@ -16,7 +17,7 @@ import tempfile
 from xml.etree import ElementTree as ET
 
 from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
-                          publish_resolved_report_route, report_output_directory, run)
+                          publish_resolved_report_route, report_output_directory, run_ordinary_pricing)
 
 
 _VERSION = _distribution_version("ingot")
@@ -151,10 +152,11 @@ def _error(message: str) -> int:
     return 255
 
 
-def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
+def _plan_ordinary_publication(ore_xml: Path, dispatch, *, root: ET.Element | None = None) -> CliPublicationPlan:
     """Resolve and validate ordinary report destinations before publication."""
     ore_xml = Path(ore_xml).resolve()
-    root = ET.parse(ore_xml).getroot()
+    if root is None:
+        root = ET.parse(ore_xml).getroot()
     setup_blocks = root.findall("./Setup")
     if len(setup_blocks) != 1:
         raise ValueError("cannot safely plan ordinary outputs without one Setup block")
@@ -163,7 +165,7 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch) -> CliPublicationPlan:
         raise ValueError("cannot safely plan ordinary outputs with multiple Logging blocks")
     setup = _parameter_values(setup_blocks[0], "Setup")
     logging = _parameter_values(logging_blocks[0], "Logging") if logging_blocks else {}
-    output_dir = report_output_directory(ore_xml)
+    output_dir = report_output_directory(ore_xml, root=root)
     request = dispatch.request
     if request is not None and output_dir != request.output_root:
         raise ValueError("CLI output plan differs from the resolved MinimalSetup outputPath")
@@ -272,12 +274,13 @@ def _ordinary_run_inline(
     ore_xml: Path, *, scenario_backend: str = "numpy", isolated_calendar: bool = False,
 ) -> int:
     try:
+        root = ET.parse(ore_xml).getroot()
         backend_options = {} if scenario_backend == "numpy" else {"scenario_backend": scenario_backend}
         dispatch = dispatch_ore_capability(
-            ore_xml, working_directory=_case_root(Path(ore_xml)), **backend_options)
+            ore_xml, working_directory=_case_root(Path(ore_xml)), root=root, **backend_options)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
-        configuration = _plan_ordinary_publication(ore_xml, dispatch)
+        configuration = _plan_ordinary_publication(ore_xml, dispatch, root=root)
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
             if dispatch.capability in {"original_cli_reports", "curvebuilding_discount_ratio"}:
                 manifest = publish_resolved_report_route(dispatch, configuration.output_dir)
@@ -328,25 +331,19 @@ def _ordinary_run_inline(
                            configuration=configuration)
             return _error(f"INGOT computed bounded diagnostics; {message}")
 
+        calendar_scope = nullcontext()
         if isolated_calendar:
             from ingot.adapters.ore_swap_request import (
                 read_configured_eur_swap_request, requires_fixing_aware_swap_contract,
             )
             from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
 
-            if requires_fixing_aware_swap_contract(ore_xml):
-                # Validate the narrower deterministic route before permitting
-                # any override. Other dispatch/publication paths stay guarded.
+            if requires_fixing_aware_swap_contract(ore_xml, root=root):
                 request = read_configured_eur_swap_request(ore_xml)
                 if request.calendar_adjustments:
-                    with _isolated_cli_calendar_worker():
-                        result = run(ore_xml)
-                else:
-                    result = run(ore_xml)
-            else:
-                result = run(ore_xml)
-        else:
-            result = run(ore_xml)
+                    calendar_scope = _isolated_cli_calendar_worker()
+        with calendar_scope:
+            result = run_ordinary_pricing(ore_xml, root=root)
         missing = _missing_publications(configuration)
         if missing:
             message = f"Planned reports were not published: {', '.join(missing)}."

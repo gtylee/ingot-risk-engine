@@ -7,7 +7,7 @@ from typing import Mapping, Sequence
 from types import MappingProxyType
 
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
-from ingot.adapters.ore_market_selection import resolve_pricing_configuration
+from ingot.market_types import BuiltMarket, ResolvedMarketRole
 from ingot.adapters.risk_inputs.ore_market import (
     RawPricingSensitivity, _coupon_policy, _verify_layout,
 )
@@ -47,6 +47,7 @@ class MarketRiskRatesParResult:
 class MarketRiskRateNodeRepricing:
     """Configured discount/projection node repricing for rates-only trades."""
 
+    source_market: BuiltMarket
     pricing: RawPricingSensitivity
     sensitivity_market: ORESensitivityMarket
     par: MarketRiskRatesParResult | None = None
@@ -66,6 +67,7 @@ def reprice_market_risk_rate_nodes(
     sensitivity_file: Path | None = None,
     align_pillars: bool = False,
     par_sensitivity: bool = False,
+    pricing_role: ResolvedMarketRole | None = None,
 ) -> MarketRiskRateNodeRepricing:
     """Reprice selected swaps on configured discount and projection nodes.
 
@@ -99,7 +101,8 @@ def reprice_market_risk_rate_nodes(
     use_at_par = _coupon_policy(path, "useAtParCouponsTrades")
     curves_at_par = _coupon_policy(path, "useAtParCouponsCurves")
     with coupon_mode(curves_at_par):
-        snapshot = load_market_snapshot(request, risk_factor_keys=tuple(shift.key for shift in specs))
+        snapshot = load_market_snapshot(
+            request, risk_factor_keys=tuple(shift.key for shift in specs), pricing_role=pricing_role)
         source_market = build_market_from_snapshot(request, snapshot)
         discount_dates, index_dates = {}, {}
         instruments = ()
@@ -213,7 +216,7 @@ def reprice_market_risk_rate_nodes(
     )
     par_result = None
     if par_sensitivity:
-        selected = resolve_pricing_configuration(request.market_config_file, request.market_configuration)
+        selected = snapshot.selected_market_role
 
         def par_quotes(nodes: Mapping[RiskFactorKey, float]) -> Mapping[RiskFactorKey, float]:
             values, _ = par_quotes_and_pillars(
@@ -232,6 +235,7 @@ def reprice_market_risk_rate_nodes(
         par_result = MarketRiskRatesParResult(
             MappingProxyType(dict(par_quotes(base_values))), jacobian, MappingProxyType(pnl))
     return MarketRiskRateNodeRepricing(
+        source_market,
         RawPricingSensitivity(request.context.asof, request.context.base_currency,
                               selected_trades, scenario_result), sensitivity_market, par_result)
 

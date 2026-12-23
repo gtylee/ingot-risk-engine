@@ -10,6 +10,7 @@ from ingot.adapters.ore_market_snapshot import _selected_mappings
 from ingot.adapters.risk_inputs.market_risk import MarketRiskAudit
 from ingot.domain import RunRequest
 from ingot.errors import UnsupportedInputError
+from ingot.market_types import ResolvedMarketRole
 from ingot.ore_definitions.sensitivity import SensitivityDefinitions, parse_sensitivity_xml
 from ingot.risk_factors import (BuiltNodeKey, OREFactorLabel, ORELayout, ORELayoutEntry,
                                 QuoteKey, RiskFactorDefinition, RiskFactorKey,
@@ -146,16 +147,17 @@ def _parse_scoped_sensitivity(path: Path, selected_currencies: set[str],
             families, tuple(inventory))
 
 
-def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit,
+def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit | None,
                                           request: RunRequest,
                                           needed_pairs: set[frozenset[str]],
                                           needed_currencies: set[str],
-                                          needed_indices: set[str] | None = None
+                                          needed_indices: set[str] | None = None, *,
+                                          pricing_role: ResolvedMarketRole | None = None,
                                           ) -> MarketRiskSensitivitySelection:
     needed_indices = set(needed_indices or ())
     definitions, families, inventory = _parse_scoped_sensitivity(
         Path(path), needed_currencies, needed_pairs, needed_indices)
-    source_spots = {spot.risk_pair: spot for spot in audit.spots}
+    source_spots = {spot.risk_pair: spot for spot in (audit.spots if audit is not None else ())}
     selected_spots: dict[frozenset[str], object] = {}
     selected_discounts: dict[str, object] = {}
     selected_indices: dict[str, object] = {}
@@ -192,7 +194,7 @@ def resolve_market_risk_sensitivity_scope(path: Path, audit: MarketRiskAudit,
     projection_keys = tuple(RiskFactorKey("INDEX_CURVE", index, {"tenor": tenor})
                             for index, shift in selected_indices.items() for tenor in shift.tenors)
     _role, curve_ids, forward_ids, _spots = _selected_mappings(
-        request, risk_factor_keys=rate_keys + projection_keys)
+        request, risk_factor_keys=rate_keys + projection_keys, pricing_role=pricing_role)
     missing_curves = needed_currencies.difference(curve_ids)
     if missing_curves:
         raise UnsupportedInputError(
