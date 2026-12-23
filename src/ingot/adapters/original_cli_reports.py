@@ -20,6 +20,7 @@ from ingot.adapters.original_cli_publisher import (
 
 from ingot.reports.chunks import ReportChunks, ReportContent
 from ingot.reports.publication import report_filename
+from ingot.reports.ore_request import OreReportRequest
 
 
 
@@ -85,10 +86,11 @@ class OriginalCliReportBundle:
             f"{MANIFEST_FILENAME}")
 
 
-def select_original_cli_capability(ore_xml: str | Path) -> str | None:
+def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | None = None) -> str | None:
     source = Path(ore_xml).resolve()
     try:
-        root = ET.parse(source).getroot()
+        if root is None:
+            root = ET.parse(source).getroot()
         if root.tag != "ORE":
             return None
         analytics = set(_active_analytics(root))
@@ -136,7 +138,6 @@ def select_original_cli_capability(ore_xml: str | Path) -> str | None:
             return "exposure_linear_lgm_original"
         if analytics.intersection({"curves", "simulation", "xva"}):
             return "exposure_capfloor_deterministic"
-        root = ET.parse(source).getroot()
         npv = next((item for item in root.findall("./Analytics/Analytic")
                     if item.get("type") == "npv"), None)
         additional_results = (
@@ -334,13 +335,6 @@ def _build_observation_exercise(source: Path) -> OriginalCliReportBundle:
                    "source-configured observation exercise and unilateral CVA, complete or explicitly scoped", artifacts)
 
 
-def _build_market_risk(source: Path) -> OriginalCliReportBundle:
-    from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_reports
-
-    reports, active, complete, description, artifacts = build_market_risk_reports(source)
-    return _bundle("market_risk_sensitivity", source, active, reports, complete, description, artifacts)
-
-
 def _build_mpor(source: Path) -> OriginalCliReportBundle:
     from ingot.adapters.scenario_inputs.ore_mpor_cli_artifacts import build_mpor_cli_artifacts
 
@@ -352,6 +346,7 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
 
 def build_original_cli_reports(
     ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
+    root: ET.Element | None = None, report_request: OreReportRequest | None = None,
 ) -> OriginalCliReportBundle:
     """Build source ORE reports."""
     source = Path(ore_xml).resolve()
@@ -360,6 +355,7 @@ def build_original_cli_reports(
     )
     from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
     from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
+    from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_bundle
 
     builders = {
         "equity_mixed_xva": lambda path: build_equity_xva_bundle(path, _bundle),
@@ -367,7 +363,7 @@ def build_original_cli_reports(
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,
         "exposure_capfloor_deterministic": _build_capfloor,
-        "market_risk_sensitivity": _build_market_risk,
+        "market_risk_sensitivity": lambda path: build_market_risk_bundle(path, _bundle, root, report_request),
         "exposure_ccs_original": _build_ccs,
         "exposure_linear_lgm_original": _build_linear_lgm,
         "exposure_observation_exercise": _build_observation_exercise,
@@ -384,10 +380,10 @@ def build_original_cli_reports(
     linear = capability == "exposure_linear_lgm_original"
 
     def failed(exc):
-        root = ET.parse(source).getroot()
+        failed_root = root if root is not None else ET.parse(source).getroot()
         return OriginalCliReportBundle(
             capability, source, sha256(source.read_bytes()).hexdigest(),
-            _active_analytics(root), {}, False,
+            _active_analytics(failed_root), {}, False,
             "bounded raw ORE report route; computation failed closed",
             (), str(exc),
         )

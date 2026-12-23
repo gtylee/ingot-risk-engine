@@ -71,7 +71,7 @@ def _block_pricing(monkeypatch) -> None:
     def unexpected(*args, **kwargs):
         raise AssertionError("preflight must reject before valuation")
 
-    monkeypatch.setattr(cli_module, "run", unexpected)
+    monkeypatch.setattr(cli_module, "run_ordinary_pricing", unexpected)
     monkeypatch.setattr(original_cli, "run_original_minimal_setup_cli", unexpected)
 
 
@@ -367,7 +367,7 @@ def test_cli_returns_incomplete_status_when_planned_reports_are_missing(
     ore = case / "Input/ore.xml"
     monkeypatch.chdir(case)
     _force_generic_route(monkeypatch)
-    monkeypatch.setattr(cli_module, "run", lambda path: SimpleNamespace(trades=("Swap",)))
+    monkeypatch.setattr(cli_module, "run_ordinary_pricing", lambda path, **kwargs: SimpleNamespace(trades=("Swap",)))
 
     assert main([str(ore)]) == 255
     result = capsys.readouterr()

@@ -6,14 +6,13 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.original_cli_completion import artifacts_complete
-from ingot.adapters.ore_input import read_request
-from ingot.adapters.ore_market_build import build_source_bound_market
-from ingot.adapters.ore_market_snapshot import load_market_snapshot
+from ingot.adapters.ore_input import resolve_pricing_request
 from ingot.market.contracts import compile_cashflow_specs
 from ingot.market.evaluation import evaluate_cashflows
-from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-from ingot.adapters.risk_inputs.market_risk_scope import _safe_input_file, reprice_market_risk_rates_scope
+from ingot.adapters.risk_inputs.market_risk_scope import resolve_rates_scope, reprice_resolved_rates_scope
+from ingot.domain import Swap
+from ingot.reports.ore_request import OreReportRequest
 from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedScenarioRuleError
 from ingot.ore_definitions.curves import CurvesRequest
@@ -26,16 +25,25 @@ from ingot.reports.ore_csv import render_pricing_result_cashflow_csv, render_pri
 from ingot.reports.publication import report_filename
 
 
-def build_market_risk_reports(source: Path):
+def build_market_risk_bundle(source: Path, bundle, root: ET.Element | None, report: OreReportRequest | None):
+    """Assemble the ordinary MarketRisk publication bundle."""
+    reports, active, complete, description, artifacts = build_market_risk_reports(source, root=root, report=report)
+    return bundle("market_risk_sensitivity", source, active, reports, complete, description, artifacts)
+
+
+def build_market_risk_reports(source: Path, *, root: ET.Element | None = None,
+                              report: OreReportRequest | None = None):
     """Select the single-currency swap lane and retain the existing mixed route."""
     from ingot.adapters.original_cli_source import _cross_currency_swap_portfolio, _portfolio_types
-    from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 
-    root = ET.parse(source).getroot()
+    if root is None:
+        root = ET.parse(source).getroot()
     if (_portfolio_types(source, root) == ("swap",) and
             not _cross_currency_swap_portfolio(source, root)):
-        ((trade_id, _),) = audit_market_risk_entrypoint(source).portfolio_trade_types
-        return build_single_currency_rates_reports(source, root, trade_id)
+        try:
+            return build_single_currency_rates_reports(source, root, report or read_ore_report_request(root))
+        except (OSError, ValueError, ET.ParseError) as exc:
+            raise UnsupportedScenarioRuleError(str(exc)) from exc
     from ingot.adapters.report_inputs.market_risk_cli import build_market_risk_cli_reports
 
     return build_market_risk_cli_reports(source)
@@ -66,13 +74,13 @@ def _supported_rate_closure(sensitivity_file: Path, currency: str, shifts) -> bo
     return True
 
 
-def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id: str):
-    """Price the source swap on the ordinary market, then publish measured risk rows."""
-    report = read_ore_report_request(root)
-    active = tuple(report.active_by_name)
+def build_single_currency_rates_reports(source: Path, root: ET.Element, report: OreReportRequest):
+    """Value one resolved source swap on the pricing and sensitivity markets."""
+    selected = report.active_by_name
+    active = tuple(selected)
     if set(active) - {"npv", "cashflow", "curves", "sensitivity"}:
         raise ValueError("rates-only MarketRisk request contains unsupported analytics")
-    risk = report.active_by_name["sensitivity"]
+    risk = selected["sensitivity"]
     params = risk.parameters
     allowed = {
         "active", "marketConfigFile", "sensitivityConfigFile", "pricingEnginesFile",
@@ -84,17 +92,16 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
         raise ValueError("rates-only MarketRisk has unsupported sensitivity controls")
     if "npv" not in active:
         raise ValueError("rates-only MarketRisk requires a selected ordinary NPV market")
-    ordinary = read_request(source, analytic_scope=frozenset({"npv", "cashflow"}))
-    if tuple(t.trade_id for t in ordinary.portfolio) != (trade_id,) or any(
-        leg.currency != ordinary.context.base_currency for leg in ordinary.portfolio[0].legs
-    ):
+    ordinary, roles = resolve_pricing_request(source, root=root, analytic_scope=frozenset({"npv", "cashflow"}))
+    trade, = ordinary.portfolio
+    if not isinstance(trade, Swap) or {leg.currency for leg in trade.legs} != {ordinary.context.base_currency}:
         raise ValueError("rates-only MarketRisk requires one reporting-currency swap")
-    roles = resolve_market_roles(root, ordinary.market_config_file)
-    if roles["pricing"].objects != roles["sensitivity"].objects:
+    if not ordinary.source_files["portfolioFile"].is_relative_to(ordinary.input_dir):
+        raise ValueError("selected rates portfolio must remain within the selected ORE input directory")
+    if "sensitivity" not in roles or roles["pricing"].objects != roles["sensitivity"].objects:
         raise ValueError("rates-only MarketRisk requires the same source objects in pricing and sensitivity")
-    setup = root.find("./Setup")
-    if (risk.parameter("pricingEnginesFile", setup.findtext("Parameter[@name='pricingEnginesFile']"))
-            != setup.findtext("Parameter[@name='pricingEnginesFile']")):
+    engines = report.setup_parameters.get("pricingEnginesFile")
+    if risk.parameter("pricingEnginesFile", engines) != engines:
         raise ValueError("rates-only MarketRisk requires matching ordinary and sensitivity pricing engines")
 
     threshold = float(risk.parameter("outputSensitivityThreshold", "0.000001"))
@@ -104,16 +111,16 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     curves = report.by_name.get("curves")
     curve_params = curves.parameters if curves else {}
     calibration = CurvesRequest.from_parameters({**curve_params, "active": "Y"}).output_todays_market_calibration
-    if root.findtext("./Setup/Parameter[@name='calendarAdjustment']"):
+    if report.setup_parameters.get("calendarAdjustment"):
         raise ValueError("rates-only MarketRisk does not support calendar overrides")
 
-    names = {name: filename for name, filename in ordinary.reports.items()}
+    names = dict(ordinary.reports)
     names.update(raw=risk.parameter("sensitivityOutputFile", "sensitivity.csv"),
                  scenario=risk.parameter("scenarioOutputFile", "scenario.csv"))
     if risk.parameter("parSensitivity", "N").casefold() in {"y", "yes", "1", "true"}:
         names["par"] = risk.parameter("parSensitivityOutputFile", "parsensitivity.csv")
     if "curves" in active:
-        names["curves"] = report.active_by_name["curves"].output_file("curves.csv")
+        names["curves"] = selected["curves"].output_file("curves.csv")
     if risk.parameter("outputJacobi", "N").casefold() in {"y", "yes", "1", "true"}:
         names["jacobian"] = risk.parameter("jacobiOutputFile", "jacobi.csv")
         names["inverse"] = risk.parameter("jacobiInverseOutputFile", "jacobi_inverse.csv")
@@ -127,24 +134,21 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, trade_id
     ) != len(destinations):
         raise ValueError("unsafe or colliding rates-only report destinations")
 
-    scenario_market = _safe_input_file(ordinary.input_dir, risk.parameter("marketConfigFile", ""), "sensitivity market")
+    scope = resolve_rates_scope(ordinary, params, include_cross_dependencies=True,
+                                pricing_role=roles["pricing"])
     receipts = tuple(bind_source_file(path, "rates-only MarketRisk input") for path in (
-        source, *ordinary.source_files.values(),
-        _safe_input_file(ordinary.input_dir, risk.parameter("sensitivityConfigFile", ""), "sensitivity config"),
-        scenario_market,
+        source, *ordinary.source_files.values(), scope.sensitivity_file, scope.sensitivity_market_file,
     ))
     if any(len(section) or (section.text or "").strip()
-           for section in ET.parse(scenario_market).findall("./Market/CurveAlgebra")):
+           for section in ET.parse(scope.sensitivity_market_file).findall("./Market/CurveAlgebra")):
         raise UnsupportedScenarioRuleError("rates-only MarketRisk does not own active CurveAlgebra")
-    # Same pricing market, contractual projection and renderers as ordinary CLI.
-    snapshot = load_market_snapshot(ordinary)
-    market = build_source_bound_market(ordinary, snapshot)
-    specs = compile_cashflow_specs(ordinary, index_overrides=snapshot.index_overrides)
+    valuation = reprice_resolved_rates_scope(scope, pricing_role=roles["pricing"])
+    market = valuation.source_market
+    specs = compile_cashflow_specs(ordinary, index_overrides=market.index_overrides)
     priced = price(ordinary.context, ordinary.portfolio, evaluate_cashflows(ordinary, specs, market), market)
-    valuation = reprice_market_risk_rates_scope(source, trade_ids=(trade_id,), include_cross_dependencies=True)
     result = valuation.pricing.result
     deltas = valuation.par.delta_pnl if valuation.par is not None else {}
-    trade = NativeRateFxTradeRisk(trade_id, valuation.pricing.currency, 1., result, deltas)
+    trade = NativeRateFxTradeRisk(trade.trade_id, valuation.pricing.currency, 1., result, deltas)
     ccy = ordinary.context.base_currency
     files, artifacts = {}, []
 

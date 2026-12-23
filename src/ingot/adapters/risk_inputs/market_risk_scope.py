@@ -9,7 +9,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from ingot.adapters.risk_inputs.market_risk_cross_gamma import cross_gamma_index_dependencies
-from ingot.adapters.ore_input import read_request
+from ingot.adapters.ore_input import read_request, resolve_pricing_request
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.ore_market import RawPricingSensitivity
 from ingot.adapters.risk_inputs.ore_cross_currency_market import CrossCurrencyMarketEvidence
@@ -25,6 +25,7 @@ from ingot.adapters.risk_inputs.market_risk_sensitivity_scope import resolve_mar
 from ingot.adapters.risk_inputs.ore_sensitivity_market import ORESensitivityMarket
 from ingot.domain import FXForward, RunRequest, Swap
 from ingot.errors import UnsupportedInputError
+from ingot.market_types import BuiltMarket, ResolvedMarketRole
 from ingot.risk_factors import RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.types import UnsupportedSensitivityError
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
@@ -103,6 +104,7 @@ class MarketRiskRatesScope:
 
 @dataclass(frozen=True, slots=True)
 class MarketRiskRatesValuation:
+    source_market: BuiltMarket
     scope: MarketRiskRatesScope
     pricing: RawPricingSensitivity
     sensitivity_market: ORESensitivityMarket
@@ -300,53 +302,34 @@ def build_market_risk_rates_scope(
     This is a narrow source-driven rates slice, not an assumption that every
     Swap subtype or every IndexCurve configuration is supported.
     """
-    # Resolve this rates slice directly from the source entrypoint. A rates
-    # risk request must not depend on the presence of an FX-forward portfolio
-    # slice merely because another MarketRisk adapter supports one.
     entrypoint = Path(ore_xml).resolve()
-    audit = audit_market_risk_entrypoint(entrypoint)
-    entry_root = ET.parse(entrypoint).getroot()
-    setup = entry_root.find("./Setup")
-    if entry_root.tag != "ORE" or setup is None:
-        raise UnsupportedInputError("selected ORE entrypoint requires ORE/Setup")
-    setup_values = _parameters(setup, "Setup")
-    case_root = entrypoint.parent.parent if entrypoint.parent.name.casefold() == "input" else entrypoint.parent
-    input_dir = (case_root / setup_values.get("inputPath", "Input")).resolve()
-
-    active_nodes = _active_analytic_nodes(entry_root)
-    by_kind = {(node.get("type") or "").strip(): node for node in active_nodes}
-    if "npv" not in by_kind or "sensitivity" not in by_kind:
+    root = ET.parse(entrypoint).getroot()
+    active = {node.get("type"): node for node in _active_analytic_nodes(root)}
+    if not {"npv", "sensitivity"} <= active.keys():
         raise UnsupportedSensitivityError(
             "selected MarketRisk rates slice requires active NPV and sensitivity analytics")
-    sensitivity_values = _parameters(by_kind["sensitivity"], "sensitivity analytic")
+    request, roles = resolve_pricing_request(
+        entrypoint, root=root, analytic_scope=frozenset({"npv"}), trade_ids=trade_ids)
+    if not request.source_files["portfolioFile"].is_relative_to(request.input_dir):
+        raise UnsupportedInputError("selected rates portfolio must remain within the selected ORE input directory")
+    params = _parameters(active["sensitivity"], "sensitivity analytic")
+    return resolve_rates_scope(request, params,
+                               include_cross_dependencies=include_cross_dependencies, pricing_role=roles["pricing"])
+
+
+def resolve_rates_scope(
+    request: RunRequest, sensitivity_values: Mapping[str, str], *,
+    include_cross_dependencies: bool, pricing_role: ResolvedMarketRole | None = None,
+) -> MarketRiskRatesScope:
+    """Resolve configured rate-node dependencies from an already validated request."""
+    if not all(isinstance(trade, Swap) for trade in request.portfolio):
+        raise UnsupportedSensitivityError("selected rates slice requires plain Swap trade types")
     sensitivity_file = _safe_input_file(
-        input_dir, sensitivity_values.get("sensitivityConfigFile", ""),
-        "active sensitivity configuration")
+        request.input_dir, sensitivity_values.get("sensitivityConfigFile", ""), "active sensitivity configuration")
     simulation_file = _safe_input_file(
-        input_dir, sensitivity_values.get("marketConfigFile", ""),
-        "active sensitivity simulation market")
+        request.input_dir, sensitivity_values.get("marketConfigFile", ""), "active sensitivity simulation market")
     if ET.parse(simulation_file).getroot().tag != "Simulation":
         raise UnsupportedInputError("active sensitivity market is not an ORE Simulation configuration")
-
-    selected_ids = tuple(trade_ids)
-    if not selected_ids or len(set(selected_ids)) != len(selected_ids):
-        raise UnsupportedSensitivityError("selected MarketRisk rates trade IDs are empty or duplicated")
-    portfolio_file = _safe_input_file(input_dir, setup_values.get("portfolioFile", ""),
-                                      "selected rates portfolio")
-    portfolio_root = ET.parse(portfolio_file).getroot()
-    kinds = {node.get("id", "").strip(): (node.findtext("./TradeType") or "").strip()
-             for node in portfolio_root.findall("./Trade")}
-    missing = set(selected_ids).difference(kinds)
-    if missing:
-        raise UnsupportedInputError(f"selected rates trade {sorted(missing)[0]!r} is absent from the source portfolio")
-    unsupported = [trade for trade in selected_ids if kinds[trade].casefold() != "swap"]
-    if unsupported:
-        raise UnsupportedSensitivityError(
-            f"selected rates slice requires plain Swap trade types; unsupported {unsupported[0]!r}")
-    request = read_request(entrypoint, analytic_scope=frozenset({"npv"}),
-                           trade_ids=selected_ids)
-    if any(not isinstance(trade, Swap) for trade in request.portfolio):
-        raise UnsupportedSensitivityError("selected rates request contains a non-Swap domain trade")
 
     needed_currencies = {leg.currency.upper() for trade in request.portfolio for leg in trade.legs}
     needed_indices = {leg.index for trade in request.portfolio for leg in trade.legs
@@ -354,7 +337,7 @@ def build_market_risk_rates_scope(
     if include_cross_dependencies:
         needed_indices = cross_gamma_index_dependencies(sensitivity_file, needed_currencies, needed_indices)
     selected = resolve_market_risk_sensitivity_scope(
-        sensitivity_file, audit, request, set(), needed_currencies, needed_indices)
+        sensitivity_file, None, request, set(), needed_currencies, needed_indices, pricing_role=pricing_role)
     par, align = par_controls(sensitivity_values)
     converted_controls = ({
         f"DiscountCurves/ccy={currency}/control=ParConversion" for currency in needed_currencies
@@ -363,7 +346,7 @@ def build_market_risk_rates_scope(
     }) if par else set()
     excluded = tuple(item for item in selected.excluded_risk_factors if item not in converted_controls)
     return MarketRiskRatesScope(
-        entrypoint, selected_ids, tuple(sorted(needed_currencies)),
+        request.ore_file, tuple(trade.trade_id for trade in request.portfolio), tuple(sorted(needed_currencies)),
         tuple(sorted(needed_indices)), excluded, simulation_file, request,
         selected.registry, selected.sensitivity, sensitivity_file, align, par)
 
@@ -374,8 +357,14 @@ def reprice_market_risk_rates_scope(
 ) -> MarketRiskRatesValuation:
     """Reprice selected plain swaps on the original configured sensitivity grid."""
     scope = build_market_risk_rates_scope(ore_xml, trade_ids=trade_ids, include_cross_dependencies=include_cross_dependencies)
+    return reprice_resolved_rates_scope(scope)
+
+
+def reprice_resolved_rates_scope(
+    scope: MarketRiskRatesScope, *, pricing_role: ResolvedMarketRole | None = None,
+) -> MarketRiskRatesValuation:
     result = reprice_market_risk_rate_nodes(
-        scope.entrypoint, scope.request, shifts=scope.sensitivity.shifts,
+        scope.entrypoint, scope.request, shifts=scope.sensitivity.shifts, pricing_role=pricing_role,
         registry=scope.registry, layout_version="market-risk-configured-nodes-v1",
         compute_gamma=scope.sensitivity.compute_gamma,
         trade_ids=scope.selected_trade_ids,
@@ -384,7 +373,7 @@ def reprice_market_risk_rates_scope(
         sensitivity_file=scope.sensitivity_file, align_pillars=scope.align_pillars,
         par_sensitivity=scope.par_sensitivity,
     )
-    return MarketRiskRatesValuation(scope, result.pricing, result.sensitivity_market, result.par)
+    return MarketRiskRatesValuation(result.source_market, scope, result.pricing, result.sensitivity_market, result.par)
 
 
 __all__ = ["MarketRiskFxScope", "MarketRiskNodeValuation", "MarketRiskRatesScope",

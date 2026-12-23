@@ -64,11 +64,12 @@ def _regular(path: Path) -> Path:
     return path.resolve()
 
 
-def requires_fixing_aware_swap_contract(ore_xml: Path) -> bool:
+def requires_fixing_aware_swap_contract(ore_xml: Path, *, root: ET.Element | None = None) -> bool:
     """Recognize fixing-sensitive EUR ORE swaps by product terms, never case name."""
     path = Path(ore_xml)
     try:
-        root = ET.parse(path).getroot()
+        if root is None:
+            root = ET.parse(path).getroot()
         setup = _parameters(root.find("Setup"))
         case_root = path.parent.parent if path.parent.name.lower() == "input" else path.parent
         input_dir = (case_root / setup.get("inputPath", "Input")).resolve()

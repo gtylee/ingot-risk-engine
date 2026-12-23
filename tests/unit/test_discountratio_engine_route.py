@@ -116,7 +116,7 @@ def test_ratio_dispatch_fails_closed_for_a_missing_configured_source(tmp_path, m
     def unexpected(*args, **kwargs):
         raise AssertionError("recognized invalid DiscountRatio input must not fall through")
 
-    monkeypatch.setattr(engine, "read_request", unexpected)
+    monkeypatch.setattr(engine, "resolve_pricing_request", unexpected)
     with pytest.raises(ValueError, match="portfolioFile"):
         engine.run(entrypoint)
 
@@ -228,7 +228,7 @@ def test_non_ratio_curves_entrypoint_does_not_enter_discount_ratio_dispatch(monk
     calls = []
     prepared = object()
 
-    def scoped_builder(path, capability):
+    def scoped_builder(path, capability, *, root, report_request):
         calls.append((path, capability))
         return prepared
 

@@ -3,18 +3,19 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Mapping
 import xml.etree.ElementTree as ET
 
 from ingot.domain import CapFloorTrade, FXForward, FXSwap, RunRequest, Swap, ValuationContext
 from ingot.errors import UnsupportedInputError
+from ingot.market_types import ResolvedMarketRole
 from .ore_run_validation import (UnsupportedRunConfiguration,
                                  validate_pricing_engines, validate_run_configuration)
-from .ore_market_selection import resolve_pricing_configuration
 from .ore_fixing_selection import fixing_cutoff_from_setup, select_fixing_source
 from .ore_fx_conventions import resolve_fx_trade_conventions, resolve_fx_trade_settlements
 from .ore_trade_input import _parse_portfolio, _use_at_par_coupons_trades, _use_at_par_coupons_curves
 from .product_inputs.ore_fx_forward import is_eur_usd_deliverable
-from .ore_xml import _active, _date_ore, _param, _resolve, _xml
+from .ore_xml import _date_ore, _param, _resolve, _xml
 
 
 def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
@@ -22,6 +23,20 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                  allow_empty_portfolio: bool = False,
                  allow_external_pricing_engines: bool = False,
                  allow_single_fixed: bool = False) -> RunRequest:
+    """Read the typed ORE run request."""
+    request, _ = resolve_pricing_request(
+        ore_xml, analytic_scope=analytic_scope, trade_ids=trade_ids,
+        allow_empty_portfolio=allow_empty_portfolio, allow_external_pricing_engines=allow_external_pricing_engines,
+        allow_single_fixed=allow_single_fixed)
+    return request
+
+
+def resolve_pricing_request(
+    ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
+    trade_ids: tuple[str, ...] | None = None, allow_empty_portfolio: bool = False,
+    allow_external_pricing_engines: bool = False, allow_single_fixed: bool = False,
+    root: ET.Element | None = None,
+) -> tuple[RunRequest, Mapping[str, ResolvedMarketRole]]:
     """Parse raw ORE inputs and reject unsupported active features early.
 
     The input layout is resolved relative to a case root (normally with
@@ -30,7 +45,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     and selected trade IDs after it has retained the omitted source coverage.
     """
     ore_xml = Path(ore_xml).resolve()
-    root = _xml(ore_xml)
+    if root is None:
+        root = _xml(ore_xml)
     if root.tag != "ORE":
         raise UnsupportedInputError("root element must be <ORE>")
     setup = root.find("./Setup")
@@ -47,7 +63,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
             or any(not isinstance(name, str) or not name.strip() for name in analytic_scope)):
         raise UnsupportedInputError("an explicit non-empty analytic scope is required")
     try:
-        validate_run_configuration(root, input_dir, output_dir, analytic_scope=analytic_scope)
+        roles, reports, configured_base_currency = validate_run_configuration(
+            root, input_dir, output_dir, analytic_scope=analytic_scope)
     except UnsupportedRunConfiguration as exc:
         raise UnsupportedInputError(str(exc)) from exc
     market_data = _resolve(input_dir, _param(setup, "marketDataFile"))
@@ -76,35 +93,8 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         source_files["pricingEnginesFile"] = _resolve(input_dir, pricing_engine_name)
 
     asof = _date_ore(_param(setup, "asofDate"), "as-of")
-    analytics = root.find("./Analytics")
-    if analytics is None:
-        raise ValueError("ORE input is missing Analytics")
-    reports: dict[str, str] = {}
-    configured_base_currency: str | None = None
-    supported = analytic_scope if analytic_scope is not None else {"npv", "cashflow"}
-    for analytic in analytics.findall("./Analytic"):
-        if not _active(analytic):
-            continue
-        kind = analytic.attrib.get("type", "").strip()
-        if kind not in supported:
-            if analytic_scope is not None:
-                continue
-            raise UnsupportedInputError(f"active analytic {kind!r} is outside the initial pricing slice")
-        filename = _param(analytic, "outputFileName")
-        if Path(filename).is_absolute() or ".." in Path(filename).parts:
-            raise UnsupportedInputError(f"report path must remain in output directory: {filename!r}")
-        if kind in reports:
-            raise ValueError(f"duplicate active analytic {kind!r}")
-        reports[kind] = filename
-        if kind == "npv":
-            configured_base_currency = _param(analytic, "baseCurrency", "").upper() or None
     if not reports:
         raise ValueError("at least one supported active analytic is required")
-    # Native ORE resolves Setup/baseCurrency before falling back to the NPV
-    # analytic value. Keep this effective choice for both pricing and reports.
-    setup_base_currency = _param(setup, "baseCurrency", "").strip().upper()
-    if setup_base_currency:
-        configured_base_currency = setup_base_currency
     portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids,
                                  conventions_file=conventions,
                                  allow_empty=allow_empty_portfolio,
@@ -152,12 +142,7 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
         if (rates_currencies != {base_currency} or declared_currency != base_currency
                 or (mixed and base_currency != "EUR")):
             raise UnsupportedInputError("ordinary single-fixed-leg swaps require the reporting currency")
-    markets = root.find("./Markets")
-    if markets is None:
-        raise ValueError("ORE input is missing Markets configuration")
-    configured_market = _param(markets, "pricing")
-    resolve_pricing_configuration(market_config, configured_market)
-    market_configuration = configured_market
+    market_configuration = roles["pricing"].requested_configuration
 
     imply_today_text = _param(setup, "implyTodaysFixings", "N").strip().upper()
     if imply_today_text not in {"Y", "N"}:
@@ -173,7 +158,7 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
     use_at_par_coupons_trades = _use_at_par_coupons_trades(setup)
     fx_settlement_dates = resolve_fx_trade_settlements(conventions, portfolio)
     fx_spot_conventions = resolve_fx_trade_conventions(conventions, portfolio)
-    return RunRequest(ValuationContext(asof, base_currency),
+    request = RunRequest(ValuationContext(asof, base_currency),
                       portfolio, input_dir, output_dir,
                       market_data, fixing_data, curve_config, conventions,
                       market_config, market_configuration, reports,
@@ -184,3 +169,4 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
                       fx_spot_conventions=fx_spot_conventions,
                       fixing_cutoff=fixing_cutoff,
                       fixing_selection=fixing_selection)
+    return request, roles

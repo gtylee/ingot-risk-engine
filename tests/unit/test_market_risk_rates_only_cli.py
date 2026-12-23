@@ -197,3 +197,30 @@ def test_installed_rates_only_cli_against_pinned_reports(rates_only_case):
             reference, actual = (_keyed_rows(d / filename, keys) for d in (oracle, out))
             assert len(actual) == count and actual.keys() == reference.keys()
             assert max(abs(float(row[field]) - float(reference[k][field])) for k, row in actual.items()) < tolerance
+
+
+@pytest.mark.parametrize("missing, diagnostic", [
+    ("configuration", "active sensitivity configuration does not exist"),
+    ("market role", "requires the same source objects in pricing and sensitivity"),
+])
+def test_missing_sensitivity_input_is_inert_until_selected(rates_only_case, capsys, missing, diagnostic):
+    for active in ("N", "Y"):
+        entry = _configure_case(rates_only_case, active, "N", "missing-config")
+        tree = ET.parse(entry)
+        if missing == "configuration":
+            risk = tree.find("./Analytics/Analytic[@type='sensitivity']")
+            risk.find("./Parameter[@name='sensitivityConfigFile']").text = "absent.xml"
+        else:
+            markets = tree.find("./Markets")
+            markets.remove(markets.find("./Parameter[@name='sensitivity']"))
+        tree.write(entry)
+        output = entry.parent.parent / "Output/missing-config"
+        if active == "N":
+            assert main([str(entry)]) == 0
+            assert (output / "npv.csv").is_file()
+            (output / "ingot_original_report_manifest.json").write_bytes(b"previous generation")
+            previous = {p.name: p.read_bytes() for p in output.iterdir()}
+        else:
+            assert main([str(entry)]) == 255
+            assert diagnostic in capsys.readouterr().out
+            assert {p.name: p.read_bytes() for p in output.iterdir()} == previous

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from typing import Mapping
 import xml.etree.ElementTree as ET
 
 from ingot.errors import MarketSelectionError
+from ingot.market_types import ResolvedMarketRole
 from .ore_market_selection import resolve_market_roles
 
 
@@ -27,7 +29,8 @@ def _parameters(parent: ET.Element, label: str) -> dict[str, str]:
 
 
 def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Path,
-                               *, analytic_scope: frozenset[str] | None = None) -> None:
+                               *, analytic_scope: frozenset[str] | None = None,
+                               ) -> tuple[Mapping[str, ResolvedMarketRole], dict[str, str], str | None]:
     setup = root.find("Setup")
     markets = root.find("Markets")
     analytics = root.find("Analytics")
@@ -39,7 +42,7 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
         raise UnsupportedRunConfiguration("Markets pricing selector is required")
     market_file = (input_dir / setup_values.get("marketConfigFile", "")).resolve()
     try:
-        resolve_market_roles(root, market_file)
+        roles = resolve_market_roles(root, market_file)
     except MarketSelectionError as exc:
         raise UnsupportedRunConfiguration(str(exc)) from exc
     observation_model = setup_values.get("observationModel", "Disable").lower()
@@ -48,7 +51,8 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
     if output_dir == input_dir or output_dir.is_relative_to(input_dir) or input_dir.is_relative_to(output_dir):
         raise UnsupportedRunConfiguration("outputPath must be separate from raw Input")
     seen_kinds: set[str] = set()
-    seen_destinations: set[str] = set()
+    reports: dict[str, str] = {}
+    base_currency = setup_values.get("baseCurrency") or None
     for analytic in analytics.findall("Analytic"):
         kind = analytic.get("type", "").strip()
         values = _parameters(analytic, f"analytic {kind!r}")
@@ -71,15 +75,16 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
         filename = values.get("outputFileName", "")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.csv", filename):
             raise UnsupportedRunConfiguration(f"invalid {kind} report destination {filename!r}")
-        folded = filename.casefold()
-        if folded in seen_destinations:
+        if filename.casefold() in {name.casefold() for name in reports.values()}:
             raise UnsupportedRunConfiguration(f"active reports share destination {filename!r}")
-        seen_destinations.add(folded)
+        reports[kind] = filename
+        if kind == "npv" and base_currency is None:
+            base_currency = values.get("baseCurrency") or None
     # Neither supported analytic consumes the sensitivity market selector or
     # ORE's observation notifications. Active unsupported analytics fail above.
-    selected_active = seen_kinds.intersection(analytic_scope) if analytic_scope is not None else seen_kinds
-    if observation_model == "none" and not selected_active:
+    if observation_model == "none" and not reports:
         raise UnsupportedRunConfiguration("observationModel None requires a supported active pricing analytic")
+    return roles, reports, base_currency.upper() if base_currency else None
 
 
 def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str], *,
