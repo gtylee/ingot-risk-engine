@@ -282,3 +282,26 @@ def test_market_record_retains_original_attributes_and_raw_children():
     expiries = next(child for child in swaption.children if child.name == "Expiries")
     assert expiries.attributes == (("key", "EUR"),)
     assert expiries.text == "1Y,2Y"
+
+
+def test_pinned_ore_legacy_scenario_and_nondefault_sobol_options():
+    base = parse_simulation_xml(_parameters("2,1M")).parameters
+    legacy = parse_simulation_xml(_parameters("2,1M", extra="<Scenario>Simple</Scenario>")).parameters
+    assert base == legacy
+    assert (base.ordering, base.direction_integers) == ("Steps", "JoeKuoD7")
+    alt = parse_simulation_xml(_parameters("2,1M", extra="<Ordering>Factors</Ordering><DirectionIntegers>Kuo3</DirectionIntegers>")).parameters
+    assert (alt.ordering, alt.direction_integers) == ("Factors", "Kuo3")
+
+
+@pytest.mark.parametrize("tag,value", [("Ordering","steps"),("Ordering",""),("DirectionIntegers","JoeKuoD8"),("DirectionIntegers","")])
+def test_explicit_bad_sobol_option_is_not_a_default(tag, value):
+    with pytest.raises(SimulationXmlError, match=tag):
+        parse_simulation_xml(_parameters("2,1M", extra=f"<{tag}>{value}</{tag}>"))
+
+
+def test_nondefault_valid_sobol_is_not_silently_executed_as_default():
+    from ingot.adapters.model_inputs.sobol_bridge import sobol_bridge_from_ore_parameters
+    parameters = parse_simulation_xml(_parameters("2,1M", extra="<Ordering>Diagonal</Ordering>"),
+                                      valuation_date=date(2024, 1, 31)).parameters
+    with pytest.raises(ValueError, match="unsupported ORE Sobol ordering"):
+        sobol_bridge_from_ore_parameters(parameters, factor_order=("IR:USD",), process_role="test")

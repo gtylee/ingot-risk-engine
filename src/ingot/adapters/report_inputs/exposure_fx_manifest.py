@@ -6,6 +6,7 @@ analytics unavailable; it never reprices or writes report files.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -92,6 +93,8 @@ def build_original_exposure_fx_deterministic_manifest(
         root = ET.fromstring(raw)
         request = read_ore_report_request(root)
         config = parse_npv_report_config(root)
+        if request.base_currency:
+            config = replace(config, base_currency=request.base_currency)
     except (OSError, ET.ParseError, OreReportRequestError, NpvXmlError) as exc:
         raise ExposureFxManifestError("cannot parse original FX report request") from exc
     if (not isinstance(assembly, ExposureMarketAssembly)

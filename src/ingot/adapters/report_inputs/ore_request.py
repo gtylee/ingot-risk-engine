@@ -1,13 +1,25 @@
 """Read the report-related fields from an ORE input document."""
 from __future__ import annotations
 
+from dataclasses import replace
 from xml.etree import ElementTree as ET
 
+from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.reports.ore_request import OreAnalyticRequest, OreReportRequest, OreReportRequestError
 
 
 def read_ore_report_request(root: ET.Element) -> OreReportRequest:
     """Project existing ORE Analytics XML into its typed report contract."""
+    setup_blocks = root.findall("./Setup")
+    if len(setup_blocks) > 1:
+        raise OreReportRequestError("ORE request contains duplicate Setup blocks")
+    setup_parameters: dict[str, str] = {}
+    if setup_blocks:
+        for parameter in setup_blocks[0].findall("./Parameter"):
+            key = (parameter.get("name") or "").strip()
+            if not key or key in setup_parameters:
+                raise OreReportRequestError("ORE Setup contains duplicate or empty parameters")
+            setup_parameters[key] = (parameter.text or "").strip()
     analytics: list[OreAnalyticRequest] = []
     names: set[str] = set()
     for node in root.findall("./Analytics/Analytic"):
@@ -29,6 +41,13 @@ def read_ore_report_request(root: ET.Element) -> OreReportRequest:
         active_flag = parameters.get("active") or None
         analytics.append(OreAnalyticRequest(name, active_flag, parameters))
     try:
-        return OreReportRequest(tuple(analytics))
+        return OreReportRequest(tuple(analytics), setup_parameters)
     except OreReportRequestError:
         raise
+
+
+def read_npv_config(root: ET.Element):
+    """Apply the effective ORE reporting currency to the NPV output config."""
+    config = parse_npv_report_config(root)
+    currency = read_ore_report_request(root).base_currency
+    return replace(config, base_currency=currency) if currency else config

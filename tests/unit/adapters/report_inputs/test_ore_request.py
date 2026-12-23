@@ -76,3 +76,21 @@ def test_active_flag_is_case_insensitive_for_required_report_selection():
     request = read_ore_report_request(root)
     assert tuple(request.active_by_name) == ("curves",)
     assert request.active_by_name["curves"].parameter("active") == "Y"
+
+
+@pytest.mark.parametrize(("setup", "npv", "expected"), [
+    ("USD", "", "USD"),
+    ("", "JPY", "JPY"),
+    ("EUR", "EUR", "EUR"),
+    ("USD", "EUR", "USD"),
+    ("", "", None),
+])
+def test_setup_currency_precedes_npv_currency(setup, npv, expected):
+    setup_xml = f'<Setup><Parameter name="baseCurrency">{setup}</Parameter></Setup>' if setup else ""
+    npv_xml = f'<Parameter name="baseCurrency">{npv}</Parameter>' if npv else ""
+    root = ET.fromstring(f"""
+      <ORE>{setup_xml}<Analytics><Analytic type="npv">
+        <Parameter name="active">Y</Parameter>{npv_xml}
+      </Analytic></Analytics></ORE>
+    """)
+    assert read_ore_report_request(root).base_currency == expected

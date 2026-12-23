@@ -5,6 +5,7 @@ from datetime import date
 import xml.etree.ElementTree as ET
 from ingot.ore_definitions.types import Parameters, PeriodSpec
 from ingot.ore_definitions._xml_common import SimulationXmlError, _children, _one, _text, _check_children, _parse_bool, parse_period
+from ingot.ore_definitions._sobol_options import sobol_options
 from ingot.ore_definitions._grid import _calendar, _day_counter, _parse_grid_input, _resolve_grid
 
 
@@ -18,7 +19,7 @@ _KNOWN_SEQUENCES = {
 }
 _PARAMETER_FIELDS = {
     "Calendar", "DayCounter", "Grid", "Sequence", "Seed", "Samples",
-    "Ordering", "DirectionIntegers", "CloseOutLag", "MporMode",
+    "Scenario", "Ordering", "DirectionIntegers", "CloseOutLag", "MporMode",
     "TimeStepsPerYear", "Discretization",
 }
 
@@ -77,6 +78,7 @@ def _parse_parameters(node: ET.Element, valuation_date: date | None) -> Paramete
             grid, valuation_date, calendar_name, day_counter,
             close_out_lag, mpor_mode,
         )
+    ordering, directions = sobol_options(node)
     return Parameters(
         calendar=calendar_name,
         day_counter=day_counter.name(),
@@ -89,6 +91,6 @@ def _parse_parameters(node: ET.Element, valuation_date: date | None) -> Paramete
         close_out_lag=close_out_lag,
         mpor_mode=mpor_mode,  # type: ignore[arg-type]
         time_steps_per_year=steps,
-        ordering=_text(node, "Ordering") or "Steps",
-        direction_integers=_text(node, "DirectionIntegers") or "JoeKuoD7",
+        ordering=ordering,
+        direction_integers=directions,
     )

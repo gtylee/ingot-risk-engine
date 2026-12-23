@@ -1,7 +1,7 @@
 """Typed projection of the report settings present in an ORE XML request."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -46,6 +46,7 @@ class OreAnalyticRequest:
 @dataclass(frozen=True, slots=True)
 class OreReportRequest:
     analytics: tuple[OreAnalyticRequest, ...]
+    setup_parameters: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         analytics = tuple(self.analytics)
@@ -53,6 +54,10 @@ class OreReportRequest:
                 or len({item.name for item in analytics}) != len(analytics)):
             raise OreReportRequestError("ORE report request requires unique typed analytics")
         object.__setattr__(self, "analytics", analytics)
+        setup_parameters = dict(self.setup_parameters)
+        if any(not key for key in setup_parameters):
+            raise OreReportRequestError("ORE Setup has an empty parameter name")
+        object.__setattr__(self, "setup_parameters", MappingProxyType(setup_parameters))
 
     @property
     def by_name(self) -> Mapping[str, OreAnalyticRequest]:
@@ -65,6 +70,9 @@ class OreReportRequest:
 
     @property
     def base_currency(self) -> str | None:
+        setup_value = self.setup_parameters.get("baseCurrency", "").strip()
+        if setup_value:
+            return setup_value.upper()
         npv = self.by_name.get("npv")
         value = npv.parameter("baseCurrency") if npv is not None else None
-        return value.upper() if value else None
+        return value.strip().upper() if value and value.strip() else None

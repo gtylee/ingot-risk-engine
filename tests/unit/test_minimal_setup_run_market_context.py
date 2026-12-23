@@ -139,6 +139,28 @@ def test_run_context_uses_renamed_zero_convention_and_keeps_source_binding(tmp_p
         1.0 / (1.0 + 0.020 * accrual), abs=1e-14)
 
 
+def test_selected_market_data_file_price_mutation_changes_live_curve(tmp_path):
+    """A freshly resolved referenced quote file must drive the selected market."""
+    case = _copy_case(tmp_path)
+    request = _request(case)
+    before = build_minimal_setup_run_market_context(
+        request, role_names=("pricing",))
+    source = request.files["market_20160205_flat.txt"]
+    original = source.read_text()
+    assert "ZERO/RATE/EUR/EUR1D/A360/1Y 0.020" in original
+    source.write_text(original.replace(
+        "ZERO/RATE/EUR/EUR1D/A360/1Y 0.020",
+        "ZERO/RATE/EUR/EUR1D/A360/1Y 0.021", 1))
+
+    changed_request = _request(case)
+    after = build_minimal_setup_run_market_context(
+        changed_request, role_names=("pricing",))
+    before_nodes = before.role("pricing").eur.market.discount_curves["EUR"].nodes()
+    after_nodes = after.role("pricing").eur.market.discount_curves["EUR"].nodes()
+    assert before_nodes != after_nodes
+    assert before_nodes[-1][1] != after_nodes[-1][1]
+
+
 def test_run_context_rejects_changed_source_bytes(tmp_path):
     case = _copy_case(tmp_path)
     request = _request(case)

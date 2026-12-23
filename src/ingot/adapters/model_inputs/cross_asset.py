@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
+from ingot.ore_definitions._sobol_options import sobol_options
 from ingot.ore_definitions._xml_common import parse_period
 from ingot.ore_definitions.types import GridInput, PeriodSpec
 
@@ -202,7 +203,8 @@ def _process(root: ET.Element) -> OreProcessConfiguration:
     else:
         grid_input = GridInput(grid, "explicit", periods=tuple(
             parse_period(piece, allow_zero=True) for piece in pieces))
-    scenario = _required_text(parameters, "./Scenario")
+    scenario = ("Simple" if parameters.find("./Scenario") is None
+                else _required_text(parameters, "./Scenario"))
     sequence = _required_text(parameters, "./Sequence")
     day_counter = (parameters.findtext("./DayCounter") or "").strip() or "Actual/Actual (ISDA)"
     try:
@@ -211,8 +213,7 @@ def _process(root: ET.Element) -> OreProcessConfiguration:
     except ValueError as exc:
         raise ValueError("ORE process seed and sample count must be integers") from exc
     discretization = (parameters.findtext("./Discretization") or "").strip() or "Exact"
-    ordering = (parameters.findtext("./Ordering") or "Steps").strip() or "Steps"
-    directions = (parameters.findtext("./DirectionIntegers") or "JoeKuoD7").strip() or "JoeKuoD7"
+    ordering, directions = sobol_options(parameters)
     if seed < 0 or samples <= 0:
         raise ValueError("ORE process seed and sample count must be non-negative and positive")
     return OreProcessConfiguration(scenario, calendar, grid, sequence, seed, samples,

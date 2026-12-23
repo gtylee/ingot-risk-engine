@@ -100,6 +100,11 @@ def read_request(ore_xml: Path, *, analytic_scope: frozenset[str] | None = None,
             configured_base_currency = _param(analytic, "baseCurrency", "").upper() or None
     if not reports:
         raise ValueError("at least one supported active analytic is required")
+    # Native ORE resolves Setup/baseCurrency before falling back to the NPV
+    # analytic value. Keep this effective choice for both pricing and reports.
+    setup_base_currency = _param(setup, "baseCurrency", "").strip().upper()
+    if setup_base_currency:
+        configured_base_currency = setup_base_currency
     portfolio = _parse_portfolio(portfolio_file, trade_ids=trade_ids,
                                  conventions_file=conventions,
                                  allow_empty=allow_empty_portfolio,
