@@ -10,15 +10,12 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_curve
 from ingot.adapters.market_inputs.exposure_ccs_curve_closure import (
-    _build_curve_closure, _validate_selected_curve_roles,
+    _build_curve_closure,
 )
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot, _market_quotes
 from ingot.adapters.market_inputs.exposure_ccs_yield_types import SelectedHelperCurrencyUse
-from ingot.adapters.market_inputs.exposure_fx_dependencies import (
-    selected_fx_smile_curve_references,
-)
-from ingot.adapters.market_inputs.exposure_fx_curve_helpers import (
-    selected_fx_forward_known_currencies, selected_native_discount_references,
+from ingot.adapters.market_inputs.exposure_yield_plan import (
+    ExposureYieldSelection, plan_exposure_yields,
 )
 from ingot.adapters.market_inputs.ore_helper_fixings import fixing_policy_request
 from ingot.market_builders.compounded_tenor_basis_curve import build_compounded_tenor_basis_curve
@@ -37,23 +34,12 @@ class SelectedExposureMarket:
     curve_quote_evidence: Mapping[str, tuple[str, float]]
 
 
-def _selected_spots(roles, paths, asof, refs, required_pairs):
+def _selected_spots(roles, paths, asof, required_pairs):
     """Bind spot quote keys from selected roles and selected curve dependencies."""
-    config = ET.parse(paths["curveConfigFile"]).getroot()
-    selected_ids = {r.rsplit("/", 1)[-1] for r in refs}
-    dependencies = set()
-    for node in config.findall("./YieldCurves/YieldCurve"):
-        if node.findtext("CurveId") not in selected_ids:
-            continue
-        for segment in node.findall("./Segments/CrossCurrency"):
-            quote_id = (segment.findtext("SpotRate") or "").strip()
-            parts = quote_id.split("/")
-            if len(parts) == 4 and parts[:2] == ["FX", "RATE"]:
-                dependencies.add("".join(parts[2:]))
     selected = {}
     for role in roles.values():
         mapping = role.objects["FxSpots"].values
-        for pair in required_pairs | dependencies:
+        for pair in sorted(required_pairs):
             key = selected_pair_key(mapping, pair)
             if key is None:
                 continue
@@ -71,95 +57,18 @@ def _selected_spots(roles, paths, asof, refs, required_pairs):
 
 def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePortfolioRequirements,
                                    report_columns, *, include_simulation_index_curves=False,
+                                   yield_selection: ExposureYieldSelection = ExposureYieldSelection.CONFIGURED,
                                    fixing_selection=None,
                                    use_ore_brent=True,
                                    currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
                                    dependency_sink: dict[str, tuple[str, ...]] | None = None):
     """Read source mappings; the assembly itself never assumes a currency pair."""
-    refs = {
-        reference
-        for role_name, role in roles.items()
-        for section, required_keys in (("DiscountingCurves", requirements.currencies),
-                                       ("IndexForwardingCurves", requirements.indexes))
-        for key, reference in role.objects[section].values.items()
-        if (role_name != "simulation" or include_simulation_index_curves
-            or requirements.cross_currency_swap or key in required_keys)
-    }
     config = ET.parse(paths["curveConfigFile"]).getroot()
-    _validate_selected_curve_roles(config, roles, tuple(sorted(refs)))
-    if "CapFloor" in requirements.kinds:
-        # Resolve independent stripping yield dependencies from the selected
-        # cap/floor index, not the trade's collateral discount curve.
-        from ingot.adapters.ore_capfloor_vol import capfloor_stripping_discount_reference
-        for trade in ET.parse(paths["portfolioFile"]).getroot().findall("./Trade"):
-            if trade.findtext("TradeType") != "CapFloor":
-                continue
-            leg = trade.find("./CapFloorData/LegData")
-            currency = (leg.findtext("Currency") or "").strip()
-            index = (leg.findtext("./FloatingLegData/Index") or "").strip()
-            ref = roles["pricing"].objects["CapFloorVolatilities"].values.get(currency, "")
-            nodes = [node for node in config.findall("./CapFloorVolatilities/CapFloorVolatility")
-                     if node.findtext("CurveId") == ref.rsplit("/", 1)[-1]]
-            if len(nodes) != 1 or nodes[0].findtext("IborIndex") != index:
-                raise ExposureMarketAssemblyError("selected cap/floor volatility/stripping dependency differs")
-            refs.add(capfloor_stripping_discount_reference(config, nodes[0], currency))
-    report_refs = {ref for role, _, ref in report_columns if role in {"discount", "index"}}
-    definitions = {node.findtext("CurveId"): node.findtext("Currency")
-                   for node in config.findall("./YieldCurves/YieldCurve")}
-    # A selected cross-currency discount curve may depend on an unreferenced
-    # projection curve (for example GBP3M) in addition to mapped discount and
-    # index curves. Include these source-declared dependencies before the
-    # topological curve closure runs.
-    pending = list(refs)
-    seen = set()
-    while pending:
-        reference = pending.pop()
-        if reference in seen:
-            continue
-        seen.add(reference)
-        curve_id = reference.rsplit("/", 1)[-1]
-        nodes = [node for node in config.findall("./YieldCurves/YieldCurve")
-                 if node.findtext("CurveId") == curve_id]
-        if len(nodes) != 1:
-            continue
-        for segment in nodes[0].findall("./Segments/CrossCurrency"):
-            dependency_ids = {
-                (segment.findtext(name) or "").strip()
-                for name in ("DiscountCurve", "ProjectionCurveDomestic", "ProjectionCurveForeign")
-            }
-            for dependency_id in dependency_ids - {"", curve_id}:
-                dependency_currency = definitions.get(dependency_id)
-                if not dependency_currency:
-                    continue
-                dependency = f"Yield/{dependency_currency}/{dependency_id}"
-                if dependency not in refs:
-                    refs.add(dependency)
-                    pending.append(dependency)
-        for segment in nodes[0].findall("./Segments/IborFallback"):
-            dependency = (segment.findtext("./RfrCurve") or "").strip()
-            parts = dependency.split("/")
-            if (len(parts) == 3 and parts[0] == "Yield" and parts[2] != curve_id
-                    and dependency not in refs):
-                refs.add(dependency)
-                pending.append(dependency)
-    for reference in report_refs:
-        parts = reference.split("/")
-        if len(parts) != 3 or parts[0] != "Yield" or definitions.get(parts[2]) != parts[1]:
-            raise ExposureMarketAssemblyError(f"invalid selected report curve reference {reference!r}")
-    refs.update(report_refs)
-    # ORE's inCcy configuration may select source curves absent from the
-    # pricing role. Resolve only the known currencies requiring their fallback.
-    if "FxOption" in requirements.kinds and "pricing" in roles:
-        refs.update(selected_fx_smile_curve_references(
-            config, roles["pricing"], requirements.option_pairs))
-    known_currencies = selected_fx_forward_known_currencies(config, refs)
-    native_discount_refs = (selected_native_discount_references(
-        roles, paths["marketConfigFile"], set(known_currencies), config_root=config)
-        if known_currencies and "pricing" in roles else {})
-    refs.update(native_discount_refs.values())
-    # The legacy multi-payment-period tenor basis helper remains a strictly
-    # bounded source recipe. Keep its dependency identities together if selected.
-    # The generic role closure handles other currencies and configurations.
+    plan = plan_exposure_yields(config, paths, roles, requirements, report_columns,
+                                selection=yield_selection,
+                                include_simulation_index_curves=include_simulation_index_curves)
+    refs = plan.references
+    native_discount_refs = plan.native_discount_references
     existing, evidence = {}, {}
     if {"EquityForward", "EquityOption"} & requirements.kinds:
         # The first mixed-equity route proves explicit direct-zero discount
@@ -180,9 +89,9 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
         fixing_selection, curve_config_file=paths["curveConfigFile"],
         conventions_file=paths["conventionsFile"],
         fixing_data_file=paths.get("fixingDataFile"))
-    spots = _selected_spots(roles, paths, asof, refs, set(requirements.pairs))
+    spots = _selected_spots(roles, paths, asof, plan.spot_pairs)
     basis_refs = []
-    for reference in sorted(refs):
+    for reference in refs:
         curve_id = reference.rsplit("/", 1)[-1]
         nodes = [node for node in config.findall("./YieldCurves/YieldCurve")
                  if node.findtext("./CurveId") == curve_id]
@@ -209,11 +118,11 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
             basis_specs.append((reference, spec))
     if basis_specs:
         targets = {reference: spec for reference, spec in basis_specs}
-        ordinary_refs = tuple(sorted(ref for ref in refs if ref not in targets))
+        ordinary_refs = tuple(ref for ref in refs if ref not in targets)
         curves, blockers, hashes, residuals = _build_curve_closure(
             ordinary_refs, paths, asof, existing, spots, native_discount_refs,
             fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
-            dependency_sink=dependency_sink)
+            dependency_sink=dependency_sink, config_root=config)
         pending = dict(targets)
         while pending:
             progressed = False
@@ -263,34 +172,25 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                 break
     else:
         curves, blockers, hashes, residuals = _build_curve_closure(
-            tuple(sorted(refs)), paths, asof, existing, spots, native_discount_refs,
+            refs, paths, asof, existing, spots, native_discount_refs,
             fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
-            dependency_sink=dependency_sink)
+            dependency_sink=dependency_sink, config_root=config)
     # FX/BFRR discount targets can depend on a selected inCcy curve whose own
     # source recipe contains a compounded tenor-basis segment. Build that
     # selected basis dependency first, then retry only cross-currency targets.
-    cross_currency_refs = set()
-    for node in config.findall("./YieldCurves/YieldCurve"):
-        curve_id = (node.findtext("./CurveId") or "").strip()
-        reference = f"Yield/{(node.findtext('./Currency') or '').strip().upper()}/{curve_id}"
-        if (curve_id and reference in refs
-                and node.findall("./Segments/CrossCurrency")):
-            cross_currency_refs.add(reference)
-    retry_targets = cross_currency_refs.difference(curves)
+    retry_targets = plan.cross_currency_references.difference(curves)
     if retry_targets:
         retry_refs = tuple(sorted(retry_targets | curves.keys()))
         retry_curves, retry_blockers, retry_hashes, retry_residuals = _build_curve_closure(
             retry_refs, paths, asof, curves, spots, native_discount_refs,
             fixing_selection=fixing_selection, currency_use_sink=currency_use_sink,
-            dependency_sink=dependency_sink)
+            dependency_sink=dependency_sink, config_root=config)
         curves.update(retry_curves)
         blockers.update(retry_blockers)
         for reference in retry_curves:
             blockers.pop(reference, None)
         hashes.update(retry_hashes)
         residuals.update(retry_residuals)
-    # Include configured dependency references selected by the active role.
-    refs.update(existing)
     for reference, digest in hashes.items():
         curve_id = reference.rsplit("/", 1)[-1]
         if curve_id in evidence and evidence[curve_id] != digest:

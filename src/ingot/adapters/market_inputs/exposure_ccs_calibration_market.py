@@ -18,9 +18,8 @@ from ingot.adapters.model_inputs.calibration_request_types import (
 from ingot.adapters.model_inputs.calibration_requests import resolve_calibration_requests
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.model_inputs.rates_fx_marginal import resolve_rates_fx_marginal
-from ingot.adapters.market_inputs.exposure_ccs_curve_closure import (
-    _build_curve_closure, _selected_curves, _validate_selected_curve_roles,
-)
+from ingot.adapters.market_inputs.exposure_ccs_curve_closure import _build_curve_closure
+from ingot.adapters.market_inputs.exposure_yield_plan import configured_yields, validated_yield_roots
 from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 from ingot.adapters.market_inputs.exposure_ccs_calibration_binding import (
     BoundCcsCalibrationRequest, bind_ccs_calibration_requests,
@@ -187,8 +186,7 @@ def build_exposure_ccs_calibration_market(
         convention_root = ET.fromstring(source_paths["conventionsFile"].read_bytes())
     except (OSError, ET.ParseError, ValueError) as exc:
         raise ExposureCcsMarketError(f"invalid CCS simulation or curve configuration: {exc}") from exc
-    references = _selected_curves(market_roles)
-    _validate_selected_curve_roles(config_root, market_roles, references)
+    references = validated_yield_roots(configured_yields(config_root), market_roles)
     known_currencies = selected_fx_forward_known_currencies(config_root, references)
     native_discount_refs = selected_native_discount_references(
         market_roles, source_paths["marketConfigFile"], set(known_currencies),
@@ -201,7 +199,7 @@ def build_exposure_ccs_calibration_market(
     )
     curves, blockers, curve_quote_hashes, curve_residuals = _build_curve_closure(
         references, source_paths, asof, existing_curves or {}, spots,
-        native_discount_references=native_discount_refs)
+        native_discount_references=native_discount_refs, config_root=config_root)
     for ref, (digest, residual) in (existing_curve_evidence or {}).items():
         if ref not in (existing_curves or {}):
             raise ExposureCcsMarketError("curve evidence has no existing source object")

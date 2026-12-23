@@ -26,7 +26,6 @@ from ingot.conventions.ibor_fallback import (
 )
 from ingot.market_builders.curve_nodes import DiscountCurveNodes
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
-from ingot.market_types import ResolvedMarketRole
 
 
 def _yield_curve_id(reference: str) -> str:
@@ -34,66 +33,6 @@ def _yield_curve_id(reference: str) -> str:
     if len(fields) != 3 or fields[0] != "Yield" or not fields[-1]:
         raise ExposureCcsMarketError(f"invalid selected yield curve reference {reference!r}")
     return fields[-1]
-
-
-def _selected_curves(roles: Mapping[str, ResolvedMarketRole]) -> tuple[str, ...]:
-    values = set()
-    for role in roles.values():
-        values.update(role.objects["DiscountingCurves"].values.values())
-        values.update(role.objects["IndexForwardingCurves"].values.values())
-    return tuple(sorted(values))
-
-
-def _validate_selected_curve_roles(
-    config_root: ET.Element, roles: Mapping[str, ResolvedMarketRole],
-    references: tuple[str, ...],
-) -> None:
-    """Bind each selected Yield path to both its curve config and role key."""
-    nodes = config_root.findall("./YieldCurves/YieldCurve")
-    currencies_by_reference: dict[str, list[tuple[str, str]]] = {}
-    for role_name, role in roles.items():
-        if role.role != role_name:
-            raise ExposureCcsMarketError("selected market role key and role name differ")
-        discounts = role.objects.get("DiscountingCurves")
-        forwards = role.objects.get("IndexForwardingCurves")
-        if discounts is None or forwards is None:
-            raise ExposureCcsMarketError(f"selected market role {role_name!r} lacks yield mappings")
-        for currency, reference in discounts.values.items():
-            currencies_by_reference.setdefault(reference, []).append(
-                (role_name, currency.strip().upper()))
-        for index_name, reference in forwards.values.items():
-            currency = index_name.strip().partition("-")[0].upper()
-            if len(currency) != 3 or not currency.isalpha():
-                raise ExposureCcsMarketError(
-                    f"selected forwarding index {index_name!r} has no source currency qualifier")
-            currencies_by_reference.setdefault(reference, []).append(
-                (role_name, currency))
-
-    for reference in references:
-        parts = reference.split("/")
-        if (len(parts) != 3 or parts[0] != "Yield" or len(parts[1]) != 3
-                or not parts[1].isalpha()):
-            raise ExposureCcsMarketError(f"invalid selected Yield reference {reference!r}")
-        reference_currency, curve_id = parts[1].upper(), parts[2]
-        selected = [node for node in nodes
-                    if (node.findtext("./CurveId") or "").strip() == curve_id]
-        if len(selected) != 1:
-            raise ExposureCcsMarketError(
-                f"selected Yield reference {reference!r} has missing or duplicate curve configuration")
-        configured_currency = (selected[0].findtext("./Currency") or "").strip().upper()
-        if not configured_currency:
-            raise ExposureCcsMarketError(
-                f"selected Yield reference {reference!r} has no configured curve currency")
-        if configured_currency != reference_currency:
-            raise ExposureCcsMarketError(
-                f"selected Yield reference {reference!r} currency differs from configured curve "
-                f"currency {configured_currency!r}")
-        bindings = currencies_by_reference.get(reference, ())
-        if not bindings or any(currency != configured_currency for _, currency in bindings):
-            roles_text = sorted({role_name for role_name, _ in bindings})
-            raise ExposureCcsMarketError(
-                f"selected Yield reference {reference!r} currency differs from its role binding "
-                f"in {roles_text}")
 
 
 class _CurveReads(LookupMapping):
@@ -125,6 +64,7 @@ def _build_curve_closure_impl(
     fixing_selection=None,
     currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
     dependency_sink: dict[str, tuple[str, ...]] | None = None,
+    *, config_root: ET.Element | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     curves = {reference: curve for reference, curve in existing.items()
@@ -137,12 +77,13 @@ def _build_curve_closure_impl(
         fixing_selection, curve_config_file=sources["curveConfigFile"],
         conventions_file=sources["conventionsFile"],
         fixing_data_file=sources.get("fixingDataFile"))
+    if pending and config_root is None:
+        config_root = ET.parse(sources["curveConfigFile"]).getroot()
     while pending:
         progressed = False
         for reference in tuple(sorted(pending)):
             curve_id = _yield_curve_id(reference)
             try:
-                config_root = ET.parse(sources["curveConfigFile"]).getroot()
                 curve_nodes = [node for node in config_root.findall("./YieldCurves/YieldCurve")
                                if (node.findtext("./CurveId") or "").strip() == curve_id]
                 fallback_nodes = (curve_nodes[0].findall("./Segments/IborFallback")
@@ -223,7 +164,6 @@ def _build_curve_closure_impl(
                 reason = str(exc) or type(exc).__name__
                 reads = _CurveReads(curves) if dependency_sink is not None else curves
                 try:
-                    config_root = ET.parse(sources["curveConfigFile"]).getroot()
                     if is_selected_fx_forward_curve(config_root, reference):
                         recipe = build_selected_fx_forward_curve(
                             reference=reference, asof=asof,
@@ -291,9 +231,11 @@ def _build_curve_closure(
     fixing_selection=None,
     currency_use_sink: list[SelectedHelperCurrencyUse] | None = None,
     dependency_sink: dict[str, tuple[str, ...]] | None = None,
+    *, config_root: ET.Element | None = None,
 ) -> tuple[dict[str, ql.YieldTermStructure], dict[str, str],
            dict[str, str], dict[str, float]]:
     with source_curve_ql_state(asof, at_par_coupons=True):
         return _build_curve_closure_impl(
             references, sources, asof, existing, selected_spots,
-            native_discount_references, fixing_selection, currency_use_sink, dependency_sink)
+            native_discount_references, fixing_selection, currency_use_sink, dependency_sink,
+            config_root=config_root)
