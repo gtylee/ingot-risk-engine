@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
+
 from ingot.adapters.risk_inputs.market_risk_equity_vol_inventory import build_configured_equity_volatility_inventory
 from ingot.adapters.risk_inputs.market_risk_optionlet_inventory import build_configured_optionlet_inventory
 from ingot.adapters.risk_inputs.market_risk_rates_fx_inventory import build_market_risk_rates_fx_inventory
@@ -21,22 +23,25 @@ from ingot.reports.native_market_risk import NativeRiskFactorState, render_nativ
 def render_configured_factor_inventory(source: Path) -> str:
     """Build factor metadata from selected market, sensitivity, and quote sources."""
     source = Path(source).resolve()
-    equity_volatility = build_configured_equity_volatility_inventory(source)
-    optionlet = build_configured_optionlet_inventory(source)
+    sources = InventorySources()
+    equity_volatility = build_configured_equity_volatility_inventory(source, sources=sources)
+    optionlet = build_configured_optionlet_inventory(source, sources=sources)
     inflation = build_configured_inflation_inventory(source)
-    equity_spot = build_configured_equity_spot_inventory(source)
+    equity_spot = build_configured_equity_spot_inventory(source, sources=sources)
     credit = build_configured_credit_inventory(source)
     swaptions = build_configured_swaption_inventory(source)
     rates = build_market_risk_rates_fx_inventory(
-        source, trade_ids=(), market_only_par=True)
+        source, trade_ids=(), market_only_par=True, sources=sources)
     fx_vol = build_configured_fx_vol_inventory(
         source, trade_ids=(), market_only_par=True)
     security = build_configured_security_spread_inventory(
-        source, trade_ids=(), market_only_par=True)
+        source, trade_ids=(), market_only_par=True, sources=sources)
     cds_vol = build_configured_cds_vol_inventory(
-        source, trade_ids=(), market_only_par=True)
+        source, trade_ids=(), market_only_par=True, sources=sources)
     base_corr = build_configured_base_correlation_inventory(
-        source, trade_ids=(), market_only_par=True)
+        source, trade_ids=(), market_only_par=True, sources=sources)
+
+    sources.require_current()
 
     states: list[NativeRiskFactorState] = []
     for inventory in (rates.entries, inflation.entries, equity_spot.entries, credit.entries):

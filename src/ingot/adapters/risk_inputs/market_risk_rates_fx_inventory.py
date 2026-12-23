@@ -6,6 +6,7 @@ from math import isfinite
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import build_market_risk_rates_fx_scope
 from ingot.adapters.risk_inputs.ore_cross_currency_market import build_market_risk_cross_currency_market
 from ingot.adapters.risk_inputs.ore_index_sensitivity_market import ore_index_zero_rate
@@ -37,7 +38,8 @@ class MarketRiskRateFxInventory:
 
 
 def build_market_risk_rates_fx_inventory(
-    ore_xml: Path, *, trade_ids: tuple[str, ...], market_only_par: bool = False
+    ore_xml: Path, *, trade_ids: tuple[str, ...], market_only_par: bool = False,
+    sources: InventorySources | None = None,
 ) -> MarketRiskRateFxInventory:
     """Reconstruct every configured discount/index/FX node in ORE's aligned sim market.
 
@@ -80,7 +82,7 @@ def build_market_risk_rates_fx_inventory(
         raise UnsupportedSensitivityError("configured rate inventory requires default absolute-forward shifts")
 
     initial = build_market_risk_cross_currency_market(
-        expanded.entrypoint, expanded.request, shifts)
+        expanded.entrypoint, expanded.request, shifts, sources=sources)
     par_helpers = resolve_par_instruments(
         expanded.sensitivity_file, expanded.request.conventions_file, rate_shifts,
         initial.market.index_overrides, base_currency=expanded.request.context.base_currency,

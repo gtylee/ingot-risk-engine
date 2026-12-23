@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
 from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import build_market_risk_rates_fx_scope
 from ingot.adapters.ore_market_selection import resolve_market_roles
@@ -98,11 +99,14 @@ def _selected_curves(scope, section: str, tag: str, sensitivity_names: tuple[str
 
 
 def build_configured_cds_vol_inventory(ore_xml: Path, *, trade_ids: tuple[str, ...],
-                                       market_only_par: bool = False) -> ConfiguredCreditVolInventory:
+                                       market_only_par: bool = False,
+                                       sources: InventorySources | None = None) -> ConfiguredCreditVolInventory:
+    bind = bind_source_file if sources is None else sources.bind
+    read_quotes = read_ore_market_quotes if sources is None else sources.market_quotes
     scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
                                              market_only_par=market_only_par)
     simulation, sensitivity = ET.parse(scope.simulation_file).getroot(), ET.parse(scope.sensitivity_file).getroot()
-    curve_source = bind_source_file(scope.request.curve_config_file, "curve configuration")
+    curve_source = bind(scope.request.curve_config_file, "curve configuration")
     curves = ET.fromstring(curve_source.contents)
     sim = simulation.find("./Market/CDSVolatilities")
     sim_names = tuple((n.text or "").strip() for n in sim.findall("./Names/Name")) if sim is not None else ()
@@ -114,7 +118,7 @@ def build_configured_cds_vol_inventory(ore_xml: Path, *, trade_ids: tuple[str, .
     mappings, omitted_names, _market_digest = _selected_curves(
         scope, "CDSVolatilities", "CDSVolatility", shifted_names, sim_names)
     entries, omitted = [], [f"CDSVolatility/{name}" for name in omitted_names]
-    market_data = bind_source_file(scope.request.market_data_file, "market data")
+    market_data = bind(scope.request.market_data_file, "market data")
     dc = ql.Actual365Fixed()
     asof = ql.Date.from_date(scope.request.context.asof)
     for node in sensitivity_rows:
@@ -135,7 +139,7 @@ def build_configured_cds_vol_inventory(ore_xml: Path, *, trade_ids: tuple[str, .
         quote_name = (config.findtext("QuoteName") or curve_id).strip()
         quote_ids = {expiry: f"INDEX_CDS_OPTION/RATE_LNVOL/{quote_name}/{expiry}"
                      for expiry in source_expiries}
-        quotes, _duplicates = read_ore_market_quotes(
+        quotes, _duplicates = read_quotes(
             market_data.path, scope.request.context.asof, set(quote_ids.values()), require_all=False)
         if any(qid not in quotes or not isfinite(quotes[qid]) or quotes[qid] <= 0 for qid in quote_ids.values()):
             omitted.append(f"CDSVolatility/{name}")
@@ -196,11 +200,14 @@ def build_configured_cds_vol_inventory(ore_xml: Path, *, trade_ids: tuple[str, .
 
 
 def build_configured_base_correlation_inventory(ore_xml: Path, *, trade_ids: tuple[str, ...],
-                                                market_only_par: bool = False) -> ConfiguredCreditVolInventory:
+                                                market_only_par: bool = False,
+                                                sources: InventorySources | None = None) -> ConfiguredCreditVolInventory:
+    bind = bind_source_file if sources is None else sources.bind
+    read_quotes = read_ore_market_quotes if sources is None else sources.market_quotes
     scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
                                              market_only_par=market_only_par)
     simulation, sensitivity = ET.parse(scope.simulation_file).getroot(), ET.parse(scope.sensitivity_file).getroot()
-    curve_source = bind_source_file(scope.request.curve_config_file, "curve configuration")
+    curve_source = bind(scope.request.curve_config_file, "curve configuration")
     curves = ET.fromstring(curve_source.contents)
     sim = simulation.find("./Market/BaseCorrelations")
     sim_names = tuple((n.text or "").strip() for n in sim.findall("./IndexNames/IndexName")) if sim is not None else ()
@@ -211,7 +218,7 @@ def build_configured_base_correlation_inventory(ore_xml: Path, *, trade_ids: tup
     if any(not n for n in names) or len(set(names)) != len(names):
         raise UnsupportedSensitivityError("base correlation factors have empty or duplicate names")
     mappings, omitted_names, _market_digest = _selected_curves(scope, "BaseCorrelations", "BaseCorrelation", names, sim_names)
-    market_data = bind_source_file(scope.request.market_data_file, "market data")
+    market_data = bind(scope.request.market_data_file, "market data")
     entries, omitted = [], [f"BaseCorrelation/{name}" for name in omitted_names]
     for node in rows:
         name = node.get("indexName", "").strip()
@@ -240,7 +247,7 @@ def build_configured_base_correlation_inventory(ore_xml: Path, *, trade_ids: tup
         quote_name = (config.findtext("QuoteName") or curve_id).strip()
         quote_ids = {level: f"CDS_INDEX/BASE_CORRELATION/{quote_name}/{shift_terms[0]}/{level}"
                      for level in shift_levels}
-        quotes, _duplicates = read_ore_market_quotes(
+        quotes, _duplicates = read_quotes(
             market_data.path, scope.request.context.asof, set(quote_ids.values()), require_all=False)
         try:
             size = float(node.findtext("ShiftSize") or "nan")

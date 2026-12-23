@@ -6,6 +6,7 @@ from math import isfinite
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.risk_inputs.ore_equity_risk_nodes import _selected_config, _shift
@@ -24,7 +25,7 @@ class ConfiguredEquityVolatility:
 
 
 def build_configured_equity_volatility_inventory(
-    ore_xml: Path,
+    ore_xml: Path, *, sources: InventorySources | None = None,
 ) -> tuple[ConfiguredEquityVolatility, ...]:
     """Read selected equity ATM sources and configured simulated expiry nodes.
 
@@ -33,6 +34,8 @@ def build_configured_equity_volatility_inventory(
     equity-volatility surface and requires the configured source surface to be
     a single ATM quote, matching the supported ORE flat-source construction.
     """
+    bind = bind_source_file if sources is None else sources.bind
+    read_quotes = read_ore_market_quotes if sources is None else sources.market_quotes
     source = build_equity_risk_source(Path(ore_xml).resolve(), require_terms=False)
     entry = ET.parse(source.entrypoint).getroot()
     roles = resolve_market_roles(entry, source.request.market_config_file)
@@ -60,9 +63,9 @@ def build_configured_equity_volatility_inventory(
     by_name = {(node.get("equity") or "").strip(): node for node in configured}
     if len(by_name) != len(configured) or any(not key for key in by_name):
         raise UnsupportedSensitivityError("equity-vol sensitivity names must be unique")
-    config_source = bind_source_file(source.request.curve_config_file, "equity volatility configuration")
+    config_source = bind(source.request.curve_config_file, "equity volatility configuration")
     curve_config = ET.fromstring(config_source.contents)
-    market_data = bind_source_file(source.request.market_data_file, "market data")
+    market_data = bind(source.request.market_data_file, "market data")
     entries: list[ConfiguredEquityVolatility] = []
     for name in names:
         node = by_name.get(name)
@@ -83,7 +86,7 @@ def build_configured_equity_volatility_inventory(
         if len(source_expiries) != 1 or not source_expiries[0]:
             raise UnsupportedSensitivityError("equity-vol inventory requires one explicit source ATM expiry")
         quote = f"EQUITY_OPTION/RATE_LNVOL/{curve_id}/{currency}/{source_expiries[0]}/ATMF"
-        quotes, duplicates = read_ore_market_quotes(market_data.path, source.request.context.asof, {quote})
+        quotes, duplicates = read_quotes(market_data.path, source.request.context.asof, {quote})
         if duplicates or quote not in quotes or not isfinite(quotes[quote]) or quotes[quote] <= 0:
             raise UnsupportedInputError(f"selected equity ATM quote {quote!r} is missing, duplicated, or invalid")
         shift_expiries = tuple(x.strip() for x in (node.findtext("ShiftExpiries") or "").split(","))
