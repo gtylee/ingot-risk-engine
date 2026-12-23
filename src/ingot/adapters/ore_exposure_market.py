@@ -56,6 +56,7 @@ from ingot.adapters.ore_exposure_market_types import (
 
 
 from ingot.adapters.ore_exposure_requirements import portfolio_market_requirements, selected_pair_key
+from ingot.adapters.market_inputs.exposure_yield_plan import ExposureYieldSelection
 from ingot.adapters.ore_exposure_selected_market import build_selected_exposure_market
 
 
@@ -84,13 +85,12 @@ def assemble_exposure_market(
     ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
     include_simulation_index_curves: bool = False,
     include_ccs_calibration_market: bool = True,
+    yield_selection: ExposureYieldSelection = ExposureYieldSelection.CONFIGURED,
 ) -> ExposureMarketAssembly:
-    """Build supported source curves, then bind required objects per ORE role.
+    """Build source curves and bind each role, reporting missing objects.
 
-    Missing objects are returned as diagnostics. This function does not price,
-    simulate, activate analytics or write any ORE report. The common marginal
-    scenario builder explicitly defers the legacy full CCS calibration closure,
-    so calibration uses its single source-selected rates/FX projection instead.
+    The marginal scenario builder defers the full CCS calibration closure.
+    Ordinary FX/rates consumers may explicitly request portfolio yield scope.
     """
     entrypoint = Path(ore_xml).resolve()
     ore_bytes = entrypoint.read_bytes()
@@ -151,6 +151,7 @@ def assemble_exposure_market(
     selected_market = build_selected_exposure_market(
         source_files, asof, roles, requirements, curve_columns,
         include_simulation_index_curves=include_simulation_index_curves,
+        yield_selection=yield_selection,
         fixing_selection=fixing_selection,
         use_ore_brent=False,
         currency_use_sink=selected_helper_currency_uses, dependency_sink=selected_curve_dependencies)
