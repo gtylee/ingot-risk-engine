@@ -106,6 +106,7 @@ def test_ordinary_fx_ir_on_bloated_yield_market(tmp_path):
                     reason="pinned Exposure source is unavailable")
 def test_compounded_basis_prerequisite_failure_stays_with_its_curve(tmp_path, monkeypatch):
     from ingot.adapters import ore_exposure_market, ore_exposure_selected_market
+    from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
 
     eur, usd, *_ = _treasury(NATIVE_EXAMPLES)
     case = _stage(NATIVE_EXAMPLES, tmp_path, "fx", (eur,),
@@ -160,28 +161,49 @@ def test_compounded_basis_prerequisite_failure_stays_with_its_curve(tmp_path, mo
 
     raw = source.read_text()
     quote_id = "BASIS_SWAP/BASIS_SPREAD/3M/6M/USD/5Y"
-    missing = "".join(line for line in raw.splitlines(keepends=True)
-                      if not line.startswith(f"20160205 {quote_id} "))
-    assert missing != raw
-    source.write_text(missing)
-    detached, *reports = _reprice(entrypoint, ExposureYieldSelection.CONFIGURED)
-    assert reports == expected
-    assert quote_id in states[-1].blockers[basis_ref]
-    assert "USD6M" in states[-1].blockers[dependent_ref]
-    assert not detached.curve_quote_evidence.keys() & {basis_ref, dependent_ref}
-    assert not detached.roles["pricing"].missing
-
+    quote_prefix = f"20160205 {quote_id} "
+    quote_lines = [line for line in raw.splitlines(keepends=True) if line.startswith(quote_prefix)]
+    (quote_line,) = quote_lines
     portfolio_file = case / "Input/book.xml"
     portfolio = ET.parse(portfolio_file)
+
+    for replacement, reason in (("", "is missing"), ("nan", "must be finite"),
+                                ("inf", "must be finite")):
+        source.write_text(raw.replace(quote_line, f"{quote_prefix}{replacement}\n" if replacement else ""))
+        for selection in ExposureYieldSelection:
+            detached, *reports = _reprice(entrypoint, selection)
+            assert reports == expected
+            if selection is ExposureYieldSelection.CONFIGURED:
+                assert reason in states[-1].blockers[basis_ref]
+                assert quote_id in states[-1].blockers[basis_ref]
+                assert "USD6M" in states[-1].blockers[dependent_ref]
+            else:
+                assert not states[-1].blockers.keys() & {basis_ref, dependent_ref}
+            assert not detached.curve_quote_evidence.keys() & {basis_ref, dependent_ref}
+            assert not detached.roles["pricing"].missing
+            assert detached.source_sha256["marketDataFile"] != original.source_sha256["marketDataFile"]
+            detached.assert_sources_unchanged()
+
+        portfolio.getroot().append(usd)
+        portfolio.write(portfolio_file)
+        for selection in ExposureYieldSelection:
+            consumed = assemble_exposure_market(entrypoint, yield_selection=selection)
+            missing_role = f"pricing:IndexForwardingCurves:USD-LIBOR-3M:{dependent_ref}"
+            assert missing_role in consumed.roles["pricing"].missing
+            assert reason in states[-1].blockers[basis_ref]
+            assert quote_id in states[-1].blockers[basis_ref]
+            with pytest.raises(KeyError, match="USD-LIBOR-3M"):
+                build_heterogeneous_ordinary_artifacts(consumed)
+        portfolio.getroot().remove(usd)
+        portfolio.write(portfolio_file)
+
+    source.write_text(raw.replace(quote_line, f"{quote_prefix}invalid\n"))
+    for selection in ExposureYieldSelection:
+        with pytest.raises(ExposureCcsMarketError, match="invalid ORE market quote"):
+            assemble_exposure_market(entrypoint, yield_selection=selection)
+
     portfolio.getroot().append(usd)
     portfolio.write(portfolio_file)
-    for selection in ExposureYieldSelection:
-        consumed = assemble_exposure_market(entrypoint, yield_selection=selection)
-        assert f"pricing:IndexForwardingCurves:USD-LIBOR-3M:{dependent_ref}" in consumed.roles["pricing"].missing
-        assert quote_id in states[-1].blockers[basis_ref]
-        with pytest.raises(KeyError, match="USD-LIBOR-3M"):
-            build_heterogeneous_ordinary_artifacts(consumed)
-
     source.write_text(raw)
     built, *consumed_reports = _reprice(entrypoint, ExposureYieldSelection.CONFIGURED)
     scoped, *scoped_reports = _reprice(entrypoint, ExposureYieldSelection.PORTFOLIO)

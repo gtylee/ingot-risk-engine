@@ -12,7 +12,9 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.model_inputs.calibration_request_types import CalibrationRequestSet
-from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMarketError
+from ingot.adapters.market_inputs.exposure_ccs_market_types import (
+    ExposureCcsMarketError, ExposureCcsQuoteValueError,
+)
 from ingot.adapters.market_inputs.exposure_ccs_swaption_config import (
     CcsSwaptionSurface, swaption_source_quote_coordinates,
 )
@@ -95,8 +97,12 @@ def _market_quotes(path: Path, asof: date, selected: set[str], *, nonnegative: f
         invalid = (value < 0 if key in nonnegative else
                    False if key in signed else value <= 0)
         if not isfinite(value) or invalid:
-            raise ExposureCcsMarketError(f"selected quote {key} must be finite and " +
-                                         ("nonnegative" if key in nonnegative else "positive"))
+            requirement = "finite"
+            if key in nonnegative:
+                requirement += " and nonnegative"
+            elif key not in signed:
+                requirement += " and positive"
+            raise ExposureCcsQuoteValueError(f"selected quote {key} must be {requirement}")
     return result
 
 

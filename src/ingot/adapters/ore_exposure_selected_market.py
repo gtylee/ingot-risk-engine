@@ -12,6 +12,7 @@ from ingot.adapters.market_inputs.direct_zero import build_selected_direct_zero_
 from ingot.adapters.market_inputs.exposure_ccs_curve_closure import (
     _build_curve_closure,
 )
+from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsQuoteValueError
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot, _market_quotes
 from ingot.adapters.market_inputs.exposure_ccs_yield_types import SelectedHelperCurrencyUse
 from ingot.adapters.market_inputs.exposure_yield_plan import (
@@ -159,8 +160,12 @@ def build_selected_exposure_market(paths, asof, roles, requirements: ExposurePor
                 continue
             pending.pop(target_ref)
             quote_ids = {item.quote_id for item in target_spec.quote_specs}
-            quotes = _market_quotes(paths["marketDataFile"], asof, quote_ids,
-                                    signed=frozenset(quote_ids), require_all=False)
+            try:
+                quotes = _market_quotes(paths["marketDataFile"], asof, quote_ids,
+                                        signed=frozenset(quote_ids), require_all=False)
+            except ExposureCcsQuoteValueError as exc:
+                blockers[target_ref] = str(exc)
+                continue
             missing = quote_ids - quotes.keys()
             if missing:
                 blockers[target_ref] = f"selected ORE market quote is missing: {min(missing)}"
