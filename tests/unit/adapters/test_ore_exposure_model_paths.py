@@ -111,6 +111,58 @@ def test_original_fixed_exposure_input_resolves_full_model_and_clocks():
     }
 
 
+def test_omitted_scenario_and_default_sobol_options_reach_live_exposure_stream(tmp_path):
+    """Exercise the entrypoint loader and stream builder, not just XML parsing."""
+    case = tmp_path / "ore_exposure_model"
+    shutil.copytree(_ROOT / "tests/fixtures/ore_exposure_model", case)
+    entry = case / "Exposure/Input/ore_measure_lgm_fixed.xml"
+    simulation = case / "Exposure/Input/simulation_lgm_fixed.xml"
+    tree = ET.parse(simulation)
+    params = tree.find("./Parameters")
+    assert params is not None
+    for name in ("Scenario", "Ordering", "DirectionIntegers"):
+        node = params.find(name)
+        assert node is not None
+        params.remove(node)
+    tree.write(simulation)
+
+    implicit = load_ore_exposure_model(entry)
+    assert implicit.model.process.scenario == "Simple"
+    assert (implicit.model.process.ordering,
+            implicit.model.process.direction_integers) == ("Steps", "JoeKuoD7")
+    assert implicit.stream.seed == implicit.model.process.seed == 42
+    assert implicit.stream.path_ids == tuple(range(implicit.model.process.samples))
+    assert implicit.stream.factor_order == implicit.model.cross_asset.factor_order
+
+    params.append(ET.Element("Scenario"))
+    params[-1].text = "Simple"
+    params.append(ET.Element("Ordering"))
+    params[-1].text = "Steps"
+    params.append(ET.Element("DirectionIntegers"))
+    params[-1].text = "JoeKuoD7"
+    tree.write(simulation)
+    explicit = load_ore_exposure_model(entry)
+    assert np.array_equal(implicit.stream.draws(path_count=4),
+                          explicit.stream.draws(path_count=4))
+
+
+def test_live_exposure_loader_refuses_valid_nondefault_sobol_stream(tmp_path):
+    """Do not map a valid but unverified native stream onto the default QL stream."""
+    case = tmp_path / "ore_exposure_model"
+    shutil.copytree(_ROOT / "tests/fixtures/ore_exposure_model", case)
+    entry = case / "Exposure/Input/ore_measure_lgm_fixed.xml"
+    simulation = case / "Exposure/Input/simulation_lgm_fixed.xml"
+    tree = ET.parse(simulation)
+    params = tree.find("./Parameters")
+    assert params is not None
+    params.find("Ordering").text = "Factors"
+    tree.write(simulation)
+
+    with pytest.raises(UnsupportedInputError,
+                       match="Exposure path generation supports SobolBrownianBridge Steps JoeKuoD7"):
+        load_ore_exposure_model(entry)
+
+
 def test_calibrated_lgm_parameter_transform_supports_zero_shift_and_nonunit_scaling():
     source = load_ore_exposure_model(_SOURCE)
     config = source.model.cross_asset.rate_models[0]
