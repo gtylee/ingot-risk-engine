@@ -1,8 +1,10 @@
 """Read the report-related fields from an ORE input document."""
 from __future__ import annotations
 
+from dataclasses import replace
 from xml.etree import ElementTree as ET
 
+from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.reports.ore_request import OreAnalyticRequest, OreReportRequest, OreReportRequestError
 
 
@@ -42,3 +44,10 @@ def read_ore_report_request(root: ET.Element) -> OreReportRequest:
         return OreReportRequest(tuple(analytics), setup_parameters)
     except OreReportRequestError:
         raise
+
+
+def read_npv_config(root: ET.Element):
+    """Apply the effective ORE reporting currency to the NPV output config."""
+    config = parse_npv_report_config(root)
+    currency = read_ore_report_request(root).base_currency
+    return replace(config, base_currency=currency) if currency else config

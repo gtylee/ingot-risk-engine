@@ -171,9 +171,8 @@ def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBu
         populate_exposure_fx_option_additional_results,
     )
     from ingot.adapters.report_inputs.exposure_fx_source import _validate_source_portfolio
-    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
     from ingot.domain import RunRequest, ValuationContext
-    from ingot.ore_definitions.npv import parse_npv_report_config
+    from .report_inputs.ore_request import read_npv_config
 
     root = ET.parse(source).getroot()
     portfolio_path = Path(next(
@@ -193,10 +192,7 @@ def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBu
     if not forward_ids or any(not item for item in forward_ids):
         raise ValueError("FX report request has no identifiable forward trades")
     assembly = assemble_exposure_market(source)
-    config = parse_npv_report_config(root)
-    effective_currency = read_ore_report_request(root).base_currency
-    if effective_currency:
-        config = replace(config, base_currency=effective_currency)
+    config = read_npv_config(root)
     files = assembly.source_files
     request = RunRequest(
         ValuationContext(assembly.asof, config.base_currency), (), source.parent,

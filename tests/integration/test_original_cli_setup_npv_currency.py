@@ -2,20 +2,16 @@
 from __future__ import annotations
 
 import csv
-from importlib import metadata
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
-
-_distribution_version = metadata.version
-metadata.version = lambda name: "0.0.0" if name == "ingot" else _distribution_version(name)
-from ingot.cli import main
-
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/fx_gbp_usd/Input"
 
 
 def _run(tmp_path: Path, name: str, setup_currency: str | None):
+    from ingot.cli import main
+
     case = tmp_path / name
     input_dir = case / "Input"
     shutil.copytree(FIXTURE, input_dir)
@@ -46,3 +42,11 @@ def test_direct_fx_npv_cli_uses_setup_currency_over_conflicting_npv(tmp_path):
                  if row["NpvCurrency"] != "USD"
                  and row["NPV(Base)"] != usd_by_trade[trade_id]["NPV(Base)"]]
     assert converted
+    # Recorded pinned native ORE output for the unchanged GBP mark, then
+    # its independently converted EUR fallback and USD Setup override.
+    eur = eur_by_trade["FX_USD_GBP_1Y"]
+    usd = usd_by_trade["FX_USD_GBP_1Y"]
+    for row, native_base in [(eur, -35.172659), (usd, -36.929287)]:
+        assert row["NpvCurrency"] == "GBP"
+        assert abs(float(row["NPV"]) - (-26.378070)) < 1e-6
+        assert abs(float(row["NPV(Base)"]) - native_base) < 1e-6
