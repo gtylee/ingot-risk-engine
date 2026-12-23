@@ -24,7 +24,8 @@ from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
 )
 from ingot.domain import RunRequest, Swap
 from ingot.adapters.risk_inputs.ore_par_instruments import resolve_par_instruments, par_quotes_and_pillars
-from ingot.market import compile_cashflow_specs, evaluate_cashflows
+from ingot.market import compile_cashflow_specs
+from ingot.market.evaluation import prepare_cashflow_evaluator
 from ingot.market.build import build_market_from_snapshot
 from ingot.pricing import price
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
@@ -161,9 +162,11 @@ def reprice_market_risk_rate_nodes(
     cashflow_specs = compile_cashflow_specs(
         request, index_overrides=sensitivity_market.market.index_overrides)
 
+    evaluate_market_cashflows = prepare_cashflow_evaluator(request, cashflow_specs)
+
     def value_market(market) -> float:
         with coupon_mode(use_at_par):
-            flows = evaluate_cashflows(request, cashflow_specs, market)
+            flows = evaluate_market_cashflows(market)
             result = price(request.context, request.portfolio, flows, market)
         missing = set(selected_trades).difference(result.npvs)
         if missing:

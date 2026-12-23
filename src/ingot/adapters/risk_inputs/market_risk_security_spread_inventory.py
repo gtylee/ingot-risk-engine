@@ -6,6 +6,7 @@ from math import isfinite
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
 from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import build_market_risk_rates_fx_scope
 from ingot.adapters.source_binding import bind_source_file
@@ -82,15 +83,18 @@ def _shift(node: ET.Element) -> tuple[float, str, str]:
 
 def build_configured_security_spread_inventory(
     ore_xml: Path, *, trade_ids: tuple[str, ...], market_only_par: bool = False,
+    sources: InventorySources | None = None,
 ) -> ConfiguredSecuritySpreadInventory:
     """Resolve simulated security spreads through selected market aliases and curve quotes."""
+    bind = bind_source_file if sources is None else sources.bind
+    read_quotes = read_ore_market_quotes if sources is None else sources.market_quotes
     scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
                                              market_only_par=market_only_par)
     sensitivity = ET.parse(scope.sensitivity_file).getroot()
     simulation = ET.parse(scope.simulation_file).getroot()
-    market_source = bind_source_file(scope.request.market_config_file, "market configuration")
+    market_source = bind(scope.request.market_config_file, "market configuration")
     market = ET.fromstring(market_source.contents)
-    curve_source = bind_source_file(scope.request.curve_config_file, "curve configuration")
+    curve_source = bind(scope.request.curve_config_file, "curve configuration")
     curve_config = ET.fromstring(curve_source.contents)
     simulation_section = simulation.find("./Market/Securities")
     configured = sensitivity.findall("./SecuritySpreads/SecuritySpread")
@@ -135,7 +139,7 @@ def build_configured_security_spread_inventory(
             raise UnsupportedSensitivityError("security spread inventory requires absolute-forward shifts")
         quote_ids[name] = quote_id
         metadata.append((name, node, size, kind, scheme, quote_id))
-    quotes, _duplicates = read_ore_market_quotes(
+    quotes, _duplicates = read_quotes(
         scope.request.market_data_file, scope.request.context.asof, set(quote_ids.values()), require_all=False)
     for name, _node, size, kind, scheme, quote_id in metadata:
         base = quotes.get(quote_id)

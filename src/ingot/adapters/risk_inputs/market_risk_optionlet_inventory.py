@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.market_risk_capfloor_volatility import (
@@ -37,7 +38,7 @@ class ConfiguredOptionletNode:
             raise ValueError("configured optionlet node values must be finite and positive")
 
 
-def _source_only_surfaces(ore_xml: Path):
+def _source_only_surfaces(ore_xml: Path, sources: InventorySources | None):
     """Construct selected stripped surfaces without using a trade valuation.
 
     The existing curve/surface builders own interpolation, stripping and
@@ -75,7 +76,7 @@ def _source_only_surfaces(ore_xml: Path):
         ET.parse(entrypoint).getroot().find("./Analytics/Analytic[@type='sensitivity']"),
         "sensitivity analytic"))
     raw = build_market_risk_cross_currency_market(
-        entrypoint, source.request, selected.sensitivity.shifts)
+        entrypoint, source.request, selected.sensitivity.shifts, sources=sources)
     scope = SimpleNamespace(entrypoint=entrypoint, request=source.request,
                             sensitivity_file=source.sensitivity_file,
                             simulation_file=source.simulation_file, align_pillars=align)
@@ -92,9 +93,11 @@ def _source_only_surfaces(ore_xml: Path):
     return source, tuple(surfaces)
 
 
-def build_configured_optionlet_inventory(ore_xml: Path) -> tuple[ConfiguredOptionletNode, ...]:
+def build_configured_optionlet_inventory(
+    ore_xml: Path, *, sources: InventorySources | None = None,
+) -> tuple[ConfiguredOptionletNode, ...]:
     """Build all semantic and unlabeled native simulation optionlet states."""
-    _source, surfaces = _source_only_surfaces(Path(ore_xml).resolve())
+    _source, surfaces = _source_only_surfaces(Path(ore_xml).resolve(), sources)
     entries: list[ConfiguredOptionletNode] = []
     for surface in surfaces:
         for shift in surface.shifts:

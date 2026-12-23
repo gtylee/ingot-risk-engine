@@ -6,6 +6,7 @@ from math import isfinite
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.market_inputs.ore_market_csv import read_ore_market_quotes
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.risk_inputs.ore_equity_risk_nodes import _selected_config, _shift
@@ -33,21 +34,25 @@ class ConfiguredEquitySpotInventory:
     omitted_factors: tuple[str, ...] = ()
 
 
-def build_configured_equity_spot_inventory(ore_xml: Path) -> ConfiguredEquitySpotInventory:
+def build_configured_equity_spot_inventory(
+    ore_xml: Path, *, sources: InventorySources | None = None,
+) -> ConfiguredEquitySpotInventory:
     """Resolve spot bases from selected physical equity curves and raw quotes."""
+    bind = bind_source_file if sources is None else sources.bind
+    read_quotes = read_ore_market_quotes if sources is None else sources.market_quotes
     source = build_equity_risk_source(ore_xml, require_terms=False)
     root = ET.parse(source.entrypoint).getroot()
     roles = resolve_market_roles(root, source.request.market_config_file)
     sensitivity = ET.parse(source.sensitivity_file).getroot()
     simulation = ET.parse(source.simulation_file).getroot()
-    config_source = bind_source_file(source.request.curve_config_file, "equity curve configuration")
+    config_source = bind(source.request.curve_config_file, "equity curve configuration")
     curve_config = ET.fromstring(config_source.contents)
     sim_equities = simulation.find("./Market/Equities")
     sim_names = ({(node.text or "").strip() for node in sim_equities.findall("./Names/Name")}
                  if sim_equities is not None else set())
     price_role, sim_role = roles["pricing"], roles.get("simulation", roles["pricing"])
     sensitivity_role = roles.get("sensitivity", price_role)
-    market_data = bind_source_file(source.request.market_data_file, "market data")
+    market_data = bind(source.request.market_data_file, "market data")
     asof = source.request.context.asof
     entries, omitted = [], []
     configured = sensitivity.findall("./EquitySpots/EquitySpot")
@@ -84,7 +89,7 @@ def build_configured_equity_spot_inventory(ore_xml: Path) -> ConfiguredEquitySpo
                 or spot_parts[3] != currency):
             omitted.append(factor)
             continue
-        quotes, duplicates = read_ore_market_quotes(market_data.path, asof, {spot_id})
+        quotes, duplicates = read_quotes(market_data.path, asof, {spot_id})
         if duplicates or spot_id not in quotes or not isfinite(quotes[spot_id]) or quotes[spot_id] <= 0:
             omitted.append(factor)
             continue

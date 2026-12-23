@@ -13,6 +13,7 @@ import QuantLib as ql
 
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
+from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency import build_ccs_cross_currency_curve
 from ingot.adapters.ore_market_snapshot import _selected_mappings
 from ingot.adapters.risk_inputs.ore_cross_currency_declarations import ConfiguredCrossCurrencySegment as _Segment
@@ -106,8 +107,7 @@ def _role_curve_ids(request: RunRequest, shifts: Sequence[ResolvedShift], *, mar
     return discounts, forwards, role, _spots
 
 
-def _curve_nodes(path: Path) -> dict[str, ET.Element]:
-    root = ET.parse(path).getroot()
+def _curve_nodes(root: ET.Element) -> dict[str, ET.Element]:
     result: dict[str, ET.Element] = {}
     for node in root.findall("./YieldCurves/YieldCurve"):
         identifier = (node.findtext("./CurveId") or "").strip()
@@ -243,6 +243,7 @@ def build_market_risk_cross_currency_market(
     shifts: Sequence[ResolvedShift],
     quote_values: Mapping[str, float] | None = None,
     market_role: str = "pricing",
+    *, sources: InventorySources | None = None,
 ) -> BuiltRiskMarket:
     """Resolve and build the selected rates and FX market from each raw quote state."""
     if (not shifts or not any(shift.key.kind == "FX_SPOT" for shift in shifts)
@@ -252,7 +253,9 @@ def build_market_risk_cross_currency_market(
         raise UnsupportedSensitivityError("cross-currency curve recipe supports only selected swaps and FX forwards")
 
     discounts, forwards, role, _spots = _role_curve_ids(request, shifts, market_role=market_role)
-    nodes = _curve_nodes(request.curve_config_file)
+    curve_config = (ET.parse(request.curve_config_file).getroot() if sources is None
+                    else sources.xml(request.curve_config_file, "curve configuration"))
+    nodes = _curve_nodes(curve_config)
     targets = _selected_curves(discounts, nodes, allow_no_cross_currency=market_role != "pricing")
     target_ids = {item.curve_id for item in targets}
     segments = tuple(segment for item in targets for segment in (item.fx,item.basis))
@@ -268,7 +271,7 @@ def build_market_risk_cross_currency_market(
     # when the corresponding domestic discount is not a cross-currency curve.
     selected_quote_ids.update(shift.fx_spot_binding.source_key.value for shift in shifts
                               if shift.key.kind == "FX_SPOT" and shift.fx_spot_binding is not None)
-    raw_snapshot = load_quote_values(request, selected_quote_ids, discounts, role, specs)
+    raw_snapshot = load_quote_values(request, selected_quote_ids, discounts, role, specs, sources=sources)
     if forwards:
         raw_snapshot = replace(raw_snapshot, index_forward_curves=forwards,
                                fixings=read_selected_fixings(request).fixings)

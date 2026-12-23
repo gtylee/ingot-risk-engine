@@ -6,7 +6,7 @@ from datetime import date, datetime
 from hashlib import sha256
 from math import exp, isfinite, log
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 import re
 try:
     import QuantLib as ql
@@ -28,6 +28,27 @@ from .ql_conventions import _date, _fx_adjusted_value_date, fx_value_date
 CONTRACTUAL_PERIOD_FORWARD = "contractual-accrual-period-forward"
 NAMED_INDEX_FORWARD = "named-index-forward"
 
+# Only immutable serial dates and year fractions are kept between scenarios.
+_ProjectionGeometry = dict[tuple[date, date], tuple[int, int, float]]
+_AtParPeriods = dict[tuple[str, int, str], _ProjectionGeometry]
+
+
+def prepare_cashflow_evaluator(
+    request: RunRequest, specs: tuple[CashflowSpec, ...],
+) -> Callable[[BuiltMarket], tuple[CompiledCashflow | EvaluatedFXForward, ...]]:
+    """Bind one request's cashflow geometry for a sequence of scenario markets.
+
+    History and discount factors are always read from the current market.
+    Custom index declarations and mutable/joint fixing calendars retain the
+    normal per-scenario path; they are not assumed economically equivalent.
+    """
+    periods: _AtParPeriods = {}
+
+    def evaluate(market: BuiltMarket) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
+        return _evaluate_cashflows(request, specs, market, at_par_periods=periods)
+
+    return evaluate
+
 
 def evaluate_cashflows(
     request: RunRequest,
@@ -47,6 +68,13 @@ def evaluate_cashflows(
     The spread is added only after the index rate is determined. Payment discounting uses the currency
     discount curve and contractual pay date.
     """
+    return _evaluate_cashflows(request, specs, built_market, projection_mode=projection_mode)
+
+
+def _evaluate_cashflows(
+    request: RunRequest, specs: tuple[CashflowSpec, ...], built_market: BuiltMarket,
+    *, projection_mode: str | None = None, at_par_periods: _AtParPeriods | None = None,
+) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     if projection_mode is None:
         projection_mode = (CONTRACTUAL_PERIOD_FORWARD
                            if request.use_at_par_coupons_trades
@@ -189,16 +217,26 @@ def evaluate_cashflows(
                 forward_curve = None
                 at_par_index = None
                 coupon_fixing_days = None
+                leg_periods = None
                 if leg.leg_type == "float":
                     if leg.index not in market.forwarding_curves:
                         raise ValueError(f"no supported forwarding curve configured for index {leg.index!r}")
                     forward_curve = market.forwarding_curves[leg.index]
                     if projection_mode == CONTRACTUAL_PERIOD_FORWARD:
                         try:
-                            at_par_index = make_index(leg.index, tenor=leg.tenor,
-                                override=find_index_override(leg.index, tenor=leg.tenor, overrides=market.index_overrides))
+                            override = find_index_override(leg.index, tenor=leg.tenor,
+                                                           overrides=market.index_overrides)
+                            at_par_index = make_index(leg.index, tenor=leg.tenor, override=override)
                             coupon_fixing_days = (leg.fixing_days if leg.fixing_days_explicit
                                                   else at_par_index.fixingDays())
+                            if at_par_periods is not None and override is None:
+                                calendar = at_par_index.fixingCalendar()
+                                name = calendar.name()
+                                # A joint calendar's child calendars can change without
+                                # appearing in the joint calendar's own edit history.
+                                if (not name.startswith(("JoinHolidays(", "JoinBusinessDays("))
+                                        and not calendar.addedHolidays() and not calendar.removedHolidays()):
+                                    leg_periods = at_par_periods.setdefault((trade.trade_id, leg_no, name), {})
                         except ValueError as exc:
                             raise UnsupportedInputError(f"at-par coupon index is unsupported: {exc}") from exc
                 for spec in specs_by_trade_leg.get((trade.trade_id, leg_no), []):
@@ -234,12 +272,22 @@ def evaluate_cashflows(
                                 raise UnsupportedInputError(f"missing historical fixing {spec.index} for {fixing_date.isoformat()}")
                             if fixing_value is None:
                                 assert at_par_index is not None and coupon_fixing_days is not None
-                                try:
-                                    start, end, index_accrual = ql_ibor_coupon_projection_period(
-                                        at_par_index, _date(fixing_date), _date(spec.accrual_end),
-                                        fixing_days=coupon_fixing_days, at_par=True)
-                                except ValueError as exc:
-                                    raise UnsupportedInputError(f"at-par coupon projection is unsupported: {exc}") from exc
+                                geometry_key = (fixing_date, spec.accrual_end)
+                                cached = leg_periods.get(geometry_key) if leg_periods is not None else None
+                                if cached is None:
+                                    try:
+                                        start, end, index_accrual = ql_ibor_coupon_projection_period(
+                                            at_par_index, _date(fixing_date), _date(spec.accrual_end),
+                                            fixing_days=coupon_fixing_days, at_par=True)
+                                    except ValueError as exc:
+                                        raise UnsupportedInputError(
+                                            f"at-par coupon projection is unsupported: {exc}") from exc
+                                    if leg_periods is not None:
+                                        leg_periods[geometry_key] = (
+                                            start.serialNumber(), end.serialNumber(), index_accrual)
+                                else:
+                                    first, last, index_accrual = cached
+                                    start, end = ql.Date(first), ql.Date(last)
                                 df_start = forward_curve.discount(start)
                                 df_end = forward_curve.discount(end)
                                 fixing_value = (df_start / df_end - 1.0) / index_accrual
