@@ -312,6 +312,8 @@ def load_market_snapshot(request: RunRequest, *,
     }
     if fixing_source.source_sha256 is not None:
         source_sha256["fixing_data_file"] = fixing_source.source_sha256
+    if calendar_file := request.source_files.get("calendarAdjustment"):
+        source_sha256["calendar_adjustment_file"] = sha256(calendar_file.read_bytes()).hexdigest()
     fx_spot_conventions = {
         pair: resolve_fx_spot_convention(request.conventions_file, pair)
         for pair in spots
