@@ -87,6 +87,22 @@ def _simulation_market_fingerprint(simulation_market_file: Path,
     return stable_digest((xml_hash, state.extrapolation, discount_grids, index_grids))
 
 
+def _node_state_fingerprint(factor_values: Mapping[RiskFactorKey, float], *,
+                            context: tuple[object, ...]) -> str:
+    """Identify typed nodes (a complete base or named changes to that base)."""
+    nodes = tuple(sorted((key.sort_key, value) for key, value in factor_values.items()))
+    return stable_digest(("ore-market-risk-node-state-v2", context, nodes))
+
+
+def _bumped_node_state_fingerprint(factor_values: Mapping[RiskFactorKey, float], *,
+                                   base_values: Mapping[RiskFactorKey, float],
+                                   base_fingerprint: str) -> str:
+    # The base receipt already identifies every unchanged node, including its
+    # coordinate. Serialize only exact changed values, not each full base map.
+    changes = {key: value for key, value in factor_values.items() if value != base_values[key]}
+    return _node_state_fingerprint(changes, context=(base_fingerprint,))
+
+
 def reprice_market_risk_cross_currency_scope(
     ore_xml: Path,
     request: RunRequest,
@@ -280,10 +296,8 @@ def reprice_market_risk_simulation_nodes(
     base_npv = value_market(sensitivity_market.market)
     simulation_fingerprint = _simulation_market_fingerprint(
         simulation_market_file, sensitivity_market)
-    base_fingerprint = stable_digest((source_hashes, curve_evidence.curve_id,
-                                      simulation_fingerprint,
-                                      tuple(sorted((key.kind, key.qualifier, value)
-                                                   for key, value in base_values.items()))))
+    base_fingerprint = _node_state_fingerprint(
+        base_values, context=(source_hashes, curve_evidence.curve_id, simulation_fingerprint))
 
     def evaluate(factor_values: Mapping[RiskFactorKey, float]) -> ScenarioValuation:
         if dict(factor_values) == base_values:
@@ -306,9 +320,8 @@ def reprice_market_risk_simulation_nodes(
                 bump_size = abs(difference) / old if shift.kind == "relative" else abs(difference)
                 scenario = bump_ore_fx_spot(scenario, OREFxSpotBump(
                     fx_bindings[shift.key], bump_size, shift.kind, direction))
-        fingerprint = stable_digest((base_fingerprint,
-                                     tuple(sorted((key.kind, key.qualifier, value)
-                                                  for key, value in factor_values.items()))))
+        fingerprint = _bumped_node_state_fingerprint(
+            factor_values, base_values=base_values, base_fingerprint=base_fingerprint)
         return ScenarioValuation(value_market(scenario.market), fingerprint, rebuilt=1)
 
     scenario_result = reprice_factor_sensitivities(
