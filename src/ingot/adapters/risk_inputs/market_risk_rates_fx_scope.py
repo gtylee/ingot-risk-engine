@@ -19,7 +19,7 @@ from ingot.adapters.risk_inputs.ore_par_cross_currency import cross_currency_par
 from ingot.adapters.risk_inputs.ore_par_instruments import par_controls
 from ingot.adapters.risk_inputs.ore_sensitivity import ResolvedSensitivity
 from ingot.conventions.indices import resolve_index
-from ingot.domain import FXForward, RunRequest, Swap
+from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.risk_factors import RiskFactorRegistry
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
@@ -41,6 +41,7 @@ class MarketRiskRatesFxScope:
     align_pillars: bool
     par_sensitivity: bool
     market_only_par: bool = False
+    capfloor_only: bool = False
 
 
 def _select_trades(portfolio_path: Path, requested_ids: tuple[str, ...] | None,
@@ -169,6 +170,7 @@ def build_market_risk_rates_fx_scope(
     additional_currencies: tuple[str, ...] = (),
     include_ordinary_ois: bool = False,
     market_only_par: bool = False,
+    capfloor_only: bool = False,
 ) -> MarketRiskRatesFxScope:
     """Resolve selected plain swaps/FX forwards plus all par curve dependencies."""
     entrypoint = Path(ore_xml).resolve()
@@ -188,14 +190,37 @@ def build_market_risk_rates_fx_scope(
     sensitivity_file = _safe_input_file(input_dir, controls.get("sensitivityConfigFile", ""), "sensitivity config")
     simulation_file = _safe_input_file(input_dir, controls.get("marketConfigFile", ""), "sensitivity market")
     par, align = par_controls(controls)
-    selected, excluded = _select_trades(portfolio_path, trade_ids,
-                                        include_ordinary_ois=include_ordinary_ois)
+    capfloor_trade_ids: tuple[str, ...] = ()
+    capfloor_trades = ()
+    if capfloor_only:
+        if trade_ids is not None or par or include_swap_extensions or include_ordinary_ois:
+            raise UnsupportedSensitivityError(
+                "cap/floor aligned scope requires all source cap/floor trades and raw sensitivity")
+        source_trades = ET.parse(portfolio_path).getroot().findall("./Trade")
+        if not source_trades or any(node.findtext("TradeType") != "CapFloor" for node in source_trades):
+            raise UnsupportedSensitivityError("cap/floor aligned scope requires a cap/floor-only source portfolio")
+        capfloor_trade_ids = tuple((node.get("id") or "").strip() for node in source_trades)
+        if any(not value for value in capfloor_trade_ids) or len(set(capfloor_trade_ids)) != len(capfloor_trade_ids):
+            raise UnsupportedSensitivityError("cap/floor aligned scope requires unique source trade IDs")
+        capfloor_trades = _parse_portfolio(portfolio_path, trade_ids=capfloor_trade_ids)
+        if not all(isinstance(trade, CapFloorTrade) for trade in capfloor_trades):
+            raise UnsupportedSensitivityError("cap/floor aligned scope requires typed cap/floor terms")
+        selected, excluded = (), ()
+    else:
+        selected, excluded = _select_trades(portfolio_path, trade_ids,
+                                            include_ordinary_ois=include_ordinary_ois)
     if market_only_par and (trade_ids != () or selected):
         raise UnsupportedSensitivityError("market-only factor inventory requires an explicit empty trade selection")
     fx_ids = tuple(trade.trade_id for trade in selected if isinstance(trade, FXForward))
     if par and not fx_ids and not market_only_par:
         raise UnsupportedSensitivityError("expanded cross-currency risk slice requires selected FX forwards")
-    if par or market_only_par:
+    if capfloor_only:
+        base_currency = (source.findtext("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']") or "").strip().upper()
+        option_currencies = {trade.currency for trade in capfloor_trades}
+        option_pairs = {frozenset((base_currency, trade.currency))
+                        for trade in capfloor_trades if trade.currency != base_currency}
+        option_indices = {trade.index for trade in capfloor_trades}
+    elif par or market_only_par:
         option_currencies, option_pairs, option_indices = set(), set(), set()
     else:
         option_currencies, option_pairs, option_indices = _option_only_dependencies(
@@ -289,5 +314,6 @@ def build_market_risk_rates_fx_scope(
         raise UnsupportedSensitivityError("sensitivity output threshold must be finite and nonnegative")
     return MarketRiskRatesFxScope(
         entrypoint, request, sensitivity_file, simulation_file, risk.registry, risk.sensitivity,
-        tuple(t.trade_id for t in selected), excluded, excluded_factors, outputs,
-        tuple(controls.items()), threshold, align, par, market_only_par)
+        capfloor_trade_ids if capfloor_only else tuple(t.trade_id for t in selected),
+        excluded, excluded_factors, outputs, tuple(controls.items()), threshold,
+        align, par, market_only_par, capfloor_only)

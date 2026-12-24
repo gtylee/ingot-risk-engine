@@ -55,10 +55,12 @@ class MarketRiskRatesFxValuation:
 def reprice_market_risk_rates_fx_scope(
     ore_xml: Path, *, trade_ids: tuple[str, ...] | None = None,
     additional_index_names: tuple[str, ...] = (), include_swap_extensions: bool = False,
+    capfloor_only: bool = False,
 ) -> MarketRiskRatesFxValuation:
     scope = build_market_risk_rates_fx_scope(ore_xml, trade_ids=trade_ids,
                                           additional_index_names=additional_index_names,
-                                          include_swap_extensions=include_swap_extensions)
+                                          include_swap_extensions=include_swap_extensions,
+                                          capfloor_only=capfloor_only)
     request = scope.request
     source_sha256 = market_risk_source_sha256(scope)
     specs = scope.sensitivity.shifts
@@ -79,7 +81,8 @@ def reprice_market_risk_rates_fx_scope(
         source_market = initial.market
         instruments = (resolve_par_instruments(
             scope.sensitivity_file, request.conventions_file, rates, source_market.index_overrides,
-            base_currency=request.context.base_currency) if scope.par_sensitivity else ())
+            base_currency=request.context.base_currency)
+            if scope.par_sensitivity or (scope.align_pillars and scope.capfloor_only) else ())
         dates_discount, dates_index = {}, {}
         if scope.align_pillars:
             _, pillars = par_quotes_and_pillars(instruments, source_market, at_par=trade_mode, value=False)
