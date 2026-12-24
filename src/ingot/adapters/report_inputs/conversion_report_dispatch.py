@@ -44,3 +44,25 @@ def prepare_conversion_report_analytic(
 
 
 __all__ = ["ConversionReportRoute", "prepare_conversion_report_analytic"]
+
+
+def prepare_supported_conversion_report(source: Path, root: ET.Element) -> ConversionReportRoute | None:
+    """Prepare the first active source-owned conversion report route."""
+    from ingot.adapters.report_inputs.par_stress_conversion_cli import (
+        build_par_stress_conversion_cli_bundle,
+    )
+    from ingot.adapters.report_inputs.zero_to_par_cli import build_zero_to_par_cli_bundle
+
+    for analytic_type, capability, builder in (
+        ("parStressConversion", "par_stress_conversion", build_par_stress_conversion_cli_bundle),
+        ("zeroToParShift", "zero_to_par_shift", build_zero_to_par_cli_bundle),
+    ):
+        route = prepare_conversion_report_analytic(
+            source, root, analytic_type=analytic_type,
+            invalid_capability=capability, builder=builder)
+        if route is not None:
+            return route
+    return None
+
+
+__all__.append("prepare_supported_conversion_report")

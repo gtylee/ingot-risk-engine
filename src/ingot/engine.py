@@ -184,22 +184,16 @@ def dispatch_ore_capability(
     )
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
-    from ingot.adapters.report_inputs.conversion_report_dispatch import (
-        prepare_conversion_report_analytic,
-    )
-    from ingot.adapters.report_inputs.zero_to_par_cli import build_zero_to_par_cli_bundle
-
-    zero_to_par = prepare_conversion_report_analytic(
-        Path(ore_xml), root, analytic_type="zeroToParShift",
-        invalid_capability="zero_to_par_shift", builder=build_zero_to_par_cli_bundle)
-    if zero_to_par is not None:
-        if zero_to_par.error is not None:
-            return EngineCapabilityDispatch(
-                zero_to_par.invalid_capability, EngineCapabilityStatus.INVALID_SUPPORTED,
-                error=zero_to_par.error)
+    from ingot.adapters.report_inputs.conversion_report_dispatch import prepare_supported_conversion_report
+    conversion_report = prepare_supported_conversion_report(Path(ore_xml), root)
+    if conversion_report is not None:
+        if conversion_report.error is not None:
+            return EngineCapabilityDispatch(conversion_report.invalid_capability,
+                EngineCapabilityStatus.INVALID_SUPPORTED, error=conversion_report.error)
         return EngineCapabilityDispatch(
             "original_cli_reports", EngineCapabilityStatus.RESOLVED,
-            prepared_result=zero_to_par.prepared_result, report_request=zero_to_par.report_request)
+            prepared_result=conversion_report.prepared_result,
+            report_request=conversion_report.report_request)
     original_capability = select_original_cli_capability(Path(ore_xml), root=root)
     if double_cubes and original_capability != "exposure_linear_lgm_original":
         return EngineCapabilityDispatch("xva_cube_precision", EngineCapabilityStatus.INVALID_SUPPORTED,

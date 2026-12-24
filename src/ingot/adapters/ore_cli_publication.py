@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 from xml.etree import ElementTree as ET
 
-from ingot.cli_publication_reservations import zero_to_par_reserved_targets
+from ingot.cli_publication_reservations import deferred_native_reserved_targets
 from ingot.adapters.ore_run_validation import npv_additional_results_disabled
 
 _VERSION = _distribution_version("ingot")
@@ -232,7 +232,7 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch, *, root: ET.Element | No
             raise ValueError(f"report destination escapes outputPath: {filename!r}")
         report_targets.append(report_target)
 
-    reserved_targets = zero_to_par_reserved_targets(dispatch, output_dir)
+    reserved_targets = deferred_native_reserved_targets(dispatch, output_dir)
     # Deferred native files still reserve their source-defined destinations.
     # Compare resolved paths alongside reports and the log before publication.
     all_targets = [*report_targets, log_target, *reserved_targets]
