@@ -173,9 +173,11 @@ def render_pricing_result_cashflow_csv(
                          native_order=native_order)
 
 
-def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str], *,
-                  report_only_cashflows: tuple[OreCashflowReportRow, ...] = ()) -> None:
-    """Render all requested CSVs before publishing them with rollback."""
+def render_report_contents(
+    result: PricingResult, reports: dict[str, str], *,
+    report_only_cashflows: tuple[OreCashflowReportRow, ...] = (),
+) -> dict[str, str]:
+    """Render requested ordinary CSV contents without writing any files."""
     unsupported = set(reports) - {"npv", "cashflow", "flows"}
     if unsupported:
         raise ValueError(f"unsupported report(s): {', '.join(sorted(unsupported))}")
@@ -187,16 +189,24 @@ def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, st
         source_swap = render_ore_swap_reports(result)
     else:
         source_swap = None
-    rendered: dict[Path, str] = {}
+    rendered: dict[str, str] = {}
     for analytic, filename in reports.items():
         name = Path(filename)
         if name.is_absolute() or ".." in name.parts:
             raise ValueError(f"report filename must stay within output directory: {filename!r}")
-        path = Path(output_dir) / name
-        if path in rendered:
-            raise ValueError(f"multiple reports target the same file: {path}")
-        rendered[path] = source_swap[analytic] if source_swap is not None else (
+        if filename.casefold() in {existing.casefold() for existing in rendered}:
+            raise ValueError(f"multiple reports target the same file: {filename}")
+        rendered[filename] = source_swap[analytic] if source_swap is not None else (
             _render_npv(result) if analytic == "npv" else _render_flows(
                 result, report_only_cashflows=report_only_cashflows if analytic == "cashflow" else ()))
+    return rendered
+
+
+def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str], *,
+                  report_only_cashflows: tuple[OreCashflowReportRow, ...] = ()) -> None:
+    """Render all requested CSVs before publishing them with rollback."""
+    rendered = {Path(output_dir) / name: content
+                for name, content in render_report_contents(
+                    result, reports, report_only_cashflows=report_only_cashflows).items()}
 
     publish_report_files(rendered)

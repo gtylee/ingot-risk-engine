@@ -133,6 +133,57 @@ def test_engine_runner_fails_closed_for_unsupported_analytics_before_generic_par
         engine.run(entrypoint)
 
 
+def test_ordinary_pricing_passes_staged_publication_mode_to_generic_route(tmp_path, monkeypatch):
+    entrypoint = tmp_path / "ore.xml"
+    entrypoint.write_text("<ORE/>", encoding="utf-8")
+    root = ET.parse(entrypoint).getroot()
+    observed = []
+    monkeypatch.setattr(engine, "requires_fixing_aware_swap_contract", lambda *a, **k: False,
+                        raising=False)
+    monkeypatch.setattr("ingot.adapters.ore_swap_request.requires_fixing_aware_swap_contract",
+                        lambda *a, **k: False)
+    monkeypatch.setattr("ingot.adapters.ordinary_calendar_dispatch.bind_ordinary_calendar",
+                        lambda *a, **k: None)
+
+    def generic(path, parsed, calendar, *, publish_reports=True):
+        observed.append((path, parsed, calendar, publish_reports))
+        return "priced"
+
+    monkeypatch.setattr(engine, "_run_generic_resolved_calendar", generic)
+    assert engine.run_ordinary_pricing(entrypoint, root=root, publish_reports=False) == "priced"
+    assert observed == [(entrypoint, root, None, False)]
+
+
+def test_generic_pricing_can_defer_report_files_until_bundle_publication(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    entrypoint = tmp_path / "ore.xml"
+    entrypoint.write_text("<ORE/>", encoding="utf-8")
+    root = ET.parse(entrypoint).getroot()
+    request = SimpleNamespace(
+        portfolio=(), context=object(), output_dir=tmp_path, reports={},
+        use_at_par_coupons_trades=False, source_files={},
+        include_past_cashflows=False,
+        validate_sources_current=lambda: None,
+    )
+    priced = SimpleNamespace(npvs={}, valuations=(), cashflows=(),
+                             fx_swap_legs=(), fx_swap_cashflows=())
+    monkeypatch.setattr(engine, "resolve_pricing_request", lambda *a, **k: (request, {}))
+    market = SimpleNamespace(index_overrides={})
+    monkeypatch.setattr("ingot.adapters.market_inputs.ore_physical_fx_market.build_eur_usd_physical_market",
+                        lambda _: market)
+    monkeypatch.setattr(engine, "compile_cashflow_specs", lambda *a, **k: ())
+    monkeypatch.setattr(engine, "evaluate_cashflows", lambda *a, **k: ())
+    monkeypatch.setattr(engine, "price", lambda *a, **k: priced)
+    monkeypatch.setattr(engine, "PricingResult", lambda *args: "staged")
+    monkeypatch.setattr(engine, "write_reports",
+                        lambda *a, **k: pytest.fail("staged route must not publish early"))
+
+    result = engine._run_generic_resolved_calendar(
+        entrypoint, root, None, publish_reports=False)
+    assert result == "staged"
+
+
 
 def test_mpor_original_pair_dispatch_resolves_and_requires_owned_predecessor(tmp_path, monkeypatch):
     """A known MPOR consumer must never fall back to generic pricing."""

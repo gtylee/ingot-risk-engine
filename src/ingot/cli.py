@@ -15,6 +15,8 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
 from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
                           publish_resolved_report_route, run_ordinary_pricing)
+from ingot.domain import PricingResult
+from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
 from ingot.adapters.ordered_source_integrity import (
     _snapshot_ordered_list_sources,
     _validate_ordered_list_sources,
@@ -24,6 +26,10 @@ from ingot.adapters.ore_cli_publication import (
     CliPublicationPlan, _case_root, _missing_publications, _minimal_setup_report_names,
     _ordinary_report_names, _ordinary_swap_past_cashflow_scope, _parameter_values,
     _plan_ordinary_publication, _write_cli_log, _VERSION, report_output_directory,
+)
+from ingot.cli_calibration import (
+    calibration_output_names, calibration_partial_message,
+    publish_staged_ordinary, stage_ordinary_cli_calibration,
 )
 
 
@@ -71,7 +77,11 @@ def _ordinary_run_inline(
         _validate_ordered_list_sources(listed_sources)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
-        configuration = _plan_ordinary_publication(ore_xml, dispatch, root=root)
+        calibration_stage = stage_ordinary_cli_calibration(
+            ore_xml, root, dispatch, isolated_calendar=isolated_calendar)
+        configuration = _plan_ordinary_publication(
+            ore_xml, dispatch, root=root,
+            extra_report_names=calibration_output_names(calibration_stage))
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
             if dispatch.capability in {"original_cli_reports", "curvebuilding_discount_ratio"}:
                 _validate_ordered_list_sources(listed_sources)
@@ -129,15 +139,30 @@ def _ordinary_run_inline(
 
             calendar_scope = _isolated_cli_calendar_worker()
         with calendar_scope:
-            result = run_ordinary_pricing(ore_xml, root=root)
+            report_only_cashflows = []
+            result = run_ordinary_pricing(ore_xml, root=root,
+                                          publish_reports=calibration_stage is None,
+                                          report_only_cashflows_out=report_only_cashflows)
+        if calibration_stage is not None and not isinstance(
+                result, (PricingResult, ConfiguredEurSwapPricingResult)):
+            message = f"Planned reports were not published: {', '.join(configuration.report_names)}."
+            _write_cli_log(ore_xml, status="incomplete", message=message,
+                           configuration=configuration)
+            return _error(message)
+        publish_staged_ordinary(
+            result, root, configuration.output_dir, calibration_stage,
+            report_only_cashflows=tuple(report_only_cashflows))
         missing = _missing_publications(configuration)
         if missing:
             message = f"Planned reports were not published: {', '.join(missing)}."
             _write_cli_log(ore_xml, status="incomplete", message=message,
                            configuration=configuration)
             return _error(message)
+        partial = calibration_stage is not None
         message = f"Priced {len(result.trades)} trade(s); wrote requested reports."
-        _write_cli_log(ore_xml, status="complete", message=message,
+        if partial:
+            message += " " + calibration_partial_message()
+        _write_cli_log(ore_xml, status="partial" if partial else "complete", message=message,
                        configuration=configuration)
         print(f"INGOT {message}")
         return 0

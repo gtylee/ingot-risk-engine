@@ -25,6 +25,22 @@ _MINIMAL_SETUP_SIMULATION_OUTPUTS = (
 )
 
 
+def publish_resolved_report_route(dispatch, output_dir: Path):
+    """Execute publication for either prepared source-bound report route."""
+    status = getattr(dispatch.status, "value", dispatch.status)
+    if status != "RESOLVED":
+        raise ValueError("report publication requires a resolved capability")
+    if dispatch.capability == "original_cli_reports":
+        from ingot.adapters.original_cli_reports import publish_original_cli_reports
+
+        return publish_original_cli_reports(dispatch.prepared_result, output_dir)
+    if dispatch.capability == "curvebuilding_discount_ratio":
+        from ingot.adapters.curvebuilding_discountratio_cli import run_discountratio_reports
+
+        return run_discountratio_reports(dispatch.prepared_result, output_dir)
+    raise ValueError(f"capability {dispatch.capability!r} has no prepared report publisher")
+
+
 def _entrypoint_working_directory(
     ore_xml: Path, working_directory: Path | None,
 ) -> Path:
@@ -174,7 +190,10 @@ def _ordinary_report_names(root: ET.Element, *, allow_past_cashflows: bool = Fal
     return tuple(names)
 
 
-def _plan_ordinary_publication(ore_xml: Path, dispatch, *, root: ET.Element | None = None) -> CliPublicationPlan:
+def _plan_ordinary_publication(
+    ore_xml: Path, dispatch, *, root: ET.Element | None = None,
+    extra_report_names: tuple[str, ...] = (),
+) -> CliPublicationPlan:
     """Resolve and validate ordinary report destinations before publication."""
     ore_xml = Path(ore_xml).resolve()
     if root is None:
@@ -207,6 +226,7 @@ def _plan_ordinary_publication(ore_xml: Path, dispatch, *, root: ET.Element | No
     else:
         report_names = _ordinary_report_names(
             root, allow_past_cashflows=_ordinary_swap_past_cashflow_scope(ore_xml, root))
+    report_names = (*report_names, *extra_report_names)
 
     log_name = logging.get("logFile") or setup.get("logFile") or "log.txt"
     name = Path(log_name)

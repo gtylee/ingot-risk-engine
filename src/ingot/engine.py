@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+if TYPE_CHECKING:
+    from ingot.reports.ore_cashflow import OreCashflowReportRow
+
 from ingot.adapters.ore_input import resolve_pricing_request
 from ingot.adapters.ore_cli_publication import (
     _entrypoint_working_directory,
@@ -62,18 +65,10 @@ class EngineCapabilityDispatch:
 
 
 def publish_resolved_report_route(dispatch: EngineCapabilityDispatch, output_dir: Path):
-    """Execute publication for either prepared source-bound report route."""
-    if dispatch.status is not EngineCapabilityStatus.RESOLVED:
-        raise ValueError("report publication requires a resolved capability")
-    if dispatch.capability == "original_cli_reports":
-        from ingot.adapters.original_cli_reports import publish_original_cli_reports
+    """Keep report publication behind the CLI adapter boundary."""
+    from ingot.adapters.ore_cli_publication import publish_resolved_report_route as publish
 
-        return publish_original_cli_reports(dispatch.prepared_result, output_dir)
-    if dispatch.capability == "curvebuilding_discount_ratio":
-        from ingot.adapters.curvebuilding_discountratio_cli import run_discountratio_reports
-
-        return run_discountratio_reports(dispatch.prepared_result, output_dir)
-    raise ValueError(f"capability {dispatch.capability!r} has no prepared report publisher")
+    return publish(dispatch, output_dir)
 
 
 def dispatch_ore_capability(
@@ -239,8 +234,10 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     return run_ordinary_pricing(ore_xml)
 
 
-def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
-    """Run generic pricing after source-bound capability dispatch has finished."""
+def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
+                        publish_reports: bool = True,
+                        report_only_cashflows_out: list[OreCashflowReportRow] | None = None):
+    """Run generic pricing after capability dispatch."""
     from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
 
     if root is None:
@@ -251,21 +248,26 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
         from ingot.adapters.ore_swap_pricing import price_configured_eur_swaps
         result = price_configured_eur_swaps(Path(ore_xml))
         result.validate_sources_current()
-        write_reports(result, result.request.output_dir, result.request.reports)
+        if publish_reports:
+            write_reports(result, result.request.output_dir, result.request.reports)
         return result
     from ingot.adapters.ordinary_calendar_dispatch import bind_ordinary_calendar
 
-    if root is None:
-        root = ET.parse(ore_xml).getroot()
     calendar = bind_ordinary_calendar(Path(ore_xml), root)
+    staged_rows = ({} if report_only_cashflows_out is None else
+                   {"report_only_cashflows_out": report_only_cashflows_out})
     if calendar is None:
-        return _run_generic_resolved_calendar(ore_xml, root, None)
+        return _run_generic_resolved_calendar(
+            ore_xml, root, None, publish_reports=publish_reports, **staged_rows)
     with calendar.scope():
-        return _run_generic_resolved_calendar(ore_xml, root, calendar)
+        return _run_generic_resolved_calendar(
+            ore_xml, root, calendar, publish_reports=publish_reports, **staged_rows)
 
 
 def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
-                                   calendar: OrdinaryCalendarInput | None) -> PricingResult:
+                                   calendar: OrdinaryCalendarInput | None, *,
+                                   publish_reports: bool = True,
+                                   report_only_cashflows_out: list[OreCashflowReportRow] | None = None) -> PricingResult:
     request, roles = resolve_pricing_request(
         Path(ore_xml), root=root, allow_single_fixed=True, allow_past_cashflows=True)
     request.validate_sources_current()
@@ -359,6 +361,9 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
         selected_trade_ids = {trade.trade_id for trade in request.portfolio}
         report_specs = tuple(spec for spec in specs if spec.trade_id in selected_trade_ids)
         report_only_rows = build_paid_swap_cashflow_report_rows(request, report_specs, built_market)
-    write_reports(result, request.output_dir, request.reports,
-                  report_only_cashflows=report_only_rows)
+    if report_only_cashflows_out is not None:
+        report_only_cashflows_out.extend(report_only_rows)
+    if publish_reports:
+        write_reports(result, request.output_dir, request.reports,
+                      report_only_cashflows=report_only_rows)
     return result

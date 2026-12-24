@@ -40,13 +40,17 @@ class YieldReportSelection:
         return self.market_key if self.section == "IndexForwardingCurves" else None
 
 
-def selected_yield_objects(role) -> tuple[YieldReportSelection, ...]:
+def selected_yield_objects(
+    role, *, required_references: frozenset[str] | None = None,
+) -> tuple[YieldReportSelection, ...]:
     # MarketCalibrationReportBase loops default discount, yield and index maps
     # in key order and addYieldCurve deduplicates the underlying curve object.
     seen = set()
     selected = []
     for section in ("DiscountingCurves", "YieldCurves", "IndexForwardingCurves"):
         for key, reference in sorted(role.objects[section].values.items()):
+            if required_references is not None and reference not in required_references:
+                continue
             if reference in seen:
                 continue
             parts = reference.split("/")
