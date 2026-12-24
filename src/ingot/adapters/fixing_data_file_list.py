@@ -10,7 +10,8 @@ from xml.etree import ElementTree as ET
 from ingot.domain.source_manifest import FixingDataFileManifest
 
 
-def read_fixing_data_file_list(configured: str, input_dir: Path) -> FixingDataFileManifest:
+def resolve_fixing_data_file_paths(configured: str, input_dir: Path) -> tuple[Path, ...]:
+    """Resolve ordered fixing path names without opening their source bytes."""
     if not isinstance(configured, str) or not configured.strip():
         raise ValueError("fixingDataFile must name at least one fixing file")
     references = tuple(part.strip() for part in re.split(r"[,;]", configured))
@@ -20,7 +21,11 @@ def read_fixing_data_file_list(configured: str, input_dir: Path) -> FixingDataFi
                                                 else input_dir / part)) for part in references)
     # Canonicalize parent aliases (e.g. macOS /tmp -> /private/tmp) while
     # keeping the final component lexical so a configured symlink stays visible.
-    paths = tuple(path.parent.resolve() / path.name for path in lexical_paths)
+    return tuple(path.parent.resolve() / path.name for path in lexical_paths)
+
+
+def read_fixing_data_file_list(configured: str, input_dir: Path) -> FixingDataFileManifest:
+    paths = resolve_fixing_data_file_paths(configured, input_dir)
     if any(path.is_symlink() for path in paths):
         raise ValueError("fixing input must be a regular raw file")
     hashes = tuple(sha256(path.read_bytes()).hexdigest() for path in paths)

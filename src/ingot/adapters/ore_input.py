@@ -20,7 +20,8 @@ from .product_inputs.ore_fx_forward import is_eur_usd_deliverable
 from .ore_xml import _date_ore, _param, _resolve, _xml
 from .portfolio_file_list import read_portfolio_file_list
 from .market_data_file_list import read_market_data_file_list
-from .fixing_data_file_list import read_fixing_data_file_list
+from .fixing_data_file_list import (read_fixing_data_file_list,
+                                    resolve_fixing_data_file_paths)
 from .report_inputs.ore_request import read_ore_report_request
 from .source_binding import bind_source_file
 
@@ -80,8 +81,15 @@ def resolve_pricing_request(
     market_data_sources = read_market_data_file_list(_param(setup, "marketDataFile"), input_dir)
     market_data = market_data_sources.paths[0]
     fixing_name = _param(setup, "fixingDataFile", "")
-    fixing_sources = read_fixing_data_file_list(fixing_name, input_dir) if fixing_name else None
-    fixing_data = fixing_sources.paths[0] if fixing_sources else None
+    fixing_paths = resolve_fixing_data_file_paths(fixing_name, input_dir) if fixing_name else ()
+    fixing_sources = None
+    if len(fixing_paths) > 1:
+        try:
+            fixing_sources = read_fixing_data_file_list(fixing_name, input_dir)
+        except (OSError, ValueError) as exc:
+            raise UnsupportedInputError(str(exc)) from exc
+    fixing_data = (fixing_sources.paths[0] if fixing_sources is not None else
+                   fixing_paths[0] if fixing_paths else None)
     curve_config = _resolve(input_dir, _param(setup, "curveConfigFile"))
     conventions = _resolve(input_dir, _param(setup, "conventionsFile"))
     market_config = _resolve(input_dir, _param(setup, "marketConfigFile"))
@@ -205,10 +213,12 @@ def resolve_pricing_request(
     # Preserve the established request-parse contract for missing and symlinked
     # configured inputs; the snapshot entry rejects them before using market data.
     fixing_selection = None
-    if fixing_sources is not None and all(path.is_file() and not path.is_symlink()
-                                          for path in fixing_sources.paths):
+    fixing_selection_paths = (fixing_sources.paths if fixing_sources is not None else
+                              (fixing_data,) if fixing_data is not None else ())
+    if fixing_selection_paths and all(path.is_file() and not path.is_symlink()
+                                      for path in fixing_selection_paths):
         bound_fixings = tuple(bind_source_file(path, "fixing input")
-                              for path in fixing_sources.paths)
+                              for path in fixing_selection_paths)
         fixing_selection = select_bound_fixing_sources(
             bound_fixings, asof=asof, imply_today=imply_today, cutoff=fixing_cutoff)
     use_at_par_coupons_trades = _use_at_par_coupons_trades(setup)
