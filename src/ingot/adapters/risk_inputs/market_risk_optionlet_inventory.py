@@ -47,7 +47,8 @@ def _source_only_surfaces(ore_xml: Path, sources: InventorySources | None):
     from the configured risk axes and then passed to those builders.
     """
     entrypoint = Path(ore_xml).resolve()
-    source = build_equity_risk_source(entrypoint, require_terms=False)
+    source = build_equity_risk_source(entrypoint, require_terms=False,
+                                      require_par_reporting=False)
     sim_root = ET.parse(source.simulation_file).getroot()
     simulation = sim_root.find("./Market/CapFloorVolatilities")
     if simulation is None:

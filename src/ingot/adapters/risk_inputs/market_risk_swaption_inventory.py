@@ -21,7 +21,8 @@ def build_configured_swaption_inventory(ore_xml: Path):
     is incomplete, its initialized zero sentinel is reported for every key.
     The source volatility matrix and model values are never changed.
     """
-    scope = build_equity_risk_source(Path(ore_xml).resolve(), require_terms=False)
+    scope = build_equity_risk_source(Path(ore_xml).resolve(), require_terms=False,
+                                     require_par_reporting=False)
     simulation = ET.parse(scope.simulation_file).getroot().find("./Market/SwaptionVolatilities")
     if simulation is None or (simulation.findtext("Simulate") or "false").strip().casefold() not in {"true", "y", "1"}:
         return ()

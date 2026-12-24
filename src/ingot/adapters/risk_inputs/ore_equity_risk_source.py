@@ -112,7 +112,9 @@ def _terms(node: ET.Element) -> EquityRiskTerms:
     return EquityRiskTerms(contract, premium, premium_date)
 
 
-def build_equity_risk_source(ore_xml: Path, *, require_terms: bool = True) -> EquityRiskSource:
+def build_equity_risk_source(
+    ore_xml: Path, *, require_terms: bool = True, require_par_reporting: bool = True,
+) -> EquityRiskSource:
     entry = Path(ore_xml).resolve()
     root = ET.parse(entry).getroot()
     case = entry.parent.parent if entry.parent.name.casefold() == "input" else entry.parent
@@ -128,7 +130,7 @@ def build_equity_risk_source(ore_xml: Path, *, require_terms: bool = True) -> Eq
     npv = _parameters(active["npv"], "NPV")
     controls = _parameters(active["sensitivity"], "sensitivity")
     par, align = par_controls(controls)
-    if not par:
+    if require_par_reporting and not par:
         raise UnsupportedSensitivityError("equity risk scope uses configured native par reporting")
     sens = _safe_input_file(input_dir, controls.get("sensitivityConfigFile", ""), "sensitivity")
     sim = _safe_input_file(input_dir, controls.get("marketConfigFile", ""), "simulation")

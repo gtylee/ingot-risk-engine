@@ -190,13 +190,24 @@ def build_market_risk_rates_fx_scope(
     par, align = par_controls(controls)
     selected, excluded = _select_trades(portfolio_path, trade_ids,
                                         include_ordinary_ois=include_ordinary_ois)
-    if market_only_par and (not par or trade_ids != () or selected):
-        raise UnsupportedSensitivityError("market-only par mode requires an explicit empty trade selection and par conversion")
+    if market_only_par and (trade_ids != () or selected):
+        raise UnsupportedSensitivityError("market-only factor inventory requires an explicit empty trade selection")
     fx_ids = tuple(trade.trade_id for trade in selected if isinstance(trade, FXForward))
     if par and not fx_ids and not market_only_par:
         raise UnsupportedSensitivityError("expanded cross-currency risk slice requires selected FX forwards")
-    option_currencies, option_pairs, option_indices = (set(), set(), set()) if par else _option_only_dependencies(
-        portfolio_path, (source.findtext("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']") or "").strip().upper())
+    if par or market_only_par:
+        option_currencies, option_pairs, option_indices = set(), set(), set()
+    else:
+        option_currencies, option_pairs, option_indices = _option_only_dependencies(
+            portfolio_path,
+            (source.findtext("./Analytics/Analytic[@type='npv']/Parameter[@name='baseCurrency']") or "").strip().upper())
+    if market_only_par:
+        configured_spots = ET.parse(sensitivity_file).getroot().findall("./FxSpots/FxSpot")
+        pairs = tuple((node.get("ccypair") or "").strip().upper() for node in configured_spots)
+        if any(len(pair) != 6 or not pair.isalpha() or pair[:3] == pair[3:] for pair in pairs):
+            raise UnsupportedSensitivityError("configured FX inventory requires valid source currency pairs")
+        option_pairs = {frozenset((pair[:3], pair[3:])) for pair in pairs}
+        option_currencies = {currency for pair in pairs for currency in (pair[:3], pair[3:])}
     # The ordinary request's public pricing slice rejects non-base swaps.
     # Resolve the same file and FX settlements first, then attach parsed,
     # engine-validated plain swap terms to the risk-only typed request.

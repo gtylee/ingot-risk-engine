@@ -228,6 +228,125 @@ def test_rates_only_linear_zero_cli_is_grid_bounded_and_complete(rates_only_case
         assert len((out / filename).read_text().splitlines()) == count + 1
 
 
+def test_rates_only_par_off_does_not_publish_native_ignored_jacobian(rates_only_case):
+    entry = _configure_case(rates_only_case, "Y", "N", "par-off-jacobian")
+    tree = ET.parse(entry)
+    risk = tree.getroot().find("./Analytics/Analytic[@type='sensitivity']")
+    risk.find("Parameter[@name='parSensitivity']").text = "N"
+    align = risk.find("Parameter[@name='alignPillars']")
+    if align is None:
+        align = ET.SubElement(risk, "Parameter", name="alignPillars")
+    align.text = "Y"
+    risk.find("Parameter[@name='outputJacobi']").text = "Y"
+    tree.write(entry)
+
+    assert main([str(entry)]) == 0
+    out = entry.parent.parent / "Output/par-off-jacobian"
+    assert (out / "sensitivity.csv").is_file()
+    assert (out / "scenario.csv").is_file()
+    assert len((out / "sensitivity.csv").read_text().splitlines()) == 68
+    assert len((out / "scenario.csv").read_text().splitlines()) == 1492
+    assert len((out / "sensitivity_config.csv").read_text().splitlines()) == 437
+    assert sha256((out / "sensitivity.csv").read_bytes()).hexdigest() == (
+        "c9997c2440cc35bae8648ab3e965bbe6f80e1018d75dca499c013231fe5ce409"
+    )
+    assert sha256((out / "scenario.csv").read_bytes()).hexdigest() == (
+        "b1f1c05e3920373930217a7c62c52fe30e68d6a49bf867d5548e132bcb75001f"
+    )
+    assert sha256((out / "sensitivity_config.csv").read_bytes()).hexdigest() == (
+        "43bd74562b428d2385f9674ed6ec4a601115f16ec42e11791c2435421caa5bcf"
+    )
+    assert not (out / "parsensitivity.csv").exists()
+    assert not (out / "scenario_par_rates.csv").exists()
+    assert not (out / "jacobi.csv").exists()
+    assert not (out / "jacobi_inverse.csv").exists()
+    manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is True
+    assert manifest["core_analytics_complete"] is True
+
+
+def _no_par_aligned(entry):
+    tree = ET.parse(entry)
+    risk = tree.getroot().find("./Analytics/Analytic[@type='sensitivity']")
+    risk.find("Parameter[@name='parSensitivity']").text = "N"
+    align = risk.find("Parameter[@name='alignPillars']")
+    if align is None:
+        align = ET.SubElement(risk, "Parameter", name="alignPillars")
+    align.text = "Y"
+    risk.find("Parameter[@name='outputJacobi']").text = "Y"
+    tree.write(entry)
+
+
+def test_rates_only_markets_sensitivity_selector_is_inert(rates_only_case):
+    original = _configure_case(rates_only_case, "Y", "N", "selector-original")
+    alternate = _configure_case(rates_only_case, "Y", "N", "selector-alternate")
+    _no_par_aligned(original)
+    _no_par_aligned(alternate)
+    selector = ET.parse(alternate)
+    selector.getroot().find("./Markets/Parameter[@name='sensitivity']").text = "collateral_inccy"
+    selector.write(alternate)
+
+    assert main([str(original)]) == 0
+    assert main([str(alternate)]) == 0
+    left = original.parent.parent / "Output/selector-original"
+    right = alternate.parent.parent / "Output/selector-alternate"
+    for filename in ("npv.csv", "flows.csv", "sensitivity.csv", "scenario.csv",
+                     "sensitivity_config.csv"):
+        assert (left / filename).read_bytes() == (right / filename).read_bytes(), filename
+    assert not any((right / filename).exists() for filename in (
+        "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv", "jacobi_inverse.csv"))
+
+
+def test_rates_only_sensitivity_market_config_moves_risk_not_ordinary_reports(rates_only_case):
+    original = _configure_case(rates_only_case, "Y", "N", "sensitivity-market-original")
+    alternate = _configure_case(rates_only_case, "Y", "N", "sensitivity-market-alternate")
+    _no_par_aligned(original)
+    _no_par_aligned(alternate)
+
+    alt_market = alternate.parent / "simulation-linear-zero.xml"
+    market_tree = ET.parse(alternate.parent / "simulation.xml")
+    interpolation = market_tree.getroot().find("./Market/YieldCurves/Configuration/Interpolation")
+    assert interpolation is not None and interpolation.text == "LogLinear"
+    interpolation.text = "LinearZero"
+    market_tree.write(alt_market)
+    alternate_tree = ET.parse(alternate)
+    alternate_tree.getroot().find(
+        "./Analytics/Analytic[@type='sensitivity']/Parameter[@name='marketConfigFile']"
+    ).text = alt_market.name
+    alternate_tree.write(alternate)
+
+    assert main([str(original)]) == 0
+    assert main([str(alternate)]) == 0
+    left = original.parent.parent / "Output/sensitivity-market-original"
+    right = alternate.parent.parent / "Output/sensitivity-market-alternate"
+    for filename in ("npv.csv", "flows.csv"):
+        assert (left / filename).read_bytes() == (right / filename).read_bytes(), filename
+    for filename, count in (("sensitivity.csv", 67), ("scenario.csv", 1491),
+                            ("sensitivity_config.csv", 436)):
+        assert len((left / filename).read_text().splitlines()) == count + 1
+        assert len((right / filename).read_text().splitlines()) == count + 1
+    assert (left / "sensitivity.csv").read_bytes() != (right / "sensitivity.csv").read_bytes()
+    assert (left / "scenario.csv").read_bytes() != (right / "scenario.csv").read_bytes()
+    assert (left / "sensitivity_config.csv").read_bytes() == (right / "sensitivity_config.csv").read_bytes()
+
+
+def test_rates_only_unaligned_par_request_remains_incomplete(rates_only_case):
+    entry = _configure_case(rates_only_case, "Y", "N", "unaligned-par")
+    tree = ET.parse(entry)
+    risk = tree.getroot().find("./Analytics/Analytic[@type='sensitivity']")
+    risk.find("Parameter[@name='parSensitivity']").text = "Y"
+    align = risk.find("Parameter[@name='alignPillars']")
+    if align is None:
+        align = ET.SubElement(risk, "Parameter", name="alignPillars")
+    align.text = "N"
+    tree.write(entry)
+
+    assert main([str(entry)]) == 255
+    out = entry.parent.parent / "Output/unaligned-par"
+    manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
+    assert manifest["complete"] is False
+
+
 def test_rates_only_linear_zero_out_of_grid_refuses_before_replacing_outputs(rates_only_case, capsys):
     entry = _select_linear_zero(rates_only_case, "linear-zero-out-of-grid")
     tree = ET.parse(entry)
@@ -386,7 +505,7 @@ def test_installed_rates_only_cli_against_pinned_reports(rates_only_case):
 
 @pytest.mark.parametrize("missing, diagnostic", [
     ("configuration", "active sensitivity configuration does not exist"),
-    ("market role", "requires the same source objects in pricing and sensitivity"),
+    ("market role", "requires a resolved sensitivity selector"),
 ])
 def test_missing_sensitivity_input_is_inert_until_selected(rates_only_case, capsys, missing, diagnostic):
     for active in ("N", "Y"):

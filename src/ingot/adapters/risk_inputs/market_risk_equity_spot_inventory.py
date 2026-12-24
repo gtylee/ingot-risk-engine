@@ -41,7 +41,7 @@ def build_configured_equity_spot_inventory(
     """Resolve spot bases from selected physical equity curves and raw quotes."""
     bind = bind_source_file if sources is None else sources.bind
     read_quotes = read_ore_market_quotes if sources is None else sources.market_quotes
-    source = build_equity_risk_source(ore_xml, require_terms=False)
+    source = build_equity_risk_source(ore_xml, require_terms=False, require_par_reporting=False)
     root = ET.parse(source.entrypoint).getroot()
     roles = resolve_market_roles(root, source.request.market_config_file)
     sensitivity = ET.parse(source.sensitivity_file).getroot()
