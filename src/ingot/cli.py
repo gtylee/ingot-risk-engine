@@ -333,15 +333,9 @@ def _ordinary_run_inline(
 
         calendar_scope = nullcontext()
         if isolated_calendar:
-            from ingot.adapters.ore_swap_request import (
-                read_configured_eur_swap_request, requires_fixing_aware_swap_contract,
-            )
             from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
 
-            if requires_fixing_aware_swap_contract(ore_xml, root=root):
-                request = read_configured_eur_swap_request(ore_xml)
-                if request.calendar_adjustments:
-                    calendar_scope = _isolated_cli_calendar_worker()
+            calendar_scope = _isolated_cli_calendar_worker()
         with calendar_scope:
             result = run_ordinary_pricing(ore_xml, root=root)
         missing = _missing_publications(configuration)

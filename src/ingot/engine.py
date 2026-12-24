@@ -6,7 +6,7 @@ layer to expose generated files.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -28,6 +28,7 @@ from ingot.reports.ore_request import OreReportRequest
 
 if TYPE_CHECKING:
     from ingot.adapters.minimal_setup_request import MinimalSetupRequest
+    from ingot.adapters.ordinary_calendar_dispatch import OrdinaryCalendarInput
 
 
 class EngineCapabilityStatus(StrEnum):
@@ -237,7 +238,25 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
         result = price_configured_eur_swaps(Path(ore_xml))
         write_reports(result, result.request.output_dir, result.request.reports)
         return result
+    from ingot.adapters.ordinary_calendar_dispatch import bind_ordinary_calendar
+
+    if root is None:
+        root = ET.parse(ore_xml).getroot()
+    calendar = bind_ordinary_calendar(Path(ore_xml), root)
+    if calendar is None:
+        return _run_generic_resolved_calendar(ore_xml, root, None)
+    with calendar.scope():
+        return _run_generic_resolved_calendar(ore_xml, root, calendar)
+
+
+def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
+                                   calendar: OrdinaryCalendarInput | None) -> PricingResult:
     request, roles = resolve_pricing_request(Path(ore_xml), root=root, allow_single_fixed=True)
+    if calendar is not None:
+        if any((holidays or business) for _, holidays, business in calendar.adjustments) and any(
+                not isinstance(trade, Swap) for trade in request.portfolio):
+            raise UnsupportedInputError("ordinary calendarAdjustment is supported only for swap portfolios")
+        request = replace(request, source_files={**request.source_files, "calendarAdjustment": calendar.source.path})
     from ingot.adapters.market_inputs.ore_physical_fx_market import build_eur_usd_physical_market
 
     single_fixed_ids = {trade.trade_id for trade in request.portfolio
@@ -251,12 +270,18 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
         snapshot = load_market_snapshot(request, pricing_role=roles["pricing"])
         built_market = build_source_bound_market(request, snapshot)
     specs = compile_cashflow_specs(request, index_overrides=built_market.index_overrides)
-    # Ordinary ORE fixed-leg marks and default cashflow reports are ex-payment.
-    # Keep contractual row numbering by filtering after schedule compilation.
-    if single_fixed_ids:
-        specs = tuple(spec for spec in specs if spec.trade_id not in single_fixed_ids
-                      or spec.pay_date > request.context.asof)
-    flows = evaluate_cashflows(request, specs, built_market)
+    # Ordinary ORE swap marks and default reports are ex-payment. Select live
+    # rows after schedule compilation (preserving contractual numbering), but
+    # before looking up fixings or discounting dates before the curve as-of.
+    live_specs = tuple(spec for spec in specs if spec.pay_date > request.context.asof)
+    # Native removes matured swaps from the portfolio, not just their flows.
+    # The compiled payment dates already include conventions and calendars.
+    matured_ids = {spec.trade_id for spec in specs if spec.pay_date <= request.context.asof}
+    matured_ids.difference_update(spec.trade_id for spec in live_specs)
+    if matured_ids:
+        request = replace(request, portfolio=tuple(
+            trade for trade in request.portfolio if trade.trade_id not in matured_ids))
+    flows = evaluate_cashflows(request, live_specs, built_market)
     linear_trades = tuple(t for t in request.portfolio if not isinstance(t, CapFloorTrade))
     linear_result = price(request.context, linear_trades, flows, built_market)
 
@@ -291,5 +316,7 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
     result = PricingResult(request.context, request.portfolio, linear_result.cashflows,
                            npvs, tuple(valuations), tuple(capfloor_values),
                            linear_result.fx_swap_legs, linear_result.fx_swap_cashflows)
+    if calendar is not None:
+        calendar.assert_sources_unchanged()
     write_reports(result, request.output_dir, request.reports)
     return result

@@ -10,6 +10,7 @@ from ingot.domain import CapFloorTrade, FXForward, FXSwap, RunRequest, Swap, Val
 from ingot.errors import UnsupportedInputError
 from ingot.market_types import ResolvedMarketRole
 from .ore_run_validation import (UnsupportedRunConfiguration,
+                                 validate_ordinary_cashflow_events,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_fixing_selection import fixing_cutoff_from_setup, select_fixing_source
 from .ore_fx_conventions import resolve_fx_trade_conventions, resolve_fx_trade_settlements
@@ -100,6 +101,10 @@ def resolve_pricing_request(
                                  allow_empty=allow_empty_portfolio,
                                  allow_single_fixed=allow_single_fixed and analytic_scope is None)
     try:
+        if analytic_scope is None:
+            validate_ordinary_cashflow_events(
+                setup, swaps_only=bool(portfolio) and all(isinstance(t, Swap) for t in portfolio),
+            )
         external_engine_root = case_root.parent if case_root.name.casefold() == "marketrisk" else case_root
         validate_pricing_engines(setup, input_dir,
                                  {("CapFlooredOvernightIndexedCouponLeg" if t.in_arrears else "CapFloor")

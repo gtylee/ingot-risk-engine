@@ -253,12 +253,21 @@ def test_effective_chf_is_selected_for_only_the_linear_exposure_worker(tmp_path,
 
     source = _case(tmp_path, _adjust(name="CHF", holidays="<Date>2019-12-24</Date>"))
     monkeypatch.setattr(ore_swap_request, "requires_fixing_aware_swap_contract", lambda _: False)
-    monkeypatch.setattr(reports, "select_original_cli_capability", lambda _: "market_risk_sensitivity")
+    capability = "market_risk_sensitivity"
+
+    def select_capability(path, *, root):
+        assert path == source
+        assert root.tag == "ORE"
+        assert root.findtext("./Setup/Parameter[@name='calendarAdjustment']") == "adjustments.xml"
+        return capability
+
+    monkeypatch.setattr(reports, "select_original_cli_capability", select_capability)
     launches = []
     monkeypatch.setattr(ordinary_calendar_dispatch.subprocess, "run",
                         lambda args, **kwargs: launches.append(args) or SimpleNamespace(returncode=0))
     assert ordinary_calendar_dispatch.launch_if_needed(source, "numpy") is None
-    monkeypatch.setattr(reports, "select_original_cli_capability", lambda _: "exposure_linear_lgm_original")
+    assert launches == []
+    capability = "exposure_linear_lgm_original"
     assert ordinary_calendar_dispatch.launch_if_needed(source, "numpy") == 0
     assert launches == [[sys.executable, "-m", "ingot._calendar_worker", str(source),
                          "--scenario-backend", "numpy"]]

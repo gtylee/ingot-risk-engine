@@ -87,6 +87,31 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
     return roles, reports, base_currency.upper() if base_currency else None
 
 
+def validate_ordinary_cashflow_events(setup: ET.Element, *, swaps_only: bool) -> None:
+    """Reject unsupported on-date inclusion instead of valuing an ex-payment swap."""
+    def option(name: str) -> bool | None:
+        value = (setup.findtext(f"./Parameter[@name='{name}']") or "").strip()
+        if not value:
+            return None
+        # Pinned ORE's parseBool vocabulary; values are not generally case-folded.
+        if value in {"Y", "YES", "TRUE", "True", "true", "1"}:
+            return True
+        if value in {"N", "NO", "FALSE", "False", "false", "0"}:
+            return False
+        raise UnsupportedRunConfiguration(f"ordinary Setup/{name} must be an ORE boolean")
+
+    today = option("includeTodaysCashFlows")
+    reference = option("includeReferenceDateEvents")
+    if today is True:
+        raise UnsupportedRunConfiguration(
+            "ordinary pricing does not yet support Setup/includeTodaysCashFlows=Y")
+    # An explicitly false cashflow flag overrides the reference-date event
+    # setting in ORE's tested swap route. Do not infer that for other products.
+    if reference is True and not (swaps_only and today is False):
+        raise UnsupportedRunConfiguration(
+            "ordinary pricing does not yet support Setup/includeReferenceDateEvents=Y")
+
+
 def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str], *,
                              allow_external: bool = False,
                              external_root: Path | None = None) -> None:
