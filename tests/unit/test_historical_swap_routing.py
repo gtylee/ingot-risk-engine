@@ -54,13 +54,14 @@ def test_ordinary_contract_and_two_original_npvs(result):
 
 def test_ordinary_engine_routes_without_writing_original_output(monkeypatch, result):
     captured = {}
-    def capture(value, output_dir, reports):
-        captured.update(value=value, output_dir=output_dir, reports=reports)
+    def capture(value, output_dir, reports, *, root):
+        captured.update(value=value, output_dir=output_dir, reports=reports, root=root)
     monkeypatch.setattr("ingot.engine.write_setup_formatted_reports", capture)
     routed = run(ORE)
     assert routed.npvs == result.npvs
     assert captured["output_dir"] == CASE / "Output"
     assert captured["reports"] == {"npv": "npv.csv", "cashflow": "flows.csv"}
+    assert captured["root"].tag == "ORE"
 
 
 def test_report_schema_payment_filter_and_source_columns(result):
