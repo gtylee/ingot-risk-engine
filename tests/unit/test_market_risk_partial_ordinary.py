@@ -93,7 +93,7 @@ def test_capfloors_use_original_ids_without_admitting_unrelated_types(tmp_path, 
     assert calls == [(source, ("rename-1", "rename-2"))]
 
 
-def test_partitions_complete_npv_without_promoting_partial_flows_or_curves(monkeypatch, tmp_path):
+def test_curve_scope_is_independent_of_partial_trade_npv_and_cashflows(monkeypatch, tmp_path):
     source = tmp_path / "request.xml"
     source.write_text("<ORE/>")
     requests = {kind: S(output_file=lambda default: default,
@@ -116,17 +116,88 @@ def test_partitions_complete_npv_without_promoting_partial_flows_or_curves(monke
                        lambda _r, **_k: "#TradeId,NPV\nb,2\n")
     monkeypatch.setattr(cli, "render_pricing_result_cashflow_csv",
                        lambda _r, **_k: "#TradeId,PV\na,1\n")
+    monkeypatch.setattr(cli, "build_market_risk_ordinary_curves_report", lambda *_a:
+                        S(files={"curves.csv": "#Tenor,Date,EUR\n1M,2016-03-07,1.0\n"},
+                          full_report=True, grid_rows=1, supported_columns=("EUR",),
+                          unsupported_columns=()))
 
     reports, complete, coverage = cli._merge_ordinary_pricing_reports(source, {}, True, ())
     assert not complete
-    assert set(reports) == {"npv.csv", "flows_supported.csv"}
+    assert set(reports) == {"npv.csv", "flows_supported.csv", "curves.csv"}
     assert reports["npv.csv"] == "#TradeId,NPV\na,1\nb,2\n"
     status = {row["name"]: row["status"] for row in coverage}
     assert status["analytic:npv"] == "COMPLETE"
     assert status["analytic:cashflow"] == "PARTIAL"
-    assert status["analytic:curves"] == "DEFERRED"
+    assert status["analytic:curves"] == "COMPLETE"
 
     monkeypatch.setattr(cli, "price_ordinary_partitions", lambda *_a:
                         ((S(trade_id="a"), S(trade_id="b")), ()))
     with pytest.raises(ValueError, match="disjoint source trades"):
         cli._merge_ordinary_pricing_reports(source, {}, True, ())
+
+
+def test_curves_only_request_builds_selected_market_without_full_trade_scope(monkeypatch, tmp_path):
+    source = tmp_path / "request.xml"
+    source.write_text("<ORE/>")
+    request = S(output_file=lambda default: default,
+                parameter=lambda name, default: default)
+    monkeypatch.setattr(cli, "read_ore_report_request",
+                       lambda _root: S(active_by_name={"curves": request},
+                                       by_name={"curves": request}))
+    monkeypatch.setattr(cli, "audit_market_risk_entrypoint", lambda _source: S(
+        portfolio_trade_types=(("selected", "FxForward"), ("excluded", "Swaption"))))
+    monkeypatch.setattr(cli, "build_market_risk_rates_fx_scope", lambda *_a, **_k: S(
+        selected_trade_ids=("selected",), excluded_trades=(("excluded", "other product"),)))
+    calls = []
+    pricing = S(evaluated_fx_forwards=(), result=S(trades=(), valuations=(), cashflows=()))
+    monkeypatch.setattr(cli, "price_market_risk_ordinary_scope", lambda *_a, **_k:
+                        calls.append("priced") or pricing)
+    monkeypatch.setattr(cli, "build_market_risk_ordinary_curves_report", lambda _source, actual:
+                        S(files={"curves.csv": "#Tenor,Date,EUR\n1M,2016-03-07,1.0\n"},
+                          full_report=True, grid_rows=1, supported_columns=("EUR",),
+                          unsupported_columns=()) if actual is pricing else None)
+
+    reports, complete, coverage = cli._merge_ordinary_pricing_reports(source, {}, True, ())
+    assert calls == ["priced"]
+    assert complete
+    assert reports == {"curves.csv": "#Tenor,Date,EUR\n1M,2016-03-07,1.0\n"}
+    status = {row["name"]: row["status"] for row in coverage}
+    assert status["analytic:curves"] == "COMPLETE"
+
+
+def test_curves_report_keeps_missing_selected_columns_deferred(monkeypatch, tmp_path):
+    source = tmp_path / "request.xml"
+    source.write_text("<ORE/>")
+    request = S(output_file=lambda default: default,
+                parameter=lambda name, default: default)
+    monkeypatch.setattr(cli, "read_ore_report_request",
+                       lambda _root: S(active_by_name={"curves": request},
+                                       by_name={"curves": request}))
+    monkeypatch.setattr(cli, "audit_market_risk_entrypoint", lambda _source: S(
+        portfolio_trade_types=(("selected", "FxForward"), ("excluded", "Swaption"))))
+    monkeypatch.setattr(cli, "build_market_risk_rates_fx_scope", lambda *_a, **_k: S(
+        selected_trade_ids=("selected",), excluded_trades=(("excluded", "other product"),)))
+    pricing = S(evaluated_fx_forwards=(), result=S(trades=(), valuations=(), cashflows=()))
+    monkeypatch.setattr(cli, "price_market_risk_ordinary_scope", lambda *_a, **_k: pricing)
+    coverage_csv = "#Curve,Status\n" + "".join(
+        f"CURVE_{index},COMPUTED\n" for index in range(24)) + "EUR-EURIBOR-6M,UNSUPPORTED\n"
+    supported_csv = "#Tenor,Date,EUR\n" + "".join(
+        f"{index}Y,2017-02-05,1.0\n" for index in range(51))
+    monkeypatch.setattr(cli, "build_market_risk_ordinary_curves_report", lambda *_a:
+                        S(files={"curves_supported.csv": supported_csv,
+                                 "curves_coverage.csv": coverage_csv},
+                          full_report=False, grid_rows=51, coverage_row_count=25,
+                          supported_columns=tuple(f"CURVE_{i}" for i in range(24)),
+                          unsupported_columns=("EUR-EURIBOR-6M",)))
+
+    reports, complete, coverage = cli._merge_ordinary_pricing_reports(source, {}, True, ())
+    assert not complete
+    assert "curves.csv" not in reports
+    assert set(reports) == {"curves_supported.csv", "curves_coverage.csv"}
+    status = {row["name"]: row for row in coverage}
+    assert status["analytic:curves"]["status"] == "DEFERRED"
+    assert "computes 24 of 25 requested curve columns" in status["analytic:curves"]["blockers"][0]
+    assert status["analytic_output:curves/curves_coverage.csv"]["row_count"] == 25
+    assert status["analytic_output:curves/curves_supported.csv"]["row_count"] == 51
+    assert len(reports["curves_coverage.csv"].splitlines()) - 1 == 25
+    assert len(reports["curves_supported.csv"].splitlines()) - 1 == 51

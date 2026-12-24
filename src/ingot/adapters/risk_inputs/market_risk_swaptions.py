@@ -63,7 +63,7 @@ class MarketRiskSwaptionsValuation:
             if not vol.native_shift_size_available for shift in vol.shifts})
 
 
-def _contracts(aligned, trade_ids):
+def _contracts(aligned, trade_ids, *, ore_xml_compatibility: bool = False):
     assert_market_risk_sources_unchanged(aligned)
     scope = aligned.scope
     setup = _parameters(ET.parse(scope.entrypoint).getroot().find("./Setup"), "Setup")
@@ -73,28 +73,15 @@ def _contracts(aligned, trade_ids):
     sensitivity_engines = sensitivity_engine.read_bytes()
     price_rows = ET.fromstring(engines).findall("./Product[@type='EuropeanSwaption']")
     sensitivity_rows = ET.fromstring(sensitivity_engines).findall("./Product[@type='EuropeanSwaption']")
-    def valid_engine(row, *, template_required):
-        if (row.attrib != {"type": "EuropeanSwaption"}
-                or row.findtext("Model", "").strip() != "BlackBachelier"
-                or row.findtext("Engine", "").strip() != "BlackBachelierSwaptionEngine"
-                or len(row.findall("./ModelParameters/Parameter"))
-                or set(child.tag for child in row) != {"Model", "ModelParameters", "Engine", "EngineParameters"}):
-            return False
-        params = row.findall("./EngineParameters/Parameter")
-        if template_required:
-            return len(params) == 1 and params[0].get("name") == "SensitivityTemplate" and bool(params[0].text)
-        return not params or (len(params) == 1 and params[0].get("name") == "SensitivityTemplate" and bool(params[0].text))
     if (len(price_rows) != 1 or len(sensitivity_rows) != 1
-            or not valid_engine(price_rows[0], template_required=False)
-            or not valid_engine(sensitivity_rows[0], template_required=True)):
+            or not _valid_swaption_engine_row(price_rows[0], template_required=False)
+            or not _valid_swaption_engine_row(sensitivity_rows[0], template_required=True)):
         raise UnsupportedSensitivityError("requires matching normal European swaption pricing and sensitivity engines")
-    params = sensitivity_rows[0].findall("./EngineParameters/Parameter")
-    if len(params) != 1 or params[0].get("name") != "SensitivityTemplate" or not params[0].text:
-        raise UnsupportedSensitivityError("requires unambiguous swaption sensitivity template")
     # The aligned rate states intentionally use the source default shifts.
     # Never apply a trade-specific template to volatility while silently
     # leaving its keyed rate/spot overrides unapplied.
-    template = params[0].text.strip()
+    template = _selected_sensitivity_template(
+        price_rows[0], sensitivity_rows[0], ore_xml_compatibility=ore_xml_compatibility)
     risk = ET.parse(scope.sensitivity_file).getroot()
     for section in ("DiscountCurves", "IndexCurves", "FxSpots"):
         if any(n.get("key") == template for n in risk.findall(f"./{section}/*/*")):
@@ -140,6 +127,45 @@ def _contracts(aligned, trade_ids):
     if sensitivity_engine != e:
         hashes.append((str(sensitivity_engine), sha256(sensitivity_engines).hexdigest()))
     return tuple(contracts), template, tuple(hashes)
+
+
+def _valid_swaption_engine_row(row, *, template_required: bool) -> bool:
+    if (row.attrib != {"type": "EuropeanSwaption"}
+            or row.findtext("Model", "").strip() != "BlackBachelier"
+            or row.findtext("Engine", "").strip() != "BlackBachelierSwaptionEngine"
+            or len(row.findall("./ModelParameters/Parameter"))
+            or set(child.tag for child in row) != {"Model", "ModelParameters", "Engine", "EngineParameters"}):
+        return False
+    params = row.findall("./EngineParameters/Parameter")
+    if template_required:
+        return len(params) == 1 and params[0].get("name") == "SensitivityTemplate" and bool(params[0].text)
+    # ORE's pricing-engine template is optional. Missing and whitespace-empty
+    # values both bind the trade to the unkeyed/default sensitivity settings.
+    return not params or (len(params) == 1 and params[0].get("name") == "SensitivityTemplate")
+
+
+def _selected_sensitivity_template(pricing_row, sensitivity_row, *, ore_xml_compatibility: bool):
+    """Select the volatility shift template at the appropriate API boundary.
+
+    Direct adapter callers retain the explicit sensitivity-local selector.
+    The ORE XML report route instead mirrors the pinned native
+    PricingAnalytic, which constructs SensitivityAnalysis from the top-level
+    pricing engine and does not consume the sensitivity-local selector.
+    """
+    selected_row = pricing_row if ore_xml_compatibility else sensitivity_row
+    params = selected_row.findall("./EngineParameters/Parameter")
+    if ore_xml_compatibility:
+        # The empty identifier is ORE's default/unkeyed template. Keep it
+        # distinct from a local sensitivity template such as SwaptionOnly.
+        if not params:
+            return ""
+        if len(params) != 1 or params[0].get("name") != "SensitivityTemplate":
+            raise UnsupportedSensitivityError("ORE XML swaption sensitivity template is malformed")
+        return (params[0].text or "").strip()
+    if (len(params) != 1 or params[0].get("name") != "SensitivityTemplate"
+            or not (params[0].text or "").strip()):
+        raise UnsupportedSensitivityError("requires unambiguous swaption sensitivity template")
+    return (params[0].text or "").strip()
 
 
 def _value(contract: PhysicalExerciseContract | CashObservationExerciseContract, market, volatility):
@@ -200,6 +226,24 @@ def _source_volatility_structure(source, expiry, term, spread):
 
 def reprice_market_risk_swaptions(ore_xml: Path, *, aligned: MarketRiskRatesFxValuation | None = None,
                                   trade_ids: tuple[str, ...] | None = None) -> MarketRiskSwaptionsValuation:
+    """Reprice a direct adapter request using its explicit local selector."""
+    return _reprice_market_risk_swaptions(
+        ore_xml, aligned=aligned, trade_ids=trade_ids, ore_xml_compatibility=False)
+
+
+def _reprice_market_risk_swaptions_from_ore_xml(
+    ore_xml: Path, *, aligned: MarketRiskRatesFxValuation | None = None,
+    trade_ids: tuple[str, ...] | None = None,
+) -> MarketRiskSwaptionsValuation:
+    """Apply the pinned ORE XML sensitivity-template binding for report orchestration."""
+    return _reprice_market_risk_swaptions(
+        ore_xml, aligned=aligned, trade_ids=trade_ids, ore_xml_compatibility=True)
+
+
+def _reprice_market_risk_swaptions(
+    ore_xml: Path, *, aligned: MarketRiskRatesFxValuation | None = None,
+    trade_ids: tuple[str, ...] | None = None, ore_xml_compatibility: bool,
+) -> MarketRiskSwaptionsValuation:
     """Reprice raw European physical swaptions on aligned ORE risk states.
 
     Pricing market NPVs are separate from simulation-grid base NPVs. This
@@ -214,7 +258,8 @@ def reprice_market_risk_swaptions(ore_xml: Path, *, aligned: MarketRiskRatesFxVa
     if trade_ids is not None and (not trade_ids or len(set(trade_ids)) != len(trade_ids)):
         raise UnsupportedSensitivityError("swaption IDs must be nonempty and unique")
     scope = aligned.scope
-    contracts, template, hashes = _contracts(aligned, trade_ids)
+    contracts, template, hashes = _contracts(
+        aligned, trade_ids, ore_xml_compatibility=ore_xml_compatibility)
     market = aligned.market.market
     all_nodes, all_shifts, vols = dict(aligned.base_nodes), list(scope.sensitivity.shifts), {}
     for contract in contracts:

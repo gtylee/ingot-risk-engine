@@ -7,7 +7,9 @@ from xml.etree import ElementTree as ET
 import pytest
 import QuantLib as ql
 
-from ingot.adapters.risk_inputs.ore_credit_risk_source import credit_curve_from_averages
+from ingot.adapters.risk_inputs.ore_credit_risk_source import (
+    credit_curve_from_averages, read_credit_risk_source,
+)
 from ingot.adapters.risk_inputs.ore_market_risk_credit import reprice_market_risk_credit_scope
 from ingot.errors import UnsupportedInputError
 
@@ -56,6 +58,32 @@ def test_credit_basket_requires_underlying_engine(entrypoint):
     tree.write(path)
     with pytest.raises(UnsupportedInputError,match="Underlying"):
         reprice_market_risk_credit_scope(entrypoint)
+
+
+def test_config_inventory_can_bind_distinct_sensitivity_engine_without_contract_pricing(entrypoint):
+    sensitivity_engine = entrypoint.parent / "pricingengine_sensitivity.xml"
+    shutil.copyfile(entrypoint.parent / "pricingengine.xml", sensitivity_engine)
+    tree = ET.parse(entrypoint)
+    parameter = tree.getroot().find(
+        "./Analytics/Analytic[@type='sensitivity']/Parameter[@name='pricingEnginesFile']")
+    if parameter is None:
+        parameter = ET.SubElement(
+            tree.getroot().find("./Analytics/Analytic[@type='sensitivity']"),
+            "Parameter", {"name": "pricingEnginesFile"})
+    parameter.text = sensitivity_engine.name
+    tree.write(entrypoint)
+
+    with pytest.raises(UnsupportedInputError, match="engine differs"):
+        read_credit_risk_source(entrypoint, require_contracts=False)
+    configured = read_credit_risk_source(
+        entrypoint, require_contracts=False, allow_separate_sensitivity_engine=True)
+    assert configured.paths["sensitivityPricingEnginesFile"] == sensitivity_engine.resolve()
+    assert any(name == "sensitivityPricingEnginesFile" and digest
+               for name, digest in configured.source_sha256)
+
+    with pytest.raises(UnsupportedInputError, match="engine differs"):
+        read_credit_risk_source(
+            entrypoint, require_contracts=True, allow_separate_sensitivity_engine=True)
 
 
 def test_average_hazard_curve_is_loglinear_not_probability_linear():

@@ -32,9 +32,12 @@ def _grid(row, name):
 
 def _typed_value(row, name, template):
     items = row.findall(name)
-    chosen = [item for item in items if item.get("key") == template] or [
-        item for item in items if item.get("key") is None]
-    keys = [item.get("key") for item in items]
+    # ORE stores only non-empty keyed overrides. An absent key and key=""
+    # both mean the unkeyed/default value, including when the selected trade
+    # template is the empty default identifier.
+    keys = [item.get("key") or None for item in items]
+    chosen = ([item for item in items if item.get("key") == template]
+              if template else []) or [item for item in items if not item.get("key")]
     if (len(keys) != len(set(keys)) or any(set(item.attrib) - {"key"} for item in items)
             or len(chosen) != 1 or not chosen[0].text):
         raise UnsupportedSensitivityError(f"ambiguous swaption risk {name}")

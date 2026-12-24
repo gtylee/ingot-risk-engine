@@ -13,7 +13,7 @@ from ingot.adapters.risk_inputs.market_risk_basis_swaps import reprice_market_ri
 from ingot.adapters.risk_inputs.market_risk_ccs import reprice_market_risk_ccs
 from ingot.adapters.risk_inputs.market_risk_capfloor import reprice_market_risk_capfloor
 from ingot.adapters.risk_inputs.market_risk_capfloor_par import build_market_risk_capfloor_par
-from ingot.adapters.risk_inputs.market_risk_swaptions import reprice_market_risk_swaptions
+from ingot.adapters.risk_inputs.market_risk_swaptions import _reprice_market_risk_swaptions_from_ore_xml
 from ingot.adapters.risk_inputs.market_risk_scope import _parameters, _safe_input_file
 from ingot.adapters.risk_inputs.market_risk_combined_axes import merge_risk_axes, assemble_source_par_matrix
 from ingot.adapters.risk_inputs.market_risk_combined_credit import complete_credit_cross_scenarios
@@ -163,7 +163,8 @@ def reprice_combined_market_risk_scope(ore_xml: Path) -> CombinedMarketRiskValua
             trades.append(_contribution("capfloor", replace(trade,
                 par_delta_pnl=cap_par.par_delta_pnl[trade.trade_id]), cap.shifts))
 
-    swaption = reprice_market_risk_swaptions(entrypoint, aligned=rate) if "Swaption" in types else None
+    swaption = (_reprice_market_risk_swaptions_from_ore_xml(entrypoint, aligned=rate)
+                if "Swaption" in types else None)
     if swaption:
         if swaption.aligned is not rate:
             raise UnsupportedSensitivityError("swaption scope does not retain the common rate state")

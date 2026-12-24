@@ -3,13 +3,16 @@
 from tests.fixtures.test_source_roots import NATIVE_ROOT, PYTHONORE_EXAMPLES, RECORDED_EXAMPLES
 import csv
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 import pytest
 
 from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import build_market_risk_rates_fx_scope
 from ingot.adapters.risk_inputs.market_risk_swaption_volatility import build_market_risk_swaption_volatility
-from ingot.adapters.risk_inputs.market_risk_swaptions import reprice_market_risk_swaptions
+from ingot.adapters.risk_inputs.market_risk_swaptions import (
+    _selected_sensitivity_template, _valid_swaption_engine_row, reprice_market_risk_swaptions,
+)
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
 SOURCE = NATIVE_ROOT / 'Examples/MarketRisk/Input/ore_sensi.xml'
@@ -25,6 +28,97 @@ def label(shift):
     else:
         suffix = key.coordinate_value("pillar") or key.coordinate_value("tenor")
     return f"{shift.label.ore_type}/{shift.label.name}/{shift.label.index}/{suffix}"
+
+
+def _engine_row(template):
+    parameter = (f'<EngineParameters><Parameter name="SensitivityTemplate">{template}'
+                 '</Parameter></EngineParameters>' if template is not None else '<EngineParameters/>')
+    return ET.fromstring(
+        '<Product type="EuropeanSwaption"><Model>BlackBachelier</Model>'
+        '<ModelParameters/><Engine>BlackBachelierSwaptionEngine</Engine>'
+        f'{parameter}</Product>')
+
+
+def test_xml_compatibility_uses_top_level_template_and_direct_api_keeps_local_selector():
+    top_level = _engine_row("IR_Analytical")
+    local = _engine_row("SwaptionOnly")
+
+    assert _selected_sensitivity_template(
+        top_level, local, ore_xml_compatibility=True) == "IR_Analytical"
+    assert _selected_sensitivity_template(
+        top_level, local, ore_xml_compatibility=False) == "SwaptionOnly"
+    assert _selected_sensitivity_template(
+        top_level, _engine_row("IR_Analytical"), ore_xml_compatibility=True) == "IR_Analytical"
+
+    missing_top_level = _engine_row(None)
+    empty_top_level = _engine_row(" ")
+    assert _selected_sensitivity_template(
+        missing_top_level, local, ore_xml_compatibility=True) == ""
+    assert _selected_sensitivity_template(
+        empty_top_level, local, ore_xml_compatibility=True) == ""
+    assert _valid_swaption_engine_row(missing_top_level, template_required=False)
+    assert _valid_swaption_engine_row(empty_top_level, template_required=False)
+    assert not _valid_swaption_engine_row(missing_top_level, template_required=True)
+    assert _selected_sensitivity_template(
+        missing_top_level, local, ore_xml_compatibility=False) == "SwaptionOnly"
+    with pytest.raises(UnsupportedSensitivityError, match="unambiguous"):
+        _selected_sensitivity_template(
+            missing_top_level, _engine_row(" "), ore_xml_compatibility=False)
+
+
+def test_default_swaption_template_uses_only_unkeyed_volatility_shifts():
+    from ingot.adapters.risk_inputs.market_risk_swaption_volatility import _typed_value
+
+    row = ET.fromstring(
+        '<SwaptionVolatility>'
+        '<ShiftType>Absolute</ShiftType><ShiftType key="SwaptionOnly">Relative</ShiftType>'
+        '<ShiftSize>0.0001</ShiftSize><ShiftSize key="SwaptionOnly">0.005</ShiftSize>'
+        '<ShiftScheme>Forward</ShiftScheme><ShiftScheme key="SwaptionOnly">Central</ShiftScheme>'
+        '</SwaptionVolatility>')
+    assert _typed_value(row, "ShiftType", "") == "absolute"
+    assert _typed_value(row, "ShiftSize", "") == "0.0001"
+    assert _typed_value(row, "ShiftScheme", "") == "forward"
+    assert _typed_value(row, "ShiftType", "SwaptionOnly") == "relative"
+    assert _typed_value(row, "ShiftSize", "SwaptionOnly") == "0.005"
+    assert _typed_value(row, "ShiftScheme", "SwaptionOnly") == "central"
+    keyed_only = ET.fromstring(
+        '<SwaptionVolatility><ShiftType key="SwaptionOnly">Relative</ShiftType>'
+        '<ShiftSize key="SwaptionOnly">0.005</ShiftSize>'
+        '<ShiftScheme key="SwaptionOnly">Central</ShiftScheme></SwaptionVolatility>')
+    with pytest.raises(UnsupportedSensitivityError, match="ambiguous"):
+        _typed_value(keyed_only, "ShiftType", "")
+    empty_key = ET.fromstring(
+        '<SwaptionVolatility><ShiftType>Absolute</ShiftType>'
+        '<ShiftType key="">Relative</ShiftType><ShiftSize>0.0001</ShiftSize>'
+        '<ShiftSize key="">0.005</ShiftSize><ShiftScheme>Forward</ShiftScheme>'
+        '<ShiftScheme key="">Central</ShiftScheme></SwaptionVolatility>')
+    with pytest.raises(UnsupportedSensitivityError, match="ambiguous"):
+        _typed_value(empty_key, "ShiftType", "")
+
+
+def test_xml_compatibility_has_a_separate_internal_entrypoint(monkeypatch):
+    import ingot.adapters.risk_inputs.market_risk_swaptions as adapter
+
+    selected = []
+    monkeypatch.setattr(adapter, "_reprice_market_risk_swaptions",
+        lambda ore_xml, *, aligned, trade_ids, ore_xml_compatibility:
+            selected.append(ore_xml_compatibility) or ore_xml_compatibility)
+    path = Path("fixture.xml")
+
+    assert adapter.reprice_market_risk_swaptions(path) is False
+    assert adapter._reprice_market_risk_swaptions_from_ore_xml(path) is True
+    assert selected == [False, True]
+
+
+@pytest.mark.parametrize("model,engine", [
+    ("Black", "BlackBachelierSwaptionEngine"),
+    ("BlackBachelier", "UnsupportedSwaptionEngine"),
+])
+def test_xml_compatibility_keeps_swaption_engine_guard(model, engine):
+    row = _engine_row("IR_Analytical")
+    row.find("Model").text = model
+    row.find("Engine").text = engine
+    assert not _valid_swaption_engine_row(row, template_required=True)
 
 
 def actual_rows(valuation):

@@ -52,7 +52,7 @@ def _merge_ordinary_pricing_reports(source, files, complete, artifacts):
                   and scope.selected_trade_ids == source_trade_ids
                   and not scope.excluded_trades)
     ordinary, pricing_blocker = None, ""
-    if scope.selected_trade_ids and (required or full_scope):
+    if scope.selected_trade_ids and (required or full_scope or curves_requested):
         try:
             ordinary = price_market_risk_ordinary_scope(source, scope=scope)
         except UnsupportedInputError as exc:
@@ -168,11 +168,11 @@ def _merge_ordinary_pricing_reports(source, files, complete, artifacts):
         curve_name = curves_request.output_file("curves.csv")
         curves_status, curves_reason, curves_content = "DEFERRED", "", None
         curves_report = None
-        if not full_scope:
-            curves_reason = (f"ordinary pricing market is not selected for the full source trade set "
-                             f"({len(scope.selected_trade_ids)} of {len(source_trade_ids)} trades)")
-        elif not report_filename(curve_name):
+        if not report_filename(curve_name):
             curves_reason = "curves report destination is not a supported filename"
+        elif ordinary is None:
+            curves_reason = ("ordinary pricing market is unavailable for the curves report"
+                             + (f": {pricing_blocker}" if pricing_blocker else ""))
         else:
             curves_report = build_market_risk_ordinary_curves_report(source, ordinary)
             if curves_report is None:
@@ -201,7 +201,9 @@ def _merge_ordinary_pricing_reports(source, files, complete, artifacts):
                         "analytic": "curves", "requested": True,
                         "status": "PARTIAL" if name.endswith("_supported.csv") else "COMPLETE",
                         "output_files": (name,),
-                        "row_count": curves_report.grid_rows,
+                        "row_count": (curves_report.coverage_row_count
+                                      if name.endswith("_coverage.csv")
+                                      else curves_report.grid_rows),
                         "blockers": (curves_reason,) if name.endswith("_supported.csv") else (),
                     })
         if curves_content is not None:
