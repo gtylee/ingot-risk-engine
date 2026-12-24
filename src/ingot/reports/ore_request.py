@@ -76,3 +76,14 @@ class OreReportRequest:
         npv = self.by_name.get("npv")
         value = npv.parameter("baseCurrency") if npv is not None else None
         return value.strip().upper() if value and value.strip() else None
+
+    @property
+    def include_past_cashflows(self) -> bool:
+        """Return the one explicitly supported cashflow-history selector."""
+        cashflow = self.active_by_name.get("cashflow")
+        if cashflow is None:
+            return False
+        token = (cashflow.parameter("includePastCashflows", "N") or "N").strip()
+        if token not in {"N", "Y"}:
+            raise OreReportRequestError("cashflow includePastCashflows must be Y or N")
+        return token == "Y"

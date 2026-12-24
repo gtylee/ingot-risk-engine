@@ -160,6 +160,42 @@ def test_missing_xml_file_fails_on_stdout_without_publishing_outputs(tmp_path, c
     assert not (tmp_path / "Output").exists()
 
 
+def test_ordinary_past_cashflow_planning_is_explicitly_scope_gated():
+    root = ET.fromstring(
+        "<ORE><Analytics><Analytic type='cashflow'>"
+        "<Parameter name='active'>Y</Parameter><Parameter name='outputFileName'>flows.csv</Parameter>"
+        "<Parameter name='includePastCashflows'>Y</Parameter></Analytic></Analytics></ORE>")
+    with pytest.raises(ValueError, match="unrepresented active cashflow parameters"):
+        cli_module._ordinary_report_names(root)
+    assert cli_module._ordinary_report_names(root, allow_past_cashflows=True) == ("flows.csv",)
+
+
+def test_ordinary_npv_accepts_only_inactive_additional_results_flag():
+    root = ET.fromstring(
+        "<ORE><Analytics>"
+        "<Analytic type='npv'><Parameter name='active'>Y</Parameter>"
+        "<Parameter name='outputFileName'>npv.csv</Parameter>"
+        "<Parameter name='additionalResults'>N</Parameter></Analytic>"
+        "<Analytic type='cashflow'><Parameter name='active'>Y</Parameter>"
+        "<Parameter name='outputFileName'>flows.csv</Parameter></Analytic>"
+        "</Analytics></ORE>")
+    assert cli_module._ordinary_report_names(root) == ("npv.csv", "flows.csv")
+
+    npv = root.find("./Analytics/Analytic[@type='npv']")
+    assert npv is not None
+    flag = npv.find("./Parameter[@name='additionalResults']")
+    assert flag is not None
+    for value in ("Y", "yes", "", "unexpected"):
+        flag.text = value
+        with pytest.raises(ValueError, match="additionalResults='N'"):
+            cli_module._ordinary_report_names(root)
+
+    flag.text = "N"
+    ET.SubElement(npv, "Parameter", {"name": "additionalResultsReportPrecision"}).text = "12"
+    with pytest.raises(ValueError, match="unrepresented active npv parameters"):
+        cli_module._ordinary_report_names(root)
+
+
 def test_cli_rejects_log_path_escape_before_writing_reports(tmp_path, monkeypatch, capsys):
     case = _stage_fixture(tmp_path)
     ore = case / "Input/ore.xml"

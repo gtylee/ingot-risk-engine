@@ -2,12 +2,14 @@
 
 from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 from datetime import date
+from dataclasses import replace
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 import csv
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import QuantLib as ql
 from copy import deepcopy
@@ -19,7 +21,9 @@ import pytest
 from ingot.adapters.ore_swap_request import (requires_fixing_aware_swap_contract,
                                              read_configured_eur_swap_request)
 from ingot.engine import run
-from ingot.adapters.ore_swap_pricing import _source_digest, price_configured_eur_swaps
+from ingot.adapters.ore_swap_pricing import (
+    ConfiguredEurSwapPricingResult, _source_digest, price_configured_eur_swaps,
+)
 from ingot.reports.ore_swap import render_ore_swap_reports
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NPV_COLUMNS
 from ingot.adapters.ore_eur_swap_curves import build_eur_swap_curve_closure
@@ -332,3 +336,36 @@ def test_digest_binds_all_raw_files_and_separate_curve_graph(result):
         changed = tuple((key, "0" * 64 if key == name else value)
                         for key, value in result.source_hashes)
         assert _source_digest(result.graph_digest, changed) != result.source_digest
+
+
+def _result_bound_to_file(source: Path):
+    source_hash = sha256(source.read_bytes()).hexdigest()
+    request = SimpleNamespace(source_files=(("ore.xml", source),), counterparties=())
+    return ConfiguredEurSwapPricingResult(
+        request=request, coupons=(), npvs=(), source_digest="0" * 64,
+        graph_digest="1" * 64, source_hashes=(("ore.xml", source_hash),),
+    )
+
+
+def test_pricing_result_revalidates_source_identity_before_publication(tmp_path):
+    source = tmp_path / "ore.xml"
+    source.write_text("<ORE/>\n")
+    result = _result_bound_to_file(source)
+    result.validate_sources_current()
+
+    source.write_text("<ORE><Changed/></ORE>\n")
+    with pytest.raises(ValueError, match="raw ORE swap inputs changed before report publication"):
+        result.validate_sources_current()
+
+
+def test_pricing_result_rejects_nonregular_rebound_source(tmp_path):
+    source = tmp_path / "ore.xml"
+    source.write_text("<ORE/>\n")
+    result = _result_bound_to_file(source)
+    link = tmp_path / "ore-link.xml"
+    link.symlink_to(source)
+    result = replace(
+        result, request=SimpleNamespace(source_files=(("ore.xml", link),), counterparties=()),
+    )
+    with pytest.raises(ValueError, match="raw ORE swap source is not a regular file"):
+        result.validate_sources_current()

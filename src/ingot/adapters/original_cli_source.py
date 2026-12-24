@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from pathlib import Path
+import re
 from xml.etree import ElementTree as ET
 
 from ingot.ore_definitions.curves import CurvesRequest
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import _inflation_mappings
+from ingot.adapters.portfolio_file_list import read_portfolio_file_list
 
 
 def _case_root(source: Path) -> Path:
@@ -25,12 +27,9 @@ def _portfolio_root(source: Path, root: ET.Element) -> ET.Element | None:
     portfolio_name = values.get("portfolioFile", "")
     if not portfolio_name:
         return None
-    portfolio = Path(portfolio_name)
-    if not portfolio.is_absolute():
-        portfolio = input_dir / portfolio
-    portfolio_root = ET.parse(portfolio.resolve()).getroot()
-    if portfolio_root.tag != "Portfolio":
-        return None
+    manifest, portfolio_root = read_portfolio_file_list(portfolio_name, input_dir)
+    if len(manifest.paths) == 1:
+        return ET.parse(manifest.paths[0]).getroot()
     return portfolio_root
 
 
@@ -40,6 +39,21 @@ def _portfolio_types(source: Path, root: ET.Element) -> tuple[str, ...]:
         return ()
     return tuple((node.findtext("./TradeType") or "").strip().casefold()
                  for node in portfolio.findall("./Trade"))
+
+
+def has_multiple_portfolio_files(source: Path, root: ET.Element) -> bool:
+    setup = root.find("./Setup")
+    if setup is None:
+        return False
+    values = {node.get("name"): (node.text or "").strip()
+              for node in setup.findall("./Parameter")}
+    input_dir = Path(values.get("inputPath") or "Input")
+    if not input_dir.is_absolute():
+        input_dir = _case_root(source) / input_dir
+    portfolio_ref = values.get("portfolioFile", "")
+    # This is dispatch selection only. Keep source validation in the selected
+    # builder so a missing member returns its request-owned diagnostic.
+    return bool(portfolio_ref and len(re.split(r"[,;]", portfolio_ref)) > 1)
 
 
 def _cross_currency_swap_portfolio(source: Path, root: ET.Element) -> bool:

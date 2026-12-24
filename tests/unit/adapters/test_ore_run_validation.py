@@ -101,6 +101,14 @@ def test_active_unsupported_sensitivity_and_observer_still_reject(tmp_path):
     assert _run(tmp_path / "selector", edit_ore=active_selector).portfolio
 
 
+def test_include_past_cashflows_stays_guarded_for_nonordinary_request_paths(tmp_path):
+    def past_cashflows(root):
+        analytic = root.find("./Analytics/Analytic[@type='cashflow']")
+        ET.SubElement(analytic, "Parameter", name="includePastCashflows").text = "Y"
+    with pytest.raises(UnsupportedInputError, match="unrepresented active cashflow parameter"):
+        _run(tmp_path, edit_ore=past_cashflows)
+
+
 @pytest.mark.parametrize("edit,match", [
     (lambda root: ET.SubElement(root.find("./Analytics/Analytic[@type='npv']"),
                                 "Parameter", name="baseCurrency").__setattr__("text", "USD"),

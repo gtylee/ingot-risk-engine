@@ -1,4 +1,4 @@
-"""Fail closed when the raw ORE run would include valuation-day payments."""
+"""Price the ordinary valuation-date coupon only when the ORE policy includes it."""
 from pathlib import Path
 import csv
 import shutil
@@ -37,12 +37,12 @@ def _run(ore_xml, options):
                           cwd=ore_xml.parent.parent, capture_output=True, text=True, check=False)
 
 
-@pytest.mark.parametrize("options,diagnostic", (
-    ({"includeTodaysCashFlows": "Y"}, "includeTodaysCashFlows=Y"),
-    ({"includeReferenceDateEvents": "true"}, "includeReferenceDateEvents=Y"),
-    ({"includeTodaysCashFlows": "yes"}, "includeTodaysCashFlows must be an ORE boolean"),
+@pytest.mark.parametrize("options", (
+    {"includeTodaysCashFlows": "Y"},
+    {"includeReferenceDateEvents": "true"},
+    {"includeReferenceDateEvents": "N", "includeTodaysCashFlows": "Y"},
 ))
-def test_unrepresented_same_day_options_keep_the_previous_generation(tmp_path, options, diagnostic):
+def test_same_day_policies_price_the_fixed_coupon_and_publish_it(tmp_path, options):
     ore_xml = _case(tmp_path)
     initial = _run(ore_xml, {})
     assert initial.returncode == 0, initial.stdout + initial.stderr
@@ -54,9 +54,26 @@ def test_unrepresented_same_day_options_keep_the_previous_generation(tmp_path, o
     rows = list(csv.DictReader(baseline[0].decode().removeprefix("#").splitlines()))
     assert float(rows[0]["NPV"]) == pytest.approx(413772.935558, abs=5e-7, rel=0)
     assert len(baseline[1].splitlines()) == 3
-    unsupported = _run(ore_xml, options)
+    included = _run(ore_xml, options)
+    assert included.returncode == 0, included.stdout + included.stderr
+    npv, flows = (list(csv.DictReader(path.read_text().removeprefix("#").splitlines())) for path in reports[:2])
+    assert float(npv[0]["NPV"]) == pytest.approx(626689.602225, abs=5e-7, rel=0)
+    assert len(flows) == 3
+    (today,) = (row for row in flows if row["PayDate"] == "2016-02-05")
+    assert today["CashflowNo"] == "2"
+    assert float(today["DiscountFactor"]) == 1.
+    assert float(today["PresentValue"]) == pytest.approx(212916.6666666671, abs=1e-8, rel=0)
+
+
+def test_malformed_same_day_setting_keeps_the_previous_generation(tmp_path):
+    ore_xml = _case(tmp_path)
+    initial = _run(ore_xml, {})
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    reports = tuple(tmp_path / "Output" / name for name in ("npv.csv", "flows.csv", "log.txt"))
+    baseline = tuple(path.read_bytes() for path in reports)
+    unsupported = _run(ore_xml, {"includeTodaysCashFlows": "yes"})
     assert unsupported.returncode == 255
-    assert f"Setup/{diagnostic}" in unsupported.stdout
+    assert "Setup/includeTodaysCashFlows must be an ORE boolean" in unsupported.stdout
     assert baseline == tuple(path.read_bytes() for path in reports)
 
 

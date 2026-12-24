@@ -33,6 +33,8 @@ class FixingSelection:
     source_path: Path | None
     source_sha256: str | None
     observations: tuple[FixingObservation, ...]
+    source_paths: tuple[Path, ...] = ()
+    source_hashes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (self.asof is not None and (isinstance(self.asof, datetime) or not isinstance(self.asof, date))
@@ -51,6 +53,19 @@ class FixingSelection:
                 len(self.source_sha256) != 64
                 or any(char not in "0123456789abcdef" for char in self.source_sha256)):
             raise ValueError("fixing source hash must be a lowercase SHA-256 digest")
+        paths, hashes = tuple(self.source_paths), tuple(self.source_hashes)
+        if paths or hashes:
+            if (not paths or len(paths) != len(hashes)
+                    or any(not isinstance(item, Path) for item in paths)
+                    or any(not isinstance(digest, str) for digest in hashes)
+                    or paths[0] != path
+                    or hashes[0] != self.source_sha256
+                    or any(not item.is_absolute() for item in paths)
+                    or any(len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                           for digest in hashes)):
+                raise ValueError("fixing selection source list is invalid")
+        elif path is not None:
+            paths, hashes = (path,), (self.source_sha256,)
         rows = tuple(self.observations)
         if any(not isinstance(row, FixingObservation) for row in rows):
             raise ValueError("fixing selection observations must be typed")
@@ -69,6 +84,8 @@ class FixingSelection:
         elif self.cutoff is not None or self.imply_todays_fixings is not None:
             raise ValueError("fixing policy requires an as-of date")
         object.__setattr__(self, "source_path", None if path is None else path.resolve())
+        object.__setattr__(self, "source_paths", tuple(item.resolve() for item in paths))
+        object.__setattr__(self, "source_hashes", hashes)
         object.__setattr__(self, "observations", rows)
 
     @property
@@ -91,9 +108,11 @@ class FixingSelection:
     def source_is_unchanged(self) -> bool:
         if self.source_path is None:
             return self.source_sha256 is None
-        if self.source_path.is_symlink() or not self.source_path.is_file():
-            return False
         try:
-            return sha256(self.source_path.read_bytes()).hexdigest() == self.source_sha256
+            return all(
+                not path.is_symlink() and path.is_file()
+                and sha256(path.read_bytes()).hexdigest() == expected
+                for path, expected in zip(self.source_paths, self.source_hashes, strict=True)
+            )
         except OSError:
             return False

@@ -245,10 +245,12 @@ def price(
             raise ValueError(f"cashflow payer/currency does not match leg {flow.leg_no} on {flow.trade_id!r}")
         if not isclose(flow.fx_to_base, swap_factors[flow.trade_id], rel_tol=1e-12, abs_tol=0.):
             raise UnsupportedConfiguration("evaluated cashflow FX conversion differs from bound as-of market")
-        if flow.pay_date <= context.asof:
+        if not context.includes_swap_payment(flow.pay_date):
             raise UnsupportedConfiguration(
                 f"cashflow {key!r} is due on or before valuation date; settled/accrued cashflow treatment is not implemented"
             )
+        if flow.pay_date == context.asof and flow.discount_factor != 1.0:
+            raise UnsupportedConfiguration("same-day swap payments require a unit discount factor")
 
         unsigned = flow.notional * flow.coupon * flow.accrual
         amount = -unsigned if flow.payer else unsigned

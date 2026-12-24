@@ -7,12 +7,19 @@ from typing import Mapping
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_market_selection import resolve_market_roles, resolve_pricing_configuration
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
+from ingot.adapters.ore_fx_spot_orientation import (
+    _ORE_FX_DOMINANCE_ORDER as _ORE_FX_DOMINANCE_ORDER,
+    ore_dominant_fx_source as _ore_dominant_fx_source,
+    select_fx_spot_source,
+)
 from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_index_inputs import resolve_index_overrides, resolve_configured_index
 from ingot.adapters.ore_capfloor_vol import capfloor_quote_selections, capfloor_calibration_specs
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.conventions.indices import resolve_index
 from ingot.domain import CapFloorTrade, FXForward, FXSwap, RunRequest, Swap
+
+
 from ingot.market_types import MarketSnapshot, ResolvedMarketRole
 from ingot.risk_factors import RiskFactorKey
 
@@ -142,7 +149,8 @@ def _selected_mappings(request: RunRequest, *,
 
 def load_market_snapshot(request: RunRequest, *,
                          risk_factor_keys: tuple[RiskFactorKey, ...] | None = None,
-                         pricing_role: ResolvedMarketRole | None = None) -> MarketSnapshot:
+                         pricing_role: ResolvedMarketRole | None = None,
+                         allow_inverse_fx_spots: bool = False) -> MarketSnapshot:
     """Read only the selected configuration's raw quotes, mappings and fixings.
 
     The snapshot is the immutable boundary between source files and curve
@@ -246,37 +254,40 @@ def load_market_snapshot(request: RunRequest, *,
     single_fixed = bool(request.portfolio) and all(
         isinstance(trade, Swap) and len(trade.legs) == 1
         and trade.legs[0].leg_type == "fixed" for trade in request.portfolio)
-    for line_no, line in enumerate(request.market_data_file.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.partition("#")[0].strip()
-        if not line:
-            continue
-        fields = line.split()
-        if len(fields) != 3:
-            raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
-        qdate, qid, value_text = fields
-        # The sensitivity role can select FX quotes absent from pricing mappings.
-        # Retain raw FX quotes without activating them in the pricing market.
-        if (qid not in required_quote_ids and not qid.startswith("FX/RATE/")
-                and not any(selector.coordinate(qid) is not None for selector in selected_volatility)):
-            continue
-        date_format = "%Y-%m-%d" if single_fixed and "-" in qdate else "%Y%m%d"
-        try:
-            qdate_obj = datetime.strptime(qdate, date_format).date()
-        except ValueError as exc:
-            raise ValueError(f"invalid market date on line {line_no}: {qdate!r}") from exc
-        if qdate_obj.strftime(date_format) != qdate:
-            raise ValueError(f"invalid market date on line {line_no}: {qdate!r}")
-        if qdate_obj != request.context.asof:
-            continue
-        if qid in raw:
-            raise ValueError(f"duplicate market quote {qid!r} for {qdate}")
-        try:
-            value = float(value_text)
-        except ValueError as exc:
-            raise ValueError(f"invalid market quote on line {line_no}: {line!r}") from exc
-        if not (-float("inf") < value < float("inf")):
-            raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
-        raw[qid] = value
+    sources = (request.market_data_sources.paths if request.market_data_sources is not None
+               else (request.market_data_file,))
+    for source_path in sources:
+        for line_no, line in enumerate(source_path.read_text(encoding="utf-8").splitlines(), 1):
+            line = line.partition("#")[0].strip()
+            if not line:
+                continue
+            fields = line.split()
+            if len(fields) != 3:
+                raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
+            qdate, qid, value_text = fields
+            if (qid not in required_quote_ids and not qid.startswith("FX/RATE/")
+                    and not any(selector.coordinate(qid) is not None for selector in selected_volatility)):
+                continue
+            date_format = "%Y-%m-%d" if single_fixed and "-" in qdate else "%Y%m%d"
+            try:
+                qdate_obj = datetime.strptime(qdate, date_format).date()
+            except ValueError as exc:
+                raise ValueError(f"invalid market date on line {line_no}: {qdate!r}") from exc
+            if qdate_obj.strftime(date_format) != qdate:
+                raise ValueError(f"invalid market date on line {line_no}: {qdate!r}")
+            if qdate_obj != request.context.asof:
+                continue
+            try:
+                value = float(value_text)
+            except ValueError as exc:
+                raise ValueError(f"invalid market quote on line {line_no}: {line!r}") from exc
+            if not (-float("inf") < value < float("inf")):
+                raise ValueError(f"non-finite market quote on line {line_no}: {line!r}")
+            if qid in raw:
+                if request.market_data_sources is not None:
+                    continue
+                raise ValueError(f"duplicate market quote {qid!r} for {qdate}")
+            raw[qid] = value
     for selector in selected_volatility:
         selector.validate_quotes(raw)
     parsed_curves: dict[str, tuple[tuple[str, float], ...]] = {}
@@ -291,27 +302,35 @@ def load_market_snapshot(request: RunRequest, *,
                 raise ValueError(f"missing raw quote {qid!r} required by curve {curve}")
             entries.append((qid, raw[qid]))
         parsed_curves[curve] = tuple(entries)
+    if type(allow_inverse_fx_spots) is not bool:
+        raise TypeError("allow_inverse_fx_spots must be bool")
     spots: dict[tuple[str, str], float] = {}
+    spot_source_keys: dict[tuple[str, str], str] = {}
     for pair, reference in spot_refs.items():
         if pair not in required_pairs:
             continue
         parts = reference.split("/")
-        raw_id = f"FX/RATE/{parts[1]}/{parts[2]}"
-        if raw_id not in raw:
-            raise ValueError(f"missing raw FX spot quote for {pair[0]}{pair[1]} ({raw_id})")
-        value = raw[raw_id]
-        if value <= 0:
-            raise ValueError(f"FX spot {raw_id!r} must be positive")
+        source_id, value = select_fx_spot_source(
+            raw, parts[1], parts[2], allow_inverse=allow_inverse_fx_spots)
         spots[pair] = value
+        spot_source_keys[pair] = source_id
     fixing_source = read_selected_fixings(request)
     source_sha256 = {
         "curve_config_file": sha256(request.curve_config_file.read_bytes()).hexdigest(),
         "conventions_file": sha256(request.conventions_file.read_bytes()).hexdigest(),
         "market_config_file": sha256(request.market_config_file.read_bytes()).hexdigest(),
-        "market_data_file": sha256(request.market_data_file.read_bytes()).hexdigest(),
+        "market_data_file": (sha256(request.market_data_file.read_bytes()).hexdigest()
+            if request.market_data_sources is None else sha256(
+                "\n".join(f"{path}:{digest}" for path, digest in zip(
+                    request.market_data_sources.paths, request.market_data_sources.sha256, strict=True
+                )).encode()).hexdigest()),
     }
     if fixing_source.source_sha256 is not None:
-        source_sha256["fixing_data_file"] = fixing_source.source_sha256
+        source_sha256["fixing_data_file"] = (fixing_source.source_sha256
+            if request.fixing_data_sources is None else sha256(
+                "\n".join(f"{path}:{digest}" for path, digest in zip(
+                    request.fixing_data_sources.paths, request.fixing_data_sources.sha256,
+                    strict=True)).encode()).hexdigest())
     if calendar_file := request.source_files.get("calendarAdjustment"):
         source_sha256["calendar_adjustment_file"] = sha256(calendar_file.read_bytes()).hexdigest()
     fx_spot_conventions = {
@@ -321,4 +340,5 @@ def load_market_snapshot(request: RunRequest, *,
     return MarketSnapshot(request.context.asof, request.context.base_currency, raw,
                           parsed_curves, discounts, forwards, spots, pricing,
                           curve_specs, spot_refs, source_sha256, index_overrides,
-                          fx_spot_conventions, fixing_source.fixings, stripping)
+                          fx_spot_conventions, fixing_source.fixings, stripping,
+                          spot_source_keys)

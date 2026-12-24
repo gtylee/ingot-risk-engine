@@ -240,14 +240,19 @@ def _evaluate_cashflows(
                         except ValueError as exc:
                             raise UnsupportedInputError(f"at-par coupon index is unsupported: {exc}") from exc
                 for spec in specs_by_trade_leg.get((trade.trade_id, leg_no), []):
-                    if projection_mode == NAMED_INDEX_FORWARD and spec.pay_date <= request.context.asof:
-                        # New dated-index mode is ex-dividend at the valuation date.
+                    if (projection_mode == NAMED_INDEX_FORWARD
+                            and not request.context.includes_swap_payment(spec.pay_date)):
                         continue
                     coupon = spec.fixed_rate
                     fixing_value = None
                     if spec.index is not None:
                         fixing_date = spec.fixing_date
                         assert fixing_date is not None and forward_curve is not None
+                        if (request.context.include_asof_swap_payments
+                                and spec.pay_date == request.context.asof
+                                and fixing_date >= request.context.asof):
+                            raise UnsupportedInputError(
+                                "ordinary same-day floating payment requires a prior fixing date")
                         if projection_mode == NAMED_INDEX_FORWARD:
                             try:
                                 named = compile_ibor_coupon(spec, coupon_day_count=leg.day_count,
@@ -268,6 +273,19 @@ def _evaluate_cashflows(
                             )
                         else:
                             fixing_value = market.fixings.get((spec.index, fixing_date))
+                            implied_key = f"fixing:{spec.index}:{request.context.asof.isoformat()}"
+                            implied_today = (
+                                fixing_date == request.context.asof
+                                and market.provenance.get(implied_key, {}).get("origin")
+                                == "implied-from-forward-curve"
+                            )
+                            if implied_today:
+                                # The market-level as-of fixing is only a
+                                # placeholder for an absent observation.  An
+                                # at-par coupon must project over its own
+                                # contractual index period, using this market
+                                # (including any scenario-shifted curve).
+                                fixing_value = None
                             if fixing_date < request.context.asof and fixing_value is None:
                                 raise UnsupportedInputError(f"missing historical fixing {spec.index} for {fixing_date.isoformat()}")
                             if fixing_value is None:

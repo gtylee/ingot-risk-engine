@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio, _active_analytics,
     configured_curvebuilding_scope, equity_mixed_xva_candidate, generic_linear_exposure_candidate,
+    has_multiple_portfolio_files,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot.errors import UnsupportedScenarioRuleError
@@ -26,8 +27,6 @@ from ingot.reports.ore_request import OreReportRequest
 
 @dataclass(frozen=True, slots=True)
 class OriginalCliReportBundle:
-    """One bounded report bundle."""
-
     capability: str
     entrypoint: Path
     source_sha256: str
@@ -92,6 +91,8 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         if root is None:
             root = ET.parse(source).getroot()
         if root.tag != "ORE":
+            return None
+        if has_multiple_portfolio_files(source, root):
             return None
         analytics = set(_active_analytics(root))
         trade_types = _portfolio_types(source, root)
@@ -348,7 +349,6 @@ def build_original_cli_reports(
     ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
     root: ET.Element | None = None, report_request: OreReportRequest | None = None,
 ) -> OriginalCliReportBundle:
-    """Build source ORE reports."""
     source = Path(ore_xml).resolve()
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         build_fixed_float_ccs_reports,

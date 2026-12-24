@@ -196,6 +196,16 @@ def _parse_portfolio(path: Path, *, trade_ids: tuple[str, ...] | None = None,
                      allow_empty: bool = False,
                      allow_single_fixed: bool = False) -> tuple[Trade, ...]:
     root = _xml(path)
+    return _parse_portfolio_document(root, trade_ids=trade_ids,
+                                     conventions_file=conventions_file,
+                                     allow_empty=allow_empty,
+                                     allow_single_fixed=allow_single_fixed)
+
+
+def _parse_portfolio_document(root: ET.Element, *, trade_ids: tuple[str, ...] | None = None,
+                              conventions_file: Path | None = None,
+                              allow_empty: bool = False,
+                              allow_single_fixed: bool = False) -> tuple[Trade, ...]:
     if root.tag != "Portfolio":
         raise UnsupportedInputError("portfolio root must be <Portfolio>")
     selected_ids = None if trade_ids is None else tuple(trade_ids)

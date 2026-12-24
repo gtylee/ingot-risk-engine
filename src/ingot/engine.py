@@ -13,6 +13,14 @@ from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_input import resolve_pricing_request
+from ingot.adapters.ore_cli_publication import (
+    _entrypoint_working_directory,
+    report_output_directory,
+)
+from ingot.adapters.ordered_source_integrity import (
+    _snapshot_ordered_list_sources,
+    _validate_ordered_list_sources,
+)
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.capfloor import CapFloorMarket, price_capfloor, build_optionlet_market
@@ -53,40 +61,6 @@ class EngineCapabilityDispatch:
     report_request: OreReportRequest | None = None
 
 
-def _entrypoint_working_directory(
-    ore_xml: Path, working_directory: Path | None,
-) -> Path:
-    """Resolve relative ORE paths consistently for direct and CLI calls.
-
-    The ordinary CLI treats an entrypoint under an ``Input`` directory as a
-    request rooted at that directory's parent. Keep the engine dispatcher on
-    the same source-relative contract when callers omit an explicit base.
-    """
-    if working_directory is not None:
-        return Path(working_directory).resolve()
-    entrypoint = Path(ore_xml).resolve()
-    if entrypoint.parent.name.casefold() == "input":
-        return entrypoint.parent.parent
-    return entrypoint.parent
-
-
-def report_output_directory(ore_xml: Path, *, root: ET.Element | None = None) -> Path:
-    if root is None:
-        root = ET.parse(Path(ore_xml)).getroot()
-    setups = root.findall("./Setup")
-    if len(setups) != 1:
-        raise ValueError("one ORE Setup block is required for output publication")
-    values = setups[0].findall("./Parameter[@name='outputPath']")
-    if len(values) > 1:
-        raise ValueError("Setup outputPath is ambiguous")
-    configured = Path((values[0].text or "Output").strip() if values else "Output")
-    case_root = _entrypoint_working_directory(Path(ore_xml), None)
-    output_dir = (configured if configured.is_absolute() else case_root / configured).resolve()
-    if not output_dir.is_relative_to(case_root):
-        raise ValueError("outputPath must stay within the ORE case directory")
-    return output_dir
-
-
 def publish_resolved_report_route(dispatch: EngineCapabilityDispatch, output_dir: Path):
     """Execute publication for either prepared source-bound report route."""
     if dispatch.status is not EngineCapabilityStatus.RESOLVED:
@@ -112,6 +86,11 @@ def dispatch_ore_capability(
     capability with invalid parameters returns ``INVALID_SUPPORTED`` and must
     fail closed instead of falling through to another engine path.
     """
+    from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
+
+    if root is None:
+        root = ET.parse(Path(ore_xml)).getroot()
+    reject_unsupported_setup_overrides(root)
     from ingot.adapters.report_inputs.exposure_linear_xva_controls import requests_double_precision_xva
 
     try:
@@ -122,6 +101,21 @@ def dispatch_ore_capability(
     if double_cubes and scenario_backend != "numpy":
         return EngineCapabilityDispatch("xva_cube_precision", EngineCapabilityStatus.INVALID_SUPPORTED,
             error="useDoublePrecisionCubes is supported only by the ordinary NumPy linear LGM XVA route")
+    from ingot.adapters.original_cli_source import has_multiple_portfolio_files
+    from ingot.adapters.market_data_file_list import has_multiple_market_data_files
+    from ingot.adapters.fixing_data_file_list import has_multiple_fixing_data_files
+    entry = Path(ore_xml)
+    if root is None:
+        root = ET.parse(entry).getroot()
+    if (has_multiple_portfolio_files(entry, root) or has_multiple_market_data_files(entry, root)
+            or has_multiple_fixing_data_files(entry, root)):
+        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
+        requested = set(read_ore_report_request(root).active_by_name)
+        if not requested.issubset({"npv", "cashflow"}):
+            return EngineCapabilityDispatch(
+                "ordered_portfolio_files", EngineCapabilityStatus.INVALID_SUPPORTED,
+                error="ordered multi-file portfolio, market-data and fixing lists currently support ordinary NPV and cashflow reports only")
     if scenario_backend != "numpy":
         # Opt-in route is capability-guarded before preparing any reports.
         # Ordinary NumPy routing is unchanged, including legacy diagnostics.
@@ -216,12 +210,15 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     Linear cashflows and cap/floor optionlets share the built market but use
     separate typed valuation paths before they are combined into one result.
     """
+    listed_sources = _snapshot_ordered_list_sources(Path(ore_xml))
     dispatch = (dispatch_ore_capability(Path(ore_xml)) if scenario_backend == "numpy" else
                 dispatch_ore_capability(Path(ore_xml), scenario_backend=scenario_backend))
+    _validate_ordered_list_sources(listed_sources)
     if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
         raise ValueError(dispatch.error or "invalid supported ORE request")
     if dispatch.status is EngineCapabilityStatus.RESOLVED:
         if dispatch.capability in {"curvebuilding_discount_ratio", "original_cli_reports"}:
+            _validate_ordered_list_sources(listed_sources)
             return publish_resolved_report_route(dispatch, report_output_directory(Path(ore_xml)))
         from ingot.adapters.minimal_setup_original_cli import run_original_minimal_setup_cli
 
@@ -232,10 +229,16 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
 
 def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
     """Run generic pricing after source-bound capability dispatch has finished."""
+    from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
+
+    if root is None:
+        root = ET.parse(Path(ore_xml)).getroot()
+    reject_unsupported_setup_overrides(root)
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
     if requires_fixing_aware_swap_contract(Path(ore_xml), root=root):
         from ingot.adapters.ore_swap_pricing import price_configured_eur_swaps
         result = price_configured_eur_swaps(Path(ore_xml))
+        result.validate_sources_current()
         write_reports(result, result.request.output_dir, result.request.reports)
         return result
     from ingot.adapters.ordinary_calendar_dispatch import bind_ordinary_calendar
@@ -251,7 +254,15 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None):
 
 def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
                                    calendar: OrdinaryCalendarInput | None) -> PricingResult:
-    request, roles = resolve_pricing_request(Path(ore_xml), root=root, allow_single_fixed=True)
+    request, roles = resolve_pricing_request(
+        Path(ore_xml), root=root, allow_single_fixed=True, allow_past_cashflows=True)
+    request.validate_sources_current()
+    if request.include_past_cashflows:
+        if (not request.portfolio or any(not isinstance(trade, Swap) for trade in request.portfolio)
+                or any(leg.currency != request.context.base_currency
+                       for trade in request.portfolio for leg in trade.legs)):
+            raise UnsupportedInputError(
+                "includePastCashflows=Y is supported only for base-currency ordinary swap portfolios")
     if calendar is not None:
         if any((holidays or business) for _, holidays, business in calendar.adjustments) and any(
                 not isinstance(trade, Swap) for trade in request.portfolio):
@@ -267,16 +278,21 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
         raise UnsupportedInputError("mixed single-fixed-leg pricing requires the selected USD-IN-EUR physical market")
     snapshot = None
     if built_market is None:
-        snapshot = load_market_snapshot(request, pricing_role=roles["pricing"])
-        built_market = build_source_bound_market(request, snapshot)
+        # Ordinary pricing follows ORE's FxTriangulation convention: selected
+        # direct spot data wins, with the reverse raw pair used only when the
+        # direct source is absent. Risk/sensitivity routes keep the strict
+        # source-orientation policy unless they opt in independently.
+        snapshot = load_market_snapshot(
+            request, pricing_role=roles["pricing"], allow_inverse_fx_spots=True)
+        built_market = build_source_bound_market(
+            request, snapshot, allow_inverse_fx_spots=True)
     specs = compile_cashflow_specs(request, index_overrides=built_market.index_overrides)
-    # Ordinary ORE swap marks and default reports are ex-payment. Select live
-    # rows after schedule compilation (preserving contractual numbering), but
-    # before looking up fixings or discounting dates before the curve as-of.
-    live_specs = tuple(spec for spec in specs if spec.pay_date > request.context.asof)
+    # Select live payments after compiling actual schedules (preserving
+    # contractual numbering) but before requiring fixings or discounting.
+    live_specs = tuple(spec for spec in specs if request.context.includes_swap_payment(spec.pay_date))
     # Native removes matured swaps from the portfolio, not just their flows.
     # The compiled payment dates already include conventions and calendars.
-    matured_ids = {spec.trade_id for spec in specs if spec.pay_date <= request.context.asof}
+    matured_ids = {spec.trade_id for spec in specs}
     matured_ids.difference_update(spec.trade_id for spec in live_specs)
     if matured_ids:
         request = replace(request, portfolio=tuple(
@@ -318,5 +334,19 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
                            linear_result.fx_swap_legs, linear_result.fx_swap_cashflows)
     if calendar is not None:
         calendar.assert_sources_unchanged()
-    write_reports(result, request.output_dir, request.reports)
+    request.validate_sources_current()
+    report_only_rows = ()
+    if request.include_past_cashflows:
+        from ingot.adapters.report_inputs.ordinary_past_cashflows import (
+            build_paid_swap_cashflow_report_rows,
+        )
+        # ``specs`` came from the original portfolio, before the native-style
+        # matured-trade pruning above. Past cashflow reports use the same
+        # surviving trade selection as the pricing analytic; matured trades
+        # are not reintroduced by the historical report view.
+        selected_trade_ids = {trade.trade_id for trade in request.portfolio}
+        report_specs = tuple(spec for spec in specs if spec.trade_id in selected_trade_ids)
+        report_only_rows = build_paid_swap_cashflow_report_rows(request, report_specs, built_market)
+    write_reports(result, request.output_dir, request.reports,
+                  report_only_cashflows=report_only_rows)
     return result
