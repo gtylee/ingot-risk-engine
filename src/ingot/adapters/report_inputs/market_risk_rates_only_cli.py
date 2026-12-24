@@ -17,6 +17,9 @@ from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedScenarioRuleError
 from ingot.ore_definitions.curves import CurvesRequest
 from ingot.pricing import price
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import (
+    LinearZeroPolicy, ORESensitivityCurveSelection, select_ore_sensitivity_curve,
+)
 from ingot.reports.native_market_risk import (
     NativeRateFxTradeRisk, render_native_rate_fx_par_reports, render_native_rate_fx_scenarios,
     render_native_rate_fx_sensitivities,
@@ -111,6 +114,11 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     curves = report.by_name.get("curves")
     curve_params = curves.parameters if curves else {}
     calibration = CurvesRequest.from_parameters({**curve_params, "active": "Y"}).output_todays_market_calibration
+    linear_zero_policy = (
+        LinearZeroPolicy.RATES_ONLY_GRID_BOUNDED
+        if set(active) == {"npv", "cashflow", "sensitivity"} and not calibration
+        else LinearZeroPolicy.FAIL_CLOSED
+    )
     if report.setup_parameters.get("calendarAdjustment"):
         raise ValueError("rates-only MarketRisk does not support calendar overrides")
 
@@ -136,13 +144,16 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
 
     scope = resolve_rates_scope(ordinary, params, include_cross_dependencies=True,
                                 pricing_role=roles["pricing"])
+    curve_selection: ORESensitivityCurveSelection | None = select_ore_sensitivity_curve(
+        scope.sensitivity_market_file, linear_zero_policy=linear_zero_policy)
     receipts = tuple(bind_source_file(path, "rates-only MarketRisk input") for path in (
         source, *ordinary.source_files.values(), scope.sensitivity_file, scope.sensitivity_market_file,
     ))
     if any(len(section) or (section.text or "").strip()
            for section in ET.parse(scope.sensitivity_market_file).findall("./Market/CurveAlgebra")):
         raise UnsupportedScenarioRuleError("rates-only MarketRisk does not own active CurveAlgebra")
-    valuation = reprice_resolved_rates_scope(scope, pricing_role=roles["pricing"])
+    valuation = reprice_resolved_rates_scope(
+        scope, pricing_role=roles["pricing"], curve_selection=curve_selection)
     market = valuation.source_market
     specs = compile_cashflow_specs(ordinary, index_overrides=market.index_overrides)
     priced = price(ordinary.context, ordinary.portfolio, evaluate_cashflows(ordinary, specs, market), market)
@@ -181,7 +192,15 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
         add("par", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=True),
             status=status, reason=reason)
     if complete_risk:
-        add("inventory", render_configured_factor_inventory(source), status=status)
+        try:
+            inventory = render_configured_factor_inventory(source, curve_selection=curve_selection)
+        except RuntimeError as exc:
+            if (curve_selection.interpolation == "LinearZero"
+                    and "past max curve time" in str(exc)):
+                raise UnsupportedScenarioRuleError(
+                    "grid-bounded LinearZero inventory needs a date beyond a configured curve node") from exc
+            raise
+        add("inventory", inventory, status=status)
         matrices = render_native_rate_fx_par_reports(
             valuation.par.jacobian, valuation.par.base_rates, valuation.scope.sensitivity.shifts,
             include_matrices="jacobian" in names)

@@ -15,6 +15,7 @@ from ingot.adapters.risk_inputs.ore_par_instruments import par_quotes_and_pillar
 from ingot.adapters.risk_inputs.ore_sensitivity_market import (
     build_ore_sensitivity_market, ore_discount_zero_rate,
 )
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import ORESensitivityCurveSelection
 from ingot.risk_factors import BuiltNodeKey
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
@@ -40,6 +41,7 @@ class MarketRiskRateFxInventory:
 def build_market_risk_rates_fx_inventory(
     ore_xml: Path, *, trade_ids: tuple[str, ...], market_only_par: bool = False,
     sources: InventorySources | None = None,
+    curve_selection: ORESensitivityCurveSelection | None = None,
 ) -> MarketRiskRateFxInventory:
     """Reconstruct every configured discount/index/FX node in ORE's aligned sim market.
 
@@ -101,7 +103,8 @@ def build_market_risk_rates_fx_inventory(
     market = build_ore_sensitivity_market(
         expanded.simulation_file, initial.market, curve_coupon_mode=curve_mode,
         required_index_names=tuple(initial.risk_snapshot.index_forward_curves),
-        aligned_discount_dates=discount_dates, aligned_index_dates=index_dates)
+        aligned_discount_dates=discount_dates, aligned_index_dates=index_dates,
+        curve_selection=curve_selection)
 
     states = []
     for shift in shifts:

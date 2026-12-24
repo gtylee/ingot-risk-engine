@@ -153,6 +153,87 @@ def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle
             assert len((out / filename).read_text().splitlines()) == count + 1
 
 
+def _select_linear_zero(entry, destination):
+    root = ET.parse(entry)
+    root.find("./Setup/Parameter[@name='outputPath']").text = f"Output/{destination}"
+    risk = root.find("./Analytics/Analytic[@type='sensitivity']")
+    risk.find("Parameter[@name='active']").text = "Y"
+    curves = root.find("./Analytics/Analytic[@type='curves']")
+    curves.find("Parameter[@name='active']").text = "N"
+    existing = curves.find("Parameter[@name='outputTodaysMarketCalibration']")
+    if existing is None:
+        ET.SubElement(curves, "Parameter", name="outputTodaysMarketCalibration").text = "N"
+    else:
+        existing.text = "N"
+    simulation_file = risk.find("Parameter[@name='marketConfigFile']").text
+    simulation = entry.parent / simulation_file
+    simulation_tree = ET.parse(simulation)
+    interpolation = simulation_tree.find("./Market/YieldCurves/Configuration/Interpolation")
+    assert interpolation is not None
+    interpolation.text = "LinearZero"
+    simulation_tree.write(simulation)
+    path = entry.with_name(f"{destination}.xml")
+    root.write(path)
+    return path
+
+
+def test_rates_only_linear_zero_cli_is_grid_bounded_and_complete(rates_only_case):
+    entry = _select_linear_zero(rates_only_case, "linear-zero")
+    assert main([str(entry)]) == 0
+    out = entry.parent.parent / "Output/linear-zero"
+    manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
+    assert manifest["core_analytics_complete"] and manifest["complete"]
+    for filename, count in (("scenario.csv", 1491), ("sensitivity.csv", 67),
+                            ("parsensitivity.csv", 11), ("scenario_par_rates.csv", 80),
+                            ("jacobi.csv", 869), ("jacobi_inverse.csv", 912),
+                            ("sensitivity_config.csv", 436)):
+        assert len((out / filename).read_text().splitlines()) == count + 1
+
+
+def test_rates_only_linear_zero_out_of_grid_refuses_before_replacing_outputs(rates_only_case, capsys):
+    entry = _select_linear_zero(rates_only_case, "linear-zero-out-of-grid")
+    tree = ET.parse(entry)
+    portfolio_name = tree.find("./Setup/Parameter[@name='portfolioFile']").text
+    portfolio = ET.parse(entry.parent / portfolio_name)
+    for node in portfolio.findall(".//EndDate"):
+        node.text = "20500209"
+    portfolio.write(entry.parent / portfolio_name)
+    out = entry.parent.parent / "Output/linear-zero-out-of-grid"
+    out.mkdir(parents=True)
+    (out / "npv.csv").write_bytes(b"previous report\n")
+    (out / "owner.txt").write_bytes(b"previous generation\n")
+    before = {path.name: path.read_bytes() for path in out.iterdir()}
+
+    assert main([str(entry)]) != 0
+    assert "grid-bounded LinearZero request needs a cashflow date beyond a configured curve node" in capsys.readouterr().out
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+
+
+def test_linear_zero_rejects_later_default_block_without_tenors_before_replacing_outputs(
+    rates_only_case, capsys,
+):
+    entry = _configure_case(rates_only_case, "Y", "N", "linear-zero-missing-default-tenors")
+    risk = ET.parse(entry).getroot().find("./Analytics/Analytic[@type='sensitivity']")
+    simulation_path = entry.parent / risk.findtext("./Parameter[@name='marketConfigFile']")
+    simulation = ET.parse(simulation_path)
+    yield_curves = simulation.find("./Market/YieldCurves")
+    first_default = yield_curves.find("./Configuration")
+    assert first_default is not None and first_default.find("./Tenors") is not None
+    later_default = ET.SubElement(yield_curves, "Configuration")
+    ET.SubElement(later_default, "Interpolation").text = "LinearZero"
+    simulation.write(simulation_path)
+
+    out = entry.parent.parent / "Output/linear-zero-missing-default-tenors"
+    out.mkdir(parents=True)
+    (out / "npv.csv").write_bytes(b"previous report\n")
+    (out / "owner.txt").write_bytes(b"previous generation\n")
+    before = {path.name: path.read_bytes() for path in out.iterdir()}
+
+    assert main([str(entry)]) == 255
+    assert "each default ORE simulation curve configuration requires Tenors" in capsys.readouterr().out
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+
+
 def test_mixed_and_fx_requests_keep_the_existing_market_risk_owner(monkeypatch, tmp_path):
     from ingot.adapters.original_cli_source import _portfolio_types
     from ingot.adapters.report_inputs import market_risk_cli, market_risk_rates_only_cli

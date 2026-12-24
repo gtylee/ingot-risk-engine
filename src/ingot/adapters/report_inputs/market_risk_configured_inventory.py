@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from ingot.adapters.market_inputs.inventory_sources import InventorySources
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import ORESensitivityCurveSelection
 
 from ingot.adapters.risk_inputs.market_risk_equity_vol_inventory import build_configured_equity_volatility_inventory
 from ingot.adapters.risk_inputs.market_risk_optionlet_inventory import build_configured_optionlet_inventory
@@ -38,19 +39,21 @@ raise SystemExit(worker.main(sys.argv[1:]))
 def _render_configured_factor_inventory(
     source: Path, *, allow_separate_sensitivity_engine: bool = False,
     require_selected_sources: bool = False,
+    curve_selection: ORESensitivityCurveSelection | None = None,
 ) -> str:
     """Build factor metadata from selected market, sensitivity, and quote sources."""
     source = Path(source).resolve()
     sources = InventorySources()
     equity_volatility = build_configured_equity_volatility_inventory(source, sources=sources)
     optionlet = build_configured_optionlet_inventory(source, sources=sources)
-    inflation = build_configured_inflation_inventory(source)
+    inflation = build_configured_inflation_inventory(source, curve_selection=curve_selection)
     equity_spot = build_configured_equity_spot_inventory(source, sources=sources)
     credit = build_configured_credit_inventory(
         source, allow_separate_sensitivity_engine=allow_separate_sensitivity_engine)
     swaptions = build_configured_swaption_inventory(source)
     rates = build_market_risk_rates_fx_inventory(
-        source, trade_ids=(), market_only_par=True, sources=sources)
+        source, trade_ids=(), market_only_par=True, sources=sources,
+        curve_selection=curve_selection)
     fx_vol = build_configured_fx_vol_inventory(
         source, trade_ids=(), market_only_par=True)
     security = build_configured_security_spread_inventory(
@@ -107,6 +110,7 @@ def _render_configured_factor_inventory(
 def render_configured_factor_inventory(
     source: Path, *, allow_separate_sensitivity_engine: bool = False,
     require_selected_sources: bool = False,
+    curve_selection: ORESensitivityCurveSelection | None = None,
 ) -> str:
     """Render configured factors in a fresh process to contain QuantLib histories.
 
@@ -117,10 +121,18 @@ def render_configured_factor_inventory(
     """
     source = Path(source).resolve()
     package_root = Path(__file__).resolve().parents[3]
+    selection_payload = ""
+    if curve_selection is not None:
+        if not isinstance(curve_selection, ORESensitivityCurveSelection):
+            raise UnsupportedSensitivityError("configured inventory needs a typed curve selection")
+        selection_payload = (
+            f"{curve_selection.source_sha256}|{curve_selection.interpolation}|"
+            f"{curve_selection.extrapolation}|{curve_selection.linear_zero_policy.value}"
+        )
     command = [
         sys.executable, "-P", "-c", _WORKER_BOOTSTRAP, str(package_root),
         str(source), "1" if allow_separate_sensitivity_engine else "0",
-        "1" if require_selected_sources else "0", str(package_root),
+        "1" if require_selected_sources else "0", str(package_root), selection_payload,
     ]
     try:
         # The constant bootstrap inserts this already-imported package root as

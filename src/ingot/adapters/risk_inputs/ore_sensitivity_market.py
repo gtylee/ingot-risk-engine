@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from math import exp, isfinite, log
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Mapping, Sequence
-import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
@@ -18,6 +18,10 @@ from ingot.sensitivity.types import UnsupportedSensitivityError
 from ingot.adapters.risk_inputs.ore_sensitivity_curve import sensitivity_discount_curve
 from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveGrid, _index_curve_grid,
+)
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import (
+    LinearZeroPolicy, ORESensitivityCurveSelection, read_ore_sensitivity_curve_settings,
+    select_ore_sensitivity_curve,
 )
 
 
@@ -42,6 +46,7 @@ class ORESensitivityMarket:
     curve_grids: Mapping[str, OREDiscountCurveGrid]
     index_curve_grids: Mapping[str, OREIndexCurveGrid]
     extrapolation: str
+    interpolation: Literal["LogLinear", "LinearZero"] = "LogLinear"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "curve_grids", MappingProxyType(dict(self.curve_grids)))
@@ -64,75 +69,6 @@ class OREFxSpotBump:
     size: float
     shift_type: Literal["absolute", "relative"]
     direction: Literal["up", "down"] = "up"
-
-
-def _periods(value: str, label: str) -> tuple[tuple[str, ql.Period], ...]:
-    result = []
-    for item in value.split(","):
-        tenor = item.strip()
-        if not tenor:
-            continue
-        try:
-            period = ql.Period(tenor)
-        except RuntimeError as exc:
-            raise UnsupportedSensitivityError(f"invalid ORE {label} tenor {tenor!r}") from exc
-        if period.length() <= 0:
-            raise UnsupportedSensitivityError(f"ORE {label} tenor must be positive")
-        result.append((tenor, period))
-    if not result or len({name for name, _period in result}) != len(result):
-        raise UnsupportedSensitivityError(f"ORE {label} tenors must be non-empty and unique")
-    return tuple(result)
-
-
-def _settings(simulation_xml: Path) -> tuple[dict[str, tuple[tuple[str, ql.Period], ...]],
-                                              tuple[tuple[str, ql.Period], ...], str, tuple[str, ...]]:
-    try:
-        root = ET.parse(simulation_xml).getroot()
-    except (OSError, ET.ParseError) as exc:
-        raise UnsupportedSensitivityError("ORE sensitivity simulation market cannot be read") from exc
-    if root.tag != "Simulation":
-        raise UnsupportedSensitivityError("ORE sensitivity market input must be a Simulation document")
-    nodes = root.findall("./Market/YieldCurves/Configuration")
-    if not nodes:
-        raise UnsupportedSensitivityError("ORE sensitivity market has no yield-curve grid")
-    by_curve: dict[str, tuple[tuple[str, ql.Period], ...]] = {}
-    defaults: tuple[tuple[str, ql.Period], ...] | None = None
-    interpolation = "LogLinear"
-    extrapolation = "FlatFwd"
-    for node in nodes:
-        key = (node.get("curve") or "").strip()
-        tenor_nodes = node.findall("./Tenors")
-        if len(tenor_nodes) > 1:
-            raise UnsupportedSensitivityError("ORE curve grid has duplicate Tenors elements")
-        if tenor_nodes:
-            parsed = _periods(tenor_nodes[0].text or "", "simulation-market")
-            if key:
-                if key in by_curve:
-                    raise UnsupportedSensitivityError(f"duplicate ORE curve grid for {key!r}")
-                by_curve[key] = parsed
-            else:
-                if defaults is not None:
-                    raise UnsupportedSensitivityError("duplicate default ORE simulation curve grid")
-                defaults = parsed
-        if not key:
-            interpolation = (node.findtext("./Interpolation") or interpolation).strip()
-            extrapolation = (node.findtext("./Extrapolation") or extrapolation).strip()
-    if interpolation != "LogLinear":
-        raise UnsupportedSensitivityError(
-            f"ORE sensitivity curve interpolation {interpolation!r} is outside this raw risk slice")
-    if extrapolation.casefold() in {"y", "yes", "true", "1", "n", "no", "false", "0"}:
-        # ScenarioSimMarketParameters retains ORE's deprecated boolean mapping.
-        extrapolation = "FlatFwd"
-    if extrapolation != "FlatFwd":
-        raise UnsupportedSensitivityError(
-            f"ORE sensitivity curve extrapolation {extrapolation!r} is outside this raw risk slice")
-    if defaults is None and not by_curve:
-        raise UnsupportedSensitivityError("ORE sensitivity market has no usable yield-curve tenors")
-    indices = tuple((node.text or "").strip() for node in root.findall("./Market/Indices/Index")
-                    if (node.text or "").strip())
-    if len(indices) != len(set(indices)):
-        raise UnsupportedSensitivityError("ORE simulation market has duplicate index names")
-    return by_curve, defaults or (), extrapolation, indices
 
 
 def _curve_grid(market: BuiltMarket, currency: str,
@@ -170,7 +106,29 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                                  required_index_names: Sequence[str],
                                  aligned_discount_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
                                  aligned_index_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
+                                 curve_selection: ORESensitivityCurveSelection | None = None,
                                  ) -> ORESensitivityMarket:
+    """Build the source-selected sensitivity market under an explicit policy."""
+    selection = curve_selection or select_ore_sensitivity_curve(simulation_xml)
+    if (not isinstance(selection, ORESensitivityCurveSelection)
+            or sha256(Path(simulation_xml).read_bytes()).hexdigest() != selection.source_sha256):
+        raise UnsupportedSensitivityError("ORE sensitivity curve selection does not match its source file")
+    return _build_ore_sensitivity_market(
+        simulation_xml, source_market, curve_coupon_mode=curve_coupon_mode,
+        required_index_names=required_index_names,
+        aligned_discount_dates=aligned_discount_dates,
+        aligned_index_dates=aligned_index_dates,
+        curve_selection=selection)
+
+
+def _build_ore_sensitivity_market(simulation_xml: Path,
+                                  source_market: BuiltMarket, *,
+                                  curve_coupon_mode: bool,
+                                  required_index_names: Sequence[str],
+                                  aligned_discount_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
+                                  aligned_index_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
+                                  curve_selection: ORESensitivityCurveSelection,
+                                  ) -> ORESensitivityMarket:
     """Resample selected pricing curves on ORE's configured simulation grid.
 
     ORE's ScenarioSimMarket uses unadjusted ``asof + tenor`` dates, computes
@@ -198,7 +156,11 @@ def build_ore_sensitivity_market(simulation_xml: Path,
     try:
         settings.evaluationDate = asof
         with coupon_mode(curve_coupon_mode):
-            by_curve, defaults, extrapolation, configured_indices = _settings(Path(simulation_xml))
+            by_curve, defaults, interpolation, extrapolation, configured_indices = read_ore_sensitivity_curve_settings(Path(simulation_xml))
+            if (sha256(Path(simulation_xml).read_bytes()).hexdigest() != curve_selection.source_sha256
+                    or interpolation != curve_selection.interpolation
+                    or extrapolation != curve_selection.extrapolation):
+                raise UnsupportedSensitivityError("ORE sensitivity curve selection changed during construction")
             missing_config = set(required).difference(configured_indices)
             if missing_config:
                 raise UnsupportedSensitivityError(
@@ -218,7 +180,7 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                 grids[currency] = grid
                 curves[currency] = sensitivity_discount_curve(
                     source_market.asof, grid.dates, grid.discounts, grid.day_counter,
-                    grid.allows_extrapolation)
+                    grid.allows_extrapolation, interpolation=interpolation)
 
             index_grids: dict[str, OREIndexCurveGrid] = {}
             forwarding_curves = dict(source_market.forwarding_curves)
@@ -248,14 +210,14 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                 index_grids[index_name] = grid
                 forwarding_curves[index_name] = sensitivity_discount_curve(
                     source_market.asof, grid.dates, grid.discounts, grid.day_counter,
-                    grid.allows_extrapolation, grid.fixing_calendar)
+                    grid.allows_extrapolation, grid.fixing_calendar, interpolation)
             missing_grids = set(required).difference(index_grids)
             if missing_grids:
                 raise UnsupportedSensitivityError(
                     f"selected trade projection {sorted(missing_grids)[0]!r} has no resolved simulation grid")
             market = replace(source_market, discount_curves=curves,
                              forwarding_curves=forwarding_curves)
-            return ORESensitivityMarket(market, grids, index_grids, extrapolation)
+            return ORESensitivityMarket(market, grids, index_grids, extrapolation, interpolation)
     finally:
         settings.evaluationDate = previous_evaluation_date
 
@@ -308,7 +270,8 @@ def bump_ore_discount_curve(state: ORESensitivityMarket,
     new_discounts = tuple(exp(-zero * time) for zero, time in zip(shifted, grid.times))
     curves = dict(state.market.discount_curves)
     curves[bump.currency] = sensitivity_discount_curve(
-        state.market.asof, grid.dates, new_discounts, grid.day_counter, grid.allows_extrapolation)
+        state.market.asof, grid.dates, new_discounts, grid.day_counter,
+        grid.allows_extrapolation, interpolation=state.interpolation)
     grids = dict(state.curve_grids)
     grids[bump.currency] = replace(grid, discounts=new_discounts)
     return replace(state, market=replace(state.market, discount_curves=curves),
