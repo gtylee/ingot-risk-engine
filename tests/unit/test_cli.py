@@ -16,6 +16,7 @@ import pytest
 from ingot.cli import main
 from ingot import cli as cli_module
 from ingot.adapters import minimal_setup_original_cli as original_cli
+from ingot.adapters.original_cli_reports import OriginalCliReportBundle
 from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
 
 
@@ -233,6 +234,61 @@ def test_cli_rejects_log_collision_with_any_active_report_before_writing(
     assert result.err == ""
     assert sorted(path.name for path in output.iterdir()) == ["npv.csv"]
     assert (output / "npv.csv").read_text(encoding="utf-8") == original_report
+
+
+@pytest.mark.parametrize("log_file", [
+    "./todaysmarketcalibration.csv",
+    "./todaysmarketcalibration_cashflows.csv",
+])
+def test_zero_to_par_plan_reserves_deferred_native_calibration_destinations(tmp_path, log_file):
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    ore = input_dir / "ore.xml"
+    ore.write_text("""<ORE><Setup>
+      <Parameter name="inputPath">Input</Parameter>
+      <Parameter name="outputPath">Output</Parameter>
+      <Parameter name="logFile">unused.log</Parameter>
+    </Setup><Analytics><Analytic type="zeroToParShift"/>
+    </Analytics></ORE>""", encoding="utf-8")
+    root = ET.parse(ore).getroot()
+    root.find("./Setup/Parameter[@name='logFile']").text = log_file
+    bundle = OriginalCliReportBundle(
+        "zero_to_par_shift", ore.resolve(), "a" * 64, ("zeroToParShift",),
+        {"parshifts.csv": "ScenarioLabel,ParKey,ParShift\n"}, False,
+        "private zero-to-par test",
+        ({"name": "market_calibration", "requested": True, "status": "DEFERRED",
+          "unavailable_native_outputs": ("todaysmarketcalibration.csv",
+                                          "todaysmarketcalibration_cashflows.csv")},),
+    )
+    dispatch = EngineCapabilityDispatch(
+        "original_cli_reports", EngineCapabilityStatus.RESOLVED, prepared_result=bundle)
+
+    with pytest.raises(ValueError, match="planned output files collide"):
+        cli_module._plan_ordinary_publication(ore, dispatch, root=root)
+
+
+def test_zero_to_par_plan_does_not_reserve_opted_out_calibration_destinations(tmp_path):
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    ore = input_dir / "ore.xml"
+    ore.write_text("""<ORE><Setup>
+      <Parameter name="inputPath">Input</Parameter>
+      <Parameter name="outputPath">Output</Parameter>
+      <Parameter name="logFile">./todaysmarketcalibration.csv</Parameter>
+    </Setup><Analytics><Analytic type="zeroToParShift"/>
+    </Analytics></ORE>""", encoding="utf-8")
+    root = ET.parse(ore).getroot()
+    bundle = OriginalCliReportBundle(
+        "zero_to_par_shift", ore.resolve(), "b" * 64, ("zeroToParShift",),
+        {"parshifts.csv": "ScenarioLabel,ParKey,ParShift\n"}, True,
+        "private zero-to-par test", (),
+    )
+    dispatch = EngineCapabilityDispatch(
+        "original_cli_reports", EngineCapabilityStatus.RESOLVED, prepared_result=bundle)
+
+    plan = cli_module._plan_ordinary_publication(ore, dispatch, root=root)
+
+    assert plan.log_path.name == "todaysmarketcalibration.csv"
 
 
 def test_cli_rejects_log_collision_with_active_cube_output_before_writing(

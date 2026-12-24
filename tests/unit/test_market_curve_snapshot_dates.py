@@ -106,3 +106,23 @@ def test_helper_evidence_returns_fixed_nodes_with_original_extrapolation_policy(
         assert _curve_values(original, (snapshot.asof, date(2017, 6, 1), date(2021, 2, 5))) == expected
     finally:
         settings.evaluationDate = previous
+
+
+def test_market_snapshot_reads_csv_quote_records_without_changing_quote_values(tmp_path):
+    request = read_request(FIXTURES / "eur_ois_bootstrap/Input/ore.xml")
+    whitespace = load_market_snapshot(request)
+    csv_path = tmp_path / "marketdata.csv"
+    records = []
+    for line in request.market_data_file.read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        date_text, quote_id, value = line.split()
+        if len(date_text) == 8:
+            date_text = f"{date_text[:4]}-{date_text[4:6]}-{date_text[6:]}"
+        records.append(f"{date_text},{quote_id},{value}")
+    csv_path.write_text("#date,quote,value\n" + "\n".join(records) + "\n", encoding="utf-8")
+    csv_request = replace(request, market_data_file=csv_path)
+    comma_delimited = load_market_snapshot(csv_request)
+    assert comma_delimited.quote_values == whitespace.quote_values
+    assert comma_delimited.curve_quotes == whitespace.curve_quotes
