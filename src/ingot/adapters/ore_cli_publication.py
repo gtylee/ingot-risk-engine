@@ -25,6 +25,22 @@ _MINIMAL_SETUP_SIMULATION_OUTPUTS = (
 )
 
 
+def publish_resolved_report_route(dispatch, output_dir: Path):
+    """Execute publication for either prepared source-bound report route."""
+    status = getattr(dispatch.status, "value", dispatch.status)
+    if status != "RESOLVED":
+        raise ValueError("report publication requires a resolved capability")
+    if dispatch.capability == "original_cli_reports":
+        from ingot.adapters.original_cli_reports import publish_original_cli_reports
+
+        return publish_original_cli_reports(dispatch.prepared_result, output_dir)
+    if dispatch.capability == "curvebuilding_discount_ratio":
+        from ingot.adapters.curvebuilding_discountratio_cli import run_discountratio_reports
+
+        return run_discountratio_reports(dispatch.prepared_result, output_dir)
+    raise ValueError(f"capability {dispatch.capability!r} has no prepared report publisher")
+
+
 def _entrypoint_working_directory(
     ore_xml: Path, working_directory: Path | None,
 ) -> Path:

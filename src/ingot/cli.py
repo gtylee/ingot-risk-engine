@@ -15,6 +15,8 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
 from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
                           publish_resolved_report_route, run_ordinary_pricing)
+from ingot.domain import PricingResult
+from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
 from ingot.adapters.ordered_source_integrity import (
     _snapshot_ordered_list_sources,
     _validate_ordered_list_sources,
@@ -137,9 +139,19 @@ def _ordinary_run_inline(
 
             calendar_scope = _isolated_cli_calendar_worker()
         with calendar_scope:
+            report_only_cashflows = []
             result = run_ordinary_pricing(ore_xml, root=root,
-                                          publish_reports=calibration_stage is None)
-        publish_staged_ordinary(result, root, configuration.output_dir, calibration_stage)
+                                          publish_reports=calibration_stage is None,
+                                          report_only_cashflows_out=report_only_cashflows)
+        if calibration_stage is not None and not isinstance(
+                result, (PricingResult, ConfiguredEurSwapPricingResult)):
+            message = f"Planned reports were not published: {', '.join(configuration.report_names)}."
+            _write_cli_log(ore_xml, status="incomplete", message=message,
+                           configuration=configuration)
+            return _error(message)
+        publish_staged_ordinary(
+            result, root, configuration.output_dir, calibration_stage,
+            report_only_cashflows=tuple(report_only_cashflows))
         missing = _missing_publications(configuration)
         if missing:
             message = f"Planned reports were not published: {', '.join(missing)}."

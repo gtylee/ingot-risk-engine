@@ -425,8 +425,13 @@ def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_pat
     assert (case / "Published/cashflows.csv").is_file()
     log = (case / "Published/logs/ingot-run.log").read_text(encoding="utf-8")
     assert "INGOT run log" in log
-    assert "status: complete" in log
+    assert "status: partial" in log
+    assert "broader calibration families remain deferred" in log
     assert "price.csv, cashflows.csv" in log
+    coverage = (case / "Published/todaysmarketcalibration_coverage.json").read_text()
+    assert '"status": "DEFERRED"' in coverage
+    assert not (case / "Published/todaysmarketcalibration_rates_scoped.csv").exists()
+    assert not (case / "Published/todaysmarketcalibration_cashflows_rates_scoped.csv").exists()
     assert not (caller_directory / "Published").exists()
     assert not (caller_directory / "Output").exists()
 
@@ -463,7 +468,39 @@ def test_cli_returns_incomplete_status_when_planned_reports_are_missing(
 
     assert main([str(ore)]) == 255
     result = capsys.readouterr()
-    assert "Planned reports were not published: npv.csv, flows.csv" in result.out
+    assert "Planned reports were not published:" in result.out
+    assert "npv.csv, flows.csv" in result.out
+    assert result.err == ""
+    output = case / "Output"
+    assert {path.name for path in output.iterdir()} == {"log.txt"}
+    assert "status: incomplete" in (output / "log.txt").read_text()
+
+
+def test_staged_calibration_does_not_publish_when_ordinary_result_is_untyped(
+    tmp_path, monkeypatch, capsys,
+):
+    from types import SimpleNamespace
+
+    from ingot.adapters.report_inputs.source_calibration_stage import CalibrationReportStage
+
+    case = tmp_path / "Case"
+    inputs = case / "Input"
+    shutil.copytree(REPOSITORY / "tests/fixtures/minimal_eur_swap/Input", inputs)
+    ore = inputs / "ore.xml"
+    monkeypatch.chdir(case)
+    _force_generic_route(monkeypatch)
+    monkeypatch.setattr(
+        cli_module, "stage_ordinary_cli_calibration",
+        lambda *args, **kwargs: CalibrationReportStage("STAGED", {"details.csv": "x\n"}),
+    )
+    monkeypatch.setattr(
+        cli_module, "run_ordinary_pricing",
+        lambda path, **kwargs: SimpleNamespace(trades=("Swap",)),
+    )
+
+    assert main([str(ore)]) == 255
+    result = capsys.readouterr()
+    assert "Planned reports were not published:" in result.out
     assert result.err == ""
     output = case / "Output"
     assert {path.name for path in output.iterdir()} == {"log.txt"}

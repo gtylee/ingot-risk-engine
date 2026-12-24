@@ -12,6 +12,7 @@ from ingot.adapters.report_inputs.source_calibration_stage import (
 from ingot.adapters.report_inputs.source_calibration_reports import CALIBRATION_COVERAGE_FILENAME
 from ingot.engine import EngineCapabilityStatus, report_output_directory
 from ingot.reports.publication import publish_report_files
+from ingot.reports.ore_cashflow import OreCashflowReportRow
 
 SCOPED_CALIBRATION_FILENAME = "todaysmarketcalibration_rates_scoped.csv"
 SCOPED_HELPER_CASHFLOWS_FILENAME = "todaysmarketcalibration_cashflows_rates_scoped.csv"
@@ -216,11 +217,14 @@ def ordinary_report_mapping(root: ET.Element) -> dict[str, str]:
 
 
 def publish_ordinary_with_calibration(result, root: ET.Element, output_dir: Path,
-                                      stage: CalibrationReportStage) -> None:
+                                      stage: CalibrationReportStage, *,
+                                      report_only_cashflows: tuple[OreCashflowReportRow, ...] = ()) -> None:
     """Atomically publish priced outputs and truthful scoped-calibration evidence."""
     from ingot.reports.ore_csv import render_report_contents
 
-    rendered = render_report_contents(result, ordinary_report_mapping(root))
+    rendered = render_report_contents(
+        result, ordinary_report_mapping(root),
+        report_only_cashflows=tuple(report_only_cashflows))
     if stage.status == "STAGED":
         rendered[SCOPED_CALIBRATION_FILENAME] = stage.files["todaysmarketcalibration.csv"]
         rendered[SCOPED_HELPER_CASHFLOWS_FILENAME] = stage.files[
@@ -231,9 +235,12 @@ def publish_ordinary_with_calibration(result, root: ET.Element, output_dir: Path
 
 
 def publish_staged_ordinary(result, root: ET.Element, output_dir: Path,
-                            stage: CalibrationReportStage | None) -> None:
+                            stage: CalibrationReportStage | None, *,
+                            report_only_cashflows: tuple[OreCashflowReportRow, ...] = ()) -> None:
     if stage is not None:
-        publish_ordinary_with_calibration(result, root, output_dir, stage)
+        publish_ordinary_with_calibration(
+            result, root, output_dir, stage,
+            report_only_cashflows=report_only_cashflows)
 
 
 def calibration_coverage(stage: CalibrationReportStage) -> str:
