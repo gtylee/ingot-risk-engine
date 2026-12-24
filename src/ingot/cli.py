@@ -25,6 +25,10 @@ from ingot.adapters.ore_cli_publication import (
     _ordinary_report_names, _ordinary_swap_past_cashflow_scope, _parameter_values,
     _plan_ordinary_publication, _write_cli_log, _VERSION, report_output_directory,
 )
+from ingot.cli_calibration import (
+    calibration_output_names, calibration_partial_message,
+    publish_staged_ordinary, stage_ordinary_cli_calibration,
+)
 
 
 _USAGE = "usage: ingot path/to/ore.xml"
@@ -71,7 +75,11 @@ def _ordinary_run_inline(
         _validate_ordered_list_sources(listed_sources)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
-        configuration = _plan_ordinary_publication(ore_xml, dispatch, root=root)
+        calibration_stage = stage_ordinary_cli_calibration(
+            ore_xml, root, dispatch, isolated_calendar=isolated_calendar)
+        configuration = _plan_ordinary_publication(
+            ore_xml, dispatch, root=root,
+            extra_report_names=calibration_output_names(calibration_stage))
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
             if dispatch.capability in {"original_cli_reports", "curvebuilding_discount_ratio"}:
                 _validate_ordered_list_sources(listed_sources)
@@ -129,15 +137,20 @@ def _ordinary_run_inline(
 
             calendar_scope = _isolated_cli_calendar_worker()
         with calendar_scope:
-            result = run_ordinary_pricing(ore_xml, root=root)
+            result = run_ordinary_pricing(ore_xml, root=root,
+                                          publish_reports=calibration_stage is None)
+        publish_staged_ordinary(result, root, configuration.output_dir, calibration_stage)
         missing = _missing_publications(configuration)
         if missing:
             message = f"Planned reports were not published: {', '.join(missing)}."
             _write_cli_log(ore_xml, status="incomplete", message=message,
                            configuration=configuration)
             return _error(message)
+        partial = calibration_stage is not None
         message = f"Priced {len(result.trades)} trade(s); wrote requested reports."
-        _write_cli_log(ore_xml, status="complete", message=message,
+        if partial:
+            message += " " + calibration_partial_message()
+        _write_cli_log(ore_xml, status="partial" if partial else "complete", message=message,
                        configuration=configuration)
         print(f"INGOT {message}")
         return 0

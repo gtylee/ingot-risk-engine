@@ -20,12 +20,12 @@ NON_KERNEL_PREFIXES = (
 )
 EXECUTABLE_ENTRYPOINT_MODULES = {"ingot._calendar_worker"}
 NON_KERNEL_MODULES = {
-    "ingot.cli", "ingot.__main__", "ingot.engine",
+    "ingot.cli", "ingot.cli_calibration", "ingot.__main__", "ingot.engine",
 } | EXECUTABLE_ENTRYPOINT_MODULES
 BOUNDARIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("adapter", ("ingot.adapters",)),
     ("XML reader/definition", ("ingot.ore_definitions",)),
-    ("CLI", ("ingot.cli", "ingot.__main__", "ingot._calendar_worker")),
+    ("CLI", ("ingot.cli", "ingot.cli_calibration", "ingot.__main__", "ingot._calendar_worker")),
     ("report writer", ("ingot.reports",)),
     ("validation/oracle", ("ingot.validation",)),
     ("test/oracle fixture", ("tests", "test", "oracle_records")),
