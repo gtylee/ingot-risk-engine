@@ -56,7 +56,7 @@ def test_ordinary_engine_routes_without_writing_original_output(monkeypatch, res
     captured = {}
     def capture(value, output_dir, reports):
         captured.update(value=value, output_dir=output_dir, reports=reports)
-    monkeypatch.setattr("ingot.engine.write_reports", capture)
+    monkeypatch.setattr("ingot.engine.write_setup_formatted_reports", capture)
     routed = run(ORE)
     assert routed.npvs == result.npvs
     assert captured["output_dir"] == CASE / "Output"
