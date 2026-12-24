@@ -26,9 +26,9 @@ from ingot.adapters.risk_inputs.ore_par_instruments import (
     par_controls, par_quotes_and_pillars, resolve_par_instruments,
 )
 from ingot.adapters.risk_inputs.ore_sensitivity_market import (
-    OREDiscountCurveBump, build_ore_sensitivity_market,
-    bump_ore_discount_curve,
+    OREDiscountCurveBump, build_ore_sensitivity_market, bump_ore_discount_curve,
 )
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import ORESensitivityCurveSelection
 from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveBump, bump_ore_index_curve,
 )
@@ -58,6 +58,7 @@ def _nominal_ql(curve: DatedCurve):
 def build_source_inflation_risk_market(
     ore_xml: Path, *, include_cross_dependencies: bool = False,
     require_trades: bool = True,
+    curve_selection: ORESensitivityCurveSelection | None = None,
 ) -> SourceInflationRiskMarket:
     run = bind_source_file(Path(ore_xml), "ORE run")
     root = ET.fromstring(run.contents)
@@ -150,7 +151,8 @@ def build_source_inflation_risk_market(
             destination.setdefault(spec.key.qualifier, {})[spec.tenor] = pillars[spec.key]
     nominal = build_ore_sensitivity_market(
         simulation.path, source_market, curve_coupon_mode=True, required_index_names=tuple(forwarding),
-        aligned_discount_dates=aligned_discount, aligned_index_dates=aligned_index)
+        aligned_discount_dates=aligned_discount, aligned_index_dates=aligned_index,
+        curve_selection=curve_selection)
     grids = {}
     for trade in portfolio.trades:
         curve = trade.market.inflation_curve

@@ -119,7 +119,7 @@ def bump_ore_index_curve(state: ORESensitivityMarket,
     new_discounts = tuple(exp(-zero * time) for zero, time in zip(shifted, grid.times))
     curve = sensitivity_discount_curve(
         state.market.asof, grid.dates, new_discounts, grid.day_counter,
-        grid.allows_extrapolation, grid.fixing_calendar)
+        grid.allows_extrapolation, grid.fixing_calendar, state.interpolation)
     curves = dict(state.market.forwarding_curves)
     curves[bump.index] = curve
     grids = dict(state.index_curve_grids)

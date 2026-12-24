@@ -18,6 +18,9 @@ from ingot.adapters.report_inputs.market_risk_configured_inventory import (
 from ingot.adapters.risk_inputs.market_risk_equity_spot_inventory import (
     build_configured_equity_spot_inventory,
 )
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import (
+    LinearZeroPolicy, ORESensitivityCurveSelection,
+)
 from ingot.market_builders.future_helper import _exact_history
 from ingot.sensitivity.types import UnsupportedSensitivityError
 from tests.fixtures.test_source_roots import NATIVE_ROOT
@@ -120,14 +123,21 @@ def test_configured_inventory_worker_launch_is_bound_to_imported_package(monkeyp
     assert seen["command"][3] == module._WORKER_BOOTSTRAP
     assert str(package_root) not in module._WORKER_BOOTSTRAP
     assert seen["command"][4] == str(package_root)
-    assert seen["command"][-1] == str(package_root)
+    assert seen["command"][-2] == str(package_root)
+    assert seen["command"][-1] == ""
     assert "cwd" not in seen
     assert "env" not in seen
+
+    selection = ORESensitivityCurveSelection(
+        "a" * 64, "LinearZero", "FlatFwd", LinearZeroPolicy.RATES_ONLY_GRID_BOUNDED)
+    module.render_configured_factor_inventory(
+        tmp_path / "request.xml", curve_selection=selection)
+    assert seen["command"][-1] == "a" * 64 + "|LinearZero|FlatFwd|rates-only-grid-bounded"
 
 
 def test_inventory_worker_refuses_a_different_package_origin(capsys, tmp_path):
     worker = import_module(
         "ingot.adapters.report_inputs.market_risk_configured_inventory_worker")
-    result = worker.main([str(tmp_path / "request.xml"), "0", "0", str(tmp_path)])
+    result = worker.main([str(tmp_path / "request.xml"), "0", "0", str(tmp_path), ""])
     assert result == 3
     assert "origin does not match" in capsys.readouterr().err

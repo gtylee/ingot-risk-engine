@@ -19,6 +19,7 @@ from ingot.adapters.risk_inputs.ore_sensitivity_market import (
     OREDiscountCurveBump, ORESensitivityMarket, build_ore_sensitivity_market,
     bump_ore_discount_curve, ore_discount_zero_rate,
 )
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import ORESensitivityCurveSelection
 from ingot.adapters.risk_inputs.ore_index_sensitivity_market import (
     OREIndexCurveBump, bump_ore_index_curve, ore_index_zero_rate,
 )
@@ -69,6 +70,7 @@ def reprice_market_risk_rate_nodes(
     align_pillars: bool = False,
     par_sensitivity: bool = False,
     pricing_role: ResolvedMarketRole | None = None,
+    curve_selection: ORESensitivityCurveSelection | None = None,
 ) -> MarketRiskRateNodeRepricing:
     """Reprice selected swaps on configured discount and projection nodes.
 
@@ -121,7 +123,8 @@ def reprice_market_risk_rate_nodes(
         sensitivity_market = build_ore_sensitivity_market(
             simulation_market_file, source_market, curve_coupon_mode=curves_at_par,
             required_index_names=_selected_projection_dependencies(request, selected_trades),
-            aligned_discount_dates=discount_dates, aligned_index_dates=index_dates)
+            aligned_discount_dates=discount_dates, aligned_index_dates=index_dates,
+            curve_selection=curve_selection)
 
     shift_tenors: dict[tuple[str, str], tuple[str, ...]] = {}
     base_values: dict[RiskFactorKey, float] = {}
@@ -165,9 +168,17 @@ def reprice_market_risk_rate_nodes(
     evaluate_market_cashflows = prepare_cashflow_evaluator(request, cashflow_specs)
 
     def value_market(market) -> float:
-        with coupon_mode(use_at_par):
-            flows = evaluate_market_cashflows(market)
-            result = price(request.context, request.portfolio, flows, market)
+        try:
+            with coupon_mode(use_at_par):
+                flows = evaluate_market_cashflows(market)
+                result = price(request.context, request.portfolio, flows, market)
+        except RuntimeError as exc:
+            if (curve_selection is not None
+                    and curve_selection.interpolation == "LinearZero"
+                    and "past max curve time" in str(exc)):
+                raise UnsupportedSensitivityError(
+                    "grid-bounded LinearZero request needs a cashflow date beyond a configured curve node") from exc
+            raise
         missing = set(selected_trades).difference(result.npvs)
         if missing:
             raise UnsupportedSensitivityError(
@@ -219,8 +230,16 @@ def reprice_market_risk_rate_nodes(
         selected = snapshot.selected_market_role
 
         def par_quotes(nodes: Mapping[RiskFactorKey, float]) -> Mapping[RiskFactorKey, float]:
-            values, _ = par_quotes_and_pillars(
-                instruments, scenario_state(nodes).market, at_par=use_at_par)
+            try:
+                values, _ = par_quotes_and_pillars(
+                    instruments, scenario_state(nodes).market, at_par=use_at_par)
+            except RuntimeError as exc:
+                if (curve_selection is not None
+                        and curve_selection.interpolation == "LinearZero"
+                        and "past max curve time" in str(exc)):
+                    raise UnsupportedSensitivityError(
+                        "grid-bounded LinearZero par helper needs a date beyond a configured curve node") from exc
+                raise
             return values
 
         keys = tuple(base_values)

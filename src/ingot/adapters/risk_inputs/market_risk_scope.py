@@ -22,6 +22,7 @@ from ingot.adapters.risk_inputs.ore_market_risk_rates import (
 )
 from ingot.adapters.risk_inputs.ore_par_instruments import par_controls
 from ingot.adapters.risk_inputs.market_risk_sensitivity_scope import resolve_market_risk_sensitivity_scope
+from ingot.adapters.risk_inputs.ore_sensitivity_curve_selection import ORESensitivityCurveSelection
 from ingot.adapters.risk_inputs.ore_sensitivity_market import ORESensitivityMarket
 from ingot.domain import FXForward, RunRequest, Swap
 from ingot.errors import UnsupportedInputError
@@ -362,6 +363,7 @@ def reprice_market_risk_rates_scope(
 
 def reprice_resolved_rates_scope(
     scope: MarketRiskRatesScope, *, pricing_role: ResolvedMarketRole | None = None,
+    curve_selection: ORESensitivityCurveSelection | None = None,
 ) -> MarketRiskRatesValuation:
     result = reprice_market_risk_rate_nodes(
         scope.entrypoint, scope.request, shifts=scope.sensitivity.shifts, pricing_role=pricing_role,
@@ -371,7 +373,7 @@ def reprice_resolved_rates_scope(
         simulation_market_file=scope.sensitivity_market_file,
         cross_pairs=scope.sensitivity.cross_pairs,
         sensitivity_file=scope.sensitivity_file, align_pillars=scope.align_pillars,
-        par_sensitivity=scope.par_sensitivity,
+        par_sensitivity=scope.par_sensitivity, curve_selection=curve_selection,
     )
     return MarketRiskRatesValuation(result.source_market, scope, result.pricing, result.sensitivity_market, result.par)
 
