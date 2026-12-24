@@ -50,3 +50,16 @@ def reject_unowned_output_format(root: ET.Element, route: str) -> None:
     if na_string != "#N/A":
         raise ValueError(
             f"Setup/reportNaString={na_string!r} is not applied by the selected {route} report route")
+
+
+def write_setup_formatted_reports(result, output_dir, reports, *, root: ET.Element,
+                                   report_only_cashflows=()) -> None:
+    """Publish ordinary CSVs using the formatting contract parsed from Setup."""
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+    from ingot.reports.ore_csv import write_reports
+
+    request = read_ore_report_request(root)
+    write_reports(result, output_dir, reports,
+                  report_only_cashflows=report_only_cashflows,
+                  csv_separator=request.csv_separator,
+                  report_na_string=request.report_na_string)
