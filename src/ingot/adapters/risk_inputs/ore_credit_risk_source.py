@@ -132,7 +132,8 @@ class CreditRiskSource:
             raise UnsupportedInputError("credit risk source changed during calculation")
 
 
-def read_credit_risk_source(entrypoint: Path, *, require_contracts: bool = True):
+def read_credit_risk_source(entrypoint: Path, *, require_contracts: bool = True,
+                            allow_separate_sensitivity_engine: bool = False):
     source=Path(entrypoint).resolve();root=ET.parse(source).getroot()
     if root.tag!="ORE":raise UnsupportedInputError("ORE entrypoint required")
     setup=_params(root.find("Setup"));asof=_date(setup["asofDate"])
@@ -144,8 +145,16 @@ def read_credit_risk_source(entrypoint: Path, *, require_contracts: bool = True)
                         "fixingDataFile","portfolioFile","marketConfigFile","pricingEnginesFile")}
     paths.update(entrypoint=source,sensitivityFile=(folder/sensi["sensitivityConfigFile"]).resolve(),
                  simulationFile=(folder/sensi["marketConfigFile"]).resolve())
-    if sensi.get("pricingEnginesFile",setup["pricingEnginesFile"])!=setup["pricingEnginesFile"]:
-        raise UnsupportedInputError("credit risk sensitivity engine differs from ordinary pricing")
+    sensitivity_engine_name = sensi.get("pricingEnginesFile", setup["pricingEnginesFile"])
+    if sensitivity_engine_name != setup["pricingEnginesFile"]:
+        if require_contracts or not allow_separate_sensitivity_engine:
+            raise UnsupportedInputError("credit risk sensitivity engine differs from ordinary pricing")
+        sensitivity_engine_path = (folder / sensitivity_engine_name).resolve()
+        if not sensitivity_engine_path.is_file():
+            raise UnsupportedInputError("selected sensitivity pricing-engine source is unavailable")
+        # Configured inventory records selected source provenance only; the
+        # ordinary pricing engine remains the sole contract-pricing source.
+        paths["sensitivityPricingEnginesFile"] = sensitivity_engine_path
     role=resolve_market_roles(root,paths["marketConfigFile"])["pricing"]
     roles=resolve_market_roles(root,paths["marketConfigFile"])
     if roles["sensitivity"].objects!=role.objects:

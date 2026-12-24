@@ -14,7 +14,7 @@ from ingot.adapters.risk_inputs.ore_equity_risk_source import build_equity_risk_
 from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedInputError
 from ingot.risk_factors import QuoteKey, RiskFactorKey, OREFactorLabel
-from ingot.sensitivity.types import ResolvedShift
+from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +32,7 @@ class ConfiguredEquitySpot:
 class ConfiguredEquitySpotInventory:
     entries: tuple[ConfiguredEquitySpot, ...]
     omitted_factors: tuple[str, ...] = ()
+    unresolved_selected_factors: tuple[str, ...] = ()
 
 
 def build_configured_equity_spot_inventory(
@@ -54,7 +55,12 @@ def build_configured_equity_spot_inventory(
     sensitivity_role = roles.get("sensitivity", price_role)
     market_data = bind(source.request.market_data_file, "market data")
     asof = source.request.context.asof
-    entries, omitted = [], []
+    entries, omitted, unresolved_selected = [], [], []
+
+    def omit_selected(factor: str) -> None:
+        omitted.append(factor)
+        unresolved_selected.append(factor)
+
     configured = sensitivity.findall("./EquitySpots/EquitySpot")
     names = tuple((node.get("equity") or "").strip() for node in configured)
     if not all(names) or len(set(names)) != len(names):
@@ -70,32 +76,37 @@ def build_configured_equity_spot_inventory(
             continue
         refs = [role.objects["EquityCurves"].values.get(name, "")
                 for role in (price_role, sim_role, sensitivity_role)]
-        if not refs[0] or len(set(refs)) != 1:
+        if not any(refs):
+            # A configured factor with no role binding is not selected by
+            # this market. Native omits such dormant axes from its report.
             omitted.append(factor)
+            continue
+        if not refs[0] or len(set(refs)) != 1:
+            omit_selected(factor)
             continue
         parts = refs[0].split("/")
         if len(parts) != 3 or parts[0] != "Equity":
-            omitted.append(factor)
+            omit_selected(factor)
             continue
         _, currency, equity_id = parts
         try:
             selected = _selected_config(curve_config, "EquityCurves", "EquityCurve", equity_id)
-        except UnsupportedInputError:
-            omitted.append(factor)
+        except (UnsupportedInputError, UnsupportedSensitivityError):
+            omit_selected(factor)
             continue
         spot_id = (selected.findtext("SpotQuote") or "").strip()
         spot_parts = spot_id.split("/")
         if (len(spot_parts) != 4 or spot_parts[:2] != ["EQUITY", "PRICE"]
                 or spot_parts[3] != currency):
-            omitted.append(factor)
+            omit_selected(factor)
             continue
         quotes, duplicates = read_quotes(market_data.path, asof, {spot_id})
         if duplicates or spot_id not in quotes or not isfinite(quotes[spot_id]) or quotes[spot_id] <= 0:
-            omitted.append(factor)
+            omit_selected(factor)
             continue
         size, kind, scheme = _shift(node)
         if kind not in {"absolute", "relative"}:
-            omitted.append(factor)
+            omit_selected(factor)
             continue
         base = quotes[spot_id]
         effective_shift = base * size if kind == "relative" else size
@@ -108,4 +119,5 @@ def build_configured_equity_spot_inventory(
     config_digest = bind_source_file(config_source.path, "equity curve configuration").sha256
     if config_digest != config_source.sha256:
         raise UnsupportedInputError("equity curve configuration changed during inventory construction")
-    return ConfiguredEquitySpotInventory(tuple(entries), tuple(sorted(omitted)))
+    return ConfiguredEquitySpotInventory(
+        tuple(entries), tuple(sorted(omitted)), tuple(sorted(unresolved_selected)))

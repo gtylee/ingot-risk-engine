@@ -32,8 +32,22 @@ class MarketRiskOrdinaryCurvesReport:
     supported_columns: tuple[str, ...]
     unsupported_columns: tuple[str, ...]
     grid_rows: int
+    coverage_row_count: int
     full_report: bool
     blockers: tuple[str, ...]
+
+
+def _sample_discount_values(curve, grid):
+    """Sample a curve on the requested grid using its configured range policy."""
+    values = []
+    for _, day in grid:
+        date = ql.Date(day.day, day.month, day.year)
+        try:
+            values.append(float(curve.discount(date)))
+        except RuntimeError as exc:
+            return None, (f"source curve cannot provide requested grid date {day.isoformat()} "
+                          f"under its extrapolation policy: {exc}")
+    return tuple(values), ""
 
 
 def build_market_risk_ordinary_curves_report(
@@ -181,8 +195,13 @@ def build_market_risk_ordinary_curves_report(
             coverage.append(CurveReportCoverageRow(role, name, reference, False, reason))
             continue
 
-        values = tuple(float(curve.discount(ql.Date(day.day, day.month, day.year), True))
-                       for _, day in grid)
+        values, sampling_reason = _sample_discount_values(curve, grid)
+        if sampling_reason:
+            blockers.append(f"{role} {name} ({reference}): {sampling_reason}")
+            columns.append(CurveReportColumn(name, None, sampling_reason))
+            coverage.append(CurveReportCoverageRow(role, name, reference, False,
+                                                   sampling_reason))
+            continue
         columns.append(CurveReportColumn(name, values))
         column_sources = source_receipt
         quote_digest = source_curves.quote_sha256.get(reference)
@@ -207,7 +226,8 @@ def build_market_risk_ordinary_curves_report(
         raise ValueError("MarketRisk source changed during ordinary curves reporting")
     return MarketRiskOrdinaryCurvesReport(
         files, tuple(column.name for column in columns if column.values is not None),
-        tuple(column.name for column in columns if column.values is None), len(grid), full,
+        tuple(column.name for column in columns if column.values is None), len(grid),
+        len(coverage), full,
         tuple(blockers),
     )
 
