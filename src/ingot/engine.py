@@ -6,8 +6,7 @@ layer to expose generated files.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from enum import StrEnum
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
@@ -16,6 +15,8 @@ if TYPE_CHECKING:
     from ingot.reports.ore_cashflow import OreCashflowReportRow
 
 from ingot.adapters.ore_input import resolve_pricing_request
+from ingot.adapters.ordinary_curve_override_route import allow_ordinary_swap_curve_override
+from ingot.adapters.engine_capability_types import EngineCapabilityDispatch, EngineCapabilityStatus
 from ingot.adapters.ore_setup_overrides import (
     reject_unowned_output_format,
     reject_unsupported_setup_overrides,
@@ -39,29 +40,9 @@ from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
                            evaluate_cashflows,
                            CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
-from ingot.reports.ore_request import OreReportRequest
 
 if TYPE_CHECKING:
-    from ingot.adapters.minimal_setup_request import MinimalSetupRequest
     from ingot.adapters.ordinary_calendar_dispatch import OrdinaryCalendarInput
-
-
-class EngineCapabilityStatus(StrEnum):
-    NOT_APPLICABLE = "NOT_APPLICABLE"
-    RESOLVED = "RESOLVED"
-    INVALID_SUPPORTED = "INVALID_SUPPORTED"
-
-
-@dataclass(frozen=True, slots=True)
-class EngineCapabilityDispatch:
-    """One capability decision with a shared parsed report request."""
-
-    capability: str
-    status: EngineCapabilityStatus
-    request: MinimalSetupRequest | None = None
-    error: str | None = None
-    prepared_result: object | None = None
-    report_request: OreReportRequest | None = None
 
 
 def publish_resolved_report_route(dispatch: EngineCapabilityDispatch, output_dir: Path):
@@ -83,7 +64,7 @@ def dispatch_ore_capability(
     """
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
-    allow_curve_override = _allow_ordinary_swap_curve_override(Path(ore_xml), root)
+    allow_curve_override = allow_ordinary_swap_curve_override(Path(ore_xml), root)
     reject_unsupported_setup_overrides(
         root, allow_curve_config_override=allow_curve_override)
     from ingot.adapters.report_inputs.exposure_linear_xva_controls import requests_double_precision_xva
@@ -252,7 +233,7 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
             write_setup_formatted_reports(result, result.request.output_dir,
                                           result.request.reports, root=root)
         return result
-    if _allow_ordinary_swap_curve_override(Path(ore_xml), root):
+    if allow_ordinary_swap_curve_override(Path(ore_xml), root):
         reject_unsupported_setup_overrides(root, allow_curve_config_override=True)
     else:
         reject_unsupported_setup_overrides(root)
@@ -269,31 +250,6 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
         return _run_generic_resolved_calendar(
             ore_xml, root, calendar, publish_reports=publish_reports,
             **staged_rows)
-
-
-def _allow_ordinary_swap_curve_override(ore_xml: Path, root: ET.Element) -> bool:
-    """Admit only the proven one-swap deterministic pricing override route."""
-    setup = root.find("./Setup")
-    if setup is None:
-        return False
-    values = [node.text or "" for node in setup.findall("./Parameter[@name='curveConfigOverride']")]
-    if not values:
-        return False
-    if len(values) != 1 or not values[0].strip():
-        return False
-    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-    from ingot.adapters.ore_input import resolve_pricing_request
-    try:
-        report = read_ore_report_request(root)
-        if set(report.active_by_name) != {"npv", "cashflow"}:
-            return False
-        request, _ = resolve_pricing_request(ore_xml, root=root)
-    except (OSError, ValueError, ET.ParseError):
-        return False
-    return (len(request.portfolio) == 1 and isinstance(request.portfolio[0], Swap)
-            and request.portfolio_sources is None
-            and request.market_data_sources is None
-            and request.fixing_data_sources is None)
 
 
 def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
