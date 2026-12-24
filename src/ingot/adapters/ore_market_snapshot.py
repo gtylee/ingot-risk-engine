@@ -1,5 +1,6 @@
 """Resolve selected raw market quotes and roles into immutable snapshots."""
 from __future__ import annotations
+import csv
 from datetime import date, datetime
 import xml.etree.ElementTree as ET
 from hashlib import sha256
@@ -261,14 +262,23 @@ def load_market_snapshot(request: RunRequest, *,
             line = line.partition("#")[0].strip()
             if not line:
                 continue
-            fields = line.split()
+            comma_delimited = "," in line
+            if comma_delimited:
+                try:
+                    fields = next(csv.reader((line,), skipinitialspace=True))
+                except (csv.Error, StopIteration) as exc:
+                    raise ValueError(
+                        f"invalid comma-delimited market record on line {line_no}") from exc
+                fields = [field.strip() for field in fields]
+            else:
+                fields = line.split()
             if len(fields) != 3:
                 raise ValueError(f"invalid market record on line {line_no}: expected date, quote id, value")
             qdate, qid, value_text = fields
             if (qid not in required_quote_ids and not qid.startswith("FX/RATE/")
                     and not any(selector.coordinate(qid) is not None for selector in selected_volatility)):
                 continue
-            date_format = "%Y-%m-%d" if single_fixed and "-" in qdate else "%Y%m%d"
+            date_format = "%Y-%m-%d" if comma_delimited or single_fixed and "-" in qdate else "%Y%m%d"
             try:
                 qdate_obj = datetime.strptime(qdate, date_format).date()
             except ValueError as exc:
