@@ -12,6 +12,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index_from_map, find_index_override
 from ingot.domain import CapFloorTrade, FXForward, RunRequest, Swap
 from ingot.market_types import BuiltMarket, FXSpotConventionSpec, MarketSnapshot
+from ingot.market_builders.helper_fixings import selected_curve_history
 from .ql_conventions import _date, _source_calendar
 from .curves import _make_curve
 from .fixings import _project_asof_fixing
@@ -87,9 +88,10 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
             fixing_digest = snapshot.curve_specs[curve_id].calibration_fixing_sha256
             if fixing_digest is not None and fixing_digest != snapshot.source_sha256.get("fixing_data_file"):
                 raise UnsupportedInputError("calibration fixing source differs from selected market snapshot")
-            curves[curve_id] = _make_curve(
-                snapshot.asof, snapshot.curve_specs[curve_id], snapshot.quote_values,
-                dependency_curves=dependencies)
+            with selected_curve_history(snapshot.curve_specs[curve_id], request.fixing_selection):
+                curves[curve_id] = _make_curve(
+                    snapshot.asof, snapshot.curve_specs[curve_id], snapshot.quote_values,
+                    dependency_curves=dependencies)
             pending.remove(curve_id)
     discounts: dict[str, ql.YieldTermStructure] = {}
     forwards: dict[str, ql.YieldTermStructure] = {}
@@ -196,10 +198,29 @@ def _build_market_at_asof(request: RunRequest, snapshot: MarketSnapshot) -> Buil
     for pair, market_spot in snapshot.fx_spots.items():
         if snapshot.fx_spot_references.get(pair) != f"FX/{pair[0]}/{pair[1]}":
             raise UnsupportedInputError(f"FX spot object binding differs from raw quote pair {pair[0]}/{pair[1]}")
+        expected_direct = f"FX/RATE/{pair[0]}/{pair[1]}"
+        expected_inverse = f"FX/RATE/{pair[1]}/{pair[0]}"
+        source_key = snapshot.fx_spot_source_keys.get(pair, expected_direct)
+        if source_key not in (expected_direct, expected_inverse):
+            raise UnsupportedInputError(f"FX spot source key differs from selected pair {pair[0]}/{pair[1]}")
+        source_value = snapshot.quote_values.get(source_key)
+        if source_value is None or not (0.0 < source_value < float("inf")):
+            raise UnsupportedInputError(f"FX spot source quote is invalid for {pair[0]}/{pair[1]}")
+        effective_value = source_value if source_key == expected_direct else 1.0 / source_value
+        if effective_value != market_spot:
+            raise UnsupportedInputError(f"FX spot value differs from source quote for {pair[0]}/{pair[1]}")
         convention = snapshot.fx_spot_conventions.get(pair)
         if convention is None:
             raise UnsupportedInputError(
                 f"FX spot {pair[0]}/{pair[1]} lacks a resolved source convention")
+        provenance[f"fx-spot:{pair[0]}/{pair[1]}"] = {
+            "source_quote_id": source_key,
+            "source_quote_value": source_value,
+            "effective_quote_id": expected_direct,
+            "effective_quote_value": market_spot,
+            "inverted": source_key == expected_inverse,
+            "source_sha256": snapshot.source_sha256,
+        }
         fx_asof[pair] = normalize_fx_spot(request.context.asof, pair, market_spot,
                                           convention, discounts)
     return BuiltMarket(snapshot.asof, snapshot.base_currency, discounts, forwards,
@@ -217,8 +238,8 @@ def build_market_from_snapshot(request: RunRequest, snapshot: MarketSnapshot) ->
     """
     settings = ql.Settings.instance()
     old_date = settings.evaluationDate
-    settings.evaluationDate = _date(request.context.asof)
     try:
+        settings.evaluationDate = _date(request.context.asof)
         return _build_market_at_asof(request, snapshot)
     finally:
         settings.evaluationDate = old_date

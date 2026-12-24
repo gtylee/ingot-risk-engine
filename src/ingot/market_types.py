@@ -61,6 +61,7 @@ class MarketSnapshot:
     fx_spot_conventions: Mapping[tuple[str, str], FXSpotConventionSpec] = field(default_factory=dict)
     fixings: Mapping[tuple[str, date], float] = field(default_factory=dict)
     capfloor_stripping_curves: Mapping[str, str] = field(default_factory=dict)
+    fx_spot_source_keys: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.asof, datetime) or not isinstance(self.asof, date):
@@ -70,6 +71,7 @@ class MarketSnapshot:
                       "fx_spot_references", "source_sha256", "index_overrides",
                       "fx_spot_conventions", "fixings", "capfloor_stripping_curves"):
             object.__setattr__(self, field, MappingProxyType(dict(getattr(self, field))))
+        object.__setattr__(self, "fx_spot_source_keys", MappingProxyType(dict(self.fx_spot_source_keys)))
 
 
 @dataclass(frozen=True, slots=True)

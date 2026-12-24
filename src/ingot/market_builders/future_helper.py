@@ -79,6 +79,7 @@ def _needed_history(index, terms, asof, start, end):
 def _exact_history(index, fixing_values):
     original = index.timeSeries()
     rows = tuple(zip(original.dates(), original.values()))
+    primary_error = None
     try:
         # The helper clone shares the actual QL index name. Never inherit
         # a caller's unrelated history; only explicitly sourced fixes may
@@ -87,10 +88,32 @@ def _exact_history(index, fixing_values):
         if fixing_values:
             index.addFixings(list(fixing_values), list(fixing_values.values()))
         yield
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
-        index.clearFixings()
-        if rows:
-            index.addFixings([row[0] for row in rows], [row[1] for row in rows])
+        try:
+            index.clearFixings()
+            if rows:
+                # A request-scoped calendar can make an ambient fixing date
+                # invalid for the duration of this scope. QuantLib validates
+                # dates even when forceOverwrite=True, so temporarily restore
+                # only those saved dates as business days while replaying the
+                # exact journal, then put the scoped calendar state back.
+                calendar = index.fixingCalendar()
+                invalid_days = [day for day, _ in rows if not index.isValidFixingDate(day)]
+                try:
+                    for day in invalid_days:
+                        calendar.removeHoliday(day)
+                    index.addFixings([row[0] for row in rows], [row[1] for row in rows])
+                finally:
+                    for day in invalid_days:
+                        calendar.addHoliday(day)
+        except BaseException as restore_error:
+            if primary_error is None:
+                raise
+            primary_error.add_note(
+                f"QuantLib fixing-history restoration also failed: {restore_error!r}")
 
 
 @contextmanager

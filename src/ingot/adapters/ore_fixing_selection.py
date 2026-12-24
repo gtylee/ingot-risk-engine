@@ -99,7 +99,33 @@ def _from_bound_source(
         else:
             message = f"invalid fixing record: {detail}"
         raise UnsupportedInputError(message) from exc
-    return FixingSelection(asof, imply_today, cutoff, source.path, source.sha256, observations)
+    return FixingSelection(asof, imply_today, cutoff, source.path, source.sha256, observations,
+                           (source.path,), (source.sha256,))
+
+
+def select_bound_fixing_sources(
+    sources: tuple[BoundSourceFile, ...], *, asof: date,
+    imply_today: bool, cutoff: date | None,
+) -> FixingSelection:
+    """Select ordered fixing files with native first-eligible-row semantics."""
+    if not sources:
+        return _from_bound_source(None, asof=asof, imply_today=imply_today, cutoff=cutoff)
+    try:
+        raw_rows = read_raw_loader_rows(sources)
+        if any(not isfinite(row.value) for row in raw_rows):
+            raise ValueError("fixing source contains a non-finite value")
+        rows = read_fixing_snapshot(raw_rows, asof=asof,
+                                    imply_today=imply_today, cutoff=cutoff)
+        observations = tuple(FixingObservation(row.date, row.name, row.value) for row in rows)
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        detail = str(exc)
+        message = (detail if detail.startswith("duplicate fixing") else
+                   f"non-finite fixing: {detail}" if "non-finite" in detail else
+                   f"invalid fixing record: {detail}")
+        raise UnsupportedInputError(message) from exc
+    return FixingSelection(asof, imply_today, cutoff, sources[0].path, sources[0].sha256,
+                           observations, tuple(item.path for item in sources),
+                           tuple(item.sha256 for item in sources))
 
 
 def select_fixing_source(

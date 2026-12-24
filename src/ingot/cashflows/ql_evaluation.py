@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, field, asdict
 from datetime import date, datetime
+import logging
 from math import isfinite
 from pathlib import Path
 import json
@@ -14,6 +15,9 @@ import sys
 
 from ingot.conventions.indices import IndexOverrideSpec
 from ingot.conventions.calendar_adjustments import CalendarAdjustment
+
+
+_LOG = logging.getLogger(__name__)
 
 
 def _date(value: date, name: str) -> date:
@@ -294,11 +298,17 @@ def _isolated_worker(mode: str, payload: dict, label: str, expected: int) -> tup
     if process.returncode:
         raise ValueError(process.stderr.strip() or f"QuantLib {label} evaluation failed")
     try:
-        values = json.loads(process.stdout)["values"]
+        response = json.loads(process.stdout)
+        values = response["values"]
+        warnings = response.get("warnings", ())
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError(f"QuantLib {label} worker returned an invalid response") from exc
     if not isinstance(values, list) or len(values) != expected or any(not isinstance(row, dict) for row in values):
         raise ValueError(f"QuantLib {label} worker returned an incomplete batch")
+    if not isinstance(warnings, (list, tuple)) or any(not isinstance(row, str) for row in warnings):
+        raise ValueError(f"QuantLib {label} worker returned invalid diagnostics")
+    for warning in warnings:
+        _LOG.warning("QuantLib %s worker: %s", label, warning)
     return tuple(values)
 
 

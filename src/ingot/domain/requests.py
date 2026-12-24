@@ -9,6 +9,8 @@ from typing import Mapping
 from .context import ValuationContext
 from .fixings import FixingSelection
 from .trades import CapFloorTrade, FXForward, FXSwap, Swap, Trade
+from .source_manifest import (FixingDataFileManifest, MarketDataFileManifest,
+                              PortfolioFileManifest)
 from .validation import _text
 
 
@@ -39,6 +41,23 @@ class RunRequest:
     source_files: Mapping[str, Path] | None = None
     fixing_cutoff: date | None = None
     fixing_selection: FixingSelection | None = None
+    portfolio_sources: PortfolioFileManifest | None = None
+    market_data_sources: MarketDataFileManifest | None = None
+    fixing_data_sources: FixingDataFileManifest | None = None
+    include_past_cashflows: bool = False
+
+    def validate_sources_current(self) -> None:
+        """Reject source changes between binding, valuation and publication."""
+        if self.portfolio_sources is not None:
+            self.portfolio_sources.validate_current()
+        if self.market_data_sources is not None:
+            self.market_data_sources.validate_current()
+        if self.fixing_data_sources is not None:
+            self.fixing_data_sources.validate_current()
+        if (self.fixing_selection is not None
+                and not self.fixing_selection.source_is_unchanged()):
+            from ingot.errors import UnsupportedInputError
+            raise UnsupportedInputError("fixing source changed after request binding")
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -62,12 +81,34 @@ class RunRequest:
         if any(not name.strip() for name in source_files):
             raise ValueError("source file roles must be non-empty")
         object.__setattr__(self, "source_files", MappingProxyType(source_files))
+        if self.portfolio_sources is not None and not isinstance(self.portfolio_sources, PortfolioFileManifest):
+            raise ValueError("portfolio_sources must be a PortfolioFileManifest")
+        if self.portfolio_sources is not None:
+            typed_ids = tuple(trade.trade_id for trade in portfolio)
+            selected = set(typed_ids)
+            source_order = tuple(item for item in self.portfolio_sources.trade_ids
+                                 if item in selected)
+            if typed_ids != source_order:
+                raise ValueError("typed portfolio order differs from its source-file manifest")
+            if source_files.get("portfolioFile") != self.portfolio_sources.paths[0]:
+                raise ValueError("portfolioFile path differs from the ordered source manifest")
+            self.portfolio_sources.validate_current()
+        if self.market_data_sources is not None:
+            if source_files.get("marketDataFile") != self.market_data_sources.paths[0]:
+                raise ValueError("marketDataFile path differs from the ordered source manifest")
+            self.market_data_sources.validate_current()
+        if self.fixing_data_sources is not None:
+            if source_files.get("fixingDataFile") != self.fixing_data_sources.paths[0]:
+                raise ValueError("fixingDataFile path differs from the ordered source manifest")
+            self.fixing_data_sources.validate_current()
         object.__setattr__(self, "market_configuration", _text(self.market_configuration, "market_configuration"))
         if not isinstance(self.reports, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.reports.items()):
             raise ValueError("reports must map string report names to string output paths")
         object.__setattr__(self, "reports", dict(self.reports))
         if not isinstance(self.imply_todays_fixings, bool):
             raise ValueError("imply_todays_fixings must be bool")
+        if not isinstance(self.include_past_cashflows, bool):
+            raise ValueError("include_past_cashflows must be bool")
         if not isinstance(self.use_at_par_coupons_trades, bool):
             raise ValueError("use_at_par_coupons_trades must be bool")
         if not isinstance(self.use_at_par_coupons_curves, bool):
@@ -82,7 +123,10 @@ class RunRequest:
                     or selection.imply_todays_fixings != self.imply_todays_fixings
                     or selection.cutoff != self.fixing_cutoff
                     or selection.source_path != (None if self.fixing_data_file is None
-                                                 else self.fixing_data_file.resolve())):
+                                                 else self.fixing_data_file.resolve())
+                    or (self.fixing_data_sources is not None and
+                        (selection.source_paths != self.fixing_data_sources.paths
+                         or selection.source_hashes != self.fixing_data_sources.sha256))):
                 raise ValueError("fixing selection differs from RunRequest source or policy")
         settlements = dict(self.fx_settlement_dates or {})
         if (any(not isinstance(key, str) or not key.strip() for key in settlements)

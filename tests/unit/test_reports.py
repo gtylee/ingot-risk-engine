@@ -15,7 +15,7 @@ from ingot.reports.ore_csv import write_reports
 def sample_result():
     context = ValuationContext(date(2025, 1, 2), "EUR")
     leg = SwapLeg(True, "EUR", 1_000_000.0, "fixed", date(2025, 1, 2), date(2026, 1, 2),
-                  "1Y", "TARGET", "Following", "ModifiedFollowing", "Actual/365", fixed_rate=0.03)
+                  "1Y", "TARGET", "Following", "ModifiedFollowing", "Actual/365(Fixed)", fixed_rate=0.03)
     trade = Swap("S1", "BANK", "NS1", (leg,))
     flow = CompiledCashflow("S1", 0, 1, date(2026, 1, 2), date(2025, 1, 2), date(2026, 1, 2),
                             1.0, 1_000_000.0, -0.03, True, "EUR", 0.97)
@@ -160,3 +160,26 @@ def test_failed_csv_rollback_keeps_named_recovery_copies(tmp_path, monkeypatch):
     assert sentinel.read_bytes() == b"user file"
     assert {path.name: path.read_bytes()
             for path in tmp_path.glob(".ingot-csv-*/previous/*")} == prior
+
+
+def test_swap_csv_populates_accrued_without_changing_cashflow_identity_or_pv():
+    from dataclasses import replace
+    from io import StringIO
+
+    from ingot.reports.ore_csv import (
+        render_pricing_result_cashflow_csv, render_pricing_result_npv_csv,
+    )
+
+    base = sample_result()
+    (priced,) = base.cashflows
+    base = replace(base, cashflows=(replace(priced, flow=replace(priced.flow, coupon=0.03)),))
+    seasoned = replace(base, context=ValuationContext(date(2025, 7, 2), "EUR"))
+    def parse(result):
+        return list(csv.DictReader(StringIO(render_pricing_result_cashflow_csv(result))))
+
+    (original,), (accrued,) = parse(base), parse(seasoned)
+    assert original.pop("AccruedAmount") == "0"
+    # This report retains the signed, already-valued coupon from the passed result.
+    assert float(accrued.pop("AccruedAmount")) == pytest.approx(-30_000 * 181 / 365, abs=1e-9)
+    assert accrued == original
+    assert list(csv.DictReader(StringIO(render_pricing_result_npv_csv(seasoned))))[0]["NPV"] == "-29100"

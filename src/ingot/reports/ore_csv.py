@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ingot.cashflows.swap_accrual import signed_swap_coupon_accrual
 from ingot.domain import EvaluatedFXForward, PricingResult
 from ingot.domain import CapFloorTrade, FXForward, FXSwap, Swap
 from ingot.reports.ore_cashflow import (
@@ -54,6 +55,7 @@ def _render_npv(result: PricingResult) -> str:
 def _render_flows(
     result: PricingResult, *, evaluated_fx_forwards: tuple[EvaluatedFXForward, ...] = (),
     native_order: bool = False,
+    report_only_cashflows: tuple[OreCashflowReportRow, ...] = (),
 ) -> str:
     """Render evaluated signed swap flows and cap/floor optionlet rows."""
     rows: list[OreCashflowReportRow] = []
@@ -66,7 +68,8 @@ def _render_flows(
     for priced in result.cashflows:
         flow = priced.flow
         trade = trades_by_id[flow.trade_id]
-        is_projected = (trade.legs[flow.leg_no].leg_type == "float" and
+        leg = trade.legs[flow.leg_no]
+        is_projected = (leg.leg_type == "float" and
                         flow.fixing_date is not None and flow.fixing_date > result.context.asof)
         rows.append(OreCashflowReportRow(
             trade_id=flow.trade_id, trade_type="Swap", cashflow_no=flow.cashflow_no,
@@ -74,7 +77,8 @@ def _render_flows(
             flow_type="InterestProjected" if is_projected else "Interest",
             amount=priced.amount, currency=flow.currency, coupon=flow.coupon,
             accrual=flow.accrual, accrual_start=flow.accrual_start,
-            accrual_end=flow.accrual_end, accrued_amount=0.0,
+            accrual_end=flow.accrual_end,
+            accrued_amount=signed_swap_coupon_accrual(flow, leg, result.context.asof),
             fixing_date=flow.fixing_date, fixing_value=flow.fixing_value,
             notional=flow.notional, discount_factor=flow.discount_factor,
             present_value=priced.present_value,
@@ -133,6 +137,21 @@ def _render_flows(
         rows.sort(key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no))
     else:
         rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.cashflow_no))
+    if report_only_cashflows:
+        if (not isinstance(report_only_cashflows, tuple)
+                or any(not isinstance(row, OreCashflowReportRow) for row in report_only_cashflows)):
+            raise TypeError("report-only cashflows must be typed ORE rows")
+        existing = {(row.trade_id, row.leg_no, row.cashflow_no) for row in rows}
+        historical = {(row.trade_id, row.leg_no, row.cashflow_no)
+                      for row in report_only_cashflows}
+        if len(historical) != len(report_only_cashflows) or existing.intersection(historical):
+            raise ValueError("report-only cashflow identities collide with valued rows")
+        rows.extend(report_only_cashflows)
+        # Native cashflow reports are ordered by trade, leg, then coupon
+        # number. Report-only history and as-of rows must join the live rows
+        # at their contractual positions rather than being appended after all
+        # priced future coupons.
+        rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.leg_no, row.cashflow_no))
     return render_ore_cashflow_report(rows, number_format=OreCashflowNumberFormat.CORE)
 
 
@@ -154,13 +173,16 @@ def render_pricing_result_cashflow_csv(
                          native_order=native_order)
 
 
-def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str]) -> None:
+def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str], *,
+                  report_only_cashflows: tuple[OreCashflowReportRow, ...] = ()) -> None:
     """Render all requested CSVs before publishing them with rollback."""
     unsupported = set(reports) - {"npv", "cashflow", "flows"}
     if unsupported:
         raise ValueError(f"unsupported report(s): {', '.join(sorted(unsupported))}")
     from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
     if isinstance(result, ConfiguredEurSwapPricingResult):
+        if report_only_cashflows:
+            raise ValueError("report-only paid cashflows are not bound to this pricing route")
         from .ore_swap import render_ore_swap_reports
         source_swap = render_ore_swap_reports(result)
     else:
@@ -174,6 +196,7 @@ def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, st
         if path in rendered:
             raise ValueError(f"multiple reports target the same file: {path}")
         rendered[path] = source_swap[analytic] if source_swap is not None else (
-            _render_npv(result) if analytic == "npv" else _render_flows(result))
+            _render_npv(result) if analytic == "npv" else _render_flows(
+                result, report_only_cashflows=report_only_cashflows if analytic == "cashflow" else ()))
 
     publish_report_files(rendered)

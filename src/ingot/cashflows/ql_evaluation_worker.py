@@ -104,12 +104,19 @@ def _ibor_worker_data(data: dict) -> None:
                         (specs[0]["index_name"], specs[0].get("index_override")) for row in specs):
         raise ValueError("an IBOR batch must contain one named index")
     index = _ibor_index(specs[0]["index_name"], forwarding, specs[0].get("index_override"))
-    history = data["history"]
-    for day, rate in history.items():
+    source_history = data["history"]
+    history = {}
+    skipped_invalid = []
+    for day, rate in source_history.items():
         fixing = _date(day)
         if fixing > asof or (fixing == asof and data["today_fixing"] == "projected"):
             raise ValueError("historical fixing is beyond published fixing boundary")
+        if not index.isValidFixingDate(fixing):
+            skipped_invalid.append(
+                f"Skipping calendar-invalid selected fixing for {index.name()} on {fixing.ISO()}")
+            continue
         index.addFixing(fixing, rate)
+        history[day] = rate
 
     values = []
     for spec in specs:
@@ -156,7 +163,7 @@ def _ibor_worker_data(data: dict) -> None:
                                 if payment >= asof and
                                 (payment > asof or data["include_settled"]) else None),
         })
-    print(json.dumps({"values": values}))
+    print(json.dumps({"values": values, "warnings": skipped_invalid}))
 
 
 def _overnight_worker() -> None:

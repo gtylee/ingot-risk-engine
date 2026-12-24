@@ -64,11 +64,13 @@ def build_eur_usd_physical_market(request: RunRequest) -> BuiltMarket | None:
             or any(trade is not forwards[0] and not is_local_fixed(trade, "EUR")
                    for trade in request.portfolio)):
         return None
-
     role, _, _, spots = _selected_mappings(request)
     discount_role = role.objects["DiscountingCurves"]
     if discount_role.values.get("USD") != USD_DISCOUNT:
         return None
+    if request.market_data_sources is not None and len(request.market_data_sources.paths) > 1:
+        raise UnsupportedInputError(
+            "ordered multi-file marketDataFile is not supported for the USD-IN-EUR physical market")
     if discount_role.values.get("EUR") != EUR_DISCOUNT:
         raise UnsupportedInputError("USD-IN-EUR physical market requires the selected EUR-EONIA discount")
     if spots != {PAIR: "FX/EUR/USD"}:

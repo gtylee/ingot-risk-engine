@@ -19,7 +19,10 @@ def read_selected_fixings(request: RunRequest) -> FixingSelection:
     if selection is not None:
         if (selection.asof != asof or selection.imply_todays_fixings != imply_today
                 or selection.cutoff != cutoff
-                or selection.source_path != (None if path is None else Path(path).resolve())):
+                or selection.source_path != (None if path is None else Path(path).resolve())
+                or (getattr(request, "fixing_data_sources", None) is not None and
+                    (selection.source_paths != request.fixing_data_sources.paths
+                     or selection.source_hashes != request.fixing_data_sources.sha256))):
             raise UnsupportedInputError("bound fixing selection differs from request settings")
         if not selection.source_is_unchanged():
             raise UnsupportedInputError("fixing source changed after request binding")

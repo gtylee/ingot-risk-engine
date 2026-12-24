@@ -15,6 +15,11 @@ class UnsupportedRunConfiguration(ValueError):
     """A selected raw run setting is not represented by INGOT."""
 
 
+def npv_additional_results_disabled(kind: str, values: Mapping[str, str]) -> bool:
+    """Return whether an explicit NPV additional-results flag is an ORE no-op."""
+    return kind == "npv" and values.get("additionalResults") == "N"
+
+
 def _parameters(parent: ET.Element, label: str) -> dict[str, str]:
     result: dict[str, str] = {}
     if any(child.tag != "Parameter" for child in parent):
@@ -30,6 +35,7 @@ def _parameters(parent: ET.Element, label: str) -> dict[str, str]:
 
 def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Path,
                                *, analytic_scope: frozenset[str] | None = None,
+                               allow_past_cashflows: bool = False,
                                ) -> tuple[Mapping[str, ResolvedMarketRole], dict[str, str], str | None]:
     setup = root.find("Setup")
     markets = root.find("Markets")
@@ -69,9 +75,18 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
         if kind not in (analytic_scope if analytic_scope is not None else {"npv", "cashflow"}):
             raise UnsupportedRunConfiguration(f"active analytic {kind!r} is outside the initial pricing slice")
         allowed = {"active", "outputFileName"} | ({"baseCurrency"} if kind == "npv" else set())
+        if npv_additional_results_disabled(kind, values):
+            allowed.add("additionalResults")
+        if kind == "cashflow" and allow_past_cashflows:
+            allowed.add("includePastCashflows")
         extras = set(values) - allowed
         if extras:
             raise UnsupportedRunConfiguration(f"unrepresented active {kind} parameter(s): {sorted(extras)}")
+        if kind == "cashflow" and values.get("includePastCashflows", "N") not in (
+                {"N", "Y"} if allow_past_cashflows else {"N"}):
+            raise UnsupportedRunConfiguration(
+                "cashflow includePastCashflows supports only 'N'"
+                + (" or 'Y' on the ordinary swap cashflow-report route" if allow_past_cashflows else ""))
         filename = values.get("outputFileName", "")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.csv", filename):
             raise UnsupportedRunConfiguration(f"invalid {kind} report destination {filename!r}")
@@ -87,8 +102,8 @@ def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Pa
     return roles, reports, base_currency.upper() if base_currency else None
 
 
-def validate_ordinary_cashflow_events(setup: ET.Element, *, swaps_only: bool) -> None:
-    """Reject unsupported on-date inclusion instead of valuing an ex-payment swap."""
+def resolve_ordinary_swap_payment_policy(setup: ET.Element, *, swaps_only: bool) -> bool:
+    """Resolve ORE's effective on-date policy for the ordinary swap slice."""
     def option(name: str) -> bool | None:
         value = (setup.findtext(f"./Parameter[@name='{name}']") or "").strip()
         if not value:
@@ -102,14 +117,16 @@ def validate_ordinary_cashflow_events(setup: ET.Element, *, swaps_only: bool) ->
 
     today = option("includeTodaysCashFlows")
     reference = option("includeReferenceDateEvents")
-    if today is True:
-        raise UnsupportedRunConfiguration(
-            "ordinary pricing does not yet support Setup/includeTodaysCashFlows=Y")
     # An explicitly false cashflow flag overrides the reference-date event
     # setting in ORE's tested swap route. Do not infer that for other products.
-    if reference is True and not (swaps_only and today is False):
-        raise UnsupportedRunConfiguration(
-            "ordinary pricing does not yet support Setup/includeReferenceDateEvents=Y")
+    if not swaps_only:
+        if today is True:
+            raise UnsupportedRunConfiguration(
+                "ordinary Setup/includeTodaysCashFlows=Y is supported only for swap portfolios")
+        if reference is True:
+            raise UnsupportedRunConfiguration(
+                "ordinary Setup/includeReferenceDateEvents=Y is supported only for swap portfolios")
+    return today if today is not None else reference is True
 
 
 def validate_pricing_engines(setup: ET.Element, input_dir: Path, trade_types: set[str], *,

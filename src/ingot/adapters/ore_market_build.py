@@ -12,9 +12,10 @@ from ingot.sensitivity.coupon_mode import coupon_mode
 from .ore_market_snapshot import load_market_snapshot
 
 
-def build_source_bound_market(request: RunRequest, snapshot: MarketSnapshot) -> BuiltMarket:
+def build_source_bound_market(request: RunRequest, snapshot: MarketSnapshot, *,
+                              allow_inverse_fx_spots: bool = False) -> BuiltMarket:
     """Validate that a typed market snapshot still matches the raw ORE inputs."""
-    current = load_market_snapshot(request)
+    current = load_market_snapshot(request, allow_inverse_fx_spots=allow_inverse_fx_spots)
     if snapshot != current:
         raise UnsupportedInputError(
             "market snapshot differs from the currently selected role, configuration, or raw quotes")

@@ -31,10 +31,24 @@ class ConfiguredEurSwapPricingResult:
     def trades(self) -> tuple[str, ...]:
         return tuple(name for name, _, _ in self.request.counterparties)
 
+    def validate_sources_current(self) -> None:
+        """Reject raw input changes between pricing and report publication.
+
+        The pricing request binds paths and selected market roles. The result
+        owns the hashes captured for the actual valuation, so source
+        revalidation belongs here rather than on the request value.
+        """
+        if _source_hashes(self.request) != self.source_hashes:
+            raise ValueError("raw ORE swap inputs changed before report publication")
+
 
 def _source_hashes(request: ConfiguredEurSwapRequest) -> tuple[tuple[str, str], ...]:
-    return tuple((role, sha256(path.read_bytes()).hexdigest())
-                 for role, path in request.source_files)
+    hashes = []
+    for role, path in request.source_files:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"raw ORE swap source is not a regular file: {path.name}")
+        hashes.append((role, sha256(path.read_bytes()).hexdigest()))
+    return tuple(hashes)
 
 
 def _source_digest(graph_digest: str, hashes: tuple[tuple[str, str], ...]) -> str:

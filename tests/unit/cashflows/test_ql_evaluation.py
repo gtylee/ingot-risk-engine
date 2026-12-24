@@ -133,6 +133,30 @@ def test_missing_required_history_and_today_policy():
     assert projected.fixing != observed.fixing
 
 
+def test_ibor_worker_skips_only_calendar_invalid_rows_and_keeps_required_fixing_gate(caplog):
+    cashflow = HistoricalIborCashflow(
+        "EUR-EURIBOR-3M", date(2026, 3, 20), date(2026, 6, 22),
+        date(2026, 6, 22), 1_000_000, "Actual/360")
+    args = dict(asof=date(2026, 4, 1), forward_flat_rate=.025,
+                discount_flat_rate=.02, today_fixing="historical")
+    required = {date(2026, 3, 18): .03}
+    clean = _evaluate_historical_ibor(
+        cashflow, historical_fixings=required, **args)
+    with_invalid_calendar_row = _evaluate_historical_ibor(
+        cashflow,
+        historical_fixings={**required, date(2026, 3, 14): .099},
+        **args)
+    assert with_invalid_calendar_row == clean
+    assert with_invalid_calendar_row.fixing == pytest.approx(.03)
+    assert "calendar-invalid selected fixing" in caplog.text
+
+    # The calendar-invalid row is not a substitute for a missing, valid
+    # historical fixing required by the coupon.
+    with pytest.raises(ValueError, match="missing required historical fixing"):
+        _evaluate_historical_ibor(
+            cashflow, historical_fixings={date(2026, 3, 14): .099}, **args)
+
+
 def test_payment_date_boundary_is_explicit():
     cashflow = HistoricalIborCashflow("EUR-EURIBOR-3M", date(2026, 3, 20),
                                       date(2026, 6, 22), date(2026, 6, 22),
