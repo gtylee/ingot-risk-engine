@@ -91,6 +91,10 @@ def resolve_pricing_request(
     fixing_data = (fixing_sources.paths[0] if fixing_sources is not None else
                    fixing_paths[0] if fixing_paths else None)
     curve_config = _resolve(input_dir, _param(setup, "curveConfigFile"))
+    curve_override_name = _param(setup, "curveConfigOverride", "")
+    curve_override_source = (bind_source_file(
+        _resolve(input_dir, curve_override_name), "curveConfigOverride")
+        if curve_override_name else None)
     conventions = _resolve(input_dir, _param(setup, "conventionsFile"))
     market_config = _resolve(input_dir, _param(setup, "marketConfigFile"))
     portfolio_sources, portfolio_root = read_portfolio_file_list(
@@ -112,6 +116,8 @@ def resolve_pricing_request(
         "marketConfigFile": market_config,
         "portfolioFile": portfolio_file,
     }
+    if curve_override_source is not None:
+        source_files["curveConfigOverride"] = curve_override_source.path
     if fixing_data is not None:
         source_files["fixingDataFile"] = fixing_data
     pricing_engine_name = _param(setup, "pricingEnginesFile", "")
@@ -233,6 +239,10 @@ def resolve_pricing_request(
                       use_at_par_coupons_trades=use_at_par_coupons_trades,
                       use_at_par_coupons_curves=_use_at_par_coupons_curves(setup),
                       ore_file=ore_xml, source_files=source_files,
+                      curve_config_override_file=(None if curve_override_source is None
+                                                  else curve_override_source.path),
+                      curve_config_override_sha256=(None if curve_override_source is None
+                                                    else curve_override_source.sha256),
         portfolio_sources=source_manifest,
         market_data_sources=market_data_sources if len(market_data_sources.paths) > 1 else None,
         fixing_data_sources=(fixing_sources if fixing_sources is not None

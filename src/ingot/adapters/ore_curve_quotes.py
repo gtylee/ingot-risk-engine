@@ -8,6 +8,7 @@ from ingot.errors import UnsupportedInputError
 
 def resolve_quote_key_fields(
     quote_id: str, segment_type: str, curve_id: str, currency: str,
+    *, allow_curve_id_mismatch: bool = False,
 ) -> tuple[str, int | None, str | None, str | None, int | None, str | None,
            tuple[str, str] | None]:
     """Decode tenor and instrument fields from the selected ORE quote key."""
@@ -16,7 +17,8 @@ def resolve_quote_key_fields(
         raise UnsupportedInputError(f"selected quote {quote_id!r} has no tenor")
     if segment_type.lower() == "zero":
         if (len(parts) != 6 or parts[0].upper() != "ZERO" or parts[1].upper() != "RATE"
-                or parts[3] != curve_id):
+                or (parts[3] != curve_id and not allow_curve_id_mismatch)
+                or parts[2].upper() != currency):
             raise UnsupportedInputError(
                 f"zero quote {quote_id!r} does not bind to selected curve {curve_id}")
         return parts[-1], None, parts[4], None, None, None, None

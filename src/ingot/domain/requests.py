@@ -1,5 +1,6 @@
 """Validated immutable INGOT domain values."""
 from __future__ import annotations
+from hashlib import sha256
 from dataclasses import dataclass
 from datetime import date, datetime
 from math import isfinite
@@ -39,6 +40,8 @@ class RunRequest:
     use_at_par_coupons_curves: bool = True
     ore_file: Path | None = None
     source_files: Mapping[str, Path] | None = None
+    curve_config_override_file: Path | None = None
+    curve_config_override_sha256: str | None = None
     fixing_cutoff: date | None = None
     fixing_selection: FixingSelection | None = None
     portfolio_sources: PortfolioFileManifest | None = None
@@ -58,6 +61,13 @@ class RunRequest:
                 and not self.fixing_selection.source_is_unchanged()):
             from ingot.errors import UnsupportedInputError
             raise UnsupportedInputError("fixing source changed after request binding")
+        if self.curve_config_override_file is not None:
+            from ingot.errors import UnsupportedInputError
+            path = self.curve_config_override_file
+            if (path.is_symlink() or not path.is_file()
+                    or sha256(path.read_bytes()).hexdigest()
+                    != self.curve_config_override_sha256):
+                raise UnsupportedInputError("curveConfigOverride source changed after request binding")
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -77,10 +87,24 @@ class RunRequest:
             object.__setattr__(self, "fixing_data_file", Path(self.fixing_data_file))
         if self.ore_file is not None and not isinstance(self.ore_file, Path):
             object.__setattr__(self, "ore_file", Path(self.ore_file))
+        if self.curve_config_override_file is not None and not isinstance(
+                self.curve_config_override_file, Path):
+            object.__setattr__(self, "curve_config_override_file",
+                               Path(self.curve_config_override_file))
         source_files = {str(name): Path(path) for name, path in (self.source_files or {}).items()}
         if any(not name.strip() for name in source_files):
             raise ValueError("source file roles must be non-empty")
         object.__setattr__(self, "source_files", MappingProxyType(source_files))
+        if self.curve_config_override_file is None:
+            if self.curve_config_override_sha256 is not None or "curveConfigOverride" in source_files:
+                raise ValueError("curveConfigOverride source metadata is inconsistent")
+        else:
+            if (source_files.get("curveConfigOverride") != self.curve_config_override_file
+                    or not isinstance(self.curve_config_override_sha256, str)
+                    or len(self.curve_config_override_sha256) != 64
+                    or any(char not in "0123456789abcdef"
+                           for char in self.curve_config_override_sha256)):
+                raise ValueError("curveConfigOverride source metadata is incomplete")
         if self.portfolio_sources is not None and not isinstance(self.portfolio_sources, PortfolioFileManifest):
             raise ValueError("portfolio_sources must be a PortfolioFileManifest")
         if self.portfolio_sources is not None:

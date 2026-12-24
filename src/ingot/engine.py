@@ -83,7 +83,9 @@ def dispatch_ore_capability(
     """
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
-    reject_unsupported_setup_overrides(root)
+    allow_curve_override = _allow_ordinary_swap_curve_override(Path(ore_xml), root)
+    reject_unsupported_setup_overrides(
+        root, allow_curve_config_override=allow_curve_override)
     from ingot.adapters.report_inputs.exposure_linear_xva_controls import requests_double_precision_xva
 
     try:
@@ -222,6 +224,7 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
         raise ValueError(dispatch.error or "invalid supported ORE request")
     if dispatch.status is EngineCapabilityStatus.RESOLVED:
+        reject_unsupported_setup_overrides(ET.parse(Path(ore_xml)).getroot())
         reject_unowned_output_format(ET.parse(Path(ore_xml)).getroot(), dispatch.capability)
         if dispatch.capability in {"curvebuilding_discount_ratio", "original_cli_reports"}:
             _validate_ordered_list_sources(listed_sources)
@@ -239,9 +242,9 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
     """Run generic pricing."""
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
-    reject_unsupported_setup_overrides(root)
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
     if requires_fixing_aware_swap_contract(Path(ore_xml), root=root):
+        reject_unsupported_setup_overrides(root)
         from ingot.adapters.ore_swap_pricing import price_configured_eur_swaps
         result = price_configured_eur_swaps(Path(ore_xml))
         result.validate_sources_current()
@@ -249,6 +252,10 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
             write_setup_formatted_reports(result, result.request.output_dir,
                                           result.request.reports, root=root)
         return result
+    if _allow_ordinary_swap_curve_override(Path(ore_xml), root):
+        reject_unsupported_setup_overrides(root, allow_curve_config_override=True)
+    else:
+        reject_unsupported_setup_overrides(root)
     from ingot.adapters.ordinary_calendar_dispatch import bind_ordinary_calendar
 
     calendar = bind_ordinary_calendar(Path(ore_xml), root)
@@ -262,6 +269,31 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
         return _run_generic_resolved_calendar(
             ore_xml, root, calendar, publish_reports=publish_reports,
             **staged_rows)
+
+
+def _allow_ordinary_swap_curve_override(ore_xml: Path, root: ET.Element) -> bool:
+    """Admit only the proven one-swap deterministic pricing override route."""
+    setup = root.find("./Setup")
+    if setup is None:
+        return False
+    values = [node.text or "" for node in setup.findall("./Parameter[@name='curveConfigOverride']")]
+    if not values:
+        return False
+    if len(values) != 1 or not values[0].strip():
+        return False
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+    from ingot.adapters.ore_input import resolve_pricing_request
+    try:
+        report = read_ore_report_request(root)
+        if set(report.active_by_name) != {"npv", "cashflow"}:
+            return False
+        request, _ = resolve_pricing_request(ore_xml, root=root)
+    except (OSError, ValueError, ET.ParseError):
+        return False
+    return (len(request.portfolio) == 1 and isinstance(request.portfolio[0], Swap)
+            and request.portfolio_sources is None
+            and request.market_data_sources is None
+            and request.fixing_data_sources is None)
 
 
 def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,

@@ -4,12 +4,18 @@ from __future__ import annotations
 from xml.etree import ElementTree as ET
 
 
-def reject_unsupported_setup_overrides(root: ET.Element) -> None:
+def reject_unsupported_setup_overrides(
+        root: ET.Element, *, allow_curve_config_override: bool = False) -> None:
     """Reject active overrides that no selected Ingot route applies."""
     setup = root.find("Setup")
     if setup is None:
         return
     for name in ("curveConfigOverride", "conventionsOverride", "referenceDataOverride"):
+        if name == "curveConfigOverride" and allow_curve_config_override:
+            values = setup.findall(f"Parameter[@name='{name}']")
+            if len(values) > 1:
+                raise ValueError(f"duplicate ORE Setup parameter: {name}")
+            continue
         values = [node.text or "" for node in setup.findall(f"Parameter[@name='{name}']")]
         if len(values) > 1:
             raise ValueError(f"duplicate ORE Setup parameter: {name}")
