@@ -18,3 +18,35 @@ def reject_unsupported_setup_overrides(root: ET.Element) -> None:
             raise ValueError(
                 f"unsupported ORE Setup parameter {name}: "
                 f"the selected {label} override is not applied by Ingot")
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+    from ingot.reports.ore_request import OreOptionStatus
+
+    if root.findall("./Analytics/Analytic"):
+        request = read_ore_report_request(root)
+        for option in request.setup_options.values():
+            if option.status is OreOptionStatus.UNSUPPORTED:
+                raise ValueError(
+                    f"unsupported ORE Setup parameter {option.name}: {option.reason}")
+
+
+def reject_unowned_output_format(root: ET.Element, route: str) -> None:
+    """Refuse custom CSV conventions when a prepared publisher has no format owner."""
+    setup = root.find("./Setup")
+    nodes = setup.findall("./Parameter[@name='csvSeparator']") if setup is not None else []
+    if len(nodes) > 1:
+        raise ValueError("duplicate ORE Setup parameter: csvSeparator")
+    separator = (nodes[0].text or "").strip() if nodes else ","
+    if len(separator) != 1 or separator in {'"', "\\", "\r", "\n"}:
+        raise ValueError("Setup/csvSeparator must be one CSV-safe character")
+    if separator != ",":
+        raise ValueError(
+            f"Setup/csvSeparator={separator!r} is not applied by the selected {route} report route")
+    na_nodes = setup.findall("./Parameter[@name='reportNaString']") if setup is not None else []
+    if len(na_nodes) > 1:
+        raise ValueError("duplicate ORE Setup parameter: reportNaString")
+    na_string = (na_nodes[0].text or "").strip() if na_nodes else "#N/A"
+    if not na_string:
+        raise ValueError("Setup/reportNaString cannot be empty")
+    if na_string != "#N/A":
+        raise ValueError(
+            f"Setup/reportNaString={na_string!r} is not applied by the selected {route} report route")

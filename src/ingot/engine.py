@@ -224,6 +224,8 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
         raise ValueError(dispatch.error or "invalid supported ORE request")
     if dispatch.status is EngineCapabilityStatus.RESOLVED:
+        from ingot.adapters.ore_setup_overrides import reject_unowned_output_format
+        reject_unowned_output_format(ET.parse(Path(ore_xml)).getroot(), dispatch.capability)
         if dispatch.capability in {"curvebuilding_discount_ratio", "original_cli_reports"}:
             _validate_ordered_list_sources(listed_sources)
             return publish_resolved_report_route(dispatch, report_output_directory(Path(ore_xml)))
@@ -243,13 +245,18 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
     reject_unsupported_setup_overrides(root)
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+    report_request = read_ore_report_request(root)
+    csv_separator = report_request.csv_separator
+    report_na_string = report_request.report_na_string
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
     if requires_fixing_aware_swap_contract(Path(ore_xml), root=root):
         from ingot.adapters.ore_swap_pricing import price_configured_eur_swaps
         result = price_configured_eur_swaps(Path(ore_xml))
         result.validate_sources_current()
         if publish_reports:
-            write_reports(result, result.request.output_dir, result.request.reports)
+            write_reports(result, result.request.output_dir, result.request.reports,
+                          csv_separator=csv_separator, report_na_string=report_na_string)
         return result
     from ingot.adapters.ordinary_calendar_dispatch import bind_ordinary_calendar
 
@@ -258,15 +265,19 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
                    {"report_only_cashflows_out": report_only_cashflows_out})
     if calendar is None:
         return _run_generic_resolved_calendar(
-            ore_xml, root, None, publish_reports=publish_reports, **staged_rows)
+            ore_xml, root, None, publish_reports=publish_reports,
+            csv_separator=csv_separator, report_na_string=report_na_string, **staged_rows)
     with calendar.scope():
         return _run_generic_resolved_calendar(
-            ore_xml, root, calendar, publish_reports=publish_reports, **staged_rows)
+            ore_xml, root, calendar, publish_reports=publish_reports,
+            csv_separator=csv_separator, report_na_string=report_na_string, **staged_rows)
 
 
 def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
                                    calendar: OrdinaryCalendarInput | None, *,
                                    publish_reports: bool = True,
+                                   csv_separator: str = ",",
+                                   report_na_string: str = "#N/A",
                                    report_only_cashflows_out: list[OreCashflowReportRow] | None = None) -> PricingResult:
     request, roles = resolve_pricing_request(
         Path(ore_xml), root=root, allow_single_fixed=True, allow_past_cashflows=True)
@@ -365,5 +376,6 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
         report_only_cashflows_out.extend(report_only_rows)
     if publish_reports:
         write_reports(result, request.output_dir, request.reports,
-                      report_only_cashflows=report_only_rows)
+                      report_only_cashflows=report_only_rows,
+                      csv_separator=csv_separator, report_na_string=report_na_string)
     return result

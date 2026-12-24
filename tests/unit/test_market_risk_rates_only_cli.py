@@ -14,6 +14,44 @@ import pytest
 from ingot.cli import main
 
 
+def test_jacobian_plan_marks_output_jacobi_inert_without_par_sensitivity():
+    from xml.etree import ElementTree as ET
+
+    from ingot.adapters.report_inputs.market_risk_rates_only_cli import (
+        _jacobian_reports_requested,
+    )
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
+    no_par = read_ore_report_request(ET.fromstring("""
+      <ORE><Analytics><Analytic type="sensitivity">
+        <Parameter name="active">Y</Parameter>
+        <Parameter name="parSensitivity">N</Parameter>
+        <Parameter name="outputJacobi">YES</Parameter>
+      </Analytic></Analytics></ORE>
+    """))
+    risk = no_par.active_by_name["sensitivity"]
+    assert not _jacobian_reports_requested(no_par, risk)
+    assert no_par.option_contract("sensitivity", "outputJacobi").status.value == "native_inert"
+
+    par = read_ore_report_request(ET.fromstring("""
+      <ORE><Analytics><Analytic type="sensitivity">
+        <Parameter name="active">Y</Parameter>
+        <Parameter name="parSensitivity">Y</Parameter>
+        <Parameter name="outputJacobi">Y</Parameter>
+      </Analytic></Analytics></ORE>
+    """))
+    assert _jacobian_reports_requested(par, par.active_by_name["sensitivity"])
+
+    inactive = read_ore_report_request(ET.fromstring("""
+      <ORE><Analytics><Analytic type="sensitivity">
+        <Parameter name="active">N</Parameter>
+        <Parameter name="parSensitivity">N</Parameter>
+        <Parameter name="outputJacobi">Y</Parameter>
+      </Analytic></Analytics></ORE>
+    """))
+    assert "sensitivity" not in inactive.active_by_name
+
+
 def _single_trade_case(tmp_path, trade_id):
     fixtures = Path(__file__).resolve().parents[1] / "fixtures"
     examples = tmp_path / "Examples"

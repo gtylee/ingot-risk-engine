@@ -1,0 +1,80 @@
+{
+  "scope": "ordinary ORE NPV and cashflow report Setup contract",
+  "base_commit": "85134de1aaf743eb420a85ba46ce23aa46020e3e",
+  "branch": "codex/ore-setup-contract-wave",
+  "native": {
+    "ore_source_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+    "executable": "/Users/gordonlee/Documents/Engine/build/apple-make-relwithdebinfo-arm64/App/ore",
+    "sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4"
+  },
+  "candidate_cli": {
+    "command": "/tmp/ingot-ore-setup-contract-wave/.venv/bin/ingot Input/ore.xml",
+    "package": "ingot 0.2.1",
+    "python": "3.12.13",
+    "quantlib": "1.44",
+    "imported_source": "/tmp/ingot-ore-setup-contract-wave/src/ingot/__init__.py",
+    "exit": 0
+  },
+  "fixture": {
+    "source": "tests/fixtures/minimal_eur_swap/Input",
+    "trades": 1,
+    "native_cashflow_rows": 60,
+    "controls": [
+      "omitted Setup/csvSeparator",
+      "Setup/csvSeparator=;",
+      "Setup/reportNaString=NA"
+    ]
+  },
+  "csv_separator": {
+    "native_default": {
+      "npv.csv": "b6ba105ad5c25c7053e204bab10b45fdfb897af38a1b3c813065c926f9a35e16",
+      "flows.csv": "be72671575e80cf705dc782f0608639f3ed345948d4117b60cc4f957e643af43"
+    },
+    "native_semicolon": {
+      "npv.csv": "6f6314846021d76742a9aaa5197c89b5c1f1d3b1ef391a09b3e7287f62a36e3c",
+      "flows.csv": "fb053c2748d95eb3112c99ab0c2ab5d74c97eca41fb1b92655af81ac7f3f4b2d"
+    },
+    "ingot_default": {
+      "npv.csv": "87036ebc8d58d85e0200021a25d747fe6af7a6e0d0c982429e28c8e9023b7b1b",
+      "flows.csv": "4b08cadbc1c5e696a8d21cfb30cc534588bdc38b9d7f102ea71293fd7b13c582"
+    },
+    "ingot_semicolon": {
+      "npv.csv": "02a2759e6d9219ceeff418ec7c7a4cb9236816d59a8b8be7a78e7de748c5f718",
+      "flows.csv": "da2f2a166579b31ffeae5bd9b901c24e2f763d194339d7f79cb829c72afce1f2"
+    },
+    "quote_control": {
+      "value": "CounterParty=BANK;A",
+      "native_npv_sha256": "825b2af13e36223a886c144217edca31ea0fa65bf3f0c9936fad16c518679a1b",
+      "ingot_npv_sha256": "fa8c80aeff5be8c107c731a09237a82801970df1d99f753f35154dab508aca03",
+      "native_and_ingot_final_field": "\"BANK;A\""
+    },
+    "result": "Both native and candidate outputs parse to 13 NPV columns/1 row and 27 cashflow columns/60 rows. Parsed rows are unchanged within each engine when only the separator changes. Both quote a field containing the semicolon separator. In unit coverage, omitted and explicit comma settings render identical bytes."
+  },
+  "report_na_string": {
+    "configured": "NA",
+    "native": {
+      "npv.csv": "b6ba105ad5c25c7053e204bab10b45fdfb897af38a1b3c813065c926f9a35e16",
+      "flows.csv": "f1feaf385bc5562abfcece912af023155eaad3dc97b4b0c363fc7994ba2ab35c"
+    },
+    "ingot": {
+      "npv.csv": "87036ebc8d58d85e0200021a25d747fe6af7a6e0d0c982429e28c8e9023b7b1b",
+      "flows.csv": "48011ddf1f68c3f580764bb911fd6fcff922365247a775a7ef9c45affa4046bf"
+    },
+    "result": "Both engines emit NA in missing cashflow fields; no pricing change is claimed."
+  },
+  "focused_tests": {
+    "command": "pytest -q tests/unit/test_reports.py tests/unit/adapters/report_inputs/test_ore_request.py tests/unit/test_engine_setup_override_guard.py tests/unit/adapters/test_portfolio_file_list.py tests/unit/test_cli_original_reports.py tests/unit/test_market_risk_rates_only_cli.py::test_jacobian_plan_marks_output_jacobi_inert_without_par_sensitivity",
+    "passed": 64,
+    "skipped": 7,
+    "skip_reason": "pinned raw PythonORE ORE examples are unavailable in this checkout"
+  },
+  "prior_native_controls": [
+    "/tmp/ingot-stage1-selector-receipt.md: ordered portfolio/market-data/fixing source-selection evidence and native Markets/sensitivity inert control",
+    "/Users/gordonlee/Documents/Ingot Reviews/ORE XML compatibility audit - 2026-12-24.md: Setup baseCurrency precedence and source-list controls; pinned outputJacobi no-par matrix"
+  ],
+  "limits": [
+    "Custom CSV separator and report NA marker are consumed by ordinary NPV/cashflow output only; prepared routes without a shared format owner reject custom values.",
+    "Custom csvCommentReportHeader remains unsupported. Its pinned default # is classified native-inert.",
+    "This witness establishes report serialization behavior, not numeric report parity or whole-ORE output coverage."
+  ]
+}

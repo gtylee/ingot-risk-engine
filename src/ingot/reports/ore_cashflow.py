@@ -119,9 +119,10 @@ _NUMERIC_FIELDS = (
 )
 
 
-def _number(value: float | None, field: str, style: OreCashflowNumberFormat) -> str:
+def _number(value: float | None, field: str, style: OreCashflowNumberFormat,
+            na_string: str) -> str:
     if value is None:
-        return NA
+        return na_string
     if style is OreCashflowNumberFormat.SOURCE_FIXED:
         places = 4 if field in {"Amount", "AccruedAmount", "Notional"} else 10
         return format(float(value), f".{places}f")
@@ -142,6 +143,8 @@ def render_ore_cashflow_report(
     rows: Iterable[OreCashflowReportRow],
     *,
     number_format: OreCashflowNumberFormat,
+    delimiter: str = ",",
+    na_string: str = NA,
 ) -> str:
     """Render typed rows using the ORE cashflow column order and null marker."""
     if not isinstance(number_format, OreCashflowNumberFormat):
@@ -180,8 +183,8 @@ def render_ore_cashflow_report(
             "EffectiveCapVolatility": row.effective_cap_volatility,
         }
         output.append({
-            name: _number(value, name, number_format) if name in _NUMERIC_FIELDS else
-            (NA if value is None else value)
+            name: _number(value, name, number_format, na_string) if name in _NUMERIC_FIELDS else
+            (na_string if value is None else value)
             for name, value in values.items()
         })
-    return _csv(FLOW_COLUMNS, output)
+    return _csv(FLOW_COLUMNS, output, delimiter=delimiter)

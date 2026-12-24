@@ -9,7 +9,8 @@ from .ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
 from .ore_csv_schema import _maturity_time
 
 
-def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str, str]:
+def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult, *,
+                            delimiter: str = ",", na_string: str = "#N/A") -> dict[str, str]:
     if not isinstance(result, ConfiguredEurSwapPricingResult):
         raise TypeError("typed configured EUR swap pricing result required")
     request = result.request
@@ -61,7 +62,9 @@ def render_ore_swap_reports(result: ConfiguredEurSwapPricingResult) -> dict[str,
         raise ValueError("swap report unpaid coupon count differs from the priced contract")
     return {"npv": render_ore_npv_report(
                 npv_rows, number_format=OreNpvNumberFormat.SOURCE_FIXED,
+                delimiter=delimiter, na_string=na_string,
             ),
             "cashflow": render_ore_cashflow_report(
                 flow_rows, number_format=OreCashflowNumberFormat.SOURCE_FIXED,
+                delimiter=delimiter, na_string=na_string,
             )}

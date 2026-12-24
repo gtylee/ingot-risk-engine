@@ -12,7 +12,7 @@ from ingot.market.evaluation import evaluate_cashflows
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.risk_inputs.market_risk_scope import resolve_rates_scope, reprice_resolved_rates_scope
 from ingot.domain import Swap
-from ingot.reports.ore_request import OreReportRequest
+from ingot.reports.ore_request import OreOptionStatus, OreReportRequest, parse_ore_boolean
 from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedScenarioRuleError
 from ingot.ore_definitions.curves import CurvesRequest
@@ -77,6 +77,19 @@ def _supported_rate_closure(sensitivity_file: Path, currency: str, shifts) -> bo
     return True
 
 
+def _jacobian_reports_requested(report: OreReportRequest, risk) -> bool:
+    """Apply the native no-par inert rule before planning Jacobian artifacts."""
+    requested = parse_ore_boolean(risk.parameter("outputJacobi", "N"),
+                                  "sensitivity outputJacobi")
+    if not requested:
+        return False
+    par_enabled = parse_ore_boolean(risk.parameter("parSensitivity", "N"),
+                                    "sensitivity parSensitivity")
+    if not par_enabled:
+        return report.option_contract("sensitivity", "outputJacobi").status is not OreOptionStatus.NATIVE_INERT
+    return True
+
+
 def build_single_currency_rates_reports(source: Path, root: ET.Element, report: OreReportRequest):
     """Value one resolved source swap on the pricing and sensitivity markets."""
     selected = report.active_by_name
@@ -129,7 +142,7 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
         names["par"] = risk.parameter("parSensitivityOutputFile", "parsensitivity.csv")
     if "curves" in active:
         names["curves"] = selected["curves"].output_file("curves.csv")
-    if risk.parameter("outputJacobi", "N").casefold() in {"y", "yes", "1", "true"}:
+    if _jacobian_reports_requested(report, risk):
         names["jacobian"] = risk.parameter("jacobiOutputFile", "jacobi.csv")
         names["inverse"] = risk.parameter("jacobiInverseOutputFile", "jacobi_inverse.csv")
     names["inventory"] = "sensitivity_config.csv"

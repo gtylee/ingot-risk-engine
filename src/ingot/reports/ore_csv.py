@@ -24,7 +24,8 @@ from ingot.reports.ore_csv_schema import _maturity_time
 from ingot.reports.publication import publish_report_files
 
 
-def _render_npv(result: PricingResult) -> str:
+def _render_npv(result: PricingResult, *, delimiter: str = ",",
+                na_string: str = "#N/A") -> str:
     """Render one NPV row per trade using typed local/base valuations."""
     valuations = {valuation.trade_id: valuation for valuation in result.valuations}
     rows: list[OreNpvReportRow] = []
@@ -49,13 +50,16 @@ def _render_npv(result: PricingResult) -> str:
             notional_currency=notional_currency, notional_base=notional_base,
             netting_set=trade.netting_set, counterparty=trade.counterparty,
         ))
-    return render_ore_npv_report(rows, number_format=OreNpvNumberFormat.CORE_SIGNIFICANT)
+    return render_ore_npv_report(rows, number_format=OreNpvNumberFormat.CORE_SIGNIFICANT,
+                                 delimiter=delimiter, na_string=na_string)
 
 
 def _render_flows(
     result: PricingResult, *, evaluated_fx_forwards: tuple[EvaluatedFXForward, ...] = (),
     native_order: bool = False,
     report_only_cashflows: tuple[OreCashflowReportRow, ...] = (),
+    delimiter: str = ",",
+    na_string: str = "#N/A",
 ) -> str:
     """Render evaluated signed swap flows and cap/floor optionlet rows."""
     rows: list[OreCashflowReportRow] = []
@@ -152,7 +156,8 @@ def _render_flows(
         # at their contractual positions rather than being appended after all
         # priced future coupons.
         rows.sort(key=lambda row: (order.get(row.trade_id, 0), row.leg_no, row.cashflow_no))
-    return render_ore_cashflow_report(rows, number_format=OreCashflowNumberFormat.CORE)
+    return render_ore_cashflow_report(rows, number_format=OreCashflowNumberFormat.CORE,
+                                      delimiter=delimiter, na_string=na_string)
 
 
 def render_pricing_result_npv_csv(result: PricingResult) -> str:
@@ -176,6 +181,8 @@ def render_pricing_result_cashflow_csv(
 def render_report_contents(
     result: PricingResult, reports: dict[str, str], *,
     report_only_cashflows: tuple[OreCashflowReportRow, ...] = (),
+    csv_separator: str = ",",
+    report_na_string: str = "#N/A",
 ) -> dict[str, str]:
     """Render requested ordinary CSV contents without writing any files."""
     unsupported = set(reports) - {"npv", "cashflow", "flows"}
@@ -186,7 +193,8 @@ def render_report_contents(
         if report_only_cashflows:
             raise ValueError("report-only paid cashflows are not bound to this pricing route")
         from .ore_swap import render_ore_swap_reports
-        source_swap = render_ore_swap_reports(result)
+        source_swap = render_ore_swap_reports(
+            result, delimiter=csv_separator, na_string=report_na_string)
     else:
         source_swap = None
     rendered: dict[str, str] = {}
@@ -197,16 +205,20 @@ def render_report_contents(
         if filename.casefold() in {existing.casefold() for existing in rendered}:
             raise ValueError(f"multiple reports target the same file: {filename}")
         rendered[filename] = source_swap[analytic] if source_swap is not None else (
-            _render_npv(result) if analytic == "npv" else _render_flows(
-                result, report_only_cashflows=report_only_cashflows if analytic == "cashflow" else ()))
+            _render_npv(result, delimiter=csv_separator, na_string=report_na_string)
+            if analytic == "npv" else _render_flows(
+                result, report_only_cashflows=report_only_cashflows if analytic == "cashflow" else (),
+                delimiter=csv_separator, na_string=report_na_string))
     return rendered
 
 
 def write_reports(result: PricingResult, output_dir: Path, reports: dict[str, str], *,
-                  report_only_cashflows: tuple[OreCashflowReportRow, ...] = ()) -> None:
+                  report_only_cashflows: tuple[OreCashflowReportRow, ...] = (),
+                  csv_separator: str = ",", report_na_string: str = "#N/A") -> None:
     """Render all requested CSVs before publishing them with rollback."""
     rendered = {Path(output_dir) / name: content
                 for name, content in render_report_contents(
-                    result, reports, report_only_cashflows=report_only_cashflows).items()}
+                    result, reports, report_only_cashflows=report_only_cashflows,
+                    csv_separator=csv_separator, report_na_string=report_na_string).items()}
 
     publish_report_files(rendered)

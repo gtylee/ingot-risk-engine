@@ -13,6 +13,7 @@ from ingot.adapters.report_inputs.source_calibration_reports import CALIBRATION_
 from ingot.engine import EngineCapabilityStatus, report_output_directory
 from ingot.reports.publication import publish_report_files
 from ingot.reports.ore_cashflow import OreCashflowReportRow
+from ingot.reports.ore_request import OreReportRequest
 
 SCOPED_CALIBRATION_FILENAME = "todaysmarketcalibration_rates_scoped.csv"
 SCOPED_HELPER_CASHFLOWS_FILENAME = "todaysmarketcalibration_cashflows_rates_scoped.csv"
@@ -207,11 +208,12 @@ def stage_ordinary_cli_calibration(ore_xml: Path, root: ET.Element, dispatch,
                                  log_name=log_name or setup.get("logFile") or "log.txt")
 
 
-def ordinary_report_mapping(root: ET.Element) -> dict[str, str]:
+def ordinary_report_mapping(root: ET.Element,
+                            request: OreReportRequest | None = None) -> dict[str, str]:
     """Return the active ordinary analytic-to-filename mapping."""
     from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
-    request = read_ore_report_request(root)
+    request = request or read_ore_report_request(root)
     return {name: analytic.output_file("npv.csv" if name == "npv" else "flows.csv")
             for name, analytic in request.active_by_name.items()}
 
@@ -221,10 +223,19 @@ def publish_ordinary_with_calibration(result, root: ET.Element, output_dir: Path
                                       report_only_cashflows: tuple[OreCashflowReportRow, ...] = ()) -> None:
     """Atomically publish priced outputs and truthful scoped-calibration evidence."""
     from ingot.reports.ore_csv import render_report_contents
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
+    report_request = read_ore_report_request(root)
+    if (stage.status == "STAGED"
+            and (report_request.csv_separator != ","
+                 or report_request.report_na_string != "#N/A")):
+        raise ValueError(
+            "custom CSV Setup formatting is not applied to scoped calibration companion reports")
     rendered = render_report_contents(
-        result, ordinary_report_mapping(root),
-        report_only_cashflows=tuple(report_only_cashflows))
+        result, ordinary_report_mapping(root, report_request),
+        report_only_cashflows=tuple(report_only_cashflows),
+        csv_separator=report_request.csv_separator,
+        report_na_string=report_request.report_na_string)
     if stage.status == "STAGED":
         rendered[SCOPED_CALIBRATION_FILENAME] = stage.files["todaysmarketcalibration.csv"]
         rendered[SCOPED_HELPER_CASHFLOWS_FILENAME] = stage.files[

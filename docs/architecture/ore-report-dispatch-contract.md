@@ -31,3 +31,33 @@ configuration readers and bind quotes to their raw source records. For
 example, a fixed/float cross-currency adapter can request the USD 1D and 3M
 yield curves plus the USD/TRY FX role through this same route, without adding
 trade- or example-specific dispatch conditions.
+
+## Shared Setup and report options
+
+`OreReportRequest.setup_options` is a small request-scoped evidence ledger,
+not a claim to cover every ORE Setup field. Each row records the configured
+value, effective value, native default, status, owner, and reason. The current
+shared output contract is:
+
+| Option | Effective behavior | Status |
+| --- | --- | --- |
+| `Setup/csvSeparator` | Defaults to `,`; a configured single CSV-safe character is used by ordinary NPV and cashflow writers, including CSV quoting. | Consumed by the ordinary report writer. Prepared publishers and staged calibration companion CSVs without this delimiter owner reject a non-comma request before publication. |
+| `Setup/reportNaString` | Defaults to `#N/A`; configured text is used for missing NPV and cashflow fields. | Consumed by the ordinary report writer. Prepared publishers and staged calibration companion CSVs without this NA owner reject a custom value. |
+| `Setup/csvCommentReportHeader` | Pinned native default is `#`; a custom marker is not rendered by this Ingot boundary. | The default value is native-inert; a custom value is unsupported and rejected before publication. |
+| `sensitivity/outputJacobi=Y` with `parSensitivity=N` | Pinned PricingAnalytic emits no Jacobian or inverse artifacts in this context. | Explicitly native-inert; the no-par plan omits those outputs. |
+
+Omitted `csvSeparator` is the native comma default and retains the existing
+comma output bytes. `csvSeparator` changes only serialization; it does not
+change priced values. Unknown or active analytic options remain subject to
+their route's existing fail-closed checks. `active=N` does not select an
+analytic or publish its artifacts.
+
+File-list precedence is separate from parameter precedence. Portfolio,
+market-data, and fixing file members retain declaration order in the selected
+ordinary list routes; source manifests bind the ordered files and their
+content hashes. Duplicate Setup/analytic parameter names remain rejected as
+ambiguous even though native parameter maps can replace earlier assignments.
+The three Setup overrides `curveConfigOverride`, `conventionsOverride`, and
+`referenceDataOverride` remain explicitly unsupported in the ordinary merged
+dispatch until route-specific live and unused native controls establish an
+owner. Do not infer broader list or override support from these rows.

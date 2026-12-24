@@ -77,6 +77,9 @@ def _ordinary_run_inline(
         _validate_ordered_list_sources(listed_sources)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
+        if dispatch.status is EngineCapabilityStatus.RESOLVED:
+            from ingot.adapters.ore_setup_overrides import reject_unowned_output_format
+            reject_unowned_output_format(root, dispatch.capability)
         calibration_stage = stage_ordinary_cli_calibration(
             ore_xml, root, dispatch, isolated_calendar=isolated_calendar)
         configuration = _plan_ordinary_publication(
