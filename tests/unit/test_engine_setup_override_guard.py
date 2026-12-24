@@ -78,6 +78,46 @@ def test_direct_ordinary_pricing_guard_and_default_api_route(tmp_path: Path) -> 
     assert _reports(entry) == prior
 
 
+def test_unowned_csv_header_format_is_refused_before_reports_change(tmp_path: Path, capsys) -> None:
+    entry = _case(tmp_path)
+    run(entry)
+    prior = _reports(entry)
+    _activate_override(entry, "csvCommentReportHeader", "!")
+
+    with pytest.raises(ValueError, match="csvCommentReportHeader"):
+        run(entry)
+    assert main([str(entry)]) == 255
+    assert "csvCommentReportHeader" in capsys.readouterr().out
+    assert _reports(entry) == prior
+
+
+def test_installed_cli_csv_separator_preserves_report_rows(tmp_path: Path) -> None:
+    import csv
+    from io import StringIO
+
+    entry = _case(tmp_path)
+    assert main([str(entry)]) == 0
+    prior = _reports(entry)
+    baseline = {name: list(csv.reader(StringIO(content.decode()), delimiter=","))
+                for name, content in prior.items()}
+
+    _activate_override(entry, "csvSeparator", ";")
+    assert main([str(entry)]) == 0
+    semicolon = _reports(entry)
+    for name, content in semicolon.items():
+        rows = list(csv.reader(StringIO(content.decode()), delimiter=";"))
+        assert rows == baseline[name]
+
+
+def test_installed_cli_custom_na_marker_is_consumed(tmp_path: Path) -> None:
+    entry = _case(tmp_path)
+    _activate_override(entry, "reportNaString", "NA")
+    assert main([str(entry)]) == 0
+    flows = (entry.parent.parent / "Output/flows.csv").read_text()
+    assert ",NA," in flows
+    assert "#N/A" not in flows
+
+
 def test_explicit_compatibility_cli_rejects_unowned_override_before_output(
         tmp_path: Path) -> None:
     entry = _case(tmp_path)

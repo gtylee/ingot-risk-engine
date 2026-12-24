@@ -94,3 +94,62 @@ def test_setup_currency_precedes_npv_currency(setup, npv, expected):
       </Analytic></Analytics></ORE>
     """)
     assert read_ore_report_request(root).base_currency == expected
+
+
+def test_setup_option_contract_reports_consumed_inert_and_unsupported_values():
+    from ingot.reports.ore_request import OreOptionStatus
+
+    root = ET.fromstring("""
+      <ORE><Setup><Parameter name="csvSeparator">;</Parameter></Setup>
+        <Analytics><Analytic type="sensitivity">
+          <Parameter name="active">Y</Parameter>
+          <Parameter name="parSensitivity">N</Parameter>
+          <Parameter name="outputJacobi">Y</Parameter>
+        </Analytic></Analytics>
+      </ORE>
+    """)
+    request = read_ore_report_request(root)
+    csv = request.setup_options["csvSeparator"]
+    assert request.csv_separator == ";"
+    assert (csv.configured_value, csv.default_value, csv.status, csv.owner) == (
+        ";", ",", OreOptionStatus.CONSUMED, "ordinary NPV/cashflow CSV writer")
+    na = request.setup_options["reportNaString"]
+    assert (na.effective_value, na.default_value, na.status) == (
+        "#N/A", "#N/A", OreOptionStatus.CONSUMED)
+    jacobi = request.option_contract("sensitivity", "outputJacobi")
+    assert jacobi.status is OreOptionStatus.NATIVE_INERT
+    assert jacobi.reason.startswith("pinned native PricingAnalytic")
+
+    unsupported = read_ore_report_request(ET.fromstring("""
+      <ORE><Setup><Parameter name="csvCommentReportHeader">!</Parameter></Setup>
+        <Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter></Analytic></Analytics>
+      </ORE>
+    """)).setup_options["csvCommentReportHeader"]
+    assert unsupported.status is OreOptionStatus.UNSUPPORTED
+
+    native_default = read_ore_report_request(ET.fromstring("""
+      <ORE><Setup><Parameter name="csvCommentReportHeader">#</Parameter></Setup>
+        <Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter></Analytic></Analytics>
+      </ORE>
+    """)).setup_options["csvCommentReportHeader"]
+    assert native_default.status is OreOptionStatus.NATIVE_INERT
+
+
+@pytest.mark.parametrize("separator", ["", "ab", '"', "\\", "\n"])
+def test_setup_csv_separator_requires_one_csv_safe_character(separator):
+    xml = f"""<ORE><Setup><Parameter name="csvSeparator">{separator}</Parameter></Setup>
+        <Analytics><Analytic type="npv"><Parameter name="active">Y</Parameter></Analytic></Analytics></ORE>"""
+    with pytest.raises(OreReportRequestError, match="csvSeparator"):
+        _ = read_ore_report_request(ET.fromstring(xml)).csv_separator
+
+
+def test_native_boolean_contract_does_not_accept_unproven_case_variants():
+    root = ET.fromstring("""
+      <ORE><Analytics><Analytic type="sensitivity">
+        <Parameter name="active">Y</Parameter>
+        <Parameter name="parSensitivity">N</Parameter>
+        <Parameter name="outputJacobi">YeS</Parameter>
+      </Analytic></Analytics></ORE>
+    """)
+    with pytest.raises(OreReportRequestError, match="pinned ORE boolean token"):
+        read_ore_report_request(root).option_contract("sensitivity", "outputJacobi")

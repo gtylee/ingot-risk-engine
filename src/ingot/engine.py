@@ -16,6 +16,11 @@ if TYPE_CHECKING:
     from ingot.reports.ore_cashflow import OreCashflowReportRow
 
 from ingot.adapters.ore_input import resolve_pricing_request
+from ingot.adapters.ore_setup_overrides import (
+    reject_unowned_output_format,
+    reject_unsupported_setup_overrides,
+    write_setup_formatted_reports,
+)
 from ingot.adapters.ore_cli_publication import (
     _entrypoint_working_directory,
     report_output_directory,
@@ -34,7 +39,6 @@ from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
                            evaluate_cashflows,
                            CONTRACTUAL_PERIOD_FORWARD, NAMED_INDEX_FORWARD)
 from ingot.pricing import price
-from ingot.reports.ore_csv import write_reports
 from ingot.reports.ore_request import OreReportRequest
 
 if TYPE_CHECKING:
@@ -50,11 +54,7 @@ class EngineCapabilityStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class EngineCapabilityDispatch:
-    """One capability decision and the typed source analytic selection.
-
-    Report-driven adapters share ``report_request`` so the dispatcher, CLI,
-    and neighboring analytic lanes can consume the same parsed ORE selector.
-    """
+    """One capability decision with a shared parsed report request."""
 
     capability: str
     status: EngineCapabilityStatus
@@ -81,8 +81,6 @@ def dispatch_ore_capability(
     capability with invalid parameters returns ``INVALID_SUPPORTED`` and must
     fail closed instead of falling through to another engine path.
     """
-    from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
-
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
     reject_unsupported_setup_overrides(root)
@@ -224,6 +222,7 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
         raise ValueError(dispatch.error or "invalid supported ORE request")
     if dispatch.status is EngineCapabilityStatus.RESOLVED:
+        reject_unowned_output_format(ET.parse(Path(ore_xml)).getroot(), dispatch.capability)
         if dispatch.capability in {"curvebuilding_discount_ratio", "original_cli_reports"}:
             _validate_ordered_list_sources(listed_sources)
             return publish_resolved_report_route(dispatch, report_output_directory(Path(ore_xml)))
@@ -237,9 +236,7 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
 def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
                         publish_reports: bool = True,
                         report_only_cashflows_out: list[OreCashflowReportRow] | None = None):
-    """Run generic pricing after capability dispatch."""
-    from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
-
+    """Run generic pricing."""
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
     reject_unsupported_setup_overrides(root)
@@ -249,7 +246,8 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
         result = price_configured_eur_swaps(Path(ore_xml))
         result.validate_sources_current()
         if publish_reports:
-            write_reports(result, result.request.output_dir, result.request.reports)
+            write_setup_formatted_reports(result, result.request.output_dir,
+                                          result.request.reports, root=root)
         return result
     from ingot.adapters.ordinary_calendar_dispatch import bind_ordinary_calendar
 
@@ -258,10 +256,12 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
                    {"report_only_cashflows_out": report_only_cashflows_out})
     if calendar is None:
         return _run_generic_resolved_calendar(
-            ore_xml, root, None, publish_reports=publish_reports, **staged_rows)
+            ore_xml, root, None, publish_reports=publish_reports,
+            **staged_rows)
     with calendar.scope():
         return _run_generic_resolved_calendar(
-            ore_xml, root, calendar, publish_reports=publish_reports, **staged_rows)
+            ore_xml, root, calendar, publish_reports=publish_reports,
+            **staged_rows)
 
 
 def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
@@ -364,6 +364,6 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
     if report_only_cashflows_out is not None:
         report_only_cashflows_out.extend(report_only_rows)
     if publish_reports:
-        write_reports(result, request.output_dir, request.reports,
-                      report_only_cashflows=report_only_rows)
+        write_setup_formatted_reports(result, request.output_dir, request.reports,
+                                      root=root, report_only_cashflows=report_only_rows)
     return result

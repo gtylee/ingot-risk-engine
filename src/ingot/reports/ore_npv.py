@@ -45,9 +45,9 @@ class OreNpvReportRow:
             raise ValueError("ORE NPV values must be finite")
 
 
-def _number(value: float | None, places: int | None) -> str:
+def _number(value: float | None, places: int | None, na_string: str) -> str:
     if value is None:
-        return NA
+        return na_string
     if places is None:
         return format(float(value), ".15g")
     return format(float(value), f".{places}f")
@@ -57,6 +57,8 @@ def render_ore_npv_report(
     rows: Iterable[OreNpvReportRow],
     *,
     number_format: OreNpvNumberFormat,
+    delimiter: str = ",",
+    na_string: str = NA,
 ) -> str:
     """Render typed local/base valuations using the ORE NPV column order."""
     if not isinstance(number_format, OreNpvNumberFormat):
@@ -70,15 +72,15 @@ def render_ore_npv_report(
             "#TradeId": row.trade_id,
             "TradeType": row.trade_type,
             "Maturity": row.maturity.isoformat(),
-            "MaturityTime": _number(row.maturity_time, 6),
-            "NPV": _number(row.npv_local, 6 if fixed else None),
+            "MaturityTime": _number(row.maturity_time, 6, na_string),
+            "NPV": _number(row.npv_local, 6 if fixed else None, na_string),
             "NpvCurrency": row.npv_currency,
-            "NPV(Base)": _number(row.npv_base, 6 if fixed else None),
+            "NPV(Base)": _number(row.npv_base, 6 if fixed else None, na_string),
             "BaseCurrency": row.base_currency,
-            "Notional": _number(row.notional, 2 if fixed else None),
+            "Notional": _number(row.notional, 2 if fixed else None, na_string),
             "NotionalCurrency": row.notional_currency,
-            "Notional(Base)": _number(row.notional_base, 2 if fixed else None),
+            "Notional(Base)": _number(row.notional_base, 2 if fixed else None, na_string),
             "NettingSet": row.netting_set,
             "CounterParty": row.counterparty,
         })
-    return _csv(NPV_COLUMNS, output)
+    return _csv(NPV_COLUMNS, output, delimiter=delimiter)

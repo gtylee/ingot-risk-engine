@@ -50,6 +50,40 @@ def test_native_ore_report_headers_and_calculated_rows(tmp_path):
     assert flows[0]["EffectiveCapVolatility"] == "#N/A"
 
 
+def test_csv_separator_is_applied_with_csv_quoting_and_default_bytes_stay_identical(tmp_path):
+    from dataclasses import replace
+    from io import StringIO
+
+    from ingot.reports.ore_csv import render_report_contents
+
+    result = sample_result()
+    default = render_report_contents(result, {"npv": "npv.csv", "cashflow": "flows.csv"})
+    explicit_comma = render_report_contents(
+        result, {"npv": "npv.csv", "cashflow": "flows.csv"}, csv_separator=",")
+    assert explicit_comma == default
+
+    trade = replace(result.trades[0], counterparty="BANK;A")
+    delimited = replace(result, trades=(trade,))
+    semicolon = render_report_contents(
+        delimited, {"npv": "npv.csv", "cashflow": "flows.csv"}, csv_separator=";")
+    assert semicolon["npv.csv"].splitlines()[0] == ";".join(NPV_COLUMNS)
+    npv_rows = list(csv.DictReader(StringIO(semicolon["npv.csv"]), delimiter=";"))
+    assert len(npv_rows) == 1
+    assert npv_rows[0]["CounterParty"] == "BANK;A"
+    flow_rows = list(csv.DictReader(StringIO(semicolon["flows.csv"]), delimiter=";"))
+    assert len(flow_rows) == 1
+    assert flow_rows[0]["#TradeId"] == "S1"
+
+    output = tmp_path / "semicolon"
+    write_reports(delimited, output, {"npv": "npv.csv"}, csv_separator=";")
+    assert (output / "npv.csv").read_text().splitlines()[1].endswith('"BANK;A"')
+
+    custom_na = render_report_contents(
+        result, {"npv": "npv.csv", "cashflow": "flows.csv"}, report_na_string="NA")
+    assert "#N/A" not in custom_na["flows.csv"]
+    assert "NA" in custom_na["flows.csv"]
+
+
 def test_native_maturity_time_uses_actual_actual_isda():
     assert _maturity_time(date(2016, 2, 5), date(2036, 3, 3)) == pytest.approx(20.07377049180328)
 

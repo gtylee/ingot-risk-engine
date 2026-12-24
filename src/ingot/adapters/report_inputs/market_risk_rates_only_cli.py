@@ -12,7 +12,7 @@ from ingot.market.evaluation import evaluate_cashflows
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.risk_inputs.market_risk_scope import resolve_rates_scope, reprice_resolved_rates_scope
 from ingot.domain import Swap
-from ingot.reports.ore_request import OreReportRequest
+from ingot.reports.ore_request import OreOptionStatus, OreReportRequest, parse_ore_boolean
 from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedScenarioRuleError
 from ingot.ore_definitions.curves import CurvesRequest
@@ -77,6 +77,19 @@ def _supported_rate_closure(sensitivity_file: Path, currency: str, shifts) -> bo
     return True
 
 
+def _jacobian_reports_requested(report: OreReportRequest, risk) -> bool:
+    """Apply the native no-par inert rule before planning Jacobian artifacts."""
+    requested = parse_ore_boolean(risk.parameter("outputJacobi", "N"),
+                                  "sensitivity outputJacobi")
+    if not requested:
+        return False
+    par_enabled = parse_ore_boolean(risk.parameter("parSensitivity", "N"),
+                                    "sensitivity parSensitivity")
+    if not par_enabled:
+        return report.option_contract("sensitivity", "outputJacobi").status is not OreOptionStatus.NATIVE_INERT
+    return True
+
+
 def build_single_currency_rates_reports(source: Path, root: ET.Element, report: OreReportRequest):
     """Value one resolved source swap on the pricing and sensitivity markets."""
     selected = report.active_by_name
@@ -101,8 +114,11 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
         raise ValueError("rates-only MarketRisk requires one reporting-currency swap")
     if not ordinary.source_files["portfolioFile"].is_relative_to(ordinary.input_dir):
         raise ValueError("selected rates portfolio must remain within the selected ORE input directory")
-    if "sensitivity" not in roles or roles["pricing"].objects != roles["sensitivity"].objects:
-        raise ValueError("rates-only MarketRisk requires the same source objects in pricing and sensitivity")
+    if "sensitivity" not in roles:
+        raise ValueError("rates-only MarketRisk requires a resolved sensitivity selector")
+    # ORE's ordinary sensitivity baseline is priced with the pricing market;
+    # its bumped market is built from sensitivity.marketConfigFile. The
+    # top-level Markets/sensitivity selector is not consulted by this route.
     engines = report.setup_parameters.get("pricingEnginesFile")
     if risk.parameter("pricingEnginesFile", engines) != engines:
         raise ValueError("rates-only MarketRisk requires matching ordinary and sensitivity pricing engines")
@@ -122,14 +138,15 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     if report.setup_parameters.get("calendarAdjustment"):
         raise ValueError("rates-only MarketRisk does not support calendar overrides")
 
+    par_requested = risk.parameter("parSensitivity", "N").casefold() in {"y", "yes", "1", "true"}
     names = dict(ordinary.reports)
     names.update(raw=risk.parameter("sensitivityOutputFile", "sensitivity.csv"),
                  scenario=risk.parameter("scenarioOutputFile", "scenario.csv"))
-    if risk.parameter("parSensitivity", "N").casefold() in {"y", "yes", "1", "true"}:
+    if par_requested:
         names["par"] = risk.parameter("parSensitivityOutputFile", "parsensitivity.csv")
     if "curves" in active:
         names["curves"] = selected["curves"].output_file("curves.csv")
-    if risk.parameter("outputJacobi", "N").casefold() in {"y", "yes", "1", "true"}:
+    if _jacobian_reports_requested(report, risk):
         names["jacobian"] = risk.parameter("jacobiOutputFile", "jacobi.csv")
         names["inverse"] = risk.parameter("jacobiInverseOutputFile", "jacobi_inverse.csv")
     names["inventory"] = "sensitivity_config.csv"
@@ -158,8 +175,11 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     specs = compile_cashflow_specs(ordinary, index_overrides=market.index_overrides)
     priced = price(ordinary.context, ordinary.portfolio, evaluate_cashflows(ordinary, specs, market), market)
     result = valuation.pricing.result
-    deltas = valuation.par.delta_pnl if valuation.par is not None else {}
-    trade = NativeRateFxTradeRisk(trade.trade_id, valuation.pricing.currency, 1., result, deltas)
+    deltas = valuation.par.delta_pnl if par_requested and valuation.par is not None else {}
+    trade = NativeRateFxTradeRisk(
+        trade.trade_id, valuation.pricing.currency, 1., result, deltas,
+        par_shifts=None if par_requested else (),
+    )
     ccy = ordinary.context.base_currency
     files, artifacts = {}, []
 
@@ -178,10 +198,14 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
 
     complete_risk = (
         risk.parameter("optimiseRiskFactors", "N").casefold() in {"y", "yes", "1", "true"}
-        and valuation.scope.align_pillars and valuation.par is not None
+        and valuation.scope.align_pillars
+        and (not par_requested or valuation.par is not None)
         and _supported_rate_closure(valuation.scope.sensitivity_file, ccy, valuation.scope.sensitivity.shifts)
     )
-    reason = "" if complete_risk else "request-wide rates scenario and par helper closure is unavailable"
+    reason = "" if complete_risk else (
+        "request-wide rates scenario and par helper closure is unavailable"
+        if par_requested else "aligned rates raw and scenario closure is unavailable"
+    )
     status = "COMPLETE" if complete_risk else "PARTIAL"
     add("raw", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=False),
         status=status, reason=reason)
@@ -201,13 +225,15 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
                     "grid-bounded LinearZero inventory needs a date beyond a configured curve node") from exc
             raise
         add("inventory", inventory, status=status)
-        matrices = render_native_rate_fx_par_reports(
-            valuation.par.jacobian, valuation.par.base_rates, valuation.scope.sensitivity.shifts,
-            include_matrices="jacobian" in names)
-        for kind, key in (("quotes", "scenario_par_rates"), ("jacobian", "jacobi"),
-                          ("inverse", "jacobi_inverse")):
-            if kind in names:
-                add(kind, matrices[key], status=status)
+        if par_requested:
+            assert valuation.par is not None
+            matrices = render_native_rate_fx_par_reports(
+                valuation.par.jacobian, valuation.par.base_rates, valuation.scope.sensitivity.shifts,
+                include_matrices="jacobian" in names)
+            for kind, key in (("quotes", "scenario_par_rates"), ("jacobian", "jacobi"),
+                              ("inverse", "jacobi_inverse")):
+                if kind in names:
+                    add(kind, matrices[key], status=status)
     for kind, filename in names.items():
         if filename not in files:
             analytic = kind if kind in {"npv", "cashflow", "curves"} else "sensitivity"

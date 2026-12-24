@@ -176,7 +176,7 @@ def test_generic_pricing_can_defer_report_files_until_bundle_publication(tmp_pat
     monkeypatch.setattr(engine, "evaluate_cashflows", lambda *a, **k: ())
     monkeypatch.setattr(engine, "price", lambda *a, **k: priced)
     monkeypatch.setattr(engine, "PricingResult", lambda *args: "staged")
-    monkeypatch.setattr(engine, "write_reports",
+    monkeypatch.setattr(engine, "write_setup_formatted_reports",
                         lambda *a, **k: pytest.fail("staged route must not publish early"))
 
     result = engine._run_generic_resolved_calendar(

@@ -8,8 +8,8 @@ from ingot.adapters.report_inputs.market_risk_ordinary_partitions import (
     _append_ordinary_partition, ordinary_report_scope, price_ordinary_partitions,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-from ingot.adapters.report_inputs.market_risk_capfloor_ordinary import (
-    price_market_risk_ordinary_capfloors,
+from ingot.adapters.report_inputs.market_risk_capfloor_cli import (
+    build_capfloor_market_risk_cli_reports,
 )
 from ingot.adapters.report_inputs.market_risk_ordinary_curves import (
     build_market_risk_ordinary_curves_report,
@@ -252,78 +252,10 @@ def build_market_risk_cli_reports(source: Path):
         if (node.findtext("./Parameter[@name='active']") or "").strip().casefold()
         in {"y", "true", "1"}
     )
-    # Ordinary cap/floor valuation is a pricing-role route. Keep its result
-    # available without running the separate simulation/sensitivity builder.
+    # One cap/floor report owner composes pricing, raw, scenario and inventory outputs.
     if (source_trade_types == {"CapFloor"} and "sensitivity" in active_types
             and "npv" in active_types):
-        ordinary = price_market_risk_ordinary_capfloors(source)
-        report_request = read_ore_report_request(root)
-        files = {}
-        artifacts = []
-        requested_output_owners = {}
-        for node in root.findall("./Analytics/Analytic"):
-            if ((node.findtext("./Parameter[@name='active']") or "").strip().casefold()
-                    not in {"y", "true", "1"}):
-                continue
-            owner = (node.get("type") or "").strip()
-            for parameter in node.findall("./Parameter"):
-                if parameter.get("name") == "outputFileName" or (parameter.get("name") or "").endswith("OutputFile"):
-                    requested_output_owners.setdefault((parameter.text or "").strip().casefold(), set()).add(owner)
-        blocker = ("ordinary cap/floor pricing reports use the selected pricing market; "
-                   "simulation sensitivity remains deferred on this route")
-        for analytic in active_types:
-            if analytic in {"npv", "cashflow"} and analytic in report_request.active_by_name:
-                default_name = "npv.csv" if analytic == "npv" else "flows.csv"
-                filename = report_request.by_name[analytic].output_file(default_name)
-                if (not report_filename(filename)
-                        or requested_output_owners.get(filename.casefold(), set()) - {analytic}
-                        or filename.casefold() in {name.casefold() for name in files}):
-                    raise ValueError("ordinary cap/floor report destinations are unsafe or colliding")
-                if analytic == "npv":
-                    content = render_ore_npv_report(
-                        ordinary.npv_rows, number_format=OreNpvNumberFormat.SOURCE_FIXED)
-                    files[filename] = content
-                    artifacts.extend((
-                        {"name": f"analytic:{analytic}", "analytic": analytic,
-                         "requested": True, "status": "COMPLETE", "output_files": (filename,),
-                         "row_count": len(ordinary.npv_rows), "blockers": ()},
-                        {"name": f"analytic_output:{analytic}/{filename}", "analytic": analytic,
-                         "requested": True, "status": "COMPLETE", "output_files": (filename,),
-                         "row_count": len(ordinary.npv_rows), "blockers": ()},
-                    ))
-                else:
-                    flow_blocker = (
-                        "ordinary cap/floor cashflows are deferred: optionlet coupon/PV rows "
-                        "have not passed the existing native report tolerance gate")
-                    artifacts.extend((
-                        {"name": f"analytic:{analytic}", "analytic": analytic,
-                         "requested": True, "status": "DEFERRED", "output_files": (),
-                         "row_count": None, "blockers": (flow_blocker,)},
-                        {"name": f"analytic_output:{analytic}/{filename}", "analytic": analytic,
-                         "requested": True, "status": "DEFERRED", "output_files": (),
-                         "row_count": None, "blockers": (flow_blocker,)},
-                    ))
-            else:
-                artifacts.append({
-                    "name": f"analytic:{analytic}", "analytic": analytic,
-                    "requested": True, "status": "DEFERRED", "output_files": (),
-                    "row_count": None, "blockers": (blocker,),
-                })
-                node = next(row for row in root.findall("./Analytics/Analytic")
-                            if (row.get("type") or "").strip() == analytic)
-                for parameter in node.findall("./Parameter"):
-                    if (parameter.get("name") == "outputFileName"
-                            or (parameter.get("name") or "").endswith("OutputFile")):
-                        filename = (parameter.text or "").strip()
-                        artifacts.append({
-                            "name": f"analytic_output:{analytic}/{filename}",
-                            "analytic": analytic, "requested": True,
-                            "status": "DEFERRED", "output_files": (),
-                            "row_count": None, "blockers": (blocker,),
-                        })
-        return (files, active_types, False,
-                "ordinary cap/floor pricing market; sensitivity analytics deferred",
-                tuple(artifacts))
+        return build_capfloor_market_risk_cli_reports(source, root, active_types)
 
     nodes = [row for row in root.findall("./Analytics/Analytic") if row.get("type")=="sensitivity"
              and (row.findtext("./Parameter[@name='active']") or "").casefold() in {"y","true","1"}]

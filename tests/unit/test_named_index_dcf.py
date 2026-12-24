@@ -74,7 +74,8 @@ def test_default_and_engine_route_use_ore_at_par_coupons(monkeypatch):
     at_par_flows = evaluate_cashflows(request, specs, market,
                                       projection_mode=CONTRACTUAL_PERIOD_FORWARD)
     assert default_flows == at_par_flows
-    monkeypatch.setattr(engine, "write_reports", lambda *args, **kwargs: None)
+    monkeypatch.setattr(engine, "write_setup_formatted_reports",
+                        lambda *args, **kwargs: None)
     result = engine.run(RAW)
     assert result.valuations[0].npv_local == pytest.approx(9048.993867165575, abs=1e-9)
 
@@ -125,7 +126,8 @@ def test_engine_uses_coupon_mode_resolved_from_raw_request(tmp_path, monkeypatch
     request = read_request(ore)
     assert request.use_at_par_coupons_trades is False
 
-    monkeypatch.setattr(engine, "write_reports", lambda *args, **kwargs: None)
+    monkeypatch.setattr(engine, "write_setup_formatted_reports",
+                        lambda *args, **kwargs: None)
     result = engine.run(ore)
     assert result.valuations[0].npv_local == pytest.approx(9050.127674660887, abs=1e-9)
 

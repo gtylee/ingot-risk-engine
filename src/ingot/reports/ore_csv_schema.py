@@ -40,9 +40,13 @@ def _maturity_time(start: date, end: date) -> float:
     return fraction + (end - start).days / (366 if isleap(start.year) else 365)
 
 
-def _csv(columns: tuple[str, ...], rows: list[dict[str, object]]) -> str:
+def _csv(columns: tuple[str, ...], rows: list[dict[str, object]], *,
+         delimiter: str = ",") -> str:
+    if len(delimiter) != 1 or delimiter in {'"', "\\", "\r", "\n"}:
+        raise ValueError("ORE CSV delimiter must be one CSV-safe character")
     stream = io.StringIO(newline="")
-    writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="raise", lineterminator="\n")
+    writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="raise",
+                            lineterminator="\n", delimiter=delimiter)
     writer.writeheader()
     writer.writerows(rows)
     return stream.getvalue()
