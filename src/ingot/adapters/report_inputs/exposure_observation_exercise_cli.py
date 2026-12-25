@@ -155,7 +155,7 @@ def build_observation_exercise_cli_artifacts(source: Path):
     if (source.read_bytes() != raw
             or run.source_sha256.get("oreXml") != sha256(raw).hexdigest()):
         raise ValueError("observation report source entrypoint changed during valuation")
-    scoped = render_observation_exercise_scoped_reports(run)
+    scoped = render_observation_exercise_scoped_reports(run, stream_cubes=True)
     reports = {}
     excluded = dict(run.excluded)
     complete_nets = tuple(sorted(run.complete_netting_sets))

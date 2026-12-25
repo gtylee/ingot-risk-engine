@@ -301,6 +301,32 @@ def test_streaming_failure_leaves_previous_generation_and_user_files(tmp_path, f
     assert (output / "new.csv").is_symlink() if failure == "symlink" else not (output / "new.csv").exists()
 
 
+def test_late_stream_failure_rolls_back_previous_generation(tmp_path):
+    from ingot.reports.chunks import ReportChunks
+
+    output = tmp_path / "output"
+    first = {"npv.csv": "previous", "obsolete.csv": b"prior"}
+    publish_original_cli_reports(_bundle(tmp_path, first, complete=True), output)
+    receipt = (output / MANIFEST_FILENAME).read_bytes()
+    yielded = 0
+
+    def stream():
+        nonlocal yielded
+        for index in range(96):
+            yielded += 1
+            yield f"{index:03d},".encode() + b"x" * 32768 + b"\n"
+        raise OSError("injected late stream failure")
+
+    with pytest.raises(OSError, match="injected late stream failure"):
+        publish_original_cli_reports(_bundle(tmp_path, {
+            "npv.csv": "replacement", "raw.csv": ReportChunks(stream)}, complete=True), output)
+
+    assert yielded == 96
+    assert (output / MANIFEST_FILENAME).read_bytes() == receipt
+    _assert_current(output, first, complete=True)
+    assert not (output / "raw.csv").exists()
+
+
 def test_streaming_short_write_fails_before_commit(tmp_path, monkeypatch):
     from ingot.reports.chunks import ReportChunks
 
