@@ -17,8 +17,7 @@ def resolve_quote_key_fields(
         raise UnsupportedInputError(f"selected quote {quote_id!r} has no tenor")
     if segment_type.lower() == "zero":
         if (len(parts) != 6 or parts[0].upper() != "ZERO" or parts[1].upper() != "RATE"
-                or (parts[3] != curve_id and not allow_curve_id_mismatch)
-                or parts[2].upper() != currency):
+                or (parts[3] != curve_id and not allow_curve_id_mismatch)):
             raise UnsupportedInputError(
                 f"zero quote {quote_id!r} does not bind to selected curve {curve_id}")
         return parts[-1], None, parts[4], None, None, None, None
