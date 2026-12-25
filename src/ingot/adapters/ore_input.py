@@ -15,7 +15,7 @@ from .ore_run_validation import (UnsupportedRunConfiguration,
 from .ore_fixing_selection import fixing_cutoff_from_setup, select_bound_fixing_sources
 from .ore_ibor_fallback_guard import validate_ore_ibor_fallback_selection
 from .ore_fx_conventions import resolve_fx_trade_conventions, resolve_fx_trade_settlements
-from .ore_trade_input import (_parse_portfolio, _parse_portfolio_document,
+from .ore_trade_input import (_parse_portfolio_document,
                               _use_at_par_coupons_trades, _use_at_par_coupons_curves)
 from .product_inputs.ore_fx_forward import is_eur_usd_deliverable
 from .ore_xml import _date_ore, _param, _resolve, _xml
@@ -129,23 +129,18 @@ def resolve_pricing_request(
     if not reports:
         raise ValueError("at least one supported active analytic is required")
     include_asof_swap_payments = False
-    source_manifest = None
-    if len(portfolio_sources.paths) == 1:
-        portfolio = _parse_portfolio(
-            portfolio_file, trade_ids=trade_ids, conventions_file=conventions,
-            allow_empty=allow_empty_portfolio,
-            allow_single_fixed=allow_single_fixed and analytic_scope is None)
-    else:
-        portfolio = _parse_portfolio_document(
-            portfolio_root, conventions_file=conventions,
-            allow_empty=allow_empty_portfolio,
-            allow_single_fixed=allow_single_fixed and analytic_scope is None)
-        if tuple(trade.trade_id for trade in portfolio) != portfolio_sources.trade_ids:
-            raise UnsupportedInputError("typed portfolio differs from the ordered source-file manifest")
-        try:
-            portfolio_sources.validate_current()
-        except (OSError, ValueError) as exc:
-            raise UnsupportedInputError(str(exc)) from exc
+    ordered = len(portfolio_sources.paths) > 1
+    portfolio = _parse_portfolio_document(
+        portfolio_root, trade_ids=None if ordered else trade_ids,
+        conventions_file=conventions, allow_empty=allow_empty_portfolio,
+        allow_single_fixed=allow_single_fixed and analytic_scope is None)
+    if ordered and tuple(trade.trade_id for trade in portfolio) != portfolio_sources.trade_ids:
+        raise UnsupportedInputError("typed portfolio differs from the ordered source-file manifest")
+    try:
+        portfolio_sources.validate_current()
+    except (OSError, ValueError) as exc:
+        raise UnsupportedInputError(str(exc)) from exc
+    if ordered:
         if trade_ids is not None:
             if (not trade_ids and not allow_empty_portfolio
                     or any(not isinstance(item, str) or not item.strip() for item in trade_ids)
@@ -162,7 +157,6 @@ def resolve_pricing_request(
                 + ", ".join(f"{trade_id} ({path.name})"
                              for trade_id, path in portfolio_sources.duplicate_trade_ids),
                 RuntimeWarning, stacklevel=2)
-        source_manifest = portfolio_sources
     validate_ore_ibor_fallback_selection(setup, input_dir, asof, portfolio)
     try:
         if analytic_scope is None:
@@ -245,7 +239,7 @@ def resolve_pricing_request(
                                                   else curve_override_source.path),
                       curve_config_override_sha256=(None if curve_override_source is None
                                                     else curve_override_source.sha256),
-        portfolio_sources=source_manifest,
+        portfolio_sources=portfolio_sources if ordered else None,
         market_data_sources=market_data_sources if len(market_data_sources.paths) > 1 else None,
         fixing_data_sources=(fixing_sources if fixing_sources is not None
                              and len(fixing_sources.paths) > 1 else None),

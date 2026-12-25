@@ -27,9 +27,7 @@ def _portfolio_root(source: Path, root: ET.Element) -> ET.Element | None:
     portfolio_name = values.get("portfolioFile", "")
     if not portfolio_name:
         return None
-    manifest, portfolio_root = read_portfolio_file_list(portfolio_name, input_dir)
-    if len(manifest.paths) == 1:
-        return ET.parse(manifest.paths[0]).getroot()
+    _, portfolio_root = read_portfolio_file_list(portfolio_name, input_dir)
     return portfolio_root
 
 
