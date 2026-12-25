@@ -8,12 +8,14 @@ from types import MappingProxyType
 from typing import Mapping
 
 from ingot.adapters.scenario_inputs.exposure_observation_exercise import ObservationExerciseExposure
+from ingot.reports.chunks import ReportChunks, ReportContent, csv_chunks
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
 from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.reports.ore_cube import (
-    render_ore_cube_reports, stream_ore_paired_raw_cube, stream_ore_net_cube_with_collateral,
+    render_ore_cube_reports, stream_ore_cube_reports, stream_ore_paired_raw_cube,
+    stream_ore_net_cube_with_collateral,
 )
 
 
@@ -24,6 +26,27 @@ def _filter_rows(value: str, keep) -> str:
     writer.writerow(next(source))
     writer.writerows(row for row in source if keep(row))
     return result.getvalue()
+
+
+def _filter_report_chunks(value: ReportChunks, keep) -> ReportChunks:
+    """Apply the eager CSV filter in bounded batches without changing its dialect."""
+    def lines():
+        pending = ""
+        for block in value.iter_bytes():
+            parts = (pending + block.decode("utf-8")).splitlines(keepends=True)
+            pending = ""
+            if parts and not parts[-1].endswith("\n"):
+                pending = parts.pop()
+            yield from parts
+        if pending:
+            yield pending
+
+    def rows():
+        source = csv.reader(lines())
+        yield next(source)
+        yield from (row for row in source if keep(row))
+
+    return ReportChunks(lambda: csv_chunks(rows()))
 
 
 def render_recorded_bermudan_active_csa_side_reports(active):
@@ -37,7 +60,9 @@ def render_recorded_bermudan_active_csa_side_reports(active):
     return output
 
 
-def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure) -> Mapping[str, str]:
+def render_observation_exercise_scoped_reports(
+    run: ObservationExerciseExposure, *, stream_cubes: bool = False,
+) -> Mapping[str, ReportContent]:
     """Produce native-schema trade reports and complete netting sets only.
 
     Every filename is visibly scoped even if an individual report contains all
@@ -73,15 +98,24 @@ def render_observation_exercise_scoped_reports(run: ObservationExerciseExposure)
     }
     output["xva_observation_scoped.csv"] = _filter_rows(
         native["xva.csv"], lambda row: row[0] or row[1] in complete)
-    if active is None:
+    if active is None and stream_cubes:
+        raw, net = stream_ore_cube_reports(cube, run.assignments)
+    elif active is None:
         raw, net = render_ore_cube_reports(cube, run.assignments)
     else:
         paired = stream_ore_paired_raw_cube(cube, active.raw_closeout_cube, run.assignments, native_ties=True)
-        raw = b"".join(paired.iter_bytes()).decode("utf-8")
-        net = b"".join(stream_ore_net_cube_with_collateral(
-            cube, run.assignments, active.exposure_by_net, native_ties=True).iter_bytes()).decode("utf-8")
+        if stream_cubes:
+            raw = paired
+            net = stream_ore_net_cube_with_collateral(
+                cube, run.assignments, active.exposure_by_net, native_ties=True)
+        else:
+            raw = b"".join(paired.iter_bytes()).decode("utf-8")
+            net = b"".join(stream_ore_net_cube_with_collateral(
+                cube, run.assignments, active.exposure_by_net, native_ties=True).iter_bytes()).decode("utf-8")
     output["rawcube_observation_scoped.csv"] = raw
-    output["netcube_observation_scoped.csv"] = _filter_rows(net, lambda row: row[0] in complete)
+    output["netcube_observation_scoped.csv"] = (
+        _filter_report_chunks(net, lambda row: row[0] in complete)
+        if stream_cubes else _filter_rows(net, lambda row: row[0] in complete))
     output["observation_exercise_coverage.json"] = json.dumps({
         "scope": run.scope,
         "complete_portfolio": not run.excluded,
