@@ -27,6 +27,10 @@ def _write_gzip(path: Path, lines: list[str]) -> None:
     path.write_bytes(gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0))
 
 
+def _write_plain(path: Path, lines: list[str]) -> None:
+    path.write_bytes(("\n".join(lines) + "\n").encode())
+
+
 def _npv_lines(rows: list[str] | None = None) -> list[str]:
     return [
         "# asof       : 2025-01-02",
@@ -62,9 +66,10 @@ def _scenario_lines(rows: list[str] | None = None) -> list[str]:
     ]
 
 
-def test_reads_sparse_float_npv_cube_and_preserves_zero_cells(tmp_path):
+@pytest.mark.parametrize("wire_format", ("gzip", "native-text"))
+def test_reads_sparse_float_npv_cube_and_preserves_zero_cells(tmp_path, wire_format):
     path = tmp_path / "cube.csv.gz"
-    _write_gzip(path, _npv_lines())
+    (_write_gzip if wire_format == "gzip" else _write_plain)(path, _npv_lines())
 
     cube = read_ore_npv_cube(path)
 
@@ -98,20 +103,22 @@ def test_rejects_invalid_sparse_npv_rows(tmp_path, rows, message):
         read_ore_npv_cube(path)
 
 
-def test_reads_dense_aggregation_data_and_rejects_missing_or_duplicate_rows(tmp_path):
+@pytest.mark.parametrize("wire_format", ("gzip", "native-text"))
+def test_reads_dense_aggregation_data_and_rejects_missing_or_duplicate_rows(tmp_path, wire_format):
     path = tmp_path / "scenariodata.csv.gz"
-    _write_gzip(path, _scenario_lines())
+    write = _write_gzip if wire_format == "gzip" else _write_plain
+    write(path, _scenario_lines())
 
     data = read_ore_aggregation_scenario_data(path)
     assert data.keys == ((0, "EUR-EONIA"), (2, ""))
     assert data.values.tolist() == [[[0.01, 1.0], [0.02, 1.1]]]
     assert data.data_rows == 4
 
-    _write_gzip(path, _scenario_lines(["1,0,0,0.01", "1,0,1,1.0", "1,1,0,0.02"]))
+    write(path, _scenario_lines(["1,0,0,0.01", "1,0,1,1.0", "1,1,0,0.02"]))
     with pytest.raises(ValueError, match="every date/sample/key"):
         read_ore_aggregation_scenario_data(path)
 
-    _write_gzip(path, _scenario_lines([
+    write(path, _scenario_lines([
         "1,0,0,0.01", "1,0,1,1.0", "1,0,1,1.1", "1,1,1,1.1",
     ]))
     with pytest.raises(ValueError, match="strictly ordered"):
@@ -127,6 +134,25 @@ def test_rejects_truncated_metadata_and_invalid_gzip(tmp_path):
     path.write_bytes(b"\x1f\x8bgarbage")
     with pytest.raises(ValueError, match="gzip payload"):
         read_ore_npv_cube(path)
+
+    path.write_bytes(b"not an ORE cube")
+    with pytest.raises(ValueError, match="neither gzip nor native ORE text"):
+        read_ore_npv_cube(path)
+
+    path.write_bytes(b"# asof       : \xff\n")
+    with pytest.raises(ValueError, match="native ORE text is invalid"):
+        read_ore_npv_cube(path)
+
+
+def test_aggregation_reader_rejects_malformed_gzip_and_unrecognized_plain_text(tmp_path):
+    path = tmp_path / "scenariodata.csv.gz"
+    path.write_bytes(b"\x1f\x8bgarbage")
+    with pytest.raises(ValueError, match="gzip payload is invalid"):
+        read_ore_aggregation_scenario_data(path)
+
+    path.write_bytes(b"# this is not aggregation scenario data\n")
+    with pytest.raises(ValueError, match="neither gzip nor native ORE text"):
+        read_ore_aggregation_scenario_data(path)
 
 
 def test_npv_cube_serializes_once_deflated_marks_and_sparse_zero_future_marks(tmp_path):
