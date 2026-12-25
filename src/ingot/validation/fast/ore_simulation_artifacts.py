@@ -1,4 +1,4 @@
-"""Structural readers for ORE's gzip simulation intermediates at the pinned IO contract."""
+"""Structural readers for ORE simulation intermediates at the pinned IO contract."""
 from __future__ import annotations
 
 import csv
@@ -48,21 +48,27 @@ class OreAggregationScenarioData:
     data_rows: int
 
 
-def _decompress(path: Path, artifact: str) -> list[str]:
+def _read_artifact_lines(path: Path, artifact: str, native_text_header: bytes) -> list[str]:
     path = Path(path)
     if path.stat().st_size > _MAX_DECOMPRESSED_BYTES:
-        raise ValueError(f"{artifact} compressed file exceeds the size limit")
+        raise ValueError(f"{artifact} file exceeds the size limit")
     raw = path.read_bytes()
-    if not raw.startswith(b"\x1f\x8b"):
-        raise ValueError(f"{artifact} must be gzip compressed")
-    try:
-        with gzip.GzipFile(fileobj=BytesIO(raw), mode="rb") as stream:
-            payload = stream.read(_MAX_DECOMPRESSED_BYTES + 1)
-        if len(payload) > _MAX_DECOMPRESSED_BYTES:
-            raise ValueError(f"{artifact} exceeds the decompressed size limit")
-        text = payload.decode("utf-8")
-    except (OSError, EOFError, UnicodeError, zlib.error) as exc:
-        raise ValueError(f"{artifact} gzip payload is invalid") from exc
+    if raw.startswith(b"\x1f\x8b"):
+        try:
+            with gzip.GzipFile(fileobj=BytesIO(raw), mode="rb") as stream:
+                payload = stream.read(_MAX_DECOMPRESSED_BYTES + 1)
+            if len(payload) > _MAX_DECOMPRESSED_BYTES:
+                raise ValueError(f"{artifact} exceeds the decompressed size limit")
+            text = payload.decode("utf-8")
+        except (OSError, EOFError, UnicodeError, zlib.error) as exc:
+            raise ValueError(f"{artifact} gzip payload is invalid") from exc
+    else:
+        if not raw.startswith(native_text_header):
+            raise ValueError(f"{artifact} is neither gzip nor native ORE text")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeError as exc:
+            raise ValueError(f"{artifact} native ORE text is invalid") from exc
     return text.splitlines()
 
 
@@ -96,8 +102,9 @@ def _float32_from_serialized(value: str, parsed: float) -> float | None:
 
 
 def read_ore_npv_cube(path: Path) -> OreNpvCube:
-    """Read ORE cube_io.cpp's metadata-plus-sparse-value gzip format."""
-    lines = _decompress(path, "ORE NPVCube")
+    """Read ORE's metadata-plus-sparse-value cube (gzip or native text)."""
+    lines = _read_artifact_lines(
+        path, "ORE NPVCube", b"# asof       : ")
     if len(lines) < 13:
         raise ValueError("ORE NPVCube is truncated before its data section")
     cursor = 0
@@ -238,8 +245,9 @@ def read_ore_npv_cube(path: Path) -> OreNpvCube:
 
 
 def read_ore_aggregation_scenario_data(path: Path) -> OreAggregationScenarioData:
-    """Read ORE cube_io.cpp's dense aggregation-scenario-data gzip format."""
-    lines = _decompress(path, "ORE aggregation scenario data")
+    """Read ORE aggregation scenario data (gzip or native text)."""
+    lines = _read_artifact_lines(
+        path, "ORE aggregation scenario data", b"# dimDates   : ")
     if len(lines) < 5:
         raise ValueError("ORE aggregation scenario data is truncated")
     dim_dates = _positive_int(
@@ -316,7 +324,7 @@ def inspect_ore_simulation_artifact(path: Path, artifact_format: str) -> dict[st
     if artifact_format == "ore_npv_cube":
         cube = read_ore_npv_cube(path)
         return {
-            "format": "ORE NPVCubeWithMetaData gzip",
+            "format": "ORE NPVCubeWithMetaData (gzip or native text)",
             "status": "PASS",
             "asof": cube.asof.isoformat(),
             "id_count": len(cube.ids),
@@ -333,7 +341,7 @@ def inspect_ore_simulation_artifact(path: Path, artifact_format: str) -> dict[st
     if artifact_format == "ore_aggregation_scenario_data":
         data = read_ore_aggregation_scenario_data(path)
         return {
-            "format": "ORE AggregationScenarioData gzip",
+            "format": "ORE AggregationScenarioData (gzip or native text)",
             "status": "PASS",
             "date_count": data.dim_dates,
             "samples": data.dim_samples,
