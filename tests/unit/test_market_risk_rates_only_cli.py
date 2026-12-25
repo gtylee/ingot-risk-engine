@@ -240,8 +240,30 @@ def test_curve_config_override_is_consumed_by_supported_market_risk_rates_scope(
     assert main([str(entry)]) == 0
     output = entry.parent.parent / "Output/Sensi"
     filenames = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
-                 "parsensitivity.csv", "scenario_par_rates.csv")
-    baseline = {name: (output / name).read_bytes() for name in filenames}
+                 "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
+                 "jacobi_inverse.csv", "sensitivity_config.csv")
+
+    def generation():
+        reports = {name: (output / name).read_bytes() for name in filenames}
+        manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+        assert manifest["core_analytics_complete"] is True
+        assert manifest["complete"] is False
+        assert manifest["report_sha256"] == {
+            name: sha256(data).hexdigest() for name, data in reports.items()
+        }
+        calibration = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
+        assert calibration["requested"] is True
+        assert calibration["status"] == "DEFERRED"
+        assert calibration["deferred_files"] == ["todaysmarketcalibration.csv",
+                                                  "todaysmarketcalibration_cashflows.csv"]
+        assert calibration["output_files"] == []
+        assert not list(output.glob("todaysmarketcalibration*.csv"))
+        return reports, manifest
+
+    baseline, _ = generation()
+    for name, count in (("scenario.csv", 1491), ("sensitivity.csv", 67),
+                        ("parsensitivity.csv", 11)):
+        assert len((output / name).read_text().splitlines()) == count + 1
     # This exact supported EUR1D OIS quote removal is a positive native control:
     # it leaves native NPV flat but changes all risk-facing curve consumers.
     override = _override_curve(entry, "EUR1D", omit_quote="IR_SWAP/RATE/EUR/2D/1D/1Y")
@@ -253,7 +275,7 @@ def test_curve_config_override_is_consumed_by_supported_market_risk_rates_scope(
     assert request.curve_config_override_sha256 == override_hash
     assert snapshot.source_sha256["curve_config_override_file"] == override_hash
     assert main([str(entry)]) == 0
-    live = {name: (output / name).read_bytes() for name in filenames}
+    live, _ = generation()
     assert live["npv.csv"] != baseline["npv.csv"]  # tiny numerical zero changes sign only
     for name in ("flows.csv", "scenario.csv", "sensitivity.csv", "parsensitivity.csv",
                  "scenario_par_rates.csv"):
@@ -266,17 +288,24 @@ def test_curve_config_override_is_consumed_by_supported_market_risk_rates_scope(
     }.items():
         assert sha256(live[name]).hexdigest() == expected
 
+    # Restore the baseline in the same destination, proving the override is
+    # reversible and a prior generation is replaced cleanly.
+    _clear_curve_override(entry)
+    assert main([str(entry)]) == 0
+    restored, _ = generation()
+    assert restored == baseline
+
 
 def test_curve_config_override_market_risk_rejects_unsupported_interpolation_before_publish(
         rates_only_case, capsys):
     entry = rates_only_case
     assert main([str(entry)]) == 0
     output = entry.parent.parent / "Output/Sensi"
-    prior = {path.name: path.read_bytes() for path in output.glob("*.csv")}
+    prior = {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
     _override_curve(entry, "EUR1D", interpolation="Linear")
     assert main([str(entry)]) == 255
     assert "unsupported Discount/Linear interpolation" in capsys.readouterr().out
-    assert {path.name: path.read_bytes() for path in output.glob("*.csv")} == prior
+    assert {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()} == prior
 
 
 @pytest.mark.parametrize(("curve_id", "omit_quote", "override_id"), [
@@ -289,11 +318,20 @@ def test_curve_config_override_market_risk_unselected_and_unmatched_fallback(
     assert main([str(entry)]) == 0
     output = entry.parent.parent / "Output/Sensi"
     filenames = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
-                 "parsensitivity.csv", "scenario_par_rates.csv")
+                 "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
+                 "jacobi_inverse.csv", "sensitivity_config.csv")
     baseline = {name: (output / name).read_bytes() for name in filenames}
+    manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert manifest["report_sha256"] == {
+        name: sha256(data).hexdigest() for name, data in baseline.items()
+    }
     _override_curve(entry, curve_id, omit_quote=omit_quote, override_id=override_id)
     assert main([str(entry)]) == 0
     assert {name: (output / name).read_bytes() for name in filenames} == baseline
+    current_manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert current_manifest["report_sha256"] == manifest["report_sha256"]
+    calibration = next(a for a in current_manifest["artifacts"] if a["name"] == "market_calibration")
+    assert calibration["status"] == "DEFERRED"
 
 
 def _select_linear_zero(entry, destination):
