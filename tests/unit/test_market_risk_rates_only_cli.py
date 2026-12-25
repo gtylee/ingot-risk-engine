@@ -189,6 +189,146 @@ def _configure_case(entry, risk_active, toggle, destination):
     return path
 
 
+def _set_index_curve(entry, index, reference):
+    path = entry.parent / "todaysmarket.xml"
+    tree = ET.parse(path)
+    node = tree.find(f"./IndexForwardingCurves/Index[@name='{index}']")
+    assert node is not None
+    node.text = reference
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
+def _bump_market_quote(entry, quote, bump=0.0001):
+    source = ET.parse(entry).getroot()
+    market_name = source.findtext("./Setup/Parameter[@name='marketDataFile']")
+    market = (entry.parent / market_name).resolve()
+    lines = market.read_text().splitlines()
+    found = [i for i, line in enumerate(lines)
+             if line.startswith(f"20160205 {quote} ")]
+    assert len(found) == 1
+    index = found[0]
+    fields = lines[index].split()
+    fields[-1] = format(float(fields[-1]) + bump, ".12g")
+    lines[index] = " ".join(fields)
+    market.write_text("\n".join(lines) + "\n")
+
+
+def test_rates_only_market_risk_publishes_selected_source_calibration_and_role_swap(
+        tmp_path):
+    entry = _single_trade_case(tmp_path, "SWAP_EUR")
+    entry = _configure_case(entry, "Y", "Y", "selected-calibration")
+    output = entry.parent.parent / "Output/selected-calibration"
+    assert main([str(entry)]) == 0
+
+    calibration_path = output / "todaysmarketcalibration_rates_scoped.csv"
+    cashflows_path = output / "todaysmarketcalibration_cashflows_rates_scoped.csv"
+    coverage_path = output / "todaysmarketcalibration_coverage.json"
+    with calibration_path.open(newline="") as stream:
+        calibration = list(csv.DictReader(stream))
+    coverage = json.loads(coverage_path.read_text())
+    assert coverage["scope"].startswith("raw-source selected pricing-role")
+    assert coverage["selected_curve_references"] == [
+        "Yield/EUR/EUR1D", "Yield/EUR/EUR6M",
+    ]
+    assert {row["MarketObjectId"] for row in calibration} == {"EUR1D", "EUR6M"}
+    quote_rows = [row for row in calibration
+                  if row["MarketObjectId"] == "EUR6M"
+                  and row["ResultKey2"] == "IR_SWAP/RATE/EUR/2D/6M/10Y"]
+    assert {row["ResultId"] for row in quote_rows} >= {
+        "time", "zeroRate", "discountFactor", "mdQuote", "calibrationError", "forwardRate",
+    }
+    assert {row["ResultValue"] for row in quote_rows if row["ResultId"] == "mdQuote"} == {"0.00694800"}
+    helper_quote = next(row for row in coverage["curves"] if row["reference"] == "Yield/EUR/EUR6M")
+    evidence = next(row for row in helper_quote["helper_quote_evidence"]
+                    if row["quote_id"] == "IR_SWAP/RATE/EUR/2D/6M/10Y")
+    assert evidence["pillar_date"] == "2026-02-09"
+    assert evidence["market_quote"] == pytest.approx(0.006948, abs=1e-12)
+    assert evidence["implied_quote"] == pytest.approx(evidence["market_quote"], abs=1e-10)
+    with cashflows_path.open(newline="") as stream:
+        helper_flows = [row for row in csv.DictReader(stream)
+                        if row["MdLabel"] == "IR_SWAP/RATE/EUR/2D/6M/10Y"]
+    assert helper_flows
+    assert {row["LegNo"] for row in helper_flows} == {"0", "1"}
+    assert any(float(row["Amount"]) > 0 for row in helper_flows)
+    assert any(float(row["Amount"]) < 0 for row in helper_flows)
+    assert not (output / "todaysmarketcalibration.csv").exists()
+    assert not (output / "todaysmarketcalibration_cashflows.csv").exists()
+
+    core_names = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
+                  "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
+                  "jacobi_inverse.csv", "sensitivity_config.csv")
+    def selected_trade_reports():
+        result = {}
+        for name in ("npv.csv", "flows.csv", "sensitivity.csv", "parsensitivity.csv"):
+            with (output / name).open(newline="") as stream:
+                reader = csv.DictReader(stream)
+                rows = [row for row in reader if row.get("#TradeId") == "SWAP_EUR"]
+            result[name] = rows
+        return result
+
+    baseline_trade = selected_trade_reports()
+    baseline_risk = next(
+        row for row in csv.DictReader((output / "sensitivity.csv").open(newline=""))
+        if row["#TradeId"] == "SWAP_EUR"
+        and row["Factor_1"] == "IndexCurve/EUR-EURIBOR-6M/11/10Y"
+        and not row["Factor_2"])
+    assert baseline_risk["Delta"]
+
+    # An alternate curve quote is a no-op for the selected 6M trade.
+    _bump_market_quote(entry, "IR_SWAP/RATE/EUR/2D/3M/10Y")
+    assert main([str(entry)]) == 0
+    assert selected_trade_reports() == baseline_trade
+
+    # The selected 6M mapping can be switched to the same configured 3M curve.
+    _set_index_curve(entry, "EUR-EURIBOR-6M", "Yield/EUR/EUR3M")
+    assert main([str(entry)]) == 0
+    swapped = json.loads(coverage_path.read_text())
+    assert swapped["selected_curve_references"] == [
+        "Yield/EUR/EUR1D", "Yield/EUR/EUR3M",
+    ]
+    assert "EUR6M" not in {row["MarketObjectId"] for row in csv.DictReader(calibration_path.open(newline=""))}
+    assert selected_trade_reports()["npv.csv"] != baseline_trade["npv.csv"]
+    swapped_risk = next(
+        row for row in csv.DictReader((output / "sensitivity.csv").open(newline=""))
+        if row["#TradeId"] == "SWAP_EUR"
+        and row["Factor_1"] == "IndexCurve/EUR-EURIBOR-6M/11/10Y"
+        and not row["Factor_2"])
+    assert swapped_risk["Base NPV"] != baseline_risk["Base NPV"]
+
+
+@pytest.mark.parametrize("failure", ["missing-helper", "changed-source"])
+def test_selected_market_calibration_failure_keeps_prior_generation(
+        tmp_path, monkeypatch, failure):
+    entry = _configure_case(_single_trade_case(tmp_path, "SWAP_EUR"), "Y", "Y", "stable")
+    assert main([str(entry)]) == 0
+    output = entry.parent.parent / "Output/stable"
+    prior = {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
+
+    from ingot.adapters.report_inputs import source_calibration_reports as source_reports
+
+    original = source_reports.build_source_calibration_evidence
+
+    def fail_after_capture(paths, asof, role, selections):
+        evidence, blockers = original(paths, asof, role, selections)
+        if failure == "missing-helper":
+            from dataclasses import replace
+            selected = dict(evidence)
+            reference = "Yield/EUR/EUR6M"
+            selected[reference] = replace(
+                selected[reference], cashflows=(), cashflow_blocker="missing selected helper ledger")
+            return selected, blockers
+        market = paths["marketDataFile"]
+        text = market.read_text()
+        market.write_text(text.replace(
+            "20160205 IR_SWAP/RATE/EUR/2D/6M/10Y 0.006948",
+            "20160205 IR_SWAP/RATE/EUR/2D/6M/10Y 0.007048", 1))
+        return evidence, blockers
+
+    monkeypatch.setattr(source_reports, "build_source_calibration_evidence", fail_after_capture)
+    assert main([str(entry)]) == 255
+    assert {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()} == prior
+
+
 def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle(rates_only_case):
     inputs = rates_only_case.parent
     for name, risk_active, toggle, exit_code in (
@@ -214,16 +354,35 @@ def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle
             assert len(rows) == count and sha256(canonical).hexdigest() == expected, filename
         manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
         assert manifest["core_analytics_complete"] is True
-        assert manifest["complete"] == (toggle == "N")
+        assert manifest["complete"] is True
         assert manifest["complete"] == all(a["status"] == "COMPLETE" for a in manifest["artifacts"]
                                           if a["requested"])
         calibration = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
-        assert calibration["status"] == ("DEFERRED" if toggle is None else "NOT_REQUESTED")
+        assert calibration["status"] == ("COMPLETE" if toggle is None else "NOT_REQUESTED")
         assert calibration["requested"] == (toggle is None)
-        assert calibration["deferred_files"] == (["todaysmarketcalibration.csv",
-                                                  "todaysmarketcalibration_cashflows.csv"] if toggle is None else [])
-        assert calibration["output_files"] == []
-        assert not list(out.glob("todaysmarketcalibration*.csv"))
+        if toggle is None:
+            assert calibration["output_files"] == [
+                "todaysmarketcalibration_rates_scoped.csv",
+                "todaysmarketcalibration_cashflows_rates_scoped.csv",
+                "todaysmarketcalibration_coverage.json",
+            ]
+            assert set(manifest["report_sha256"]) == {
+                "npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
+                "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
+                "jacobi_inverse.csv", "sensitivity_config.csv",
+                "todaysmarketcalibration_rates_scoped.csv",
+                "todaysmarketcalibration_cashflows_rates_scoped.csv",
+                "todaysmarketcalibration_coverage.json",
+            }
+        else:
+            assert calibration["output_files"] == []
+            assert set(manifest["report_sha256"]) == {
+                "npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
+                "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
+                "jacobi_inverse.csv", "sensitivity_config.csv",
+            }
+        assert not (out / "todaysmarketcalibration.csv").exists()
+        assert not (out / "todaysmarketcalibration_cashflows.csv").exists()
         assert (out / "jacobi.csv").exists()
         for filename, count in (("scenario_par_rates.csv", 80),
                                 ("jacobi.csv", 869), ("jacobi_inverse.csv", 912),
@@ -241,7 +400,10 @@ def test_curve_config_override_is_consumed_by_supported_market_risk_rates_scope(
     output = entry.parent.parent / "Output/Sensi"
     filenames = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
                  "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
-                 "jacobi_inverse.csv", "sensitivity_config.csv")
+                 "jacobi_inverse.csv", "sensitivity_config.csv",
+                 "todaysmarketcalibration_rates_scoped.csv",
+                 "todaysmarketcalibration_cashflows_rates_scoped.csv",
+                 "todaysmarketcalibration_coverage.json")
 
     def generation():
         reports = {name: (output / name).read_bytes() for name in filenames}
@@ -253,11 +415,14 @@ def test_curve_config_override_is_consumed_by_supported_market_risk_rates_scope(
         }
         calibration = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
         assert calibration["requested"] is True
-        assert calibration["status"] == "DEFERRED"
-        assert calibration["deferred_files"] == ["todaysmarketcalibration.csv",
-                                                  "todaysmarketcalibration_cashflows.csv"]
-        assert calibration["output_files"] == []
-        assert not list(output.glob("todaysmarketcalibration*.csv"))
+        assert calibration["status"] == "COMPLETE"
+        assert calibration["output_files"] == [
+            "todaysmarketcalibration_rates_scoped.csv",
+            "todaysmarketcalibration_cashflows_rates_scoped.csv",
+            "todaysmarketcalibration_coverage.json",
+        ]
+        assert not (output / "todaysmarketcalibration.csv").exists()
+        assert not (output / "todaysmarketcalibration_cashflows.csv").exists()
         return reports, manifest
 
     baseline, _ = generation()
@@ -293,7 +458,21 @@ def test_curve_config_override_is_consumed_by_supported_market_risk_rates_scope(
     _clear_curve_override(entry)
     assert main([str(entry)]) == 0
     restored, _ = generation()
-    assert restored == baseline
+    for name in filenames:
+        if name == "todaysmarketcalibration_coverage.json":
+            before = json.loads(baseline[name])
+            after = json.loads(restored[name])
+            assert {key: value for key, value in before.items() if key != "source_sha256"} == {
+                key: value for key, value in after.items() if key != "source_sha256"
+            }
+            assert {key: value for key, value in before["source_sha256"].items()
+                    if key != "oreXml"} == {
+                key: value for key, value in after["source_sha256"].items()
+                if key != "oreXml"
+            }
+            assert after["source_sha256"]["oreXml"] == sha256(entry.read_bytes()).hexdigest()
+        else:
+            assert restored[name] == baseline[name], name
 
 
 def test_curve_config_override_market_risk_rejects_unsupported_interpolation_before_publish(
@@ -331,7 +510,7 @@ def test_curve_config_override_market_risk_unselected_and_unmatched_fallback(
     current_manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
     assert current_manifest["report_sha256"] == manifest["report_sha256"]
     calibration = next(a for a in current_manifest["artifacts"] if a["name"] == "market_calibration")
-    assert calibration["status"] == "DEFERRED"
+    assert calibration["status"] == "COMPLETE"
 
 
 def _select_linear_zero(entry, destination):

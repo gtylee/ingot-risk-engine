@@ -90,6 +90,27 @@ def _jacobian_reports_requested(report: OreReportRequest, risk) -> bool:
     return True
 
 
+def _selected_yield_references(trades, pricing_role) -> frozenset[str]:
+    """Resolve the selected swaps' actual pricing discount and index curves."""
+    discounts = pricing_role.objects["DiscountingCurves"].values
+    forwards = pricing_role.objects["IndexForwardingCurves"].values
+    references = set()
+    for trade in trades:
+        for leg in trade.legs:
+            reference = discounts.get(leg.currency)
+            if reference is None:
+                raise ValueError(f"pricing role lacks a discount curve for {leg.currency}")
+            references.add(reference)
+            if leg.index is not None:
+                reference = forwards.get(leg.index)
+                if reference is None:
+                    raise ValueError(f"pricing role lacks a forwarding curve for {leg.index}")
+                references.add(reference)
+    if not references:
+        raise ValueError("selected MarketRisk swap has no source yield-curve dependencies")
+    return frozenset(references)
+
+
 def build_single_currency_rates_reports(source: Path, root: ET.Element, report: OreReportRequest):
     """Value one resolved source swap on the pricing and sensitivity markets."""
     selected = report.active_by_name
@@ -129,7 +150,9 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     # ORE reads the companion flag even on an inactive curves analytic.
     curves = report.by_name.get("curves")
     curve_params = curves.parameters if curves else {}
-    calibration = CurvesRequest.from_parameters({**curve_params, "active": "Y"}).output_todays_market_calibration
+    calibration = (curves is not None and
+                   CurvesRequest.from_parameters({**curve_params, "active": "Y"})
+                   .output_todays_market_calibration)
     linear_zero_policy = (
         LinearZeroPolicy.RATES_ONLY_GRID_BOUNDED
         if set(active) == {"npv", "cashflow", "sensitivity"} and not calibration
@@ -152,7 +175,12 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     names["inventory"] = "sensitivity_config.csv"
     if "par" in names:
         names["quotes"] = "scenario_par_rates.csv"
-    calibration_files = ("todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv")
+    calibration_files = (
+        "todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv",
+        "todaysmarketcalibration_rates_scoped.csv",
+        "todaysmarketcalibration_cashflows_rates_scoped.csv",
+        "todaysmarketcalibration_coverage.json",
+    )
     destinations = (*names.values(), *calibration_files)
     if any(not report_filename(name) for name in destinations) or len(
         {name.casefold() for name in destinations}
@@ -175,6 +203,30 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     specs = compile_cashflow_specs(ordinary, index_overrides=market.index_overrides)
     priced = price(ordinary.context, ordinary.portfolio, evaluate_cashflows(ordinary, specs, market), market)
     result = valuation.pricing.result
+    calibration_result = None
+    if calibration:
+        selected_references = _selected_yield_references(ordinary.portfolio, roles["pricing"])
+        from ingot.adapters.report_inputs.source_calibration_reports import (
+            build_requested_source_calibration_reports,
+        )
+
+        calibration_result = build_requested_source_calibration_reports(
+            source,
+            pricing_configuration=roles["pricing"].requested_configuration,
+            required_references=selected_references,
+            include_inactive_curves_analytic=True,
+        )
+        if calibration_result is None or not calibration_result.complete:
+            blockers = (() if calibration_result is None else tuple(
+                row.get("reason", "selected helper evidence is incomplete")
+                for row in calibration_result.coverage
+                if row.get("quote_status") != "COMPUTED"
+                or row.get("cashflows_status") != "COMPUTED"))
+            detail = "; ".join(str(item) for item in blockers) or "requested source helpers are unavailable"
+            raise ValueError(f"selected-source MarketRisk calibration is incomplete: {detail}")
+        forbidden = {"todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv"}
+        if forbidden.intersection(calibration_result.files):
+            raise ValueError("selected-source calibration cannot claim native whole-market report names")
     deltas = valuation.par.delta_pnl if par_requested and valuation.par is not None else {}
     trade = NativeRateFxTradeRisk(
         trade.trade_id, valuation.pricing.currency, 1., result, deltas,
@@ -194,6 +246,11 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     for kind, render in ordinary_writers.items():
         if kind in names:
             add(kind, render(priced), analytic=kind, status="COMPLETE")
+    if calibration_result is not None:
+        if {name.casefold() for name in calibration_result.files} & {
+                name.casefold() for name in names.values()}:
+            raise ValueError("selected calibration report collides with a MarketRisk output")
+        files.update(calibration_result.files)
     from ingot.adapters.report_inputs.market_risk_configured_inventory import render_configured_factor_inventory
 
     complete_risk = (
@@ -243,10 +300,18 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
                                   blockers=(blocker or "requested report is unavailable",)))
     artifacts.append(dict(name="analytic:sensitivity", analytic="sensitivity", requested=True,
                           status=status, output_files=(), blockers=(reason,) if reason else ()))
-    artifacts.append(dict(name="market_calibration", analytic="curves", requested=calibration,
-                          status="DEFERRED" if calibration else "NOT_REQUESTED", output_files=(),
-                          deferred_files=calibration_files if calibration else (),
-                          blockers=("complete today's-market companion coverage is unavailable",) if calibration else ()))
+    if calibration_result is not None:
+        artifacts.append(dict(
+            name="market_calibration", analytic="curves", requested=True,
+            status="COMPLETE", output_files=tuple(calibration_result.files),
+            blockers=(), coverage_file="todaysmarketcalibration_coverage.json",
+            scope="selected pricing-role discount and projection curves for the source swap",
+            source_curve_references=tuple(sorted(selected_references)),
+            source_sha256=dict(calibration_result.source_hashes),
+        ))
+    else:
+        artifacts.append(dict(name="market_calibration", analytic="curves", requested=False,
+                              status="NOT_REQUESTED", output_files=(), deferred_files=(), blockers=()))
     for item in receipts:
         if item != bind_source_file(item.path, "rates-only MarketRisk input"):
             raise ValueError("rates-only MarketRisk source changed during report preparation")
