@@ -335,6 +335,8 @@ def load_market_snapshot(request: RunRequest, *,
                     request.market_data_sources.paths, request.market_data_sources.sha256, strict=True
                 )).encode()).hexdigest()),
     }
+    if request.curve_config_override_file is not None:
+        source_sha256["curve_config_override_file"] = request.curve_config_override_sha256
     if fixing_source.source_sha256 is not None:
         source_sha256["fixing_data_file"] = (fixing_source.source_sha256
             if request.fixing_data_sources is None else sha256(

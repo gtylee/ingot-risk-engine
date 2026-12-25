@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from ingot.adapters.ore_index_inputs import (index_override, resolve_configured_index,
                                              validate_term_index)
 from ingot.adapters.ore_curve_quotes import resolve_quote_key_fields
+from ingot.adapters.ore_curve_override import overlay_curve_config_override
 from ingot.adapters.ore_curve_conventions import _source_bool, _source_convention, _source_required
 from ingot.adapters.ore_term_curve_inputs import _swap_convention
 from ingot.adapters.ore_helper_policy import helper_policy_fields
@@ -88,6 +89,12 @@ def _zero_convention(root: ET.Element, identifier: str) -> ZeroRateConventionSpe
 
 def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> dict[str, SelectedCurveSpec]:
     config = ET.parse(request.curve_config_file).getroot()
+    overridden_curve_ids = frozenset()
+    override_path = getattr(request, "curve_config_override_file", None)
+    if override_path is not None:
+        request.validate_sources_current()
+        config, overridden_curve_ids = overlay_curve_config_override(
+            config, override_path)
     conventions = ET.parse(request.conventions_file).getroot()
     selected: dict[str, SelectedCurveSpec] = {}
     fixing_source = None
@@ -128,7 +135,8 @@ def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> di
                     raise UnsupportedInputError(f"selected quote {quote_id!r} has invalid optional flag")
                 (tenor, forward_start, quote_day_counter, forward_start_tenor,
                  settlement_days, index_tenor, basis_leg_tenors) = resolve_quote_key_fields(
-                    quote_id, segment_type, curve_id, currency)
+                    quote_id, segment_type, curve_id, currency,
+                    allow_curve_id_mismatch=curve_id in overridden_curve_ids)
                 resolved_quote = CurveQuoteSpec(
                     quote_id, tenor, optional_text == "true", segment_type,
                     convention_id, forward_start, quote_day_counter,

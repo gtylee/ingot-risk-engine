@@ -57,7 +57,18 @@ market-data, and fixing file members retain declaration order in the selected
 ordinary list routes; source manifests bind the ordered files and their
 content hashes. Duplicate Setup/analytic parameter names remain rejected as
 ambiguous even though native parameter maps can replace earlier assignments.
-The three Setup overrides `curveConfigOverride`, `conventionsOverride`, and
-`referenceDataOverride` remain explicitly unsupported in the ordinary merged
-dispatch until route-specific live and unused native controls establish an
-owner. Do not infer broader list or override support from these rows.
+`curveConfigOverride` is consumed only by the generic ordinary one-swap NPV
+and cashflow route. That route overlays `YieldCurves/YieldCurve` entries by
+`CurveId` before the existing typed curve-recipe parser runs; absent IDs fall
+back to the base configuration, and unselected IDs are inert. The bound
+override path and digest remain in the request and are rechecked before
+publication. Missing or malformed files, duplicate families or IDs, and
+changed non-yield families fail before report publication. Native Pricing
+controls verify one live EUR discount-curve override and unused GBP and
+unmatched-ID controls. MarketRisk, fixing-aware special pricing, and other
+analytics remain guarded because this route-specific evidence does not cover
+them. On the pinned ordinary swap, native NPV moves from `1335.214177` to
+`464.388736`; Ingot reports `464.38873596034` for the live override. An
+unused GBP curve and an unmatched override ID preserve NPV and cashflow bytes.
+`conventionsOverride` and `referenceDataOverride` remain unsupported. Do not
+infer broader list or override support from these rows.
