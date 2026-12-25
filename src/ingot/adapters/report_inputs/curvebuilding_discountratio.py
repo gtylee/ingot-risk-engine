@@ -16,7 +16,7 @@ from ingot.adapters.ore_fx_conventions import (
     resolve_fx_trade_settlements,
     resolve_fx_value_date,
 )
-from ingot.adapters.ore_input import _parse_portfolio
+from ingot.adapters.ore_trade_input import _parse_portfolio
 from ingot.adapters.ore_market_selection import MarketSelectionError, resolve_pricing_configuration
 from ingot.adapters.report_inputs.curvebuilding_contracts import ORE_SOURCE_COMMIT
 from ingot.adapters.report_inputs.curvebuilding_discountratio_calibration import (
