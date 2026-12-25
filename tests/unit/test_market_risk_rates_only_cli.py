@@ -68,6 +68,46 @@ def _single_trade_case(tmp_path, trade_id):
     portfolio.write(p)
     return entry
 
+
+def _override_curve(entry, curve_id, *, omit_quote=None, interpolation=None,
+                    family="YieldCurves", override_id=None):
+    base = ET.parse(entry.parent.parent.parent / "Input/curveconfig.xml").getroot()
+    curve = next(c for c in base.findall("./YieldCurves/YieldCurve")
+                 if c.findtext("CurveId") == curve_id)
+    curve = ET.fromstring(ET.tostring(curve))
+    if override_id is not None:
+        curve.find("./CurveId").text = override_id
+    if omit_quote is not None:
+        for quote in list(curve.findall(".//Quote")):
+            if quote.text == omit_quote:
+                parent = next(node for node in curve.iter()
+                              if quote in list(node))
+                parent.remove(quote)
+                break
+        else:
+            raise AssertionError(f"quote not found: {omit_quote}")
+    if interpolation is not None:
+        curve.find("./InterpolationMethod").text = interpolation
+    override = ET.Element("CurveConfiguration")
+    section = ET.SubElement(override, family)
+    section.append(curve)
+    path = entry.parent / "curve-override.xml"
+    path.write_bytes(ET.tostring(override, encoding="utf-8", xml_declaration=True))
+    tree = ET.parse(entry)
+    ET.SubElement(tree.getroot().find("Setup"), "Parameter",
+                  name="curveConfigOverride").text = path.name
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+    return path
+
+
+def _clear_curve_override(entry):
+    tree = ET.parse(entry)
+    setup = tree.getroot().find("Setup")
+    for node in list(setup.findall("Parameter")):
+        if node.get("name") == "curveConfigOverride":
+            setup.remove(node)
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+
 @pytest.fixture
 def rates_only_case(tmp_path):
     return _single_trade_case(tmp_path, "SWAP_EUR")
@@ -189,6 +229,71 @@ def test_rates_only_cli_preserves_ordinary_bytes_and_respects_calibration_toggle
                                 ("jacobi.csv", 869), ("jacobi_inverse.csv", 912),
                                 ("sensitivity_config.csv", 436)):
             assert len((out / filename).read_text().splitlines()) == count + 1
+
+
+def test_curve_config_override_is_consumed_by_supported_market_risk_rates_scope(
+        rates_only_case):
+    from ingot.adapters.ore_input import resolve_pricing_request
+    from ingot.adapters.ore_market_snapshot import load_market_snapshot
+
+    entry = rates_only_case
+    assert main([str(entry)]) == 0
+    output = entry.parent.parent / "Output/Sensi"
+    filenames = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
+                 "parsensitivity.csv", "scenario_par_rates.csv")
+    baseline = {name: (output / name).read_bytes() for name in filenames}
+    # This exact supported EUR1D OIS quote removal is a positive native control:
+    # it leaves native NPV flat but changes all risk-facing curve consumers.
+    override = _override_curve(entry, "EUR1D", omit_quote="IR_SWAP/RATE/EUR/2D/1D/1Y")
+    request, _ = resolve_pricing_request(
+        entry, analytic_scope=frozenset({"npv", "cashflow"}))
+    snapshot = load_market_snapshot(request)
+    override_hash = sha256(override.read_bytes()).hexdigest()
+    assert request.curve_config_override_file == override.resolve()
+    assert request.curve_config_override_sha256 == override_hash
+    assert snapshot.source_sha256["curve_config_override_file"] == override_hash
+    assert main([str(entry)]) == 0
+    live = {name: (output / name).read_bytes() for name in filenames}
+    assert live["npv.csv"] != baseline["npv.csv"]  # tiny numerical zero changes sign only
+    for name in ("flows.csv", "scenario.csv", "sensitivity.csv", "parsensitivity.csv",
+                 "scenario_par_rates.csv"):
+        assert live[name] != baseline[name], name
+    # These are the native bf423b2b quote-removal output hashes.
+    for name, expected in {
+        "scenario.csv": "60919da42c81307d831c6bfbc6381a2b49f28c935b5d8fc2fbea5278d5453b24",
+        "sensitivity.csv": "df09360ec9f0287892b6b434add162ecf4f44a2791c8c13efacbef76731a7b14",
+        "parsensitivity.csv": "b301884836f5ebc537e846c60397f98de65675373ae5e050b9407ec4b90fd6cc",
+    }.items():
+        assert sha256(live[name]).hexdigest() == expected
+
+
+def test_curve_config_override_market_risk_rejects_unsupported_interpolation_before_publish(
+        rates_only_case, capsys):
+    entry = rates_only_case
+    assert main([str(entry)]) == 0
+    output = entry.parent.parent / "Output/Sensi"
+    prior = {path.name: path.read_bytes() for path in output.glob("*.csv")}
+    _override_curve(entry, "EUR1D", interpolation="Linear")
+    assert main([str(entry)]) == 255
+    assert "unsupported Discount/Linear interpolation" in capsys.readouterr().out
+    assert {path.name: path.read_bytes() for path in output.glob("*.csv")} == prior
+
+
+@pytest.mark.parametrize(("curve_id", "omit_quote", "override_id"), [
+    ("GBP1D", "IR_SWAP/RATE/GBP/0D/1D/1W", None),
+    ("EUR1D", "IR_SWAP/RATE/EUR/2D/1D/1Y", "EUR1D_UNUSED"),
+])
+def test_curve_config_override_market_risk_unselected_and_unmatched_fallback(
+        rates_only_case, curve_id, omit_quote, override_id):
+    entry = rates_only_case
+    assert main([str(entry)]) == 0
+    output = entry.parent.parent / "Output/Sensi"
+    filenames = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
+                 "parsensitivity.csv", "scenario_par_rates.csv")
+    baseline = {name: (output / name).read_bytes() for name in filenames}
+    _override_curve(entry, curve_id, omit_quote=omit_quote, override_id=override_id)
+    assert main([str(entry)]) == 0
+    assert {name: (output / name).read_bytes() for name in filenames} == baseline
 
 
 def _select_linear_zero(entry, destination):
