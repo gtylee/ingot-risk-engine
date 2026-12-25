@@ -13,6 +13,7 @@ import sys
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
+from ingot.adapters.curve_config_override_route import allow_supported_curve_config_override
 from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
                           publish_resolved_report_route, run_ordinary_pricing)
 from ingot.domain import PricingResult
@@ -79,7 +80,9 @@ def _ordinary_run_inline(
             raise ValueError(dispatch.error or "invalid supported ORE request")
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
             from ingot.adapters.ore_setup_overrides import reject_unowned_output_format
-            reject_unsupported_setup_overrides(root)
+            reject_unsupported_setup_overrides(
+                root, allow_curve_config_override=allow_supported_curve_config_override(
+                    Path(ore_xml), root))
             reject_unowned_output_format(root, dispatch.capability)
         calibration_stage = stage_ordinary_cli_calibration(
             ore_xml, root, dispatch, isolated_calendar=isolated_calendar)

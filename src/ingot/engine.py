@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from ingot.reports.ore_cashflow import OreCashflowReportRow
 
 from ingot.adapters.ore_input import resolve_pricing_request
-from ingot.adapters.ordinary_curve_override_route import allow_ordinary_swap_curve_override
+from ingot.adapters.curve_config_override_route import allow_supported_curve_config_override
 from ingot.adapters.engine_capability_types import EngineCapabilityDispatch, EngineCapabilityStatus
 from ingot.adapters.ore_setup_overrides import (
     reject_unowned_output_format,
@@ -64,7 +64,7 @@ def dispatch_ore_capability(
     """
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
-    allow_curve_override = allow_ordinary_swap_curve_override(Path(ore_xml), root)
+    allow_curve_override = allow_supported_curve_config_override(Path(ore_xml), root)
     reject_unsupported_setup_overrides(
         root, allow_curve_config_override=allow_curve_override)
     from ingot.adapters.report_inputs.exposure_linear_xva_controls import requests_double_precision_xva
@@ -205,7 +205,10 @@ def run(ore_xml: Path, *, scenario_backend: str = "numpy"):
     if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
         raise ValueError(dispatch.error or "invalid supported ORE request")
     if dispatch.status is EngineCapabilityStatus.RESOLVED:
-        reject_unsupported_setup_overrides(ET.parse(Path(ore_xml)).getroot())
+        root = ET.parse(Path(ore_xml)).getroot()
+        reject_unsupported_setup_overrides(
+            root, allow_curve_config_override=allow_supported_curve_config_override(
+                Path(ore_xml), root))
         reject_unowned_output_format(ET.parse(Path(ore_xml)).getroot(), dispatch.capability)
         if dispatch.capability in {"curvebuilding_discount_ratio", "original_cli_reports"}:
             _validate_ordered_list_sources(listed_sources)
@@ -233,7 +236,7 @@ def run_ordinary_pricing(ore_xml: Path, *, root: ET.Element | None = None,
             write_setup_formatted_reports(result, result.request.output_dir,
                                           result.request.reports, root=root)
         return result
-    if allow_ordinary_swap_curve_override(Path(ore_xml), root):
+    if allow_supported_curve_config_override(Path(ore_xml), root):
         reject_unsupported_setup_overrides(root, allow_curve_config_override=True)
     else:
         reject_unsupported_setup_overrides(root)
