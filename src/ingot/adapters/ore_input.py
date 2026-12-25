@@ -13,6 +13,7 @@ from .ore_run_validation import (UnsupportedRunConfiguration,
                                  resolve_ordinary_swap_payment_policy,
                                  validate_pricing_engines, validate_run_configuration)
 from .ore_fixing_selection import fixing_cutoff_from_setup, select_bound_fixing_sources
+from .ore_ibor_fallback_guard import validate_ore_ibor_fallback_selection
 from .ore_fx_conventions import resolve_fx_trade_conventions, resolve_fx_trade_settlements
 from .ore_trade_input import (_parse_portfolio_document,
                               _use_at_par_coupons_trades, _use_at_par_coupons_curves)
@@ -156,6 +157,7 @@ def resolve_pricing_request(
                 + ", ".join(f"{trade_id} ({path.name})"
                              for trade_id, path in portfolio_sources.duplicate_trade_ids),
                 RuntimeWarning, stacklevel=2)
+    validate_ore_ibor_fallback_selection(setup, input_dir, asof, portfolio)
     try:
         if analytic_scope is None:
             include_asof_swap_payments = resolve_ordinary_swap_payment_policy(
