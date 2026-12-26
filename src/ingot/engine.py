@@ -182,9 +182,8 @@ def dispatch_ore_capability(
         report_request = read_ore_report_request(root)
         prepared = build_original_cli_reports(Path(ore_xml), original_capability,
                                               root=root, report_request=report_request)
-        return EngineCapabilityDispatch(
-            "original_cli_reports", EngineCapabilityStatus.RESOLVED,
-            prepared_result=prepared, report_request=report_request)
+        return EngineCapabilityDispatch.from_original_cli_bundle(
+            original_capability, prepared, report_request)
     return EngineCapabilityDispatch(capability, EngineCapabilityStatus.NOT_APPLICABLE)
 
 

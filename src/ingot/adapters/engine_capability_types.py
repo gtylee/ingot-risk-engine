@@ -27,3 +27,14 @@ class EngineCapabilityDispatch:
     error: str | None = None
     prepared_result: object | None = None
     report_request: OreReportRequest | None = None
+
+    @classmethod
+    def from_original_cli_bundle(
+        cls, capability: str, prepared_result: object, report_request: OreReportRequest,
+    ) -> EngineCapabilityDispatch:
+        """Resolve a bounded original-CLI bundle, refusing incomplete CPI pricing."""
+        if capability == "zero_coupon_cpi_deterministic" and not getattr(prepared_result, "complete", False):
+            error = getattr(prepared_result, "error", None) or getattr(prepared_result, "diagnostic", "")
+            return cls(capability, EngineCapabilityStatus.INVALID_SUPPORTED, error=error)
+        return cls("original_cli_reports", EngineCapabilityStatus.RESOLVED,
+                   prepared_result=prepared_result, report_request=report_request)
