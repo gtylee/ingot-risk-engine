@@ -101,7 +101,9 @@ def _helper_rows(group) -> tuple[CalibrationCashflow, ...]:
     return tuple(rows)
 
 
-def requested_source_calibration_spec(raw: bytes) -> CurvesRequest | None:
+def requested_source_calibration_spec(
+    raw: bytes, *, include_inactive_curves_analytic: bool = False,
+) -> CurvesRequest | None:
     """Determine the native companion request before constructing market files."""
     root = ET.fromstring(raw)
     nodes = root.findall("./Analytics/Analytic[@type='curves']")
@@ -110,16 +112,27 @@ def requested_source_calibration_spec(raw: bytes) -> CurvesRequest | None:
     if len(nodes) != 1:
         raise ValueError("exactly one curves analytic is required")
     flag = (nodes[0].findtext("./Parameter[@name='active']") or "").strip().upper()
-    if flag == "N":
+    if flag == "N" and not include_inactive_curves_analytic:
         return None
-    if flag != "Y":
+    if flag not in {"Y", "N"}:
         raise ValueError("unresolved source curves active flag")
+    if flag == "N":
+        parameters = {
+            node.get("name", ""): (node.text or "").strip()
+            for node in nodes[0].findall("./Parameter")
+        }
+        parameters["active"] = "Y"
+        request = CurvesRequest.from_parameters(parameters)
+        return request if request.output_todays_market_calibration else None
     request = CurvesRequest.from_ore_xml(raw)
     return request if request.output_todays_market_calibration else None
 
 
 def build_requested_source_calibration_reports(
     entrypoint: str | Path, *, capture: CalibrationCapture | None = None,
+    pricing_configuration: str | None = None,
+    required_references: frozenset[str] | None = None,
+    include_inactive_curves_analytic: bool = False,
 ) -> SourceCalibrationReports | None:
     """Return a raw-only yield report subset plus explicit per-object coverage.
 
@@ -128,13 +141,26 @@ def build_requested_source_calibration_reports(
     """
     entrypoint = Path(entrypoint).resolve()
     raw = entrypoint.read_bytes()
-    request = requested_source_calibration_spec(raw)
+    request = requested_source_calibration_spec(
+        raw, include_inactive_curves_analytic=include_inactive_curves_analytic)
     if request is None:
         return None
+    if (required_references is not None
+            and (not isinstance(required_references, frozenset) or not required_references
+                 or any(not isinstance(reference, str) or not reference.strip()
+                        for reference in required_references))):
+        raise ValueError("selected calibration references must be a nonempty immutable set")
     _, asof, paths = _bound_sources(entrypoint, raw)
     hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
-    role = resolve_pricing_configuration(paths["marketConfigFile"], "default")
-    selections = selected_yield_objects(role)
+    configuration = (pricing_configuration or "default").strip()
+    if not configuration:
+        raise ValueError("selected pricing configuration is empty")
+    role = resolve_pricing_configuration(paths["marketConfigFile"], configuration)
+    scoped = required_references is not None or configuration != "default"
+    selections = selected_yield_objects(role, required_references=required_references)
+    if required_references is not None and {
+            selection.reference for selection in selections} != set(required_references):
+        raise ValueError("selected calibration curve references differ from the source pricing role")
     evidence, blockers = build_source_calibration_evidence(paths, asof, role, selections)
     excluded = _excluded_families(paths["marketConfigFile"])
     calibrations, ledgers, empty_ids, coverage = [], [], [], []
@@ -175,30 +201,47 @@ def build_requested_source_calibration_reports(
                              cashflows_status="COMPUTED" if flows_complete else "PARTIAL",
                              helper_ledger_count=len(actual),
                              cashflow_rows=len(rows) if flows_complete else 0,
+                             helper_quote_evidence=([{
+                                 "quote_id": pillar.quote_key,
+                                 "pillar_date": pillar.maturity.isoformat(),
+                                 "market_quote": pillar.quote,
+                                 "implied_quote": pillar.implied_quote,
+                                 "residual_implied_minus_market": pillar.residual,
+                             } for pillar in sorted(item.pillars, key=lambda value: value.maturity)]
+                                 if scoped else ()),
                              missing_helper_quote_ids=sorted(expected - actual),
                              cashflow_blocker=item.cashflow_blocker if not flows_complete else ""))
         if capture is not None and flows_complete:
             capture.add(CalibrationEvidence(
                 CalibrationObject(CalibrationFamily.NOMINAL, selection.reference), calibration,
                 rows, helper_bearing=not item.helper_free))
-    quote_complete = not excluded and len(calibrations) == len(selections)
+    # A selected-source report can be complete for its declared curves while
+    # remaining narrower than the native whole-market calibration aggregate.
+    quote_complete = len(calibrations) == len(selections) and (scoped or not excluded)
     flow_complete = quote_complete and all(row["cashflows_status"] == "COMPUTED"
                                             for row in coverage)
     files = {}
     if calibrations:
-        name = MARKET_CALIBRATION_FILENAME if quote_complete and capture is None else SCOPED_CALIBRATION_FILENAME
-        files[name] = render_yield_calibration_report(
+        filename = (MARKET_CALIBRATION_FILENAME
+                    if quote_complete and capture is None and not scoped
+                    else SCOPED_CALIBRATION_FILENAME)
+        files[filename] = render_yield_calibration_report(
             tuple(calibrations), required_curve_ids=tuple(c.curve_id for c in calibrations),
             precision=request.todays_market_calibration_precision)
     flow_ids = tuple(sorted({row.market_object_id for row in ledgers} | set(empty_ids)))
     if flow_ids:
-        name = MARKET_CALIBRATION_CASHFLOWS_FILENAME if flow_complete and capture is None else SCOPED_HELPER_CASHFLOWS_FILENAME
-        files[name] = render_calibration_cashflows(tuple(ledgers),
+        filename = (MARKET_CALIBRATION_CASHFLOWS_FILENAME
+                    if flow_complete and capture is None and not scoped
+                    else SCOPED_HELPER_CASHFLOWS_FILENAME)
+        files[filename] = render_calibration_cashflows(tuple(ledgers),
                                                   required_curve_ids=flow_ids,
                                                   empty_curve_ids=tuple(empty_ids))
     source_hashes = {"oreXml": sha256(raw).hexdigest(), **hashes}
     files[CALIBRATION_COVERAGE_FILENAME] = json.dumps({
-        "scope": "raw-source default market rates yield curves and complete helper ledgers",
+        "scope": ("raw-source selected pricing-role yield curves and complete helper ledgers"
+                  if scoped else "raw-source default market rates yield curves and complete helper ledgers"),
+        "pricing_configuration": configuration,
+        "selected_curve_references": [selection.reference for selection in selections],
         "source_sha256": source_hashes,
         "excluded_market_object_families": excluded,
         "quote_report_complete": quote_complete,

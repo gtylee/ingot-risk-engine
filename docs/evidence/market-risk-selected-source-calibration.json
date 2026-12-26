@@ -1,0 +1,320 @@
+{
+  "all_case_assertions_passed": true,
+  "candidate_commit": "2adb12576f3caad34eb8e42a5e90783f6ac4957f",
+  "candidate_tree": "ef00d7f3a56706c93516f371226ca83c46665cc3",
+  "candidate_wheel_sha256": "e1ce4c6a333cd1b2d89f48cfd24a52d12fb08335a0b676f0979c98b47041279e",
+  "cases": [
+    {
+      "active_curve_id": "EUR6M",
+      "active_quote_id": "IR_SWAP/RATE/EUR/2D/6M/10Y",
+      "amount_rows_with_last_digit_difference": 2,
+      "helper_flow_rows": 30,
+      "implied_par_quote": 0.006948000000000028,
+      "market_quote": 0.006948,
+      "max_amount_abs_difference": 1.000444171950221e-10,
+      "name": "base",
+      "native_implied_quote_at_8dp": "0.00694800",
+      "native_quote_rows": {
+        "calibrationError": "-0.00000000",
+        "discountFactor": "0.93247332",
+        "forwardRate": "0.01534284",
+        "mdQuote": "0.00694800",
+        "time": "10.01917808",
+        "zeroRate": "0.00697809"
+      },
+      "pillar_date": "2026-02-09",
+      "selected_curve_references": [
+        "Yield/EUR/EUR1D",
+        "Yield/EUR/EUR6M"
+      ],
+      "signed_amounts_match_native": true,
+      "trade_keyed_reports": {
+        "npv.csv": {
+          "equal_at_native_6dp": true,
+          "ingot": "-4.08908817917109e-09",
+          "native": "0.000000"
+        },
+        "parsensitivity.csv": {
+          "equal": true,
+          "rows": 11
+        },
+        "sensitivity.csv": {
+          "equal": true,
+          "rows": 67
+        }
+      }
+    },
+    {
+      "active_curve_id": "EUR6M",
+      "active_quote_id": "IR_SWAP/RATE/EUR/2D/6M/10Y",
+      "amount_rows_with_last_digit_difference": 8,
+      "helper_flow_rows": 30,
+      "implied_par_quote": 0.007047999999999959,
+      "market_quote": 0.007048,
+      "max_amount_abs_difference": 1.000444171950221e-10,
+      "name": "active_eur6m_quote",
+      "native_implied_quote_at_8dp": "0.00704800",
+      "native_quote_rows": {
+        "calibrationError": "0.00000000",
+        "discountFactor": "0.93153000",
+        "forwardRate": "0.01482231",
+        "mdQuote": "0.00704800",
+        "time": "10.01917808",
+        "zeroRate": "0.00707911"
+      },
+      "pillar_date": "2026-02-09",
+      "selected_curve_references": [
+        "Yield/EUR/EUR1D",
+        "Yield/EUR/EUR6M"
+      ],
+      "signed_amounts_match_native": true,
+      "trade_keyed_reports": {
+        "npv.csv": {
+          "equal_at_native_6dp": true,
+          "ingot": "-3.73984221369028e-09",
+          "native": "0.000000"
+        },
+        "parsensitivity.csv": {
+          "equal": true,
+          "rows": 11
+        },
+        "sensitivity.csv": {
+          "equal": true,
+          "rows": 67
+        }
+      }
+    },
+    {
+      "active_curve_id": "EUR6M",
+      "active_quote_id": "IR_SWAP/RATE/EUR/2D/6M/10Y",
+      "amount_rows_with_last_digit_difference": 2,
+      "helper_flow_rows": 30,
+      "implied_par_quote": 0.006948000000000028,
+      "market_quote": 0.006948,
+      "max_amount_abs_difference": 1.000444171950221e-10,
+      "name": "alt_eur3m_quote",
+      "native_implied_quote_at_8dp": "0.00694800",
+      "native_quote_rows": {
+        "calibrationError": "-0.00000000",
+        "discountFactor": "0.93247332",
+        "forwardRate": "0.01534284",
+        "mdQuote": "0.00694800",
+        "time": "10.01917808",
+        "zeroRate": "0.00697809"
+      },
+      "pillar_date": "2026-02-09",
+      "selected_curve_references": [
+        "Yield/EUR/EUR1D",
+        "Yield/EUR/EUR6M"
+      ],
+      "signed_amounts_match_native": true,
+      "trade_keyed_reports": {
+        "npv.csv": {
+          "equal_at_native_6dp": true,
+          "ingot": "-4.08908817917109e-09",
+          "native": "0.000000"
+        },
+        "parsensitivity.csv": {
+          "equal": true,
+          "rows": 11
+        },
+        "sensitivity.csv": {
+          "equal": true,
+          "rows": 67
+        }
+      }
+    },
+    {
+      "active_curve_id": "EUR3M",
+      "active_quote_id": "IR_SWAP/RATE/EUR/2D/3M/10Y",
+      "amount_rows_with_last_digit_difference": 5,
+      "helper_flow_rows": 50,
+      "implied_par_quote": 0.005694000000014129,
+      "market_quote": 0.005694,
+      "max_amount_abs_difference": 1.000444171950221e-10,
+      "name": "map_eur6m_to_eur3m",
+      "native_implied_quote_at_8dp": "0.00569400",
+      "native_quote_rows": {
+        "calibrationError": "-0.00000000",
+        "discountFactor": "0.94411115",
+        "forwardRate": "0.01605201",
+        "mdQuote": "0.00569400",
+        "time": "10.01917808",
+        "zeroRate": "0.00574013"
+      },
+      "pillar_date": "2026-02-09",
+      "selected_curve_references": [
+        "Yield/EUR/EUR1D",
+        "Yield/EUR/EUR3M"
+      ],
+      "signed_amounts_match_native": true,
+      "trade_keyed_reports": {
+        "npv.csv": {
+          "equal_at_native_6dp": true,
+          "ingot": "158082.136921698",
+          "native": "158082.136922"
+        },
+        "parsensitivity.csv": {
+          "equal": true,
+          "rows": 11
+        },
+        "sensitivity.csv": {
+          "equal": true,
+          "rows": 67
+        }
+      }
+    },
+    {
+      "active_curve_id": "EUR3M",
+      "active_quote_id": "IR_SWAP/RATE/EUR/2D/3M/10Y",
+      "amount_rows_with_last_digit_difference": 5,
+      "helper_flow_rows": 50,
+      "implied_par_quote": 0.0057940000000000266,
+      "market_quote": 0.005794,
+      "max_amount_abs_difference": 1.000444171950221e-10,
+      "name": "swap_active_eur3m_quote",
+      "native_implied_quote_at_8dp": "0.00579400",
+      "native_quote_rows": {
+        "calibrationError": "-0.00000000",
+        "discountFactor": "0.94314206",
+        "forwardRate": "0.01553383",
+        "mdQuote": "0.00579400",
+        "time": "10.01917808",
+        "zeroRate": "0.00584263"
+      },
+      "pillar_date": "2026-02-09",
+      "selected_curve_references": [
+        "Yield/EUR/EUR1D",
+        "Yield/EUR/EUR3M"
+      ],
+      "signed_amounts_match_native": true,
+      "trade_keyed_reports": {
+        "npv.csv": {
+          "equal_at_native_6dp": true,
+          "ingot": "158080.139264778",
+          "native": "158080.139265"
+        },
+        "parsensitivity.csv": {
+          "equal": true,
+          "rows": 11
+        },
+        "sensitivity.csv": {
+          "equal": true,
+          "rows": 67
+        }
+      }
+    },
+    {
+      "active_curve_id": "EUR3M",
+      "active_quote_id": "IR_SWAP/RATE/EUR/2D/3M/10Y",
+      "amount_rows_with_last_digit_difference": 5,
+      "helper_flow_rows": 50,
+      "implied_par_quote": 0.005694000000014129,
+      "market_quote": 0.005694,
+      "max_amount_abs_difference": 1.000444171950221e-10,
+      "name": "swap_inactive_eur6m_quote",
+      "native_implied_quote_at_8dp": "0.00569400",
+      "native_quote_rows": {
+        "calibrationError": "-0.00000000",
+        "discountFactor": "0.94411115",
+        "forwardRate": "0.01605201",
+        "mdQuote": "0.00569400",
+        "time": "10.01917808",
+        "zeroRate": "0.00574013"
+      },
+      "pillar_date": "2026-02-09",
+      "selected_curve_references": [
+        "Yield/EUR/EUR1D",
+        "Yield/EUR/EUR3M"
+      ],
+      "signed_amounts_match_native": true,
+      "trade_keyed_reports": {
+        "npv.csv": {
+          "equal_at_native_6dp": true,
+          "ingot": "158082.136921698",
+          "native": "158082.136922"
+        },
+        "parsensitivity.csv": {
+          "equal": true,
+          "rows": 11
+        },
+        "sensitivity.csv": {
+          "equal": true,
+          "rows": 67
+        }
+      }
+    }
+  ],
+  "installed_module_origin": "/private/tmp/ingot-eur-selected-wheel-gate-1225/venv/lib/python3.12/site-packages/ingot/__init__.py",
+  "installed_wheel_negative_controls": {
+    "changed_bound_source": {
+      "entrypoint": "installed wheel ingot.cli.main",
+      "error": "source calibration files changed during report construction",
+      "exit_code": 255,
+      "mutation": "changed selected EUR6M 10Y market quote after helper evidence capture, before source recheck",
+      "prior_generation_file_count": 14,
+      "prior_generation_preserved_byte_for_byte": true,
+      "prior_manifest_sha256": "3d49a640771f35ef96dac7fde1bd2393333534605a12d859eebbe0f22c1aadbb"
+    },
+    "companion_off": {
+      "calibration_output_files": [],
+      "market_calibration_status": "NOT_REQUESTED",
+      "report_files": [
+        "flows.csv",
+        "jacobi.csv",
+        "jacobi_inverse.csv",
+        "npv.csv",
+        "parsensitivity.csv",
+        "scenario.csv",
+        "scenario_par_rates.csv",
+        "sensitivity.csv",
+        "sensitivity_config.csv"
+      ]
+    },
+    "inactive_quote_noop": [
+      {
+        "bump": "EUR3M 10Y +1bp",
+        "mapping": "EUR-EURIBOR-6M -> Yield/EUR/EUR6M",
+        "selected_trade_rows_identical": {
+          "flows.csv": 60,
+          "npv.csv": 1,
+          "parsensitivity.csv": 11,
+          "sensitivity.csv": 67
+        }
+      },
+      {
+        "bump": "EUR6M 10Y +1bp",
+        "mapping": "EUR-EURIBOR-6M -> Yield/EUR/EUR3M",
+        "selected_trade_rows_identical": {
+          "flows.csv": 60,
+          "npv.csv": 1,
+          "parsensitivity.csv": 11,
+          "sensitivity.csv": 67
+        }
+      }
+    ],
+    "missing_helper": {
+      "error": "missing raw quote required by curve EUR6M",
+      "exit_code": 255,
+      "prior_generation_file_count": 14,
+      "prior_generation_preserved_byte_for_byte": true,
+      "prior_manifest_sha256": "15fd790cb881b6672b74e799250c670f8281f916b69cb5a8e0e232ece764a759",
+      "removed_quote": "IR_SWAP/RATE/EUR/2D/6M/10Y"
+    }
+  },
+  "ore_binary_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "ore_source_commit": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "py_path_unset": true,
+  "trade": "SWAP_EUR only",
+  "wheel": {
+    "build_backend": "setuptools 84.2.1 from read-only uv cache",
+    "calibration_module_origin": "/private/tmp/ingot-eur-selected-wheel-gate-1225/venv/lib/python3.12/site-packages/ingot/adapters/report_inputs/source_calibration_reports.py",
+    "filename": "ingot-0.2.1-py3-none-any.whl",
+    "install_environment": "/private/tmp/ingot-eur-selected-wheel-gate-1225/venv",
+    "installed_version": "0.2.1",
+    "module_origin": "/private/tmp/ingot-eur-selected-wheel-gate-1225/venv/lib/python3.12/site-packages/ingot/__init__.py",
+    "pythonpath_unset_for_runs": true,
+    "sha256": "e1ce4c6a333cd1b2d89f48cfd24a52d12fb08335a0b676f0979c98b47041279e",
+    "wheel_calibration_modules_match_candidate_source": true
+  }
+}
