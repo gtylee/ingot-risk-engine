@@ -14,7 +14,10 @@ from ingot.adapters.original_cli_source import (
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot.errors import UnsupportedScenarioRuleError
-from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete, artifacts_complete
+from ingot.adapters.original_cli_completion import (
+    _artifact_row, artifacts_complete, core_analytics_complete,
+    original_cli_bundle_diagnostic,
+)
 from ingot.adapters.original_cli_publisher import (
     MANIFEST_FILENAME, publish_original_cli_reports as _publish,
 )
@@ -78,11 +81,8 @@ class OriginalCliReportBundle:
 
     @property
     def diagnostic(self) -> str:
-        if self.error:
-            return self.error
-        return "" if self.complete else (
-            "one or more requested analytics are unsupported or partial; see "
-            f"{MANIFEST_FILENAME}")
+        return original_cli_bundle_diagnostic(
+            self.error, self.complete, self.artifacts, self.reports, MANIFEST_FILENAME)
 
 
 def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | None = None) -> str | None:
