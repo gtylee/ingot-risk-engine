@@ -823,6 +823,16 @@ def test_installed_rates_only_cli_against_pinned_reports(rates_only_case):
     oracle = Path(os.environ["INGOT_RATES_ONLY_ORE_REPORTS"])
     cli = Path(sys.executable).with_name("ingot")
     case = rates_only_case.parent.parent
+    standard_reports = {
+        "flows.csv", "jacobi.csv", "jacobi_inverse.csv", "npv.csv",
+        "parsensitivity.csv", "scenario.csv", "scenario_par_rates.csv",
+        "sensitivity.csv", "sensitivity_config.csv",
+    }
+    calibration_reports = {
+        "todaysmarketcalibration_rates_scoped.csv",
+        "todaysmarketcalibration_cashflows_rates_scoped.csv",
+        "todaysmarketcalibration_coverage.json",
+    }
     ordinary = {}
     for name, risk, flag in (("ordinary", "N", "N"), ("off", "Y", "N"), ("default", "Y", None)):
         entry = _configure_case(rates_only_case, risk, flag, name)
@@ -837,8 +847,18 @@ def test_installed_rates_only_cli_against_pinned_reports(rates_only_case):
         rows = _keyed_rows(out / "flows.csv", ("#TradeId", "LegNo", "CashflowNo", "PayDate", "FlowType"))
         assert len(rows) == 60
         manifest = json.loads((out / "ingot_original_report_manifest.json").read_text())
-        assert manifest["core_analytics_complete"] and manifest["complete"] == (flag == "N")
-        assert manifest["report_sha256"] == {f.name: sha256(f.read_bytes()).hexdigest() for f in out.glob("*.csv")}
+        assert manifest["core_analytics_complete"] and manifest["complete"] is True
+        expected_reports = standard_reports if flag == "N" else standard_reports | calibration_reports
+        reported_names = {
+            filename for artifact in manifest["artifacts"]
+            for filename in artifact.get("output_files", ())
+        }
+        assert reported_names == expected_reports
+        assert set(manifest["report_sha256"]) == expected_reports
+        assert manifest["report_sha256"] == {
+            filename: sha256((out / filename).read_bytes()).hexdigest()
+            for filename in expected_reports
+        }
         for filename, keys, count in (
             ("scenario.csv", ("#TradeId", "Factor", "Up/Down"), 1491),
             ("sensitivity.csv", ("#TradeId", "Factor_1", "Factor_2"), 67),
