@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_xml import _active
 from ingot.adapters.risk_inputs.market_risk_capfloor import reprice_market_risk_capfloor
 from ingot.adapters.risk_inputs.market_risk_scope import _parameters
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
@@ -21,14 +22,13 @@ def build_capfloor_raw_sensitivity(source: Path) -> tuple[str, int]:
     root = ET.parse(entrypoint).getroot()
     node = next((row for row in root.findall("./Analytics/Analytic")
                  if row.get("type") == "sensitivity"
-                 and (row.findtext("./Parameter[@name='active']") or "").strip().casefold()
-                 in {"y", "true", "1"}), None)
+                 and _active(row)), None)
     if node is None:
         raise UnsupportedSensitivityError("aligned cap/floor report requires active sensitivity")
     controls = _parameters(node, "sensitivity")
     if controls.get("alignPillars", "N").strip().casefold() not in {"y", "yes", "1", "true"}:
         raise UnsupportedSensitivityError("cap/floor raw report requires alignPillars=Y")
-    if controls.get("parSensitivity", "N").strip().casefold() in {"y", "yes", "1", "true"}:
+    if controls.get("parSensitivity") == "Y":
         raise UnsupportedSensitivityError("cap/floor raw report does not support par sensitivity")
     if controls.get("outputJacobi", "N").strip().casefold() in {"y", "yes", "1", "true"}:
         jacobi = read_ore_report_request(root).option_contract("sensitivity", "outputJacobi")
@@ -92,14 +92,13 @@ def build_capfloor_market_risk_cli_reports(
     report_request = read_ore_report_request(root)
     sensitivity_node = next((row for row in root.findall("./Analytics/Analytic")
                              if row.get("type") == "sensitivity"
-                             and (row.findtext("./Parameter[@name='active']") or "").strip().casefold()
-                             in {"y", "true", "1"}), None)
+                             and _active(row)), None)
     controls = _parameters(sensitivity_node, "sensitivity") if sensitivity_node is not None else {}
     output_owners: dict[str, set[str]] = {}
     for node in root.findall("./Analytics/Analytic"):
-        if (node.findtext("./Parameter[@name='active']") or "").strip().casefold() not in {"y", "true", "1"}:
-            continue
         owner = (node.get("type") or "").strip()
+        if owner not in active_types:
+            continue
         for parameter in node.findall("./Parameter"):
             name = parameter.get("name") or ""
             if name == "outputFileName" or name.endswith("OutputFile"):

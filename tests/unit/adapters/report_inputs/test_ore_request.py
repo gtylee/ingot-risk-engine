@@ -153,3 +153,65 @@ def test_native_boolean_contract_does_not_accept_unproven_case_variants():
     """)
     with pytest.raises(OreReportRequestError, match="pinned ORE boolean token"):
         read_ore_report_request(root).option_contract("sensitivity", "outputJacobi")
+
+
+def _risk_request(active, par):
+    root = ET.fromstring("<ORE><Analytics><Analytic type='sensitivity'/></Analytics></ORE>")
+    node = root.find("./Analytics/Analytic")
+    for name, value in (("active", active), ("parSensitivity", par)):
+        if value is not None:
+            ET.SubElement(node, "Parameter", name=name).text = value
+    return read_ore_report_request(root).by_name["sensitivity"]
+
+
+@pytest.mark.parametrize(("tokens", "enabled"), [
+    (("Y", "YES", "TRUE", "True", "true", "1"), True),
+    (("N", "NO", "FALSE", "False", "false", "0"), False),
+])
+def test_market_risk_switches_share_the_pinned_vocabulary(tokens, enabled):
+    for token in tokens:
+        assert _risk_request(token, None).active is enabled
+        assert _risk_request("Y", token).parameter("parSensitivity") == ("Y" if enabled else "N")
+
+
+@pytest.mark.parametrize("value", ["yes", "y", "no", "n", "tRuE", " Y", "Y ", " \t", "2"])
+def test_market_risk_refuses_invalid_selected_switches(value):
+    for active, par in ((value, "Y"), ("Y", value)):
+        with pytest.raises(OreReportRequestError, match="pinned ORE boolean"):
+            _risk_request(active, par)
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_market_risk_empty_defaults_and_inactive_par(empty):
+    assert not _risk_request(empty, "invalid dormant par").active
+    assert not _risk_request("N", "invalid dormant par").active
+    assert _risk_request("Y", empty).parameter("parSensitivity", "N") == "N"
+
+
+def test_mixed_market_risk_selects_repricer_from_bound_controls(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ingot.adapters.report_inputs import market_risk_cli
+
+    source = tmp_path / "ore.xml"
+    monkeypatch.setattr(market_risk_cli, "audit_market_risk_entrypoint",
+                        lambda source: SimpleNamespace(portfolio_trade_types=(("fx", "FxForward"),)))
+
+    class Selected(Exception):
+        pass
+
+    def combined(source):
+        raise Selected("combined")
+
+    def raw(source):
+        raise Selected("raw")
+
+    monkeypatch.setattr(market_risk_cli, "reprice_combined_market_risk_scope", combined)
+    monkeypatch.setattr(market_risk_cli, "reprice_market_risk_node_scope", raw)
+    for token, route in [(v, "combined") for v in ("Y", "YES", "TRUE", "True", "true", "1")] + [
+            (v, "raw") for v in ("N", "NO", "FALSE", "False", "false", "0")]:
+        source.write_text(f"""<ORE><Analytics><Analytic type="sensitivity">
+            <Parameter name="active">YES</Parameter>
+            <Parameter name="parSensitivity">{token}</Parameter>
+            </Analytic></Analytics></ORE>""")
+        with pytest.raises(Selected, match=route):
+            market_risk_cli.build_market_risk_cli_reports(source)

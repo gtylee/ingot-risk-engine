@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.reports.ore_request import OreReportRequestError, parse_ore_boolean
 from ingot.adapters.ore_curve_inputs import (
     _deposit_convention, _fra_convention, _source_convention, _source_required, _swap_convention,
 )
@@ -31,7 +32,10 @@ def _boolean(value: str, label: str) -> bool:
 
 def par_controls(parameters: Mapping[str, str]) -> tuple[bool, bool]:
     """OREApp defaults alignPillars to parSensitivity unless explicitly set."""
-    par = _boolean(parameters.get("parSensitivity", "N"), "parSensitivity")
+    try:
+        par = parse_ore_boolean(parameters.get("parSensitivity") or "N", "parSensitivity")
+    except OreReportRequestError as exc:
+        raise UnsupportedSensitivityError(str(exc)) from exc
     align = _boolean(parameters.get("alignPillars", "Y" if par else "N"), "alignPillars")
     return par, align
 

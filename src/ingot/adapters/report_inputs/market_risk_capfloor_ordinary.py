@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_xml import _active
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_trade_input import _parse_portfolio
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
@@ -82,8 +83,7 @@ def price_market_risk_ordinary_capfloors(
     analytics = root.findall("./Analytics/Analytic")
     sensitivity_node = next((node for node in analytics
                              if node.get("type") == "sensitivity"
-                             and (node.findtext("./Parameter[@name='active']") or "").strip().casefold()
-                             in {"y", "true", "1"}), None)
+                             and _active(node)), None)
     if sensitivity_node is None:
         raise UnsupportedInputError("ordinary cap/floor MarketRisk route requires the selected sensitivity config")
     controls = {node.get("name"): (node.text or "").strip()

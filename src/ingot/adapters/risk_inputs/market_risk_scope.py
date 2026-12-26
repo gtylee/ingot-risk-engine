@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
+from ingot.adapters.ore_xml import bind_sensitivity_switches
 from ingot.adapters.risk_inputs.market_risk_cross_gamma import cross_gamma_index_dependencies
 from ingot.adapters.ore_input import read_request, resolve_pricing_request
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
@@ -119,7 +120,7 @@ def _parameters(node: ET.Element, label: str) -> dict[str, str]:
         if not name or name in values:
             raise UnsupportedInputError(f"empty or duplicate {label} parameter {name!r}")
         values[name] = (child.text or "").strip()
-    return values
+    return bind_sensitivity_switches(node, values)
 
 
 def _safe_input_file(input_dir: Path, value: str, label: str) -> Path:
