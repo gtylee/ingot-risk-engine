@@ -33,7 +33,7 @@ from ingot.adapters.ordered_source_integrity import (
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.capfloor import CapFloorMarket, price_capfloor, build_optionlet_market
-from ingot.domain import Swap, CapFloorTrade, EvaluatedFXForward, PricingResult, TradeValuation
+from ingot.domain import Swap, CapFloorTrade, EvaluatedFXForward, FXForward, PricingResult, TradeValuation
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_capfloor_vol import capfloor_calibration_specs
 from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
@@ -330,10 +330,13 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
             trade.notional, trade.currency, trade.notional * value.fx_to_base,
             max(row.pay_date for row in contract.optionlets),
         ))
+    physical_ids = {t.trade_id for t in linear_trades
+                    if isinstance(t, FXForward) and t.settlement == "Physical"}
     result = PricingResult(request.context, request.portfolio, linear_result.cashflows,
                            npvs, tuple(valuations), tuple(capfloor_values),
                            linear_result.fx_swap_legs, linear_result.fx_swap_cashflows,
-                           tuple(f for f in flows if isinstance(f, EvaluatedFXForward))
+                           tuple(f for f in flows if isinstance(f, EvaluatedFXForward)
+                                 and f.trade_id in physical_ids)
                            if "cashflow" in request.reports else ())
     if calendar is not None:
         calendar.assert_sources_unchanged()
