@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_xml import bind_sensitivity_switches
 from ingot.cli_publication_reservations import deferred_native_reserved_targets
 from ingot.adapters.ore_run_validation import npv_additional_results_disabled
 
@@ -101,7 +102,7 @@ def _parameter_values(parent: ET.Element, label: str) -> dict[str, str]:
                 or list(node)):
             raise ValueError(f"cannot safely plan malformed {label} parameters")
         values[name] = (node.text or "").strip()
-    return values
+    return bind_sensitivity_switches(parent, values)
 
 
 def _minimal_setup_report_names(request) -> tuple[str, ...]:

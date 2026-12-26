@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_xml import bind_sensitivity_switches
 from ingot.ore_definitions.npv import parse_npv_report_config
 from ingot.reports.ore_request import OreAnalyticRequest, OreReportRequest, OreReportRequestError
 
@@ -33,10 +34,10 @@ def read_ore_report_request(root: ET.Element) -> OreReportRequest:
             if not key or key in parameters:
                 raise OreReportRequestError(f"{name} analytic has duplicate or empty parameters")
             parameters[key] = (parameter.text or "").strip()
-        # Native ORE and CurvesRequest accept case-insensitive Y/N flags.
-        # Normalize the typed selector once so lowercase active curves cannot
-        # disappear before their required companion report is considered.
-        if parameters.get("active"):
+        if name == "sensitivity":
+            bind_sensitivity_switches(node, parameters)
+        elif parameters.get("active"):
+            # Preserve legacy selection (including lowercase curves) on other routes.
             parameters["active"] = parameters["active"].upper()
         active_flag = parameters.get("active") or None
         analytics.append(OreAnalyticRequest(name, active_flag, parameters))

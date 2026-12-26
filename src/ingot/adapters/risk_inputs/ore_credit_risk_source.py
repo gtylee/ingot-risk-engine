@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.ore_xml import bind_sensitivity_switches
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.report_inputs.curvebuilding_credit import _default_nodes, _cds_calendar, _hazard_series
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
@@ -54,7 +55,7 @@ def _params(node):
     nodes=node.findall("./Parameter")
     result={item.get("name"):(item.text or "").strip() for item in nodes}
     if len(result)!=len(nodes):raise UnsupportedInputError("duplicate source parameters")
-    return result
+    return bind_sensitivity_switches(node, result)
 
 
 def _source_contract(trade, engine):

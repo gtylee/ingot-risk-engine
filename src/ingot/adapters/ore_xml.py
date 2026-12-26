@@ -37,7 +37,31 @@ def _resolve(root: Path, configured: str) -> Path:
     path = Path(configured)
     return (path if path.is_absolute() else root / path).resolve()
 
+def sensitivity_switch(node: ET.Element, name: str) -> bool:
+    """Read OREApp's optional sensitivity switches from the original XML text."""
+    from ingot.reports.ore_request import parse_ore_boolean
+
+    value = node.findtext(f"./Parameter[@name='{name}']")
+    # Keep token padding. ElementTree cannot distinguish blank text from
+    # whitespace CDATA, which ORE treats differently; refuse ambiguous blanks.
+    if not value:
+        return False
+    return parse_ore_boolean(value, f"sensitivity {name}")
+
+
+def bind_sensitivity_switches(node: ET.Element, parameters: dict[str, str]) -> dict[str, str]:
+    """Canonicalize only selected sensitivity controls in a newly read parameter map."""
+    if node.tag == "Analytic" and node.get("type") == "sensitivity":
+        enabled = sensitivity_switch(node, "active")
+        parameters["active"] = "Y" if enabled else "N"
+        if enabled and "parSensitivity" in parameters:
+            parameters["parSensitivity"] = "Y" if sensitivity_switch(node, "parSensitivity") else "N"
+    return parameters
+
+
 def _active(node: ET.Element) -> bool:
+    if node.get("type") == "sensitivity":
+        return sensitivity_switch(node, "active")
     value = _param(node, "active", "N").upper()
     if value not in {"Y", "N"}:
         raise ValueError(f"analytic active flag must be Y or N, got {value!r}")

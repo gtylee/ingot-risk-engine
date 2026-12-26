@@ -18,9 +18,7 @@ from ingot.adapters.report_inputs.market_risk_combined import build_combined_mar
 from ingot.adapters.report_inputs.market_risk_sensitivity import build_market_risk_sensitivity_report
 from ingot.adapters.risk_inputs.market_risk import audit_market_risk_entrypoint
 from ingot.adapters.risk_inputs.market_risk_rates_fx_scope import build_market_risk_rates_fx_scope
-from ingot.adapters.risk_inputs.market_risk_scope import (
-    _parameters, reprice_market_risk_node_scope,
-)
+from ingot.adapters.risk_inputs.market_risk_scope import reprice_market_risk_node_scope
 from ingot.adapters.risk_inputs.market_risk_ordinary_pricing import price_market_risk_ordinary_scope
 from ingot.adapters.risk_inputs.ore_market_risk_combined import reprice_combined_market_risk_scope
 from ingot.domain import FXForward
@@ -246,22 +244,16 @@ def build_market_risk_cli_reports(source: Path):
     root = ET.parse(source).getroot()
     audit = audit_market_risk_entrypoint(source)
     source_trade_types = {kind for _trade_id, kind in audit.portfolio_trade_types}
-    active_types = tuple(
-        (node.get("type") or "").strip()
-        for node in root.findall("./Analytics/Analytic")
-        if (node.findtext("./Parameter[@name='active']") or "").strip().casefold()
-        in {"y", "true", "1"}
-    )
+    request = read_ore_report_request(root)
+    active_types = tuple(request.active_by_name)
     # One cap/floor report owner composes pricing, raw, scenario and inventory outputs.
     if (source_trade_types == {"CapFloor"} and "sensitivity" in active_types
             and "npv" in active_types):
         return build_capfloor_market_risk_cli_reports(source, root, active_types)
 
-    nodes = [row for row in root.findall("./Analytics/Analytic") if row.get("type")=="sensitivity"
-             and (row.findtext("./Parameter[@name='active']") or "").casefold() in {"y","true","1"}]
-    controls = _parameters(nodes[0], "sensitivity") if len(nodes)==1 else {}
-    trade_types = source_trade_types
-    if controls.get("parSensitivity", "N").casefold() in {"y","true","1"} and "FxForward" in trade_types:
+    sensitivity = request.active_by_name.get("sensitivity")
+    if (sensitivity is not None and sensitivity.parameter("parSensitivity") == "Y"
+            and "FxForward" in source_trade_types):
         report = build_combined_market_risk_reports(reprice_combined_market_risk_scope(source))
         files, complete, artifacts = _merge_ordinary_pricing_reports(
             source, report.files, report.complete, report.artifacts)
