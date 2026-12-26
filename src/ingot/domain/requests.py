@@ -181,4 +181,8 @@ class RunRequest:
             "cashflow" in name.lower() or "cashflow" in path.lower()
             for name, path in self.reports.items()
         ):
-            raise ValueError("cashflow reporting for FX forwards is not yet supported")
+            if not (len(fx_ids) == 1 and len(portfolio) > 1 and settlements and fx_conventions
+                    and "cashflow" in self.reports and "npv" in self.reports
+                    and all(isinstance(trade, Swap) or (isinstance(trade, FXForward)
+                            and trade.settlement == "Physical") for trade in portfolio)):
+                raise ValueError("cashflow reporting for FX forwards is not yet supported")
