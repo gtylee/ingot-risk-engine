@@ -1,6 +1,8 @@
 """Shared bounded ORE calendar aliases backed by QuantLib holiday calendars."""
 from __future__ import annotations
 
+import re
+
 import QuantLib as ql
 
 
@@ -27,10 +29,7 @@ def resolve_simple_calendar(name: str) -> ql.Calendar | None:
 # current or future QuantLib happens to provide a similarly named class.
 # Pinned QuantExt Switzerland::SettlementImpl has the same holiday rules
 # as the existing QuantLib Switzerland default.
-_CALENDAR_GROUPS = (
-    (("TARGET", "TGT", "EUTA", "EUR"), "TARGET"),
-    (("UK", "GBLO", "GBP", "GB", "GBR", "UNITEDKINGDOM", "UKSET",
-      "UKSETTLEMENT", "UNITEDKINGDOMSETTLEMENT"), "UnitedKingdom"),
+_US_CALENDAR_GROUPS = (
     (("US", "USNY", "US-SET", "USSET", "USA", "USD", "UNITEDSTATES",
       "USSETTLEMENT", "UNITEDSTATESSETTLEMENT"),
      lambda: ql.UnitedStates(ql.UnitedStates.Settlement)),
@@ -39,6 +38,13 @@ _CALENDAR_GROUPS = (
     (("US-SOFR", "USSOFR"), lambda: ql.UnitedStates(ql.UnitedStates.SOFR)),
     (("US-NERC", "USNERC"), lambda: ql.UnitedStates(ql.UnitedStates.NERC)),
     (("US-NYSE", "USNYSE"), lambda: ql.UnitedStates(ql.UnitedStates.NYSE)),
+)
+
+_CALENDAR_GROUPS = (
+    (("TARGET", "TGT", "EUTA", "EUR"), "TARGET"),
+    (("UK", "GBLO", "GBP", "GB", "GBR", "UNITEDKINGDOM", "UKSET",
+      "UKSETTLEMENT", "UNITEDKINGDOMSETTLEMENT"), "UnitedKingdom"),
+    *_US_CALENDAR_GROUPS,
     (("CHF", "ZUB", "CHZU", "CH", "CHE", "SWITZERLAND"), "Switzerland"),
     (("JPY", "JP", "JAPAN", "JPTO", "JPN"), "Japan"),
     (("AUD", "AU", "AUS", "AUSTRALIA"), "Australia"),
@@ -79,14 +85,26 @@ _CALENDAR_GROUPS = (
 )
 _CALENDAR_ALIASES = {alias: factory for aliases, factory in _CALENDAR_GROUPS for alias in aliases}
 
+# Exact UnitedStates entries in pinned OREData/ored/utilities/calendarparser.cpp.
+_ORE_US_CALENDAR_NAMES = frozenset({
+    "US", "USNY", "US-SET", "USA", "USD", "NYB", "US settlement",
+    "US-FED", "US-GOV", "US-SOFR", "SOFR fixing calendar", "US-NERC",
+    "US-NYSE", "XNYS", "New York stock exchange", "US with Libor impact",
+})
+_US_CALENDAR_ALIASES = frozenset(alias for aliases, _ in _US_CALENDAR_GROUPS for alias in aliases)
+
+
+def has_non_ore_us_calendar_spelling(name: str) -> bool:
+    """Identify US convenience aliases in source XML, including joint components."""
+    for part in re.split(r"[,()]", name):
+        token = part.strip()
+        if token.upper().replace(" ", "") in _US_CALENDAR_ALIASES and token not in _ORE_US_CALENDAR_NAMES:
+            return True
+    return False
+
 
 def _named_calendar(name: str) -> ql.Calendar | None:
-    """Recognise source names already supported by INGOT's schedule layer.
-
-    Pinned ORE CalendarParser supplies these named aliases. They are not
-    inferred from the trade currency: only an explicitly selected token is
-    resolved here.
-    """
+    """Resolve explicit ORE spellings and normalized Python convenience aliases."""
     key = name.strip().upper().replace(" ", "")
     constructor = _CALENDAR_ALIASES.get(key)
     if constructor is not None:
