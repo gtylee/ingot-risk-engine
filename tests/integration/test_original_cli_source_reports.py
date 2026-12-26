@@ -60,7 +60,7 @@ def _assert_partial_cli(ore_xml: Path, expected_files: tuple[str, ...], capsys) 
     assert result.err == ""
 
 
-def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_path, capsys):
+def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_path, capfd):
     ore_xml = _stage(tmp_path, "Exposure/Input/ore_fx.xml")
     _assert_partial_cli(ore_xml, (
         "npv.csv", "additional_results.csv", "curves.csv", "flows.csv",
@@ -73,7 +73,7 @@ def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_pa
         "todaysmarketcalibration_cashflows_rates_scoped.csv", "todaysmarketcalibration_coverage.json",
         "todaysmarketcalibration_volatility_coverage.json",
         "marketdata.csv", "fixings.csv", "dividends.csv", "ingot_original_report_manifest.json",
-    ), capsys)
+    ), capfd)
     import csv
     output = ore_xml.parent.parent / "Output/fx"
     with (output / "npv.csv").open() as stream:
@@ -88,6 +88,13 @@ def test_raw_fx_original_xml_publishes_only_computed_reports_and_manifest(tmp_pa
     scope = next(row for row in manifest["artifacts"] if row["name"] == "simulation_scope")
     assert len(scope["factor_order"]) == 9 and len(scope["full_sobol_factor_order"]) == 12
     assert len(scope["excluded_expired_trades"]) == 2
+    incomplete = [row for row in manifest["artifacts"]
+                  if row.get("requested") and row.get("status") != "COMPLETE"]
+    assert incomplete
+    for row in incomplete:
+        assert row["name"] in (output / "log.txt").read_text()
+    assert "market_calibration" in (output / "log.txt").read_text()
+    assert "todaysmarketcalibration.csv" in (output / "log.txt").read_text()
 
 
 def test_raw_fra_original_xml_publishes_ordered_npv_cashflow_and_manifest(tmp_path, capsys):

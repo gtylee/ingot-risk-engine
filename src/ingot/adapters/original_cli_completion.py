@@ -47,3 +47,71 @@ def _artifact_row(item) -> dict[str, object]:
         "row_count": getattr(item, "row_count", None),
         "blockers": tuple(getattr(item, "blockers", ())),
     }
+
+
+def incomplete_artifact_diagnostic(
+    artifacts: Sequence[Mapping[str, object]],
+    *,
+    published_report_names: Sequence[str] = (),
+) -> str:
+    """Describe incomplete requested outputs from their authoritative rows.
+
+    Output files remain published according to each artifact row. This text is
+    only a presentation of the existing requested/status/output/blocker fields.
+    """
+    details = []
+    published_names = set(published_report_names)
+    for row in artifacts:
+        if not row.get("requested", True):
+            continue
+        status = str(row.get("status", "UNSUPPORTED")).upper()
+        if status in {"COMPLETE", "COMPUTED", "VERIFIED"}:
+            continue
+        name = str(row.get("name") or row.get("analytic") or "requested output")
+        analytic = row.get("analytic")
+        label = f"{name} ({analytic})" if analytic and analytic != name else name
+        fields = [status]
+        produced = row.get("output_files", ())
+        if isinstance(produced, str):
+            produced = (produced,)
+        if not produced and name.startswith("analytic_output:"):
+            output_name = name.partition("/")[2]
+            if output_name in published_names:
+                produced = (output_name,)
+        if produced:
+            fields.append("published: " + ", ".join(map(str, produced)))
+        deferred = row.get("deferred_files", ())
+        unavailable = row.get("unavailable_native_outputs", ())
+        if isinstance(deferred, str):
+            deferred = (deferred,)
+        if isinstance(unavailable, str):
+            unavailable = (unavailable,)
+        if deferred:
+            fields.append("deferred: " + ", ".join(map(str, deferred)))
+        elif status == "DEFERRED" and name.startswith("analytic_output:"):
+            output_name = name.partition("/")[2]
+            if output_name and output_name not in published_names:
+                fields.append("deferred: " + output_name)
+        if unavailable:
+            fields.append("not produced: " + ", ".join(map(str, unavailable)))
+        blockers = row.get("blockers", ())
+        if isinstance(blockers, str):
+            blockers = (blockers,)
+        if blockers:
+            fields.append("reason: " + "; ".join(map(str, blockers)))
+        details.append(f"{label} ({'; '.join(fields)})")
+    if not details:
+        return ""
+    return "incomplete requested artifacts: " + "; ".join(details)
+
+
+def original_cli_bundle_diagnostic(error, complete, artifacts, reports, manifest_name):
+    if error:
+        return error
+    if complete:
+        return ""
+    detail = incomplete_artifact_diagnostic(
+        artifacts, published_report_names=tuple(reports))
+    if detail:
+        return detail + f"; see {manifest_name}"
+    return f"one or more requested analytics are unsupported or partial; see {manifest_name}"
