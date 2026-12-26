@@ -296,6 +296,112 @@ def test_rates_only_market_risk_publishes_selected_source_calibration_and_role_s
     assert swapped_risk["Base NPV"] != baseline_risk["Base NPV"]
 
 
+def test_rates_only_two_swap_reports_preserve_per_trade_rows_from_shared_scenarios(
+        tmp_path, monkeypatch):
+    from ingot.adapters.risk_inputs import ore_market_risk_rates
+
+    entry = _single_trade_case(tmp_path, "SWAP_EUR")
+    source_portfolio = Path(__file__).resolve().parents[1] / "fixtures" / "ore_market_risk_credit" / "portfolio_parsensi.xml"
+    selected = ET.parse(entry.parent / "portfolio_parsensi.xml")
+    source = ET.parse(source_portfolio).getroot()
+    selected_root = selected.getroot()
+    selected_root.append(ET.fromstring(ET.tostring(
+        next(row for row in source if row.get("id") == "SWAP_EUR_12Y"))))
+    (entry.parent / "portfolio_parsensi.xml").write_bytes(
+        ET.tostring(selected_root, encoding="utf-8", xml_declaration=True))
+
+    calls = 0
+    market_builds = {"source": 0, "sensitivity": 0}
+    original_price = ore_market_risk_rates.price
+    original_source_market = ore_market_risk_rates.build_market_from_snapshot
+    original_sensitivity_market = ore_market_risk_rates.build_ore_sensitivity_market
+
+    def counted_price(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_price(*args, **kwargs)
+
+    def counted_source_market(*args, **kwargs):
+        market_builds["source"] += 1
+        return original_source_market(*args, **kwargs)
+
+    def counted_sensitivity_market(*args, **kwargs):
+        market_builds["sensitivity"] += 1
+        return original_sensitivity_market(*args, **kwargs)
+
+    monkeypatch.setattr(ore_market_risk_rates, "price", counted_price)
+    monkeypatch.setattr(ore_market_risk_rates, "build_market_from_snapshot", counted_source_market)
+    monkeypatch.setattr(ore_market_risk_rates, "build_ore_sensitivity_market", counted_sensitivity_market)
+    combined = _configure_case(entry, "Y", "N", "two-swaps")
+    assert main([str(combined)]) == 0
+    combined_pricing_calls = calls
+    combined_market_builds = dict(market_builds)
+    assert combined_market_builds == {"source": 1, "sensitivity": 1}
+    combined_output = entry.parent.parent / "Output/two-swaps"
+    combined_rows = {}
+    for filename, expected_count in (
+            ("npv.csv", 2), ("flows.csv", 96), ("sensitivity.csv", 127),
+            ("parsensitivity.csv", 24), ("scenario.csv", 2859),
+            ("jacobi.csv", 869), ("jacobi_inverse.csv", 912)):
+        with (combined_output / filename).open(newline="") as stream:
+            combined_rows[filename] = list(csv.DictReader(stream))
+        assert len(combined_rows[filename]) == expected_count, filename
+
+    portfolio_path = entry.parent / "portfolio_parsensi.xml"
+    original_portfolio = ET.parse(portfolio_path).getroot()
+    report_names = ("npv.csv", "flows.csv", "sensitivity.csv", "parsensitivity.csv", "scenario.csv")
+    matrix_names = ("scenario_par_rates.csv", "jacobi.csv", "jacobi_inverse.csv")
+    for trade_id in ("SWAP_EUR", "SWAP_EUR_12Y"):
+        portfolio = ET.fromstring(ET.tostring(original_portfolio))
+        for row in list(portfolio):
+            if row.get("id") != trade_id:
+                portfolio.remove(row)
+        portfolio_path.write_bytes(ET.tostring(portfolio, encoding="utf-8", xml_declaration=True))
+        single = _configure_case(entry, "Y", "N", f"single-{trade_id}")
+        calls = 0
+        market_builds.update(source=0, sensitivity=0)
+        assert main([str(single)]) == 0
+        assert calls == combined_pricing_calls
+        assert market_builds == combined_market_builds
+        single_output = entry.parent.parent / "Output" / f"single-{trade_id}"
+        for filename in report_names:
+            with (single_output / filename).open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            combined_trade = [row for row in combined_rows[filename]
+                              if row.get("#TradeId") == trade_id]
+            single_trade = [row for row in rows if row.get("#TradeId") == trade_id]
+            assert combined_trade == single_trade, (trade_id, filename)
+        for filename in matrix_names:
+            assert (combined_output / filename).read_bytes() == (single_output / filename).read_bytes(), filename
+
+
+def test_rates_only_three_swap_portfolio_is_rejected_before_replacing_outputs(tmp_path, capsys):
+    entry = _single_trade_case(tmp_path, "SWAP_EUR")
+    portfolio_path = entry.parent / "portfolio_parsensi.xml"
+    portfolio = ET.parse(portfolio_path)
+    source = ET.parse(Path(__file__).resolve().parents[1] /
+                      "fixtures" / "ore_market_risk_credit" / "portfolio_parsensi.xml").getroot()
+    template = next(row for row in source if row.get("id") == "SWAP_EUR_12Y")
+    portfolio.getroot().append(ET.fromstring(ET.tostring(template)))
+    duplicate = ET.fromstring(ET.tostring(template))
+    duplicate.set("id", "SWAP_EUR_12Y_COPY")
+    portfolio.getroot().append(duplicate)
+    portfolio_path.write_bytes(ET.tostring(portfolio.getroot(), encoding="utf-8", xml_declaration=True))
+
+    entry = _configure_case(entry, "Y", "N", "three-swaps")
+    output = entry.parent.parent / "Output/three-swaps"
+    output.mkdir(parents=True)
+    prior = {
+        "npv.csv": b"previous report generation\n",
+        "ingot_original_report_manifest.json": b"previous manifest generation\n",
+    }
+    for name, contents in prior.items():
+        (output / name).write_bytes(contents)
+
+    assert main([str(entry)]) == 255
+    assert "supports at most two ordinary swaps" in capsys.readouterr().out
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == prior
+
 @pytest.mark.parametrize("failure", ["missing-helper", "changed-source"])
 def test_selected_market_calibration_failure_keeps_prior_generation(
         tmp_path, monkeypatch, failure):

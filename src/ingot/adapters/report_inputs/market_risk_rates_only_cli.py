@@ -41,8 +41,12 @@ def build_market_risk_reports(source: Path, *, root: ET.Element | None = None,
 
     if root is None:
         root = ET.parse(source).getroot()
-    if (_portfolio_types(source, root) == ("swap",) and
-            not _cross_currency_swap_portfolio(source, root)):
+    portfolio_types = _portfolio_types(source, root)
+    if (portfolio_types and set(portfolio_types) == {"swap"}
+            and not _cross_currency_swap_portfolio(source, root)):
+        if len(portfolio_types) > 2:
+            raise UnsupportedScenarioRuleError(
+                "rates-only MarketRisk supports at most two ordinary swaps")
         try:
             return build_single_currency_rates_reports(source, root, report or read_ore_report_request(root))
         except (OSError, ValueError, ET.ParseError) as exc:
@@ -130,9 +134,11 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     if "npv" not in active:
         raise ValueError("rates-only MarketRisk requires a selected ordinary NPV market")
     ordinary, roles = resolve_pricing_request(source, root=root, analytic_scope=frozenset({"npv", "cashflow"}))
-    trade, = ordinary.portfolio
-    if not isinstance(trade, Swap) or {leg.currency for leg in trade.legs} != {ordinary.context.base_currency}:
-        raise ValueError("rates-only MarketRisk requires one reporting-currency swap")
+    trades = tuple(ordinary.portfolio)
+    if (not trades or any(not isinstance(trade, Swap)
+                          or {leg.currency for leg in trade.legs} != {ordinary.context.base_currency}
+                          for trade in trades)):
+        raise ValueError("rates-only MarketRisk requires reporting-currency swaps")
     if not ordinary.source_files["portfolioFile"].is_relative_to(ordinary.input_dir):
         raise ValueError("selected rates portfolio must remain within the selected ORE input directory")
     if "sensitivity" not in roles:
@@ -202,7 +208,6 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     market = valuation.source_market
     specs = compile_cashflow_specs(ordinary, index_overrides=market.index_overrides)
     priced = price(ordinary.context, ordinary.portfolio, evaluate_cashflows(ordinary, specs, market), market)
-    result = valuation.pricing.result
     calibration_result = None
     if calibration:
         selected_references = _selected_yield_references(ordinary.portfolio, roles["pricing"])
@@ -227,11 +232,11 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
         forbidden = {"todaysmarketcalibration.csv", "todaysmarketcalibration_cashflows.csv"}
         if forbidden.intersection(calibration_result.files):
             raise ValueError("selected-source calibration cannot claim native whole-market report names")
-    deltas = valuation.par.delta_pnl if par_requested and valuation.par is not None else {}
-    trade = NativeRateFxTradeRisk(
-        trade.trade_id, valuation.pricing.currency, 1., result, deltas,
+    trade_risks = tuple(NativeRateFxTradeRisk(
+        trade.trade_id, valuation.pricing.currency, 1., valuation.trade_results[trade.trade_id],
+        valuation.par.trade_delta_pnl[trade.trade_id] if par_requested and valuation.par is not None else {},
         par_shifts=None if par_requested else (),
-    )
+    ) for trade in trades)
     ccy = ordinary.context.base_currency
     files, artifacts = {}, []
 
@@ -264,13 +269,13 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
         if par_requested else "aligned rates raw and scenario closure is unavailable"
     )
     status = "COMPLETE" if complete_risk else "PARTIAL"
-    add("raw", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=False),
+    add("raw", render_native_rate_fx_sensitivities(trade_risks, ccy, threshold, par=False),
         status=status, reason=reason)
-    add("scenario", render_native_rate_fx_scenarios((trade,), threshold), status=status, reason=reason)
+    add("scenario", render_native_rate_fx_scenarios(trade_risks, threshold), status=status, reason=reason)
     if "par" in names:
         if valuation.par is None:
             raise ValueError("requested rates-only par valuation is missing")
-        add("par", render_native_rate_fx_sensitivities((trade,), ccy, threshold, par=True),
+        add("par", render_native_rate_fx_sensitivities(trade_risks, ccy, threshold, par=True),
             status=status, reason=reason)
     if complete_risk:
         try:

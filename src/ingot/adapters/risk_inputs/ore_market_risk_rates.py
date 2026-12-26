@@ -31,7 +31,10 @@ from ingot.market.build import build_market_from_snapshot
 from ingot.pricing import price
 from ingot.risk_factors import BuiltNodeKey, RiskFactorKey, RiskFactorRegistry
 from ingot.sensitivity.coupon_mode import coupon_mode
-from ingot.sensitivity.repricing import ScenarioValuation, reprice_factor_sensitivities
+from ingot.sensitivity.repricing import (
+    RepricedCrossFactor, RepricedFactor, RepricedScenario, RepricingResult,
+    ScenarioValuation, reprice_factor_sensitivities,
+)
 from ingot.sensitivity.par_conversion import ParJacobian, extract_par_jacobian, convert_zero_to_par
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
 
@@ -43,6 +46,7 @@ class MarketRiskRatesParResult:
     base_rates: Mapping[RiskFactorKey, float]
     jacobian: ParJacobian
     delta_pnl: Mapping[RiskFactorKey, float]
+    trade_delta_pnl: Mapping[str, Mapping[RiskFactorKey, float]] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +57,7 @@ class MarketRiskRateNodeRepricing:
     pricing: RawPricingSensitivity
     sensitivity_market: ORESensitivityMarket
     par: MarketRiskRatesParResult | None = None
+    trade_results: Mapping[str, RepricingResult] = MappingProxyType({})
 
 
 def reprice_market_risk_rate_nodes(
@@ -167,7 +172,12 @@ def reprice_market_risk_rate_nodes(
 
     evaluate_market_cashflows = prepare_cashflow_evaluator(request, cashflow_specs)
 
-    def value_market(market) -> float:
+    scenario_trade_npvs: dict[tuple, Mapping[str, float]] = {}
+
+    def state_signature(values):
+        return tuple(sorted(values.items(), key=lambda row: repr(row[0])))
+
+    def value_market(market, factor_values) -> float:
         try:
             with coupon_mode(use_at_par):
                 flows = evaluate_market_cashflows(market)
@@ -183,9 +193,11 @@ def reprice_market_risk_rate_nodes(
         if missing:
             raise UnsupportedSensitivityError(
                 f"selected MarketRisk trade {sorted(missing)[0]!r} has no common pricing result")
-        return float(sum(result.npvs[item] for item in selected_trades))
+        per_trade = {item: float(result.npvs[item]) for item in selected_trades}
+        scenario_trade_npvs[state_signature(factor_values)] = per_trade
+        return float(sum(per_trade.values()))
 
-    base_npv = value_market(sensitivity_market.market)
+    base_npv = value_market(sensitivity_market.market, base_values)
     simulation_fingerprint = _simulation_market_fingerprint(simulation_market_file, sensitivity_market)
     base_fingerprint = _node_state_fingerprint(
         base_values, context=(tuple(sorted(snapshot.source_sha256.items())), simulation_fingerprint))
@@ -219,12 +231,13 @@ def reprice_market_risk_rate_nodes(
         scenario = scenario_state(factor_values)
         fingerprint = _bumped_node_state_fingerprint(
             factor_values, base_values=base_values, base_fingerprint=base_fingerprint)
-        return ScenarioValuation(value_market(scenario.market), fingerprint, rebuilt=1)
+        return ScenarioValuation(value_market(scenario.market, factor_values), fingerprint, rebuilt=1)
 
     scenario_result = reprice_factor_sensitivities(
         shifts=specs, base_values=base_values, compute_gamma=compute_gamma,
         evaluate=evaluate, cross_pairs=cross_pairs,
     )
+    trade_results = _split_trade_repricing(scenario_result, scenario_trade_npvs, base_values, selected_trades)
     par_result = None
     if par_sensitivity:
         selected = snapshot.selected_market_role
@@ -251,12 +264,72 @@ def reprice_market_risk_rate_nodes(
             selected_market=selected, difference_scheme="forward")
         pnl = convert_zero_to_par(jacobian, registry, zero_pnl, raw_shifts, par_shifts,
                                   selected_market=selected)
+        trade_pnl = {}
+        for trade_id, trade_result in trade_results.items():
+            trade_raw = {factor.shift.key: factor.actual_shift for factor in trade_result.factors}
+            trade_target = {factor.shift.key: factor.target_shift for factor in trade_result.factors}
+            trade_zero = {factor.shift.key: factor.delta_pnl for factor in trade_result.factors}
+            trade_pnl[trade_id] = MappingProxyType(convert_zero_to_par(
+                jacobian, registry, trade_zero, trade_raw, trade_target, selected_market=selected))
         par_result = MarketRiskRatesParResult(
-            MappingProxyType(dict(par_quotes(base_values))), jacobian, MappingProxyType(pnl))
+            MappingProxyType(dict(par_quotes(base_values))), jacobian, MappingProxyType(pnl),
+            MappingProxyType(trade_pnl))
     return MarketRiskRateNodeRepricing(
         source_market,
         RawPricingSensitivity(request.context.asof, request.context.base_currency,
-                              selected_trades, scenario_result), sensitivity_market, par_result)
+                              selected_trades, scenario_result), sensitivity_market, par_result,
+        MappingProxyType(trade_results))
+
+
+def _split_trade_repricing(aggregate, scenario_npvs, base_values, trade_ids):
+    """Split one shared portfolio valuation into trade-keyed report results."""
+    signature = lambda values: tuple(sorted(values.items(), key=lambda row: repr(row[0])))
+    factors = {factor.shift.key: factor for factor in aggregate.factors}
+    by_state = {}
+    for scenario in aggregate.scenarios:
+        values = dict(base_values)
+        direction = -1.0 if scenario.direction == "down" else 1.0
+        for key in scenario.factors:
+            values[key] += direction * factors[key].actual_shift
+        by_state[(scenario.factors, scenario.direction)] = scenario_npvs[signature(values)]
+
+    output = {}
+    for trade_id in trade_ids:
+        base_npv = scenario_npvs[signature(base_values)][trade_id]
+        trade_factors = []
+        for factor in aggregate.factors:
+            up = by_state[((factor.shift.key,), "up")][trade_id]
+            down = by_state.get(((factor.shift.key,), "down"), {}).get(trade_id)
+            if factor.shift.scheme == "forward":
+                delta = up - base_npv
+            elif factor.shift.scheme == "backward":
+                assert down is not None
+                delta = base_npv - down
+            else:
+                assert down is not None
+                delta = (up - down) / 2
+            scale = factor.target_shift / factor.actual_shift
+            gamma = None if factor.gamma_pnl is None else (up - 2 * base_npv + down) * scale ** 2
+            trade_factors.append(RepricedFactor(factor.shift, factor.actual_shift, factor.target_shift,
+                                                delta * scale, gamma))
+        trade_scenarios = []
+        for scenario in aggregate.scenarios:
+            npv = by_state[(scenario.factors, scenario.direction)][trade_id]
+            trade_scenarios.append(RepricedScenario(scenario.factors, scenario.direction, npv,
+                                                    scenario.fingerprint, scenario.rebuilt, scenario.reused))
+        crosses = []
+        for cross in aggregate.crosses:
+            joint = by_state[(cross.factors, "joint_up")][trade_id]
+            first = by_state[((cross.factors[0],), "up")][trade_id]
+            second = by_state[((cross.factors[1],), "up")][trade_id]
+            value = joint - first - second + base_npv
+            scale = (cross.target_shifts[0] / cross.actual_shifts[0]
+                     * cross.target_shifts[1] / cross.actual_shifts[1])
+            crosses.append(RepricedCrossFactor(cross.factors, cross.actual_shifts,
+                                               cross.target_shifts, value * scale))
+        output[trade_id] = RepricingResult(base_npv, tuple(trade_factors), tuple(trade_scenarios),
+                                           aggregate.valuation_mode, tuple(crosses))
+    return output
 
 
 __all__ = ["MarketRiskRateNodeRepricing", "MarketRiskRatesParResult",
