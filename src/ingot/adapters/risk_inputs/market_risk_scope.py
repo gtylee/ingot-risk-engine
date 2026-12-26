@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from types import MappingProxyType
 import re
 import xml.etree.ElementTree as ET
 
@@ -110,6 +111,7 @@ class MarketRiskRatesValuation:
     pricing: RawPricingSensitivity
     sensitivity_market: ORESensitivityMarket
     par: MarketRiskRatesParResult | None = None
+    trade_results: Mapping[str, object] = MappingProxyType({})
 
 
 def _parameters(node: ET.Element, label: str) -> dict[str, str]:
@@ -375,7 +377,8 @@ def reprice_resolved_rates_scope(
         sensitivity_file=scope.sensitivity_file, align_pillars=scope.align_pillars,
         par_sensitivity=scope.par_sensitivity, curve_selection=curve_selection,
     )
-    return MarketRiskRatesValuation(result.source_market, scope, result.pricing, result.sensitivity_market, result.par)
+    return MarketRiskRatesValuation(result.source_market, scope, result.pricing,
+                                    result.sensitivity_market, result.par, result.trade_results)
 
 
 __all__ = ["MarketRiskFxScope", "MarketRiskNodeValuation", "MarketRiskRatesScope",
