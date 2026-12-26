@@ -12,6 +12,9 @@ from ingot.adapters.report_inputs.market_risk_ordinary_swaption import price_mar
 from ingot.adapters.report_inputs.market_risk_inflation_ordinary import (
     is_coupon_inflation_swap, price_market_risk_ordinary_inflation,
 )
+from ingot.adapters.report_inputs.market_risk_zero_coupon_cpi import (
+    is_zero_coupon_cpi_swap, price_market_risk_ordinary_zero_coupon_cpi,
+)
 from ingot.adapters.report_inputs.market_risk_special_rates_ordinary import (
     ordinary_special_rate_family, price_market_risk_special_rates,
 )
@@ -123,7 +126,8 @@ def price_ordinary_partitions(source, root, scope, audit, excluded):
             scope.request.input_dir, setup.get("portfolioFile", ""), "selected portfolio")
         swaps = tuple(node for node in ET.parse(source_portfolio).getroot().findall("./Trade")
                       if node.get("id") in excluded and node.findtext("TradeType") == "Swap")
-        inflation_ids = tuple(node.get("id") for node in swaps if is_coupon_inflation_swap(node))
+        inflation_ids = tuple(node.get("id") for node in swaps
+                              if is_coupon_inflation_swap(node) and not is_zero_coupon_cpi_swap(node))
         if inflation_ids:
             try:
                 rows = price_market_risk_ordinary_inflation(source, trade_ids=inflation_ids)
@@ -133,9 +137,23 @@ def price_ordinary_partitions(source, root, scope, audit, excluded):
             else:
                 extra_npvs.extend(rows.npv)
                 extra_cashflows.extend(rows.cashflows)
+        zero_coupon_cpi_ids = tuple(
+            node.get("id") for node in swaps
+            if node.get("id") in excluded and is_zero_coupon_cpi_swap(node))
+        if zero_coupon_cpi_ids:
+            try:
+                rows = price_market_risk_ordinary_zero_coupon_cpi(
+                    source, trade_ids=zero_coupon_cpi_ids)
+            except (ValueError, OSError, ET.ParseError) as exc:
+                excluded.update((trade_id, f"ordinary zero-coupon CPI pricing: {exc}")
+                                for trade_id in zero_coupon_cpi_ids)
+            else:
+                extra_npvs.extend(rows.npv)
+                extra_cashflows.extend(rows.cashflows)
         special_ids = tuple(
             node.get("id") for node in swaps
-            if node.get("id") not in inflation_ids and ordinary_special_rate_family(node) is not None)
+            if (node.get("id") not in inflation_ids + zero_coupon_cpi_ids
+                and ordinary_special_rate_family(node) is not None))
         if special_ids:
             try:
                 special = price_market_risk_special_rates(source, trade_ids=special_ids)
@@ -148,7 +166,7 @@ def price_ordinary_partitions(source, root, scope, audit, excluded):
                 excluded.update(special.excluded)
         for trade in swaps:
             trade_id = trade.get("id")
-            if (trade_id in inflation_ids or trade_id in special_ids
+            if (trade_id in inflation_ids or trade_id in zero_coupon_cpi_ids or trade_id in special_ids
                     or len({(leg.findtext("Currency") or "").strip()
                             for leg in trade.findall("./SwapData/LegData")} - {""}) < 2):
                 continue
