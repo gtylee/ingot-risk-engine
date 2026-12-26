@@ -207,7 +207,8 @@ def render_report_contents(
         rendered[filename] = source_swap[analytic] if source_swap is not None else (
             _render_npv(result, delimiter=csv_separator, na_string=report_na_string)
             if analytic == "npv" else _render_flows(
-                result, report_only_cashflows=report_only_cashflows if analytic == "cashflow" else (),
+                result, evaluated_fx_forwards=result.evaluated_fx_forwards,
+                report_only_cashflows=report_only_cashflows if analytic == "cashflow" else (),
                 delimiter=csv_separator, na_string=report_na_string))
     return rendered
 

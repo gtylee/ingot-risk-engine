@@ -140,6 +140,7 @@ class PricingResult:
     capfloor_valuations: tuple[object, ...] = ()
     fx_swap_legs: tuple[FXSwapLegValuation, ...] = ()
     fx_swap_cashflows: tuple[FXSwapCashflow, ...] = ()
+    evaluated_fx_forwards: tuple[EvaluatedFXForward, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.context, ValuationContext):
@@ -189,3 +190,10 @@ class PricingResult:
         if len({(value.trade_id, value.leg_no) for value in fx_swap_cashflows}) != len(fx_swap_cashflows):
             raise ValueError("duplicate FX swap cashflow leg")
         object.__setattr__(self, "fx_swap_cashflows", fx_swap_cashflows)
+        forwards = tuple(self.evaluated_fx_forwards)
+        if forwards:
+            ids = {t.trade_id for t in trades if isinstance(t, FXForward) and t.settlement == "Physical"}
+            if (any(not isinstance(row, EvaluatedFXForward) for row in forwards)
+                    or len(forwards) != len(ids) or {row.trade_id for row in forwards} != ids):
+                raise ValueError("FX cashflow valuations must cover each physical forward once")
+        object.__setattr__(self, "evaluated_fx_forwards", forwards)
