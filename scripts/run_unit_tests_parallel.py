@@ -140,23 +140,56 @@ def _module_durations(text: str) -> dict[str, float]:
     }
 
 
+def _module_directory(output: Path, index: int, module: str) -> Path:
+    token = hashlib.sha256(module.encode("utf-8")).hexdigest()[:12]
+    return output / f"module-{index:03d}-{token}"
+
+
+def _module_status(module_root: Path, data: dict[str, Any]) -> None:
+    try:
+        _atomic_json(module_root / "status.json", data)
+    except OSError as error:
+        print(f"could not record shard status for {module_root}: {error}", file=sys.stderr, flush=True)
+
+
+def _heartbeat(module_root: Path, module: str, elapsed: float) -> None:
+    phase_log = module_root / "phases.jsonl"
+    try:
+        # Ignore an incomplete last write if the worker is appending now.
+        complete_lines = phase_log.read_bytes().rpartition(b"\n")[0]
+        phase = json.loads(complete_lines.rsplit(b"\n", 1)[-1])
+        age = max(0.0, monotonic() - phase["monotonic"])
+        nodeid = json.dumps(phase["nodeid"], ensure_ascii=True)
+        if phase["event"] == "started":
+            progress = f"{nodeid} {phase['phase']} active for {age:.1f}s"
+        else:
+            progress = (f"{nodeid} {phase['phase']} finished {age:.1f}s ago "
+                        f"({phase['outcome']}, {phase['duration_seconds']:.3f}s)")
+    except (OSError, ValueError, TypeError, KeyError):
+        progress = "no test phase available"
+    print(f"running: {module}; {elapsed:.1f}s elapsed; {progress}", flush=True)
+
+
 def _run_module(root: Path, output: Path, index: int, module: str,
                 nodes: tuple[str, ...]) -> dict[str, Any]:
-    token = hashlib.sha256(module.encode("utf-8")).hexdigest()[:12]
-    module_root = output / f"module-{index:03d}-{token}"
+    module_root = _module_directory(output, index, module)
     module_root.mkdir(parents=True, exist_ok=False)
     temp_root = module_root / "tmp"
     temp_root.mkdir()
     basetemp = module_root / "pytest-tmp"
     log_path = module_root / "pytest.log"
+    phase_log = module_root / "phases.jsonl"
+    env = _environment(root, temp_root)
+    env["INGOT_SHARD_PHASE_LOG"] = str(phase_log)
     command = [sys.executable, "-m", "pytest", "--import-mode=importlib",
-               "-p", "no:cacheprovider", "-q", "--durations=0", "--durations-min=0",
+               "-p", "no:cacheprovider", "-p", "scripts.unit_shard_progress",
+               "-q", "--durations=0", "--durations-min=0",
                f"--basetemp={basetemp}", *nodes]
+    details = {"module": module, "log": str(log_path), "phase_log": str(phase_log)}
+    _module_status(module_root, {**details, "status": "running", "expected_tests": len(nodes)})
     started = monotonic()
     with log_path.open("w", encoding="utf-8") as log:
-        result = subprocess.run(command, cwd=root,
-                                env=_environment(root, temp_root),
-                                stdout=log, stderr=subprocess.STDOUT)
+        result = subprocess.run(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
     wall_seconds = round(monotonic() - started, 3)
     text = log_path.read_text(encoding="utf-8", errors="replace")
     summary = next((line.strip() for line in reversed(text.splitlines())
@@ -169,20 +202,23 @@ def _run_module(root: Path, output: Path, index: int, module: str,
     warning_count = sum(int(count) for count in _WARNING_COUNT.findall(summary))
     if returncode == 0 and outcome_count != len(nodes):
         returncode = 2
-    return {
-        "module": module,
+    record = {
+        **details,
+        "status": "passed" if returncode == 0 else "failed",
         "expected_tests": len(nodes),
         "outcome_tests": outcome_count,
         "returncode": returncode,
+        "pytest_returncode": result.returncode,
         "outcomes": dict(outcomes),
         "warning_count": warning_count,
         "wall_seconds": wall_seconds,
         "pytest_summary": summary,
         "module_seconds": wall_seconds,
         "test_phase_seconds": _module_durations(text).get(module, 0.0),
-        "log": str(log_path),
         "output_tail": text[-6000:] if returncode else "",
     }
+    _module_status(module_root, record)
+    return record
 
 
 def _atomic_json(path: Path, data: dict[str, Any]) -> None:
@@ -207,7 +243,11 @@ def main() -> int:
                         help="new directory for module logs and isolated temporary files")
     parser.add_argument("--profile-in", type=Path,
                         help="module wall-time profile used for ordering and partition weights")
+    parser.add_argument("--heartbeat-seconds", type=float, default=30,
+                        help="interval for active-phase diagnostics (default: 30 seconds)")
     args = parser.parse_args()
+    if not math.isfinite(args.heartbeat_seconds) or args.heartbeat_seconds <= 0:
+        parser.error("heartbeat interval must be finite and positive")
     if not 1 <= args.workers <= 24:
         parser.error("--workers must be in 1..24")
     if args.partition_count < 1 or not 0 <= args.partition_index < args.partition_count:
@@ -219,6 +259,7 @@ def main() -> int:
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     collection_started = monotonic()
+    print(f"collecting tests (log={output / 'collection.log'})", flush=True)
     try:
         groups = _collect(root, args.paths, output)
         measured_seconds = _read_profile(args.profile_in)
@@ -237,35 +278,45 @@ def main() -> int:
     suite_started = monotonic()
     worker_count = min(args.workers, len(modules))
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
-        pending: dict[Future[dict[str, Any]], tuple[int, str]] = {}
+        pending: dict[Future[dict[str, Any]], tuple[int, str, float]] = {}
         position = 0
+        next_heartbeat = monotonic() + args.heartbeat_seconds
         while position < len(modules) or pending:
             while position < len(modules) and len(pending) < worker_count:
                 module = modules[position]
+                launched = monotonic()
                 future = pool.submit(_run_module, root, output, position + 1,
                                      module, groups[module])
-                pending[future] = (position + 1, module)
+                pending[future] = (position + 1, module, launched)
                 position += 1
-            completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+            completed, _ = wait(pending, return_when=FIRST_COMPLETED,
+                                timeout=max(0.0, next_heartbeat - monotonic()))
             for future in completed:
-                _, module = pending.pop(future)
+                index, module, _ = pending.pop(future)
                 try:
                     record = future.result()
                 except Exception as error:
                     record = {
                         "module": module, "expected_tests": len(groups[module]),
                         "outcome_tests": 0, "returncode": 2, "outcomes": {},
+                        "status": "failed", "pytest_returncode": None,
                         "warning_count": 0,
                         "wall_seconds": 0.0, "pytest_summary": "worker process failed",
                         "module_seconds": 0.0, "test_phase_seconds": 0.0,
                         "log": None, "output_tail": f"{type(error).__name__}: {error}",
                     }
+                    _module_status(_module_directory(output, index, module), record)
                 records.append(record)
                 print(f"{record['module']}: {record['pytest_summary']}; "
                       f"{record['wall_seconds']:.3f}s wall; exit={record['returncode']}",
                       flush=True)
                 if record["returncode"]:
                     print(record["output_tail"], file=sys.stderr, flush=True)
+            now = monotonic()
+            if now >= next_heartbeat:
+                for index, module, started in pending.values():
+                    _heartbeat(_module_directory(output, index, module), module, now - started)
+                next_heartbeat = now + args.heartbeat_seconds
     suite_seconds = round(monotonic() - suite_started, 3)
     records.sort(key=lambda row: row["module"])
     aggregate: Counter[str] = Counter()

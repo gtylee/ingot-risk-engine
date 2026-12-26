@@ -160,6 +160,8 @@ jobs:
             /tmp/ingot-unit-shards/collection.log
             /tmp/ingot-unit-shards/enumeration.txt
             /tmp/ingot-unit-shards/module-*/pytest.log
+            /tmp/ingot-unit-shards/module-*/status.json
+            /tmp/ingot-unit-shards/module-*/phases.jsonl
 
   nonnative-integration:
     name: Non-native integration checks
@@ -232,6 +234,8 @@ jobs:
             /tmp/ingot-integration-shards/collection.log
             /tmp/ingot-integration-shards/enumeration.txt
             /tmp/ingot-integration-shards/module-*/pytest.log
+            /tmp/ingot-integration-shards/module-*/status.json
+            /tmp/ingot-integration-shards/module-*/phases.jsonl
 
 
   cpu-torch-aad:
