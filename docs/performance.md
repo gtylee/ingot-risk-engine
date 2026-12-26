@@ -450,3 +450,41 @@ throughput claim.
 - PyTorch/AAD, full 128-trade mixed CSA/exercise integration, general
   out-of-core cube storage, and production throughput are not established
   by these timings. Do not average chunk quantiles or weaken economic tolerances.
+
+## Observation-exercise cube publication
+
+The public `python -m ingot Input/ore_swaption.xml` route now streams the
+exercise report cubes through the existing transactional publisher. The
+direct report renderer retains its eager default. On the Mac, separately built
+and installed baseline and candidate wheels were run in fresh alternating
+processes against the same 2,048-path scratch fixture, with Python 3.12.13,
+NumPy 2.5.5 and QuantLib 1.44:
+
+| Run | Wheel | Elapsed | Peak child RSS |
+| ---: | --- | ---: | ---: |
+| 1 | baseline `73cb78a7` | 33.2240 s | 926.33 MiB |
+| 2 | candidate `9190c3e6` | 33.3260 s | 604.80 MiB |
+| 3 | baseline `73cb78a7` | 33.7146 s | 916.69 MiB |
+| 4 | candidate `9190c3e6` | 33.8239 s | 577.16 MiB |
+
+The candidate median peak RSS is **35.9% lower** (590.98 vs 921.51 MiB); median
+elapsed time is **0.32% higher**, within the 5% limit. All 35 published files,
+including the manifest and log, were byte-identical in both pairs and across
+repeat runs (164,535,372 bytes). Both wheels returned status 255 because the
+overall ORE request remains partial; the observation-exercise artifact itself
+was complete in both runs, with 13 trades, 82 observations and both netting
+sets complete. `rawcube.csv` had 2,156,557 data rows (122,644,886 bytes; SHA-256
+`9fa215662d19f96103031f3a92671e4b3c48ca47d77c9c66aec3e10ba0d9f342`);
+`netcube.csv` had 331,778 rows (12,813,633 bytes; SHA-256
+`5b2c290e8159d8daf773faa2eb562f413dfbc7b0610be8c044b7119eec4a4720`).
+
+This fixture came from native Engine commit `bf423b2bfe863914618ff8062a28c58038a0d0ab`.
+The unchanged `ore_swaption.xml` has SHA-256
+`32b42ea8f6b9ac8cdb3be6aa83132f55912f9d975dd91c89561b178227787ad4`; its
+staged benchmark copy removed the effective CHF `calendarAdjustment` reference
+and set simulation `Samples` to 2,048. Both wheels used that same adjusted
+copy. The unmodified entrypoint stops at the CHF calendar preflight, so these
+measurements do not establish behavior or performance for the original XML.
+The local baseline is the same-tree mirror titled “Mirror upstream main
+through #77 (02e3b7e0)”; no claim is made that the upstream Git object was
+available locally. The native ORE executable was not run.

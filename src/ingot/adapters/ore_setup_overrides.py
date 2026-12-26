@@ -25,10 +25,17 @@ def reject_unsupported_setup_overrides(
                 f"unsupported ORE Setup parameter {name}: "
                 f"the selected {label} override is not applied by Ingot")
     from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-    from ingot.reports.ore_request import OreOptionStatus
+    from ingot.reports.ore_request import OreOptionStatus, parse_ore_boolean
 
     if root.findall("./Analytics/Analytic"):
         request = read_ore_report_request(root)
+        dry_run = request.setup_parameters.get("dryRun")
+        sensitivity = request.by_name.get("sensitivity")
+        if dry_run and parse_ore_boolean(dry_run, "Setup/dryRun"):
+            if sensitivity is not None and sensitivity.active:
+                raise ValueError(
+                    "Setup/dryRun is not supported for active sensitivity; "
+                    "Ingot does not produce ORE's diagnostic sensitivity cube")
         for option in request.setup_options.values():
             if option.status is OreOptionStatus.UNSUPPORTED:
                 raise ValueError(

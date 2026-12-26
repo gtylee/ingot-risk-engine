@@ -496,21 +496,53 @@ def test_curve_config_override_market_risk_unselected_and_unmatched_fallback(
     entry = rates_only_case
     assert main([str(entry)]) == 0
     output = entry.parent.parent / "Output/Sensi"
-    filenames = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
-                 "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
-                 "jacobi_inverse.csv", "sensitivity_config.csv")
+    # The active curves analytic omits outputTodaysMarketCalibration. ORE's
+    # native default is Y, so the selected-source calibration bundle is part
+    # of this request and must be included in the publication inventory.
+    financial_filenames = ("npv.csv", "flows.csv", "scenario.csv", "sensitivity.csv",
+                           "parsensitivity.csv", "scenario_par_rates.csv", "jacobi.csv",
+                           "jacobi_inverse.csv", "sensitivity_config.csv")
+    calibration_filenames = (
+        "todaysmarketcalibration_rates_scoped.csv",
+        "todaysmarketcalibration_cashflows_rates_scoped.csv",
+        "todaysmarketcalibration_coverage.json",
+    )
+    filenames = (*financial_filenames, *calibration_filenames)
     baseline = {name: (output / name).read_bytes() for name in filenames}
     manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
+    assert set(manifest["report_sha256"]) == set(filenames)
     assert manifest["report_sha256"] == {
         name: sha256(data).hexdigest() for name, data in baseline.items()
     }
+    calibration = next(a for a in manifest["artifacts"] if a["name"] == "market_calibration")
+    assert calibration["requested"] is True
+    assert calibration["status"] == "COMPLETE"
+    assert calibration["output_files"] == list(calibration_filenames)
+    baseline_coverage = json.loads(baseline[calibration_filenames[-1]])
     _override_curve(entry, curve_id, omit_quote=omit_quote, override_id=override_id)
     assert main([str(entry)]) == 0
-    assert {name: (output / name).read_bytes() for name in filenames} == baseline
+    current = {name: (output / name).read_bytes() for name in filenames}
+    assert {name: current[name] for name in financial_filenames} == {
+        name: baseline[name] for name in financial_filenames
+    }
+    # An unselected or unmatched override cannot change the selected helper
+    # calibration values. Its ORE entrypoint digest is expected to change in
+    # coverage because Setup now binds the override source.
+    for name in calibration_filenames[:2]:
+        assert current[name] == baseline[name]
+    current_coverage = json.loads(current[calibration_filenames[-1]])
+    assert {**baseline_coverage, "source_sha256": current_coverage["source_sha256"]} == current_coverage
+    assert current_coverage["selected_curve_references"] == baseline_coverage["selected_curve_references"]
+    assert current_coverage["source_sha256"]["oreXml"] == sha256(entry.read_bytes()).hexdigest()
     current_manifest = json.loads((output / "ingot_original_report_manifest.json").read_text())
-    assert current_manifest["report_sha256"] == manifest["report_sha256"]
+    assert set(current_manifest["report_sha256"]) == set(filenames)
+    assert current_manifest["report_sha256"] == {
+        name: sha256(data).hexdigest() for name, data in current.items()
+    }
     calibration = next(a for a in current_manifest["artifacts"] if a["name"] == "market_calibration")
+    assert calibration["requested"] is True
     assert calibration["status"] == "COMPLETE"
+    assert calibration["output_files"] == list(calibration_filenames)
 
 
 def _select_linear_zero(entry, destination):

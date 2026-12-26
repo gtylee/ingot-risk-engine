@@ -1,8 +1,10 @@
 """Original exercise CLI selects source capability and never overclaims partial reports."""
 from __future__ import annotations
 
+import csv
 from hashlib import sha256
 import json
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
@@ -15,6 +17,36 @@ from ingot.adapters.original_cli_reports import (
 from ingot.adapters.report_inputs import exposure_observation_exercise_cli as report_cli
 from ingot.adapters.report_inputs import exposure_exercise_ordinary_publication as ordinary
 from ingot.cli import main
+
+
+def test_streamed_cube_filter_keeps_quoted_unicode_rows_across_chunk_boundaries():
+    from ingot.adapters.report_inputs.exposure_observation_exercise_reports import (
+        _filter_report_chunks, _filter_rows,
+    )
+    from ingot.reports.chunks import ReportChunks
+
+    source = StringIO(newline="")
+    writer = csv.writer(source, lineterminator="\n")
+    writer.writerow(("#Id", "NettingSet", "DateIndex", "Date", "Sample", "Depth", "Value"))
+    writer.writerow(('trade,"α"\r\nsecond', "complete,雪", 1, "2026-01-02", 2, 0, "1.25"))
+    writer.writerow(("omitted β", "incomplete", 1, "2026-01-02", 2, 0, "2.50"))
+    writer.writerow(("Ω\r", "complete,雪", 1, "2026-01-02", 3, 0, "3.75"))
+    text = source.getvalue()
+    payload = text.encode("utf-8")
+    first_crlf = payload.index(b"\r\n")
+    embedded_newline = payload.index(b"\nsecond") + 1
+    quoted_row_end = payload.index(b"\"complete,\xe9\x9b\xaa\"") + len(b"\"complete,\xe9\x9b\xaa\"")
+    cuts = sorted({first_crlf + 1, embedded_newline, quoted_row_end})
+    blocks = tuple(payload[start:stop] for start, stop in zip((0, *cuts), (*cuts, len(payload))))
+    streamed = ReportChunks(lambda: iter(blocks))
+    keep = lambda row: row[1] == "complete,雪"
+
+    expected = _filter_rows(text, keep).encode("utf-8")
+    actual = b"".join(_filter_report_chunks(streamed, keep).iter_bytes())
+    rows = list(csv.reader(StringIO(actual.decode("utf-8"))))
+
+    assert actual == expected
+    assert [row[0] for row in rows[1:]] == ['trade,"α"\r\nsecond', "Ω\r"]
 
 
 @pytest.fixture
@@ -74,7 +106,7 @@ def _install_scope(monkeypatch):
         )
 
     monkeypatch.setattr(report_cli, "build_observation_exercise_exposure", compute)
-    monkeypatch.setattr(report_cli, "render_observation_exercise_scoped_reports", lambda _: {
+    monkeypatch.setattr(report_cli, "render_observation_exercise_scoped_reports", lambda _, **__: {
         "rawcube_observation_scoped.csv": "computed raw trade marks",
         "netcube_observation_scoped.csv": "computed complete net marks",
         "exposure_trade_option_observation_scoped.csv": "computed exposure",
@@ -177,8 +209,8 @@ def _install_complete(monkeypatch):
                                      assembly=run.source.assembly)
         return run
 
-    def renderer(run):
-        return {**old_renderer(run),
+    def renderer(run, **options):
+        return {**old_renderer(run, **options),
                 "exposure_trade_unsupported_observation_scoped.csv": "computed exposure",
                 "exposure_nettingset_incomplete_observation_scoped.csv": "now complete set"}
 

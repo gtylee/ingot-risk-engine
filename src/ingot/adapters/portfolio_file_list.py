@@ -14,7 +14,9 @@ def read_portfolio_file_list(configured: str, input_dir: Path) -> tuple[Portfoli
     Each member is read once, hashed from those exact bytes, and parsed before
     returning. No later member is ignored after an earlier successful parse.
     Native ORE logs duplicate trade IDs and keeps the first occurrence; the
-    manifest records each skipped duplicate so callers can report it.
+    manifest records each duplicate so callers can report it. A single member
+    retains its original tree so callers keep legacy validation of all trades;
+    the combined multi-member tree contains only the first occurrence.
     """
     if not isinstance(configured, str) or not configured.strip():
         raise ValueError("portfolioFile must name at least one portfolio XML file")
@@ -26,7 +28,7 @@ def read_portfolio_file_list(configured: str, input_dir: Path) -> tuple[Portfoli
     hashes: list[str] = []
     ids: list[str] = []
     duplicates: list[tuple[str, Path]] = []
-    combined = ET.Element("Portfolio")
+    combined = ET.Element("Portfolio") if len(paths) > 1 else None
     for path in paths:
         raw = path.read_bytes()
         root = ET.fromstring(raw)
@@ -43,6 +45,7 @@ def read_portfolio_file_list(configured: str, input_dir: Path) -> tuple[Portfoli
                 duplicates.append((trade_id, path))
                 continue
             ids.append(trade_id)
-            combined.append(trade)
+            if combined is not None:
+                combined.append(trade)
     manifest = PortfolioFileManifest(paths, tuple(hashes), tuple(ids), tuple(duplicates))
-    return manifest, combined
+    return manifest, root if combined is None else combined
