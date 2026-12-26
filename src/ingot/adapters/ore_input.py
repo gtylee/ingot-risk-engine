@@ -45,6 +45,7 @@ def resolve_pricing_request(
     trade_ids: tuple[str, ...] | None = None, allow_empty_portfolio: bool = False,
     allow_external_pricing_engines: bool = False, allow_single_fixed: bool = False,
     allow_past_cashflows: bool = False,
+    allow_mixed_fx_cashflows: bool = False,
     root: ET.Element | None = None,
 ) -> tuple[RunRequest, Mapping[str, ResolvedMarketRole]]:
     """Parse raw ORE inputs and reject unsupported active features early.
@@ -173,7 +174,8 @@ def resolve_pricing_request(
                                  external_root=external_engine_root)
     except UnsupportedRunConfiguration as exc:
         raise UnsupportedInputError(str(exc)) from exc
-    if any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports:
+    if (any(isinstance(trade, FXForward) for trade in portfolio) and "cashflow" in reports
+            and not (allow_mixed_fx_cashflows and analytic_scope is None and "npv" in reports)):
         raise UnsupportedInputError("cashflow analytic is not supported for portfolios containing FX forwards")
     rates_currencies = {
         leg.currency

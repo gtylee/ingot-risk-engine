@@ -33,7 +33,7 @@ from ingot.adapters.ordered_source_integrity import (
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.capfloor import CapFloorMarket, price_capfloor, build_optionlet_market
-from ingot.domain import Swap, CapFloorTrade, FXForward, PricingResult, TradeValuation
+from ingot.domain import Swap, CapFloorTrade, EvaluatedFXForward, FXForward, PricingResult, TradeValuation
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_capfloor_vol import capfloor_calibration_specs
 from ingot.market import (compile_capfloor_contracts, compile_cashflow_specs,
@@ -260,7 +260,8 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
                                    publish_reports: bool = True,
                                    report_only_cashflows_out: list[OreCashflowReportRow] | None = None) -> PricingResult:
     request, roles = resolve_pricing_request(
-        Path(ore_xml), root=root, allow_single_fixed=True, allow_past_cashflows=True)
+        Path(ore_xml), root=root, allow_single_fixed=True, allow_past_cashflows=True,
+        allow_mixed_fx_cashflows=True)
     request.validate_sources_current()
     if request.include_past_cashflows:
         if (not request.portfolio or any(not isinstance(trade, Swap) for trade in request.portfolio)
@@ -273,14 +274,9 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
                 not isinstance(trade, Swap) for trade in request.portfolio):
             raise UnsupportedInputError("ordinary calendarAdjustment is supported only for swap portfolios")
         request = replace(request, source_files={**request.source_files, "calendarAdjustment": calendar.source.path})
-    from ingot.adapters.market_inputs.ore_physical_fx_market import build_eur_usd_physical_market
+    from ingot.adapters.market_inputs.ore_physical_fx_market import build_ordinary_fx_market
 
-    single_fixed_ids = {trade.trade_id for trade in request.portfolio
-                        if isinstance(trade, Swap) and len(trade.legs) == 1}
-    built_market = build_eur_usd_physical_market(request)
-    if built_market is None and single_fixed_ids and any(
-            isinstance(trade, FXForward) for trade in request.portfolio):
-        raise UnsupportedInputError("mixed single-fixed-leg pricing requires the selected USD-IN-EUR physical market")
+    built_market = build_ordinary_fx_market(request)
     snapshot = None
     if built_market is None:
         # Ordinary pricing follows ORE's FxTriangulation convention: selected
@@ -334,9 +330,14 @@ def _run_generic_resolved_calendar(ore_xml: Path, root: ET.Element,
             trade.notional, trade.currency, trade.notional * value.fx_to_base,
             max(row.pay_date for row in contract.optionlets),
         ))
+    physical_ids = {t.trade_id for t in linear_trades
+                    if isinstance(t, FXForward) and t.settlement == "Physical"}
     result = PricingResult(request.context, request.portfolio, linear_result.cashflows,
                            npvs, tuple(valuations), tuple(capfloor_values),
-                           linear_result.fx_swap_legs, linear_result.fx_swap_cashflows)
+                           linear_result.fx_swap_legs, linear_result.fx_swap_cashflows,
+                           tuple(f for f in flows if isinstance(f, EvaluatedFXForward)
+                                 and f.trade_id in physical_ids)
+                           if "cashflow" in request.reports else ())
     if calendar is not None:
         calendar.assert_sources_unchanged()
     request.validate_sources_current()

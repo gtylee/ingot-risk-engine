@@ -55,6 +55,24 @@ def is_local_fixed(trade, currency: str) -> bool:
             and trade.legs[0].leg_type == "fixed" and trade.legs[0].currency == currency)
 
 
+def build_ordinary_fx_market(request: RunRequest) -> BuiltMarket | None:
+    """Select a physical FX recipe or defer to ordinary independent curves."""
+    has_fx = any(isinstance(t, FXForward) for t in request.portfolio)
+    if has_fx:
+        from .ordinary_fx_basis import build_mixed_fx_basis_market
+
+        market = build_mixed_fx_basis_market(request)
+        if market is not None:
+            return market
+        if "cashflow" in request.reports:
+            raise UnsupportedInputError("cashflow analytic is not supported for portfolios containing FX forwards")
+    market = build_eur_usd_physical_market(request)
+    if market is None and has_fx and any(
+            isinstance(t, Swap) and len(t.legs) == 1 for t in request.portfolio):
+        raise UnsupportedInputError("mixed single-fixed-leg pricing requires the selected USD-IN-EUR physical market")
+    return market
+
+
 def build_eur_usd_physical_market(request: RunRequest) -> BuiltMarket | None:
     """Bind the scoped physical book to its source pricing and bootstrap roles."""
     forwards = tuple(trade for trade in request.portfolio if isinstance(trade, FXForward))
