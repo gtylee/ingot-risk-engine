@@ -31,21 +31,31 @@ NAMED_INDEX_FORWARD = "named-index-forward"
 # Only immutable serial dates and year fractions are kept between scenarios.
 _ProjectionGeometry = dict[tuple[date, date], tuple[int, int, float]]
 _AtParPeriods = dict[tuple[str, int, str], _ProjectionGeometry]
+_GroupedSpecs = dict[tuple[str, int], list[CashflowSpec]]
+
+
+def _group_specs(specs: tuple[CashflowSpec, ...]) -> _GroupedSpecs:
+    grouped: _GroupedSpecs = {}
+    for spec in specs:
+        grouped.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
+    return grouped
 
 
 def prepare_cashflow_evaluator(
     request: RunRequest, specs: tuple[CashflowSpec, ...],
 ) -> Callable[[BuiltMarket], tuple[CompiledCashflow | EvaluatedFXForward, ...]]:
-    """Bind one request's cashflow geometry for a sequence of scenario markets.
+    """Bind contractual payment and eligible projection geometry for one request.
 
-    History and discount factors are always read from the current market.
-    Custom index declarations and mutable/joint fixing calendars retain the
-    normal per-scenario path; they are not assumed economically equivalent.
+    Read history, coupon projections, discount factors and FX from each market.
+    Custom indices and mutable or joint fixing calendars resolve per scenario.
     """
     periods: _AtParPeriods = {}
+    grouped = _group_specs(specs)
+    payment_dates = {pay_date: _date(pay_date) for pay_date in {spec.pay_date for spec in specs}}
 
     def evaluate(market: BuiltMarket) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
-        return _evaluate_cashflows(request, specs, market, at_par_periods=periods)
+        return _evaluate_cashflows(request, specs, market, at_par_periods=periods,
+                                   grouped_specs=grouped, payment_dates=payment_dates)
 
     return evaluate
 
@@ -74,6 +84,7 @@ def evaluate_cashflows(
 def _evaluate_cashflows(
     request: RunRequest, specs: tuple[CashflowSpec, ...], built_market: BuiltMarket,
     *, projection_mode: str | None = None, at_par_periods: _AtParPeriods | None = None,
+    grouped_specs: _GroupedSpecs | None = None, payment_dates: Mapping[date, ql.Date] | None = None,
 ) -> tuple[CompiledCashflow | EvaluatedFXForward, ...]:
     if projection_mode is None:
         projection_mode = (CONTRACTUAL_PERIOD_FORWARD
@@ -106,9 +117,7 @@ def _evaluate_cashflows(
             except ValueError as exc:
                 raise UnsupportedInputError(str(exc)) from exc
 
-        specs_by_trade_leg: dict[tuple[str, int], list[CashflowSpec]] = {}
-        for spec in specs:
-            specs_by_trade_leg.setdefault((spec.trade_id, spec.leg_no), []).append(spec)
+        specs_by_trade_leg = _group_specs(specs) if grouped_specs is None else grouped_specs
         flows: list[CompiledCashflow | EvaluatedFXForward] = []
         evaluation_trades = tuple(
             component
@@ -311,7 +320,8 @@ def _evaluate_cashflows(
                                 fixing_value = (df_start / df_end - 1.0) / index_accrual
                         coupon = fixing_value + spec.spread
                     assert coupon is not None
-                    discount_factor = discount_curve.discount(_date(spec.pay_date))
+                    payment_date = _date(spec.pay_date) if payment_dates is None else payment_dates[spec.pay_date]
+                    discount_factor = discount_curve.discount(payment_date)
                     flows.append(CompiledCashflow(
                         spec.trade_id, spec.leg_no, spec.cashflow_no, spec.pay_date,
                         spec.accrual_start, spec.accrual_end, spec.accrual, spec.notional,
