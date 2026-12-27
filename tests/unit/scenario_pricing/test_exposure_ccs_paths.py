@@ -148,10 +148,11 @@ def test_deterministic_report_population_reuses_bound_path_marks(setup, stochast
 
     expected_book = book
 
-    def require_shared_market(entrypoint, *, market=None, book=None):
+    def require_shared_market(entrypoint, *, market=None, book=None, include_asof_principal=False):
         assert market is setup[3]
         assert book == expected_book
-        return price(entrypoint, market=market, book=book)
+        assert include_asof_principal is False
+        return price(entrypoint, market=market, book=book, include_asof_principal=include_asof_principal)
 
     monkeypatch.setattr(report_module, "price_original_exposure_ccs", require_shared_market)
     population = build_original_exposure_ccs_reports(

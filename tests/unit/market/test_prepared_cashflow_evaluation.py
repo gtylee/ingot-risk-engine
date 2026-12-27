@@ -135,3 +135,33 @@ def test_lag_modes_and_dates_bind_to_separate_evaluators(inputs, projection_call
     assert further(historical)[0].fixing_value == 0.04
     assert warm(market) == initial
     assert ql.Settings.instance().evaluationDate == before
+
+
+def test_prepared_fixed_payment_dates_still_use_live_discount_factors(inputs, monkeypatch):
+    request, market = inputs
+    trade, = request.portfolio
+    leg, = trade.legs
+    fixed = replace(leg, leg_type="fixed", index=None, fixed_rate=0.035)
+    request = replace(request, portfolio=(replace(trade, legs=(fixed,)),))
+    rows = compile_cashflow_specs(request)
+    quote = ql.SimpleQuote(0.031)
+    curve = ql.FlatForward(ql.Date.from_date(market.asof), ql.QuoteHandle(quote), ql.Actual365Fixed())
+    state = replace(market, discount_curves={"GBP": curve})
+    date_calls = []
+    original = evaluation._date
+
+    def counted(value):
+        date_calls.append(value)
+        return original(value)
+
+    monkeypatch.setattr(evaluation, "_date", counted)
+    evaluate = prepare_cashflow_evaluator(request, rows)
+    assert sorted(date_calls) == sorted({row.pay_date for row in rows})
+    date_calls.clear()
+    first = evaluate(state)
+    quote.setValue(0.047)
+    second = evaluate(state)
+    assert date_calls == [market.asof, market.asof]
+    assert [row.discount_factor for row in first] != [row.discount_factor for row in second]
+    assert second == evaluate_cashflows(request, rows, state)
+    assert {row.coupon for row in second} == {0.035}
