@@ -23,6 +23,7 @@ class OriginalCliReportBundle:
     scope: str
     artifacts: tuple[Mapping[str, object], ...] = ()
     error: str | None = None
+    protected_input_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         reports = dict(self.reports)
@@ -36,6 +37,11 @@ class OriginalCliReportBundle:
                        or not isinstance(text, (str, bytes, ReportChunks)) for name, text in reports.items())
                 or type(self.complete) is not bool):
             raise ValueError("original CLI report bundle has invalid identity or outputs")
+        inputs = tuple(self.protected_input_names)
+        if (any(not report_filename(name) for name in inputs)
+                or len(set(map(str.casefold, inputs))) != len(inputs)):
+            raise ValueError("original CLI report bundle has invalid protected inputs")
+        object.__setattr__(self, "protected_input_names", inputs)
         object.__setattr__(self, "reports", MappingProxyType(reports))
         object.__setattr__(self, "requested_analytics", tuple(self.requested_analytics))
         object.__setattr__(self, "artifacts", tuple(MappingProxyType(dict(row))

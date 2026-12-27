@@ -13,7 +13,8 @@ def publish_original_cli_reports(bundle, output_dir: Path) -> dict[str, object]:
         bundle.reports, output_dir, manifest_name=MANIFEST_FILENAME,
         schema="ingot-original-cli-report-manifest-v2",
         legacy_schema="ingot-original-cli-report-manifest-v1",
-        metadata=bundle.generation_metadata)
+        metadata=bundle.generation_metadata,
+        protected_input_names=bundle.protected_input_names)
     return {
         "ordinary_request_complete": bundle.complete,
         "core_analytics_complete": bundle.core_analytics_complete,

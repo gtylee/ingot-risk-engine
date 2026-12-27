@@ -56,6 +56,10 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         selected = select_mpor_cli_capability(source, root)
         if selected:
             return selected
+    if (product_kinds == {"swap"} and analytics == {"xva"}
+            and root.find("./Analytics/Analytic[@type='simulation']") is not None
+            and _cross_currency_swap_portfolio(source, root)):
+        return "exposure_ccs_saved_xva"
     if (product_kinds == {"swap"} and {"npv", "simulation", "xva"} <= analytics
             and _cross_currency_swap_portfolio(source, root)):
         return "exposure_ccs_original"
@@ -91,11 +95,13 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
 
 
 def _bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
-            complete: bool, scope: str, artifacts=()) -> OriginalCliReportBundle:
+            complete: bool, scope: str, artifacts=(), *,
+            protected_input_names: tuple[str, ...] = ()) -> OriginalCliReportBundle:
     raw = source.read_bytes()
     return OriginalCliReportBundle(
         capability, source, sha256(raw).hexdigest(), requested, dict(reports),
         bool(complete), scope, tuple(_artifact_row(item) for item in artifacts),
+        protected_input_names=protected_input_names,
     )
 
 
@@ -298,6 +304,7 @@ def build_original_cli_reports(
     from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_bundle
 
     from ingot.adapters.report_inputs.exposure_ccs_ordinary_cli import build_ordinary_ccs_pricing_bundle
+    from ingot.adapters.report_inputs.exposure_ccs_saved_cli import build_saved_ccs_xva_bundle
 
     builders = {
         "equity_mixed_xva": lambda path: build_equity_xva_bundle(path, _bundle),
@@ -307,6 +314,7 @@ def build_original_cli_reports(
         "exposure_capfloor_deterministic": _build_capfloor,
         "market_risk_sensitivity": lambda path: build_market_risk_bundle(path, _bundle, root, report_request),
         "exposure_ccs_original": _build_ccs,
+        "exposure_ccs_saved_xva": lambda path: build_saved_ccs_xva_bundle(path, _bundle),
         "ordinary_ccs_pricing": lambda path: build_ordinary_ccs_pricing_bundle(path, _bundle),
         "exposure_linear_lgm_original": _build_linear_lgm,
         "exposure_observation_exercise": _build_observation_exercise,
@@ -338,7 +346,7 @@ def build_original_cli_reports(
             bundle = _build_ccs(source, scenario_backend=scenario_backend)
         else:
             raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
-        if capability.startswith("exposure_") and not linear:
+        if capability.startswith("exposure_") and not linear and capability != "exposure_ccs_saved_xva":
             return cal.attach_source_calibration_reports(bundle)
         return bundle
 
@@ -354,7 +362,7 @@ def build_original_cli_reports(
     except (errors.UnsupportedCcsPaymentControlError, errors.UnsupportedScenarioRuleError):
         raise
     except Exception as exc:
-        if capability == "ordinary_ccs_pricing":
+        if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva"}:
             # A refused pricing-only rerun must not replace its previously
             # complete report generation with an empty one.
             raise

@@ -20,7 +20,7 @@ from ingot.errors import UnsupportedInputError
 
 
 LINEAR_EXPOSURE = "exposure_linear_lgm_original"
-ISOLATED_EXPOSURE_CAPABILITIES = frozenset({LINEAR_EXPOSURE, "exposure_ccs_original"})
+ISOLATED_EXPOSURE_CAPABILITIES = frozenset({LINEAR_EXPOSURE, "exposure_ccs_original", "exposure_ccs_saved_xva"})
 
 
 @dataclass(frozen=True, slots=True)

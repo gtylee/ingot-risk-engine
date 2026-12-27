@@ -18,7 +18,7 @@ from ingot.adapters.minimal_setup_request_files import UnsupportedMinimalSetupRe
 from ingot.engine import (
     EngineCapabilityDispatch, EngineCapabilityStatus, dispatch_ore_capability,
 )
-from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
+from ingot.ore_definitions.simulation_artifacts import read_ore_npv_cube
 
 
 NATIVE=NATIVE_ROOT / 'Examples/MinimalSetup/Input'
@@ -359,7 +359,7 @@ def test_ordinary_raw_only_route_writes_market_calibration_and_keeps_xva_gated(
         payload=(output/name).read_bytes()
         assert payload.startswith(b'\x1f\x8b')
         assert manifest['simulation_artifact_sha256'][name]==hashlib.sha256(payload).hexdigest()
-    from ingot.validation.fast.ore_simulation_artifacts import (
+    from ingot.ore_definitions.simulation_artifacts import (
         read_ore_aggregation_scenario_data, read_ore_npv_cube)
     source_cube=read_ore_npv_cube(output/'cube-custom.csv.gz')
     source_scenarios=read_ore_aggregation_scenario_data(output/'scenarios-custom.csv.gz')

@@ -136,8 +136,8 @@ from ingot.validation.fast.contracts import (  # noqa: E402
     ReportSchema,
     REPORT_ARTIFACT_CONTRACTS,
 )
-from ingot.validation.fast.ore_simulation_artifacts import (  # noqa: E402
-    inspect_ore_simulation_artifact,
+from ingot.validation.fast.ore_simulation_artifacts import inspect_ore_simulation_artifact  # noqa: E402
+from ingot.ore_definitions.simulation_artifacts import (  # noqa: E402
     read_ore_aggregation_scenario_data,
     read_ore_npv_cube,
 )

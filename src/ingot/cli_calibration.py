@@ -10,7 +10,8 @@ from ingot.adapters.report_inputs.source_calibration_stage import (
     CalibrationReportStage, stage_pricing_scope_calibration_reports,
 )
 from ingot.adapters.report_inputs.source_calibration_reports import CALIBRATION_COVERAGE_FILENAME
-from ingot.engine import EngineCapabilityStatus, report_output_directory
+from ingot.adapters.ore_cli_output_path import report_output_directory
+from ingot.engine import EngineCapabilityStatus
 from ingot.reports.publication import publish_report_files
 from ingot.reports.ore_cashflow import OreCashflowReportRow
 from ingot.reports.ore_request import OreReportRequest
