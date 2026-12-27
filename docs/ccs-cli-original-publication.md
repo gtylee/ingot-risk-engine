@@ -132,3 +132,14 @@ requested cube CSVs, including a separate positive-DVA run. The CLI
 reports the request as incomplete (exit 255) after publishing the computed
 reports because native supplemental reports and the scenario re-export
 are not implemented.
+
+## Exposure profile file selection
+
+The pinned ORE defaults both XVA exposure profile flags to on. The CCS
+adapter accepts the pinned Boolean vocabulary; an omitted or empty flag
+uses its default. `exposureProfiles=N` omits the netting exposure and
+the inactive-CSA COLVA/CVA-sensitivity companion CSVs; independently,
+`exposureProfilesByTrade=N` omits the trade exposure CSVs. Neither
+changes the XVA rows, including their Basel fields, or the enabled cube
+reports. This does not add support for turning off CVA or enabling
+other XVA calculations.

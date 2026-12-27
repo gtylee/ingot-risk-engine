@@ -167,3 +167,34 @@ def test_double_exposure_and_credit_publication_preserve_unrounded_profiles():
         replace(original, discounted_cube=cube)
     with pytest.raises(ValueError, match="selected cube precision"):
         replace(original, double_precision=True, allocation_method="Marginal")
+
+
+@pytest.mark.parametrize(("parameters", "expected"), [
+    ({}, (True, True)),
+    ({"exposureProfiles": "", "exposureProfilesByTrade": "YES"}, (True, True)),
+    ({"exposureProfiles": "N", "exposureProfilesByTrade": "YES"}, (False, True)),
+    ({"exposureProfiles": "YES", "exposureProfilesByTrade": "N"}, (True, False)),
+    ({"exposureProfiles": "N", "exposureProfilesByTrade": "N"}, (False, False)),
+])
+def test_native_profile_flags_select_files_without_changing_xva(parameters, expected):
+    from ingot.reports.ore_request import xva_exposure_profile_flags
+
+    net, trade = xva_exposure_profile_flags(parameters)
+    assert (net, trade) == expected
+    inputs = _inputs()
+    baseline = render_native_inactive_csa_xva_reports(inputs)
+    actual = render_native_inactive_csa_xva_reports(
+        inputs, netting_profiles=net, trade_profiles=trade)
+    assert actual == {
+        name: content for name, content in baseline.items()
+        if name == "xva.csv"
+        or (net and name.startswith("exposure_nettingset_"))
+        or (trade and name.startswith("exposure_trade_"))
+    }
+
+
+def test_invalid_native_profile_flag_is_not_treated_as_omitted():
+    from ingot.reports.ore_request import OreReportRequestError, xva_exposure_profile_flags
+
+    with pytest.raises(OreReportRequestError, match="XVA/exposureProfilesByTrade"):
+        xva_exposure_profile_flags({"exposureProfilesByTrade": "maybe"})
