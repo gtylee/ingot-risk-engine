@@ -46,6 +46,18 @@ def format_number(value: float | None, precision: int | None = None) -> str:
     return format(value, f".{precision}f") if precision is not None else format(value, ".15g")
 
 
+def native_fixed_four(value: float) -> str:
+    # Native fixed CSV uses QuantLib Closest, with half units away from zero. Exact
+    # half-unit ties at the report scale are not Python round-to-even.
+    value = float(value)
+    scaled = abs(value) * 10_000
+    whole = int(scaled)
+    if scaled - whole == .5:
+        integer, fraction = divmod(whole + 1, 10_000)
+        return f"{'-' if value < 0 else ''}{integer}.{fraction:04d}"
+    return f"{value:.4f}"
+
+
 def csv_report(columns: tuple[str, ...], rows: list[tuple[str, ...]]) -> str:
     stream = StringIO()
     writer = csv.writer(stream, lineterminator="\n")

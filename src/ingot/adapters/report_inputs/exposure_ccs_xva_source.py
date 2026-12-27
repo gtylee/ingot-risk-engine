@@ -140,8 +140,10 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                     nodes = details.findall(flag)
                     if len(nodes) > 1 or (nodes and (nodes[0].text or "").strip().casefold() not in {"false", "0", "n", "no"}):
                         raise UnsupportedInputError(f"active CCS CSA {flag} is unsupported")
-                if params.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}:
-                    raise UnsupportedInputError("active CCS CSA requires calculationType=Symmetric, AsymmetricCVA or AsymmetricDVA")
+                calculation_type = params.get("calculationType")
+                if (calculation_type not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}
+                        and not (saved_cube_consumer and calculation_type == "NoLag")):
+                    raise UnsupportedInputError("unsupported active CCS CSA calculationType")
                 wrapper = ET.Element("NettingSetDefinitions")
                 wrapper.append(definition)
                 terms, = _parse_netting_sets(wrapper)
@@ -161,7 +163,9 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                         or (terms.currency != base and terms.currency not in aggregation_currencies)):
                     raise UnsupportedInputError("source aggregation is missing the selected CSA index or FX")
         if active_terms and (params.get("collateralBalancesFile") or params.get("cvaSensi", "N") != "N"
-                             or params.get("MporMode", "ActualDate") != "ActualDate"
+                             or (params.get("MporMode", "ActualDate") != "ActualDate"
+                                 and not (saved_cube_consumer and params.get("calculationType") == "NoLag"
+                                          and params.get("MporMode") == "StickyDate"))
                              or params.get("MporCashFlowMode", "BothPay") != "BothPay"
                              or (not saved_cube_consumer
                                  and params.get("mporCashFlowMode", "BothPay") != "BothPay"
