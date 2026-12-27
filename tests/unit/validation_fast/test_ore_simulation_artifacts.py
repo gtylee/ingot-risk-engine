@@ -312,3 +312,36 @@ def test_rawcube_and_netcube_match_float_npvcube_units_once_deflated():
     assert [row["Value"] for row in net] == [row["Value"] for row in raw]
     # Deflate first, then store float32 as ORE's NPVCalculator + InMemoryCube do.
     assert raw[1]["Value"] == "-41152.2617"
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_aggregation_stream_decodes_split_utf8_and_crlf(tmp_path, monkeypatch, compress):
+    from ingot.ore_definitions import simulation_artifacts
+
+    monkeypatch.setattr(simulation_artifacts, "_ARTIFACT_CHUNK_BYTES", 1)
+    text = "\r\n".join(_scenario_lines()).replace("EUR-EONIA", "EUR-€ONIA")
+    # The old reader used Unicode splitlines; preserve accepted separators
+    # even when both a UTF-8 character and a CRLF straddle read boundaries.
+    text = text.replace("1,0,1,1.0\r\n", "1,0,1,1.0\u2028")
+    path = tmp_path / "scenariodata.csv.gz"
+    encoded = text.encode("utf-8")
+    path.write_bytes(gzip.compress(encoded) if compress else encoded)
+    data = read_ore_aggregation_scenario_data(path)
+    assert data.keys == ((0, "EUR-€ONIA"), (2, ""))
+    assert data.values.tolist() == [[[0.01, 1.0], [0.02, 1.1]]]
+
+
+def test_aggregation_stream_rejects_each_size_limit(tmp_path, monkeypatch):
+    from ingot.ore_definitions import simulation_artifacts
+
+    text = ("\n".join(_scenario_lines()) + "\n").encode()
+    path = tmp_path / "scenariodata.csv.gz"
+    compressed = gzip.compress(text)
+    assert len(compressed) < len(text)
+    monkeypatch.setattr(simulation_artifacts, "_MAX_DECOMPRESSED_BYTES", len(text) - 1)
+    path.write_bytes(text)
+    with pytest.raises(ValueError, match="file exceeds the size limit"):
+        read_ore_aggregation_scenario_data(path)
+    path.write_bytes(compressed)
+    with pytest.raises(ValueError, match="decompressed size limit"):
+        read_ore_aggregation_scenario_data(path)

@@ -1,6 +1,7 @@
 """Bounded structural readers for native ORE text cube transport."""
 from __future__ import annotations
 
+import codecs
 import csv
 import gzip
 import math
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date
 from io import StringIO
 from pathlib import Path
+from typing import BinaryIO, Iterator
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -244,24 +246,98 @@ def read_ore_npv_cube(path: Path) -> OreNpvCube:
                       values, t0_values, rows)
 
 
+_TEXT_LINE_ENDS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_ARTIFACT_CHUNK_BYTES = 64 * 1024
+
+
+def _bounded_splitlines(stream: BinaryIO, artifact: str) -> Iterator[str]:
+    """Incremental UTF-8 decoding with the same boundaries as str.splitlines."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    fragments: list[str] = []
+    trailing_cr = ""
+    received = 0
+    while True:
+        block = stream.read(min(_ARTIFACT_CHUNK_BYTES, _MAX_DECOMPRESSED_BYTES + 1 - received))
+        received += len(block)
+        if received > _MAX_DECOMPRESSED_BYTES:
+            raise ValueError(f"{artifact} exceeds the decompressed size limit")
+        text = trailing_cr + decoder.decode(block, final=not block)
+        trailing_cr = ""
+        if block and text.endswith("\r"):
+            text, trailing_cr = text[:-1], "\r"
+        for part in text.splitlines(keepends=True):
+            if part[-1] in _TEXT_LINE_ENDS:
+                line = part.rstrip(_TEXT_LINE_ENDS)
+                if fragments:
+                    fragments.append(line)
+                    line = "".join(fragments)
+                    fragments.clear()
+                yield line
+            else:
+                fragments.append(part)
+        if not block:
+            if fragments:
+                yield "".join(fragments)
+            return
+
+
+def _stream_artifact_lines(path: Path, artifact: str, header: bytes) -> Iterator[str]:
+    if path.stat().st_size > _MAX_DECOMPRESSED_BYTES:
+        raise ValueError(f"{artifact} file exceeds the size limit")
+    with path.open("rb") as raw:
+        starts = raw.read(len(header))
+        raw.seek(0)
+        if starts.startswith(b"\x1f\x8b"):
+            try:
+                with gzip.GzipFile(fileobj=raw, mode="rb") as stream:
+                    yield from _bounded_splitlines(stream, artifact)
+            except (OSError, EOFError, UnicodeError, zlib.error) as exc:
+                raise ValueError(f"{artifact} gzip payload is invalid") from exc
+        else:
+            if starts != header:
+                raise ValueError(f"{artifact} is neither gzip nor native ORE text")
+            try:
+                yield from _bounded_splitlines(raw, artifact)
+            except UnicodeError as exc:
+                raise ValueError(f"{artifact} native ORE text is invalid") from exc
+
+
+def _normalize_csv_lines(lines: Iterator[str]) -> Iterator[str]:
+    """Join logical lines lazily; preserve the original final-line semantics."""
+    previous = next(lines, None)
+    for line in lines:
+        yield previous + "\n"
+        previous = line
+    if previous is not None:
+        yield previous
+
+
 def read_ore_aggregation_scenario_data(path: Path) -> OreAggregationScenarioData:
-    """Read ORE aggregation scenario data (gzip or native text)."""
-    lines = _read_artifact_lines(
-        path, "ORE aggregation scenario data", b"# dimDates   : ")
-    if len(lines) < 5:
+    """Read ORE aggregation scenario data without materializing transport text."""
+    stream = _stream_artifact_lines(path, "ORE aggregation scenario data", b"# dimDates   : ")
+    try:
+        return _read_aggregation_lines(stream)
+    finally:
+        stream.close()
+
+
+def _read_aggregation_lines(lines: Iterator[str]) -> OreAggregationScenarioData:
+    artifact = "ORE aggregation scenario data"
+    metadata = [next(lines, None) for _ in range(3)]
+    if any(line is None for line in metadata):
         raise ValueError("ORE aggregation scenario data is truncated")
-    dim_dates = _positive_int(
-        _metadata(lines[0], "# dimDates   : ", "ORE aggregation scenario data"), "dimDates")
-    dim_samples = _positive_int(
-        _metadata(lines[1], "# dimSamples : ", "ORE aggregation scenario data"), "dimSamples")
-    n_keys = _positive_int(
-        _metadata(lines[2], "# keys       : ", "ORE aggregation scenario data"), "keys")
-    cursor = 3
+    dim_dates = _positive_int(_metadata(metadata[0], "# dimDates   : ", artifact), "dimDates")
+    dim_samples = _positive_int(_metadata(metadata[1], "# dimSamples : ", artifact), "dimSamples")
+    n_keys = _positive_int(_metadata(metadata[2], "# keys       : ", artifact), "keys")
+
+    cells = dim_dates * dim_samples * n_keys
+    if cells > _MAX_CELLS:
+        raise ValueError("ORE aggregation dimensions exceed this validator's bounded memory contract")
     keys: list[tuple[int, str]] = []
-    for key_index in range(n_keys):
-        if cursor + key_index >= len(lines):
+    for _ in range(n_keys):
+        line = next(lines, None)
+        if line is None:
             raise ValueError("ORE aggregation scenario key metadata is truncated")
-        line = lines[cursor + key_index]
         if not line.startswith("# "):
             raise ValueError("ORE aggregation scenario key metadata is malformed")
         parts = line[2:].split(",", 1)
@@ -270,24 +346,17 @@ def read_ore_aggregation_scenario_data(path: Path) -> OreAggregationScenarioData
         kind = _index(parts[0], "aggregation scenario key type")
         if kind > 6:
             raise ValueError("ORE aggregation scenario key type is outside its enum")
-        keys.append((kind, parts[1]))
-    if len(set(keys)) != n_keys or tuple(keys) != tuple(sorted(keys)):
-        raise ValueError("ORE aggregation scenario keys are duplicated or unordered")
-    cursor += n_keys
-    if cursor >= len(lines):
+        key = (kind, parts[1])
+        if keys and key <= keys[-1]:
+            raise ValueError("ORE aggregation scenario keys are duplicated or unordered")
+        keys.append(key)
+    if next(lines, None) != _SCENARIO_HEADER:
         raise ValueError("ORE aggregation scenario data header is missing")
-    if cursor >= len(lines) or lines[cursor] != _SCENARIO_HEADER:
-        raise ValueError("ORE aggregation scenario data header is missing")
-    cursor += 1
 
-    cells = dim_dates * dim_samples * n_keys
-    if cells > _MAX_CELLS:
-        raise ValueError("ORE aggregation dimensions exceed this validator's bounded memory contract")
     values = np.empty((dim_dates, dim_samples, n_keys), dtype=np.float64)
-    seen = np.zeros((dim_dates, dim_samples, n_keys), dtype=bool)
     previous: tuple[int, int, int] | None = None
     rows = 0
-    reader = csv.reader(StringIO("\n".join(lines[cursor:]), newline=""))
+    reader = csv.reader(_normalize_csv_lines(lines))
     for row_number, row in enumerate(reader, start=1):
         if len(row) != 4:
             raise ValueError(f"ORE aggregation scenario row {row_number} must have four fields")
@@ -307,13 +376,11 @@ def read_ore_aggregation_scenario_data(path: Path) -> OreAggregationScenarioData
         if previous is not None and key <= previous:
             raise ValueError("ORE aggregation scenario data keys are not strictly ordered")
         previous = key
-        i = day_index - 1
-        if seen[i, sample_index, key_index]:
-            raise ValueError("ORE aggregation scenario data contains duplicate keys")
-        values[i, sample_index, key_index] = value
-        seen[i, sample_index, key_index] = True
+        values[day_index - 1, sample_index, key_index] = value
         rows += 1
-    if rows != cells or not seen.all():
+    # Strictly increasing, in-range coordinates prove every cell is present
+    # once at full cardinality, without a parallel boolean tensor.
+    if rows != cells:
         raise ValueError("ORE aggregation scenario data must contain every date/sample/key value")
     values.setflags(write=False)
     return OreAggregationScenarioData(dim_dates, dim_samples, tuple(keys), values, rows)
