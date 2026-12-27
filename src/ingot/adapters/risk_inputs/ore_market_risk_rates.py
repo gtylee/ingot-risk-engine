@@ -1,10 +1,14 @@
 """Source-bound rates-node repricing for original ORE MarketRisk inputs."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Mapping, Sequence
 from types import MappingProxyType
+
+import QuantLib as ql
 
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
 from ingot.market_types import BuiltMarket, ResolvedMarketRole
@@ -37,6 +41,19 @@ from ingot.sensitivity.repricing import (
 )
 from ingot.sensitivity.par_conversion import ParJacobian, extract_par_jacobian, convert_zero_to_par
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
+
+
+@contextmanager
+def _scenario_evaluation_date(asof: date):
+    """Hold the common as-of through a repricing batch, then restore caller state."""
+    settings = ql.Settings.instance()
+    previous = settings.evaluationDate
+    effective = ql.Date(asof.day, asof.month, asof.year)
+    try:
+        settings.evaluationDate = effective
+        yield
+    finally:
+        settings.evaluationDate = previous
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,11 +214,6 @@ def reprice_market_risk_rate_nodes(
         scenario_trade_npvs[state_signature(factor_values)] = per_trade
         return float(sum(per_trade.values()))
 
-    base_npv = value_market(sensitivity_market.market, base_values)
-    simulation_fingerprint = _simulation_market_fingerprint(simulation_market_file, sensitivity_market)
-    base_fingerprint = _node_state_fingerprint(
-        base_values, context=(tuple(sorted(snapshot.source_sha256.items())), simulation_fingerprint))
-
     def scenario_state(factor_values: Mapping[RiskFactorKey, float]) -> ORESensitivityMarket:
         scenario = sensitivity_market
         for shift in specs:
@@ -233,10 +245,17 @@ def reprice_market_risk_rate_nodes(
             factor_values, base_values=base_values, base_fingerprint=base_fingerprint)
         return ScenarioValuation(value_market(scenario.market, factor_values), fingerprint, rebuilt=1)
 
-    scenario_result = reprice_factor_sensitivities(
-        shifts=specs, base_values=base_values, compute_gamma=compute_gamma,
-        evaluate=evaluate, cross_pairs=cross_pairs,
-    )
+    # Every scenario shares the request as-of. Keep nested same-date assignments
+    # from notifying QuantLib observers thousands of times per request.
+    with _scenario_evaluation_date(request.context.asof):
+        base_npv = value_market(sensitivity_market.market, base_values)
+        simulation_fingerprint = _simulation_market_fingerprint(simulation_market_file, sensitivity_market)
+        base_fingerprint = _node_state_fingerprint(
+            base_values, context=(tuple(sorted(snapshot.source_sha256.items())), simulation_fingerprint))
+        scenario_result = reprice_factor_sensitivities(
+            shifts=specs, base_values=base_values, compute_gamma=compute_gamma,
+            evaluate=evaluate, cross_pairs=cross_pairs,
+        )
     trade_results = _split_trade_repricing(scenario_result, scenario_trade_npvs, base_values, selected_trades)
     par_result = None
     if par_sensitivity:
@@ -259,21 +278,22 @@ def reprice_market_risk_rate_nodes(
         raw_shifts = {factor.shift.key: factor.actual_shift for factor in scenario_result.factors}
         par_shifts = {factor.shift.key: factor.target_shift for factor in scenario_result.factors}
         zero_pnl = {factor.shift.key: factor.delta_pnl for factor in scenario_result.factors}
-        jacobian = extract_par_jacobian(
-            base_values, keys, raw_shifts, par_quotes, registry,
-            selected_market=selected, difference_scheme="forward")
-        pnl = convert_zero_to_par(jacobian, registry, zero_pnl, raw_shifts, par_shifts,
-                                  selected_market=selected)
-        trade_pnl = {}
-        for trade_id, trade_result in trade_results.items():
-            trade_raw = {factor.shift.key: factor.actual_shift for factor in trade_result.factors}
-            trade_target = {factor.shift.key: factor.target_shift for factor in trade_result.factors}
-            trade_zero = {factor.shift.key: factor.delta_pnl for factor in trade_result.factors}
-            trade_pnl[trade_id] = MappingProxyType(convert_zero_to_par(
-                jacobian, registry, trade_zero, trade_raw, trade_target, selected_market=selected))
-        par_result = MarketRiskRatesParResult(
-            MappingProxyType(dict(par_quotes(base_values))), jacobian, MappingProxyType(pnl),
-            MappingProxyType(trade_pnl))
+        with _scenario_evaluation_date(request.context.asof):
+            jacobian = extract_par_jacobian(
+                base_values, keys, raw_shifts, par_quotes, registry,
+                selected_market=selected, difference_scheme="forward")
+            pnl = convert_zero_to_par(jacobian, registry, zero_pnl, raw_shifts, par_shifts,
+                                      selected_market=selected)
+            trade_pnl = {}
+            for trade_id, trade_result in trade_results.items():
+                trade_raw = {factor.shift.key: factor.actual_shift for factor in trade_result.factors}
+                trade_target = {factor.shift.key: factor.target_shift for factor in trade_result.factors}
+                trade_zero = {factor.shift.key: factor.delta_pnl for factor in trade_result.factors}
+                trade_pnl[trade_id] = MappingProxyType(convert_zero_to_par(
+                    jacobian, registry, trade_zero, trade_raw, trade_target, selected_market=selected))
+            par_result = MarketRiskRatesParResult(
+                MappingProxyType(dict(par_quotes(base_values))), jacobian, MappingProxyType(pnl),
+                MappingProxyType(trade_pnl))
     return MarketRiskRateNodeRepricing(
         source_market,
         RawPricingSensitivity(request.context.asof, request.context.base_currency,
