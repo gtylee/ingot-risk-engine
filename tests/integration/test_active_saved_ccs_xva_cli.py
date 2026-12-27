@@ -224,8 +224,10 @@ def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path, foreig
         ("AsymmetricDVA", b",3408.95,4321.39,"),
     ):
         calculation.text = mode
-        for case in (native, ingot):
+        for case, payload in ((native, restored_input), (ingot, scenarios)):
             entry.write(case / "Input/ore.xml")
+            (case / "Replay/cube.csv.gz").write_bytes(cube)
+            (case / "Replay/scenariodata.csv.gz").write_bytes(payload)
         reference = _run([ore], native)
         assert reference.returncode == 0 and "ORE done." in reference.stdout, reference.stdout + reference.stderr
         candidate = _run(py, ingot)
