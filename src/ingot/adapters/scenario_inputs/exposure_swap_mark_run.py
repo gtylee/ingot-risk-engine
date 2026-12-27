@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 
@@ -18,7 +19,7 @@ from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfo
 from ingot.adapters.scenario_inputs.exposure_swap_path_batches import (
     default_swap_path_batch_size, price_batched_swap_marks,
 )
-from ingot.errors import UnsupportedInputError
+from ingot.errors import UnsupportedCcsPaymentControlError, UnsupportedInputError
 from ingot.exposure.array_storage import NativeStoredFloat32Array
 
 
@@ -30,14 +31,24 @@ def store_native_swap_cube(discounted_cube):
 
 
 def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None = None,
-                                scenario_backend: str = "numpy"):
+                                scenario_backend: str = "numpy", include_payment_date: bool = False):
     """Resolve one configured full LGM model for all source swaps; no netting or credit logic."""
     if path_batch_size is not None and (type(path_batch_size) is not int or path_batch_size <= 0):
         raise ValueError("path batch size must be a positive integer")
     if scenario_backend not in {"numpy", "torch-cpu"}:
         raise UnsupportedInputError("scenario backend must be numpy or torch-cpu")
-    price = price_portfolio_marks
+    if include_payment_date and any(
+            any(coupon.payment_date == assembly.asof for coupon in contract.coupons)
+            or any(event.payment_date == assembly.asof and event.reset_notional is not None
+                   for event in contract.principal_events)
+            for contract in book.cross_currency.contracts):
+        raise UnsupportedCcsPaymentControlError(
+            "CCS coupons and resetting principal on the valuation date are unverified")
+    price = (partial(price_portfolio_marks, include_payment_date=True)
+             if include_payment_date else price_portfolio_marks)
     if scenario_backend == "torch-cpu":
+        if include_payment_date:
+            raise UnsupportedCcsPaymentControlError("CCS payment-date inclusion is unverified on Torch")
         # Explicit opt-in, never load Torch on the default ORE route.
         from ingot.numerical.backend import NumericalBackend
         NumericalBackend.torch("cpu")
@@ -74,6 +85,11 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
     if market_run.generated_paths.closeout_grid is not None:
         raise UnsupportedInputError("paired close-out grids are unsupported for source CCS XVA")
     scenarios = market_run.generated_paths.scenarios
+    if include_payment_date and book.ordinary is not None:
+        grid = set(scenarios.grid.calendar_dates)
+        if any(flow.pay_date in grid for flow in book.ordinary.cashflows):
+            raise UnsupportedCcsPaymentControlError(
+                "same-currency payments on the CCS exposure grid are unverified")
     source_model = parse_ore_simulation_model(
         assembly.source_files["simulationFile"].read_bytes())
     configured_samples = source_model.process.samples

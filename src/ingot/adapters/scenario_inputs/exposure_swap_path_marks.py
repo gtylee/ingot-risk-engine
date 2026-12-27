@@ -61,9 +61,10 @@ def source_bound_ccs_path_bindings(assembly, market_run: ExposureCCSLgmRun,
 
 
 def price_exposure_ccs_partition(assembly, market_run: ExposureCCSLgmRun,
-                                 book: CCSContractBook) -> ExposureLinearPortfolioMarks:
+                                 book: CCSContractBook, *, include_payment_date: bool = False) -> ExposureLinearPortfolioMarks:
     """Price selected reset/principal/coupon economics on the SAME calibrated paths."""
-    ccs = price_ccs_lgm_marks(source_bound_ccs_path_bindings(assembly, market_run, book))
+    ccs = price_ccs_lgm_marks(source_bound_ccs_path_bindings(assembly, market_run, book),
+                              include_payment_date=include_payment_date)
     maturities = {contract.trade_id: max(flow.payment_date for flow in
                   (*contract.coupons, *contract.principal_events)) for contract in book.contracts}
     assembly.assert_sources_unchanged()
@@ -71,9 +72,11 @@ def price_exposure_ccs_partition(assembly, market_run: ExposureCCSLgmRun,
                                         ccs.identity, ccs.model_spec_fingerprint)
 
 
-def price_portfolio_marks(assembly, market_run, book: ExposureSwapPortfolio):
+def price_portfolio_marks(assembly, market_run, book: ExposureSwapPortfolio, *,
+                          include_payment_date: bool = False):
     market = market_run.pricing_market
-    ccs = price_exposure_ccs_partition(assembly, market_run, book.cross_currency)
+    ccs = price_exposure_ccs_partition(assembly, market_run, book.cross_currency,
+                                       include_payment_date=include_payment_date)
     values = dict(ccs.values_by_trade)
     if book.ordinary is not None:
         source = book.ordinary

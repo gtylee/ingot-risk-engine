@@ -9,6 +9,10 @@ class UnsupportedScenarioRuleError(UnsupportedInputError):
     """The selected scenario rule has no valuation owner; abort before publication."""
 
 
+class UnsupportedCcsPaymentControlError(UnsupportedInputError):
+    """A CCS request selected an unapplied payment control; abort before publication."""
+
+
 class MarketSelectionError(ValueError):
     """A selected ORE market role is ambiguous or lacks a declared object."""
 

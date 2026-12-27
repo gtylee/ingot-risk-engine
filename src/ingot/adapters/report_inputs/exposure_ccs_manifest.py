@@ -8,6 +8,8 @@ from typing import Mapping
 
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.errors import UnsupportedCcsPaymentControlError
+from ingot.adapters.ccs_payment_controls import read_ccs_payment_controls
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import compile_exposure_swap_portfolio
 from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
 from ingot.reports.additional_result_serialization import render_native_additional_results
@@ -28,6 +30,9 @@ from ingot.reports.chunks import ReportContent
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
 from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import ccs_npv_rows
+from ingot.adapters.report_inputs.exposure_ccs_past_cashflows import (
+    asof_principal_report_rows, require_fixed_asof_principal_scope,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +66,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                                              scenario_backend: str = "numpy") -> CcsCliManifest:
     """Compute supported raw outputs once; never read existing native reports."""
     assembly = assemble_exposure_market(Path(source))
+    payment_controls = read_ccs_payment_controls(assembly.report_request)
     active = assembly.report_request.active_by_name
     reports: dict[str, ReportContent] = {}
     artifacts: list[Mapping[str, object]] = []
@@ -78,7 +84,13 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
         artifacts.append(_artifact(name, analytic, (), status="NOT_REQUESTED", requested=False))
 
     book = compile_exposure_swap_portfolio(assembly)
-    population = build_original_exposure_ccs_reports(source, market=assembly, book=book.cross_currency)
+    ordinary_include = payment_controls.ordinary_include_payment_date
+    if ordinary_include:
+        require_fixed_asof_principal_scope(assembly, book)
+    asof_rows = (asof_principal_report_rows(assembly, book)
+                 if payment_controls.cashflow_include_past and not ordinary_include else ())
+    population = build_original_exposure_ccs_reports(source, market=assembly, book=book.cross_currency,
+                                                       include_asof_principal=ordinary_include)
     local = price_local_exposure_swaps(assembly, book.ordinary)
     npvs = (*ccs_npv_rows(assembly, book.cross_currency, population.diagnostic), *local.npv)
     if {row.trade_id for row in npvs} != set(book.trade_ids):
@@ -94,7 +106,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
         omitted("additional_results", "npv")
     if "cashflow" in active:
         publish("cashflows", "cashflow", {active["cashflow"].output_file("flows.csv"):
-            render_ore_cashflow_report(sorted((*population.cashflows, *local.cashflows),
+            render_ore_cashflow_report(sorted((*population.cashflows, *local.cashflows, *asof_rows),
                 key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no)),
                 number_format=OreCashflowNumberFormat.SOURCE_FIXED)})
     else:
@@ -147,6 +159,8 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
             omitted("netting_cube", "xva")
         try:
             run = build_original_exposure_ccs_xva(source, market=assembly, scenario_backend=scenario_backend)
+        except UnsupportedCcsPaymentControlError:
+            raise
         except (ValueError, RuntimeError, ArithmeticError) as exc:
             block("simulation", "simulation", sim_files, str(exc))
             block("xva", "xva", xva_files, str(exc))

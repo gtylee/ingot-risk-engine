@@ -143,6 +143,7 @@ def _reset_source_fx(reset, convention, asof: date, pricing,
 def price_original_exposure_ccs(
     ore_xml: Path, *, market: ExposureMarketAssembly | None = None,
     book: CCSContractBook | None = None,
+    include_asof_principal: bool = False,
 ) -> ExposureCCSDiagnostic:
     """Value original CCS cashflows; return diagnostic, never analytic acceptance."""
     entrypoint = Path(ore_xml).resolve()
@@ -230,7 +231,8 @@ def price_original_exposure_ccs(
                     coupon.payment_date, coupon.currency, signed, df, fx, pv,
                     coupon.fixing_date, rate, source_fx, report_fixing))
             for principal in contract.principal_events:
-                if principal.payment_date <= market.asof:
+                if (principal.payment_date < market.asof
+                        or principal.payment_date == market.asof and not include_asof_principal):
                     continue
                 source_fx = None
                 if principal.reset_notional is not None:

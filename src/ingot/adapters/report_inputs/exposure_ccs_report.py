@@ -38,6 +38,7 @@ def build_original_exposure_ccs_reports(
     ore_xml: Path, *, path_values: ExposureCCSPathValues | None = None,
     market: ExposureMarketAssembly | None = None,
     book: CCSContractBook | None = None,
+    include_asof_principal: bool = False,
 ) -> ExposureCCSReportPopulation:
     """Compute reports and optionally retain already-computed CCS path marks."""
     entrypoint = Path(ore_xml).resolve()
@@ -58,7 +59,8 @@ def build_original_exposure_ccs_reports(
 
     # Validate the configured report capability before running the valuation.
     try:
-        diagnostic = price_original_exposure_ccs(entrypoint, market=market, book=book)
+        diagnostic = price_original_exposure_ccs(
+            entrypoint, market=market, book=book, include_asof_principal=include_asof_principal)
     except Exception as exc:
         raise ExposureCCSReportError(f"source CCS valuation failed: {exc}") from exc
 
