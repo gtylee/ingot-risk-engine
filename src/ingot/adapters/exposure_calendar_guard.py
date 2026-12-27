@@ -20,6 +20,7 @@ from ingot.errors import UnsupportedInputError
 
 
 LINEAR_EXPOSURE = "exposure_linear_lgm_original"
+ISOLATED_EXPOSURE_CAPABILITIES = frozenset({LINEAR_EXPOSURE, "exposure_ccs_original"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +104,7 @@ def exposure_calendar_preflight(source: Path, capability: str) -> Iterator[None]
     if not (capability.startswith("exposure_") or capability in {"equity_mixed_xva", "ordinary_ccs_pricing"}):
         yield
         return
-    isolated = capability == LINEAR_EXPOSURE and _in_isolated_cli_calendar_worker()
+    isolated = capability in ISOLATED_EXPOSURE_CAPABILITIES and _in_isolated_cli_calendar_worker()
     proof = _bind_exposure_calendars(source) if isolated else preflight_exposure_calendars(source)
     scope = applied_calendar_adjustments(
         proof.adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar, require_pristine=True,
