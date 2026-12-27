@@ -163,7 +163,8 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
         if active_terms and (params.get("collateralBalancesFile") or params.get("cvaSensi", "N") != "N"
                              or params.get("MporMode", "ActualDate") != "ActualDate"
                              or params.get("MporCashFlowMode", "BothPay") != "BothPay"
-                             or params.get("mporCashFlowMode", "BothPay") != "BothPay"):
+                             or (not saved_cube_consumer
+                                 and params.get("mporCashFlowMode", "BothPay") != "BothPay")):
             raise UnsupportedInputError("unsupported active CSA opening collateral, sensitivity, or MPOR mode")
         if path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")

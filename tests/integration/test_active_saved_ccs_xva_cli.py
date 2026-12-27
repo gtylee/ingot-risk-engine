@@ -1,5 +1,6 @@
 """Active saved replay must match the pinned native in-memory golden reports."""
 from hashlib import sha256
+import gzip
 from pathlib import Path
 from xml.etree import ElementTree as ET
 import json
@@ -16,7 +17,7 @@ def _run(command, case):
                           capture_output=True, text=True, timeout=90)
 
 
-def test_active_saved_ccs_matches_native_in_memory(tmp_path):
+def _stage_active(tmp_path):
     source = os.environ.get("INGOT_SAVED_CCS_PRODUCER")
     ore = os.environ.get("INGOT_STANDALONE_CCS_ORE_BIN")
     if not (source and ore):
@@ -48,7 +49,11 @@ def test_active_saved_ccs_matches_native_in_memory(tmp_path):
         csa.find("CSADetails/MarginPeriodOfRisk").text = "2W"
         tree.write(file)
 
-    native, ingot = (ex / "Case" for ex in examples.values())
+    return ore, *(ex / "Case" for ex in examples.values())
+
+
+def test_active_saved_ccs_matches_native_in_memory(tmp_path):
+    ore, native, ingot = _stage_active(tmp_path)
     entry = ingot / "Input/ore.xml"
     assert entry.read_bytes() == (native / "Input/ore.xml").read_bytes()
     expected = _run([ore], native)
@@ -97,3 +102,82 @@ def test_active_saved_ccs_matches_native_in_memory(tmp_path):
             assert not (output / name).exists()
         else:
             assert (output / name).read_bytes() == expected
+
+def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path):
+    ore, native, ingot = _stage_active(tmp_path)
+    producer = native / "Input/ore.xml"
+    entry = ET.parse(producer)
+    simulation = entry.find("./Analytics/Analytic[@type='simulation']")
+    ET.SubElement(simulation, "Parameter", name="storeFlows").text = "Y"
+    entry.write(producer)
+    sim_file = native / "Input/simulation_ccs.xml"
+    settings = ET.parse(sim_file)
+    settings.find("./Parameters/Samples").text = "4"
+    mpor = settings.find("./Parameters/MporMode")
+    if mpor is None:
+        mpor = ET.SubElement(settings.find("Parameters"), "MporMode")
+    mpor.text = "ActualDate"
+    settings.write(sim_file)
+
+    output = native / "Output"
+    result = _run([ore], native)
+    assert result.returncode == 0 and "ORE done." in result.stdout, result.stdout + result.stderr
+    cube = (output / "cube.csv.gz").read_bytes()
+    scenarios = (output / "scenariodata.csv.gz").read_bytes()
+    compressed = scenarios.startswith(b"\x1f\x8b")
+    data = gzip.decompress(scenarios) if compressed else scenarios
+    header = b"#date,sample,key,value\n"
+    assert data.count(header) == 1
+    padded = data.replace(header, header + b"\n", 1)
+    restored_input = gzip.compress(padded, mtime=0) if compressed else padded
+    assert padded.replace(header + b"\n", header, 1) == data
+    # Native needs a padding line to keep its loader from dropping the first
+    # data row. Ingot consumes the canonical original, never the padded copy.
+    entry.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='active']").text = "N"
+    analytic = entry.find("./Analytics/Analytic[@type='xva']")
+    flag = ET.SubElement(analytic, "Parameter", name="mporCashFlowMode")
+    shutil.copyfile(sim_file, ingot / "Input/simulation_ccs.xml")
+    shutil.copyfile(native / "Input/netting.xml", ingot / "Input/netting.xml")
+    native_output = native / "Replay"
+    native_output.mkdir()
+    entry.find("./Setup/Parameter[@name='outputPath']").text = "Replay"
+
+    native_totals = {
+        "BothPay": b",0.54,30.54,",
+        "NonePay": b",998.30,1864.45,",
+        "WePay": b",11396.40,22.18,",
+        "TheyPay": b",0.35,18918.33,",
+    }
+    expected_names = {p.name for p in output.glob("exposure_*.csv")} | {
+        "xva.csv", "rawcube.csv", "netcube.csv",
+        "colva_nettingset_CPTY_A.csv", "cva_sensitivity_nettingset_CPTY_A.csv"}
+    native_collateral = (output / "colva_nettingset_CPTY_A.csv").read_bytes()
+    raw_cube = (output / "rawcube.csv").read_bytes()
+    assert len(expected_names) == 9
+    py = [sys.executable, "-m", "ingot"]
+    for mode, expected in native_totals.items():
+        flag.text = mode
+        for case, payload in ((native, restored_input), (ingot, scenarios)):
+            entry.write(case / "Input/ore.xml")
+            directory = case / "Replay"
+            directory.mkdir(exist_ok=True)
+            (directory / "cube.csv.gz").write_bytes(cube)
+            (directory / "scenariodata.csv.gz").write_bytes(payload)
+        reference = _run([ore], native)
+        assert reference.returncode == 0 and "ORE done." in reference.stdout, reference.stdout + reference.stderr
+        candidate = _run(py, ingot)
+        assert candidate.returncode == 255 and "published supported raw reports" in candidate.stdout
+        out = ingot / "Replay"
+        assert (out / "cube.csv.gz").read_bytes() == cube
+        assert (out / "scenariodata.csv.gz").read_bytes() == scenarios
+        assert (out / "rawcube.csv").read_bytes() == raw_cube
+        assert (out / "colva_nettingset_CPTY_A.csv").read_bytes() == native_collateral
+        assert expected in (out / "xva.csv").read_bytes().splitlines()[1]
+        for name in expected_names:
+            assert (out / name).read_bytes() == (native_output / name).read_bytes(), (mode, name)
+    snapshot = (ingot / "Replay/xva.csv").read_bytes()
+    entry.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='storeFlows']").text = "N"
+    entry.write(ingot / "Input/ore.xml")
+    refused = _run(py, ingot)
+    assert refused.returncode == 255 and "stored-default-PV layout" in refused.stdout
+    assert (ingot / "Replay/xva.csv").read_bytes() == snapshot

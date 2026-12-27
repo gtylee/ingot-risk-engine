@@ -161,3 +161,32 @@ the inactive-CSA COLVA/CVA-sensitivity companion CSVs; independently,
 changes the XVA rows, including their Basel fields, or the enabled cube
 reports. This does not add support for turning off CVA or enabling
 other XVA calculations.
+
+### File-backed MPOR payment modes
+
+The same active CSA replay also supports ORE's ActualDate, regular-grid
+`storeFlows=Y` format without a separate closeout grid. Depth zero is the
+deflated default PV; depths one and two are the already-deflated positive
+and negative gap cashflows. Net the two flow directions separately, add only
+the selected directions to the post-VM exposure, and do not change VM
+settlement, trade exposure or collateral remuneration. `BothPay` adds
+neither, `NonePay` adds both, `WePay` adds positive, and `TheyPay` adds negative.
+A missing or misdeclared flow cube, or one with inconsistent signs, is rejected
+instead of treating unpaid flows as zero. The original three-depth raw
+cube CSV remains dense, including zero flow entries.
+
+Pinned ORE and Ingot used one four-path CCS/IRS trade cube and identical
+scenario coordinates (the native scratch input contains only the padding
+line needed to avoid losing its first rate). All nine supported financial
+reports matched per mode:
+
+| Mode | CVA (EUR) | DVA (EUR) |
+|---|---:|---:|
+| BothPay | 0.54 | 30.54 |
+| NonePay | 998.30 | 1,864.45 |
+| WePay | 11,396.40 | 22.18 |
+| TheyPay | 0.35 | 18,918.33 |
+
+This is a replay capability, not gap cashflow generation by Ingot. Separate
+closeout grids, StickyDate semantics and broader collateral terms remain
+outside the validated scope.

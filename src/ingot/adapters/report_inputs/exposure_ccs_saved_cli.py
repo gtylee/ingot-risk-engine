@@ -47,10 +47,11 @@ _XVA = {
     "active", "useXvaRunner", "csaFile", "cubeFile", "scenarioFile", "baseCurrency",
     "exposureProfiles", "exposureProfilesByTrade", "cva", "dva", "dvaName",
     "quantile", "rawCubeOutputFile", "netCubeOutputFile", "calculationType", "MporMode",
+    "mporCashFlowMode",
 }
 _SIM = {
     "active", "simulationConfigFile", "pricingEnginesFile", "baseCurrency",
-    "observationModel", "cubeFile", "aggregationScenarioDataFileName",
+    "observationModel", "cubeFile", "aggregationScenarioDataFileName", "storeFlows",
 }
 _SIZE_LIMIT = 32 * 1024 * 1024
 
@@ -67,7 +68,7 @@ def _digest(path: Path) -> str:
     return sha256(path.read_bytes()).hexdigest()
 
 
-def _bind_cubes(output: Path, params, assembly, book):
+def _bind_cubes(output: Path, params, assembly, book, *, store_flows: bool):
     cube_path = output / _file_name(params["cubeFile"])
     scenario_path = output / _file_name(params["scenarioFile"])
     if cube_path.name.casefold() == scenario_path.name.casefold():
@@ -85,7 +86,10 @@ def _bind_cubes(output: Path, params, assembly, book):
     ) or stored.findtext("./Parameters/MporMode") != "ActualDate":
         raise UnsupportedInputError("saved CCS cube generator differs from selected simulation configuration")
     if (marks.asof != assembly.asof or set(marks.ids) != set(book.trade_ids)
-            or marks.depth != 1 or marks.uses_double_precision or marks.store_flows
+            or marks.depth != (3 if store_flows else 1) or marks.uses_double_precision
+            or bool(marks.store_flows) != store_flows
+            or any(node.findtext("./Parameters/CloseOutLag") not in (None, "", "0D", "0W")
+                   for node in (configured, stored))
             or marks.store_credit_state_npvs not in (None, 0)
             or (len(marks.dates), marks.samples) != (scenarios.dim_dates, scenarios.dim_samples)
             or int(configured.findtext("./Parameters/Samples")) != marks.samples
@@ -107,10 +111,28 @@ def _bind_cubes(output: Path, params, assembly, book):
     values[:, :, 0] = marks.t0_values[:, None]
     values[:, :, 1:] = marks.values[:, :, :, 0].transpose(0, 2, 1)
     cube = DiscountedMarkCube(marks.ids, dates, values, currency, identity.day_counter, paths, identity)
-    return cube, scenarios, (cube_path, scenario_path), digests
+    flows = marks.values[:, :, :, 1:].transpose(0, 2, 1, 3) if store_flows else None
+    if flows is not None and (np.any(flows[..., 0] < 0) or np.any(flows[..., 1] > 0)):
+        raise UnsupportedInputError("saved MPOR positive or negative cashflow depths have the wrong sign")
+    return cube, scenarios, flows, (cube_path, scenario_path), digests
 
 
-def _reports(assembly, contract, cube, scenarios, scenario_sha256, params):
+def _gap_cashflows(flows, mode):
+    if mode == "BothPay":
+        return None
+    if flows is None:
+        raise UnsupportedInputError("MPOR payment modes require a saved positive and negative flow cube")
+    # ORE nets each stored flow direction independently, then applies the
+    # payment policy. Amounts are already deflated in the source transport.
+    net = np.sum(flows, axis=0, dtype=float)
+    if mode == "WePay":
+        return net[..., 0].T
+    if mode == "TheyPay":
+        return net[..., 1].T
+    return (net[..., 0] + net[..., 1]).T
+
+
+def _reports(assembly, contract, cube, scenarios, scenario_sha256, params, flows, gap):
     book = contract.book
     assignments = NettingAssignments(cube.trade_ids, tuple(book.bindings[t][1] for t in cube.trade_ids))
     quantile = float(params.get("quantile", "0.95"))
@@ -147,7 +169,7 @@ def _reports(assembly, contract, cube, scenarios, scenario_sha256, params):
         ledger, numeraires = saved_ccs_collateral_inputs(assembly, cube, scenarios, terms, scenario_sha256)
         exposure = build_active_csa_mpor_netting_result(
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],
-            quantile=quantile, calculation_type=params["calculationType"],
+            quantile=quantile, calculation_type=params["calculationType"], gap_cashflows=gap,
         ).exposure
         active[label] = exposure
         net[label] = exposure.profiles
@@ -169,7 +191,8 @@ def _reports(assembly, contract, cube, scenarios, scenario_sha256, params):
         inputs, netting_profiles=net_profiles, trade_profiles=trade_profiles))
     if net_profiles:
         reports.update(side_reports)
-    raw, netted = stream_ore_cube_reports(cube, assignments, native_ties=True, canonical_display_zero=True)
+    raw, netted = stream_ore_cube_reports(
+        cube, assignments, native_ties=True, canonical_display_zero=True, future_cashflow_depths=flows)
     if active and params.get("netCubeOutputFile"):
         netted = stream_ore_net_cube_with_collateral(cube, assignments, active, native_ties=True)
     for param, report in (("rawCubeOutputFile", raw), ("netCubeOutputFile", netted)):
@@ -199,6 +222,10 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
             or not p.get("cubeFile") or not p.get("scenarioFile")
             or (p.get("dva", "N") == "Y") != bool(p.get("dvaName"))):
         raise UnsupportedInputError("unsupported scoped CCS saved-cube controls")
+    flow_flag = simulation.parameter("storeFlows", "N")
+    mode = p.get("mporCashFlowMode", "BothPay")
+    if flow_flag not in {"Y", "N"} or mode not in {"BothPay", "NonePay", "WePay", "TheyPay"}:
+        raise UnsupportedInputError("unsupported saved CCS MPOR flow storage or payment mode")
     assembly = assemble_exposure_market(
         source, include_ccs_calibration_market=False, saved_cube_consumer=True)
     contract = source_netting_contract(assembly, saved_cube_consumer=True)
@@ -212,11 +239,13 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
                         terms.minimum_transfer_amount_receive, terms.independent_amount_held,
                         terms.remuneration_spread_pay, terms.remuneration_spread_receive))):
             raise UnsupportedInputError("active CSA is not supported outside single daily two-week Symmetric cash settlement")
-    elif {"calculationType", "MporMode"} & p.keys():
+    elif flow_flag == "Y" or {"calculationType", "MporMode", "mporCashFlowMode"} & p.keys():
         raise UnsupportedInputError("saved CCS collateral controls require an active agreement")
     output = report_output_directory(source, root=root)
-    cube, scenarios, input_paths, digests = _bind_cubes(output, p, assembly, contract.book)
-    reports = _reports(assembly, contract, cube, scenarios, digests[1], p)
+    cube, scenarios, flows, input_paths, digests = _bind_cubes(
+        output, p, assembly, contract.book, store_flows=flow_flag == "Y")
+    reports = _reports(assembly, contract, cube, scenarios, digests[1], p,
+                       flows, _gap_cashflows(flows, mode))
     input_names = tuple(path.name for path in input_paths)
     if set(map(str.casefold, input_names)) & set(map(str.casefold, reports)):
         raise UnsupportedInputError("CCS XVA cannot publish over an input cube")

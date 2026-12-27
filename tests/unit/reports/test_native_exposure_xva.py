@@ -198,3 +198,33 @@ def test_invalid_native_profile_flag_is_not_treated_as_omitted():
 
     with pytest.raises(OreReportRequestError, match="XVA/exposureProfilesByTrade"):
         xva_exposure_profile_flags({"exposureProfilesByTrade": "maybe"})
+
+
+def test_mpor_raw_reports_preserve_both_flow_depths_and_native_axis_order():
+    import numpy as np
+    from ingot.reports.ore_cube import stream_ore_cube_reports
+    from ingot.adapters.report_inputs.exposure_ccs_saved_cli import _gap_cashflows
+
+    inputs = _inputs()
+    cube = inputs.discounted_cube
+    flows = np.zeros((3, 2, 2, 2))
+    flows[0, 0, 0] = (10., -4.)
+    flows[1, 0, 0] = (2., -11.)
+    flows[2, 1, 0] = (3., 0.)
+    flows.setflags(write=False)
+    raw, net = stream_ore_cube_reports(
+        cube, inputs.assignments, native_ties=True, canonical_display_zero=True,
+        future_cashflow_depths=flows,
+    )
+    rows = _rows(b"".join(raw.iter_bytes()).decode())
+    assert len(rows) == 3 + 3 * 2 * 2 * 3
+    assert [(r["Depth"], r["Value"]) for r in rows[3:6]] == [
+        ("0", "120.0000"), ("1", "10.0000"), ("2", "-4.0000")]
+    net_rows = _rows(b"".join(net.iter_bytes()).decode())
+    assert all(row["Depth"] == "0" for row in net_rows)
+    assert _gap_cashflows(flows, "BothPay") is None
+    assert _gap_cashflows(flows, "WePay").tolist() == [[12., 3.], [0., 0.]]
+    assert _gap_cashflows(flows, "TheyPay").tolist() == [[-15., 0.], [0., 0.]]
+    assert _gap_cashflows(flows, "NonePay").tolist() == [[-3., 3.], [0., 0.]]
+    with pytest.raises(ValueError, match="require a saved positive"):
+        _gap_cashflows(None, "NonePay")

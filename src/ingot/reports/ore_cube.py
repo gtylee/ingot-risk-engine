@@ -60,7 +60,8 @@ def _ore_fixed_mark_positive_zero(value):
     return "0.0000" if mark == "-0.0000" else mark
 
 
-def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None, format_mark=None):
+def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None, format_mark=None,
+                  future_cashflow_depths=None):
     yield "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value\n"
     prefixes = tuple(_quoted_prefix(identifier, label)
                      for identifier, label in zip(ids, labels, strict=True))
@@ -78,19 +79,31 @@ def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None,
             for start in range(0, len(paths), _PATH_ROW_BLOCK):
                 stop = min(start + _PATH_ROW_BLOCK, len(paths))
                 block = matrix[i, start:stop, d].tolist()
-                for suffix, value in zip(suffixes[start:stop], block, strict=True):
+                for path, (suffix, value) in enumerate(
+                    zip(suffixes[start:stop], block, strict=True), start,
+                ):
                     mark = format_mark(value) if format_mark else f"{value:.4f}"
                     yield f"{dated_prefix}{suffix.replace(',0,', f',{depth},')}{mark}\n"
+                    if future_cashflow_depths is not None:
+                        for level, flow in enumerate(future_cashflow_depths[i, path, d - 1], 1):
+                            amount = format_mark(flow) if format_mark else f"{flow:.4f}"
+                            yield f"{dated_prefix}{path + 1},{level},{amount}\n"
 
 
 def stream_ore_cube_reports(cube: DiscountedMarkCube,
                             assignments: NettingAssignments, *, future_depth_by_id=None, native_ties=False,
                             double_precision: bool = False, canonical_display_zero: bool = False,
+                            future_cashflow_depths: np.ndarray | None = None,
                             ) -> tuple[ReportChunks, ReportChunks]:
     """Capture native rawcube/netcube values and stream the existing CSV rows."""
     if canonical_display_zero and (not native_ties or double_precision):
         raise ValueError("canonical display zero requires native fixed binary32 cube rendering")
     values = _stored_matrix(cube, double_precision=double_precision)
+    if future_cashflow_depths is not None and (
+            future_depth_by_id is not None
+            or future_cashflow_depths.shape != (*values.shape[:2], values.shape[2] - 1, 2)
+            or future_cashflow_depths.flags.writeable):
+        raise ValueError("ORE raw cashflow depths must be immutable and follow the default cube axes")
     if assignments.trade_ids != cube.trade_ids:
         raise ValueError("cube netting assignments differ from stored trade identities")
     nets = tuple(sorted(set(assignments.netting_sets)))
@@ -109,7 +122,8 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
                    else _ore_fixed_mark if native_ties else None)
     return (
         ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths,
-            future_depth_by_id=future_depth_by_id, format_mark=format_mark))),
+            future_depth_by_id=future_depth_by_id, format_mark=format_mark,
+            future_cashflow_depths=future_cashflow_depths))),
         ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets), net_values, dates, paths,
             future_depth_by_id=future_depth_by_id, format_mark=format_mark))),
     )
