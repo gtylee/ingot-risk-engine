@@ -105,9 +105,10 @@ def test_active_saved_ccs_matches_native_in_memory(tmp_path, foreign_collateral)
     tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']").text = "NoLag"
     tree.write(entry)
     result = _run(cli, ingot)
-    assert result.returncode == 255 and "active CCS CSA requires calculationType" in result.stdout
+    diagnostic = ("paired NoLag replay requires same-currency CSA" if foreign_collateral
+                  else "bound paired two-week closeout grid")
+    assert result.returncode == 255 and diagnostic in result.stdout
     assert snapshot == {name: (output / name).read_bytes() for name in snapshot}
-
 
     # Profile flags govern publication, not CVA, DVA or collateral itself.
     xva_node = tree.find("./Analytics/Analytic[@type='xva']")
