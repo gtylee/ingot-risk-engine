@@ -16,6 +16,7 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
     source_netting_contract,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.reports.ore_request import xva_exposure_profile_flags
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, NettingAssignments, aggregate_exposures,
@@ -141,7 +142,9 @@ def _reports(assembly, contract, cube, params):
         }, trade_maturities=maturities, discount_factors=dfs, discount_reference=ref,
         credit_by_netting_set=credit, active_adjustments=("CVA", "DVA") if own else ("CVA",),
     )
-    reports = dict(render_native_inactive_csa_xva_reports(inputs))
+    net_profiles, trade_profiles = xva_exposure_profile_flags(params)
+    reports = dict(render_native_inactive_csa_xva_reports(
+        inputs, netting_profiles=net_profiles, trade_profiles=trade_profiles))
     raw, netted = stream_ore_cube_reports(cube, assignments, native_ties=True, canonical_display_zero=True)
     for param, report in (("rawCubeOutputFile", raw), ("netCubeOutputFile", netted)):
         if params.get(param):

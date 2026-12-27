@@ -27,6 +27,7 @@ from ingot.adapters.report_inputs.original_curves import (
 )
 from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_net_cube_with_collateral
 from ingot.reports.chunks import ReportContent
+from ingot.reports.ore_request import xva_exposure_profile_flags
 from ingot.adapters.report_inputs.inactive_csa_side_source import build_source_inactive_csa_side_reports
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
 from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import ccs_npv_rows
@@ -187,27 +188,32 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                 raw_text, net_text = stream_ore_cube_reports(run.discounted_cube, run.assignments)
                 if raw_name is not None:
                     publish("raw_npv_cube", "xva", {raw_name: raw_text})
+            net_profiles, trade_profiles = xva_exposure_profile_flags(xva.parameters)
             if run.active_exposure_by_netting_set:
                 if net_name is not None:
                     net_text = stream_ore_net_cube_with_collateral(
                         run.discounted_cube, run.assignments, run.active_exposure_by_netting_set)
                     publish("netting_cube", "xva", {net_name: net_text})
-                publish("active_csa_native_xva", "xva",
-                        render_original_exposure_ccs_native_reports(run))
+                publish("active_csa_native_xva", "xva", render_original_exposure_ccs_native_reports(
+                    run, netting_profiles=net_profiles, trade_profiles=trade_profiles))
             else:
                 if net_name is not None:
                     publish("netting_cube", "xva", {net_name: net_text})
-                publish("cva_and_exposure", "xva", render_original_exposure_ccs_native_reports(run))
-                try:
-                    side = build_source_inactive_csa_side_reports(
-                        assembly, netting_sets=tuple(run.profiles_by_netting_set), dates=run.discounted_cube.dates,
-                        expected_netting_sha256=dict(run.source_sha256)["nettingFile"])
-                except (ValueError, RuntimeError, ArithmeticError) as exc:
-                    block("inactive_side_reports", "xva",
-                          tuple(filename for ns in run.profiles_by_netting_set for filename in (
-                              f"cva_sensitivity_nettingset_{ns}.csv", f"colva_nettingset_{ns}.csv")), str(exc))
+                publish("cva_and_exposure", "xva", render_original_exposure_ccs_native_reports(
+                    run, netting_profiles=net_profiles, trade_profiles=trade_profiles))
+                if not net_profiles:
+                    omitted("inactive_cva_sensitivity_and_colva", "xva")
                 else:
-                    publish("inactive_cva_sensitivity_and_colva", "xva", side)
+                    try:
+                        side = build_source_inactive_csa_side_reports(
+                            assembly, netting_sets=tuple(run.profiles_by_netting_set), dates=run.discounted_cube.dates,
+                            expected_netting_sha256=dict(run.source_sha256)["nettingFile"])
+                    except (ValueError, RuntimeError, ArithmeticError) as exc:
+                        block("inactive_side_reports", "xva",
+                              tuple(filename for ns in run.profiles_by_netting_set for filename in (
+                                  f"cva_sensitivity_nettingset_{ns}.csv", f"colva_nettingset_{ns}.csv")), str(exc))
+                    else:
+                        publish("inactive_cva_sensitivity_and_colva", "xva", side)
             artifacts.append(_artifact("DVA", "xva", (), status="NOT_REQUESTED", requested=False,
                                        blockers=("CVA-only source; DVA diagnostic is not published as an adjustment",)))
             if scenario_backend != "numpy":

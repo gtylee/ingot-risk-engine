@@ -158,8 +158,11 @@ class NativeInactiveCsaXvaReportInputs:
         object.__setattr__(self, "active_adjustments", active)
 
 
-def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInputs) -> Mapping[str, str]:
-    """Render native exposure and XVA CSV, grouped by source netting and trade."""
+def render_native_inactive_csa_xva_reports(
+    inputs: NativeInactiveCsaXvaReportInputs, *, netting_profiles: bool = True,
+    trade_profiles: bool = True,
+) -> Mapping[str, str]:
+    """Select exposure CSVs without changing XVA or its Basel calculations."""
     if not isinstance(inputs, NativeInactiveCsaXvaReportInputs):
         raise TypeError("typed native inactive-CSA XVA inputs required")
     cube, assignments = inputs.discounted_cube, inputs.assignments
@@ -243,13 +246,15 @@ def render_native_inactive_csa_xva_reports(inputs: NativeInactiveCsaXvaReportInp
     for net in sorted(inputs.profiles_by_netting_set):
         rows = rows_and_xva(net, net, inputs.profiles_by_netting_set[net],
                             inputs.netting_maturities[net], netting=True)
-        output[f"exposure_nettingset_{net}.csv"] = render_netting_exposure(
-            asof, horizon, currency, rows)
+        if netting_profiles:
+            output[f"exposure_nettingset_{net}.csv"] = render_netting_exposure(
+                asof, horizon, currency, rows)
         for trade in sorted(key for key in cube.trade_ids if trade_to_net[key] == net):
             rows = rows_and_xva(trade, net, inputs.profiles_by_trade[trade],
                                 inputs.trade_maturities[trade], netting=False)
-            output[f"exposure_trade_{trade}.csv"] = render_trade_exposure(
-                asof, horizon, currency, rows)
+            if trade_profiles:
+                output[f"exposure_trade_{trade}.csv"] = render_trade_exposure(
+                    asof, horizon, currency, rows)
     output["xva.csv"] = render_xva(currency, xva_rows)
     return _freeze_map(output)
 

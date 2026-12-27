@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.errors import UnsupportedInputError
+from ingot.reports.ore_request import xva_exposure_profile_flags
 from ingot.reports.inactive_csa_side import (
     InactiveCsaSideReportInputs, render_inactive_csa_side_reports,
 )
@@ -30,7 +31,7 @@ def build_source_inactive_csa_side_reports(
     if request != assembly.report_request:
         raise UnsupportedInputError("side-report analytic flags differ from raw source")
     xva = request.active_by_name.get("xva")
-    if xva is None or xva.parameter("exposureProfiles") != "Y":
+    if xva is None or not xva_exposure_profile_flags(xva.parameters)[0]:
         raise UnsupportedInputError("source does not select individual XVA exposure profiles")
     flags = {}
     for flag in ("cvaSensi", "colva", "collateralFloor"):

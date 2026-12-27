@@ -15,7 +15,7 @@ from ingot.reports.xva import XVA_FIELDS, XvaRow, render_xva
 
 
 def render_original_exposure_ccs_native_reports(
-    run: ExposureCCSXvaRun,
+    run: ExposureCCSXvaRun, *, netting_profiles: bool = True, trade_profiles: bool = True,
 ) -> Mapping[str, str]:
     """Bind raw source-validated CCS CVA results to generic native reports."""
     if not isinstance(run, ExposureCCSXvaRun) or run.scope != _RUN_SCOPE:
@@ -53,7 +53,8 @@ def render_original_exposure_ccs_native_reports(
         active_exposure_by_netting_set=run.active_exposure_by_netting_set,
         marginal_allocation_limit=allocation_limit,
     )
-    return render_native_inactive_csa_xva_reports(inputs)
+    return render_native_inactive_csa_xva_reports(
+        inputs, netting_profiles=netting_profiles, trade_profiles=trade_profiles)
 
 
 def render_original_exposure_ccs_xva_reports(run: ExposureCCSXvaRun) -> Mapping[str, str]:

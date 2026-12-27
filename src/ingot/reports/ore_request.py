@@ -46,6 +46,14 @@ def parse_ore_boolean(value: str, field_name: str) -> bool:
     raise OreReportRequestError(f"{field_name} must use a pinned ORE boolean token")
 
 
+def xva_exposure_profile_flags(parameters: Mapping[str, str]) -> tuple[bool, bool]:
+    """Native netting/trade report selection; missing or empty preserves true."""
+    net = parse_ore_boolean(parameters.get("exposureProfiles") or "Y", "XVA/exposureProfiles")
+    trade = parse_ore_boolean(parameters.get("exposureProfilesByTrade") or "Y",
+                              "XVA/exposureProfilesByTrade")
+    return net, trade
+
+
 @dataclass(frozen=True, slots=True)
 class OreAnalyticRequest:
     name: str

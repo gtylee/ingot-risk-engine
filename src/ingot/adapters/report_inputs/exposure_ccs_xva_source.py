@@ -18,6 +18,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.collateral.ore_request_types import NettingSetTerms
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
 from ingot.exposure.closeout import DefaultProbabilityIncrements
+from ingot.reports.ore_request import xva_exposure_profile_flags
 
 
 def _one(root: ET.Element, path: str, label: str) -> ET.Element:
@@ -73,14 +74,13 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                 else assembly.report_request.base_currency)
         if not base or params.get("active") != "Y" or params.get("baseCurrency") != base:
             raise UnsupportedInputError("CCS XVA requires active reporting in the configured NPV base")
-        if params.get("cva") != "Y" or params.get("exposureProfiles") != "Y":
-            raise UnsupportedInputError("CCS XVA requires the configured CVA and exposure profile outputs")
+        if params.get("cva") != "Y":
+            raise UnsupportedInputError("CCS XVA requires configured CVA")
+        xva_exposure_profile_flags(params)
         if params.get("writeIndividualExposureReports", "Y").strip().casefold() not in {"y", "yes", "true", "1"}:
             raise UnsupportedInputError("CCS route requires writeIndividualExposureReports enabled")
         if params.get("firstMporCollateralAdjustment", "N").strip().casefold() not in {"n", "no", "false", "0"}:
             raise UnsupportedInputError("CCS firstMporCollateralAdjustment is unsupported")
-        if params.get("exposureProfilesByTrade") != "Y":
-            raise UnsupportedInputError("CCS XVA requires the configured trade-level exposure profiles")
         if (params.get("dynamicCredit", "N") != "N"
                 or params.get("exerciseNextBreak", "N") != "N"
                 or params.get("dim", "N") != "N"
