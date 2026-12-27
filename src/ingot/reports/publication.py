@@ -238,13 +238,14 @@ def publish_report_files(reports: Mapping[Path, str]) -> None:
 def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: Path, *,
                               manifest_name: str, schema: str,
                               metadata: Mapping[str, object],
-                              legacy_schema: str | None = None) -> tuple[str, ...]:
+                              legacy_schema: str | None = None,
+                              protected_input_names: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Publish current receipt last; retire only prior, digest-verified outputs.
 
     Explicit current report destinations may replace regular files, as in
     ordinary ORE output publication. Obsolete paths must be proven owned by
     the preceding receipt and still match its recorded digest before removal.
-    Modified, missing or unowned files are never removed by retirement.
+    Modified, missing, unowned or protected inputs are never retired.
 
     An exclusive transaction reservation prevents cooperating publishers from
     interleaving. A crash may leave a reservation and staging directory for
@@ -252,6 +253,11 @@ def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: 
     """
     reports = dict(reports)
     _validate_names(reports, manifest_name=manifest_name)
+    _validate_names(protected_input_names, manifest_name=manifest_name)
+    protected = {name.casefold() for name in protected_input_names}
+    owned = {name.casefold() for name in (*reports, f".{manifest_name}.publish.lock")}
+    if protected & owned:
+        raise ValueError("report generation cannot publish over a protected input")
     # Snapshot ownership metadata before invoking any report factories.
     metadata = json.loads(json.dumps(dict(metadata), allow_nan=False))
     output_dir = Path(output_dir).resolve()
@@ -298,6 +304,9 @@ def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: 
                 continue
             # A differently cased name may refer to the same directory entry.
             if name in existing_targets.values():
+                continue
+            if name.casefold() in protected:
+                retained.append(name)
                 continue
             if _file_digest(target) == digest:
                 obsolete.append(name)

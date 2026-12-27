@@ -124,7 +124,9 @@ other unverified controls are refused.
 The pinned native reloader zeroes the first saved scenario value when it
 re-exports the file. The witness field is EUR-EONIA at the first date and
 sample; that value is not used by this inactive-CSA calculation. Ingot
-preserves both source files unchanged. The three-trade, 64-path native
+preserves both source files unchanged, even if the previous generation
+owned them as simulation outputs. Neither reports nor the effective CLI
+log may replace a replay input. The three-trade, 64-path native
 witness reproduced all four trade/net exposure reports, XVA, and both
 requested cube CSVs, including a separate positive-DVA run. The CLI
 reports the request as incomplete (exit 255) after publishing the computed

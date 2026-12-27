@@ -95,11 +95,13 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
 
 
 def _bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
-            complete: bool, scope: str, artifacts=()) -> OriginalCliReportBundle:
+            complete: bool, scope: str, artifacts=(), *,
+            protected_input_names: tuple[str, ...] = ()) -> OriginalCliReportBundle:
     raw = source.read_bytes()
     return OriginalCliReportBundle(
         capability, source, sha256(raw).hexdigest(), requested, dict(reports),
         bool(complete), scope, tuple(_artifact_row(item) for item in artifacts),
+        protected_input_names=protected_input_names,
     )
 
 

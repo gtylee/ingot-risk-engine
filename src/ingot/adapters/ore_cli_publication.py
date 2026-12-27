@@ -219,7 +219,11 @@ def _plan_ordinary_publication(
             raise ValueError(f"report destination escapes outputPath: {filename!r}")
         report_targets.append(report_target)
 
-    reserved_targets = deferred_native_reserved_targets(dispatch, output_dir)
+    protected_targets = (
+        tuple(output_dir / name for name in dispatch.prepared_result.protected_input_names)
+        if dispatch.capability == "original_cli_reports" else ()
+    )
+    reserved_targets = (*deferred_native_reserved_targets(dispatch, output_dir), *protected_targets)
     # Deferred native files still reserve their source-defined destinations.
     # Compare resolved paths alongside reports and the log before publication.
     all_targets = [*report_targets, log_target, *reserved_targets]

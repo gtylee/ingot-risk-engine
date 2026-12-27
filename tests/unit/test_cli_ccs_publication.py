@@ -192,3 +192,37 @@ def test_ccs_setup_precedence_versus_simulation_override(
     controls = read_ccs_payment_controls(read_ore_report_request(root))
     assert controls.ordinary_include_payment_date is ordinary
     assert controls.exposure_include_payment_date is exposure
+
+
+def test_saved_cube_inputs_are_never_retired_or_overwritten(tmp_path):
+    from dataclasses import replace
+
+    source = tmp_path / "run.xml"
+    output = tmp_path / "Output"
+    cubes = {"cube.csv.gz": b"frozen cube", "scenario.csv.gz": b"frozen scenario"}
+    producer = OriginalCliReportBundle(
+        "simulation", source, "0" * 64, ("simulation",),
+        {**cubes, "obsolete.csv": "old"}, True, "producer")
+    publish_original_cli_reports(producer, output)
+    replay = OriginalCliReportBundle(
+        "replay", source, "0" * 64, ("xva",), {"xva.csv": "new"}, False, "replay",
+        protected_input_names=tuple(cubes))
+    for _ in range(2):
+        publish_original_cli_reports(replay, output)
+        assert {name: (output / name).read_bytes() for name in cubes} == cubes
+        assert not (output / "obsolete.csv").exists()
+    with pytest.raises(ValueError, match="cannot publish over a protected input"):
+        publish_original_cli_reports(replace(replay, reports={"CUBE.csv.gz": "overlap"}), output)
+    assert {name: (output / name).read_bytes() for name in cubes} == cubes
+
+    from types import SimpleNamespace
+    from xml.etree import ElementTree as ET
+    from ingot.adapters.ore_cli_publication import _plan_ordinary_publication
+
+    dispatch = SimpleNamespace(capability="original_cli_reports", request=None,
+                               prepared_result=replay)
+    root = ET.fromstring(
+        "<ORE><Setup/><Logging>"
+        "<Parameter name='logFile'>scenario.csv.gz</Parameter></Logging></ORE>")
+    with pytest.raises(ValueError, match="planned output files collide"):
+        _plan_ordinary_publication(source, dispatch, root=root)

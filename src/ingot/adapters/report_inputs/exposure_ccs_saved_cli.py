@@ -178,9 +178,8 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
     output = report_output_directory(source, root=root)
     cube, input_paths, digests = _bind_cubes(output, p, assembly, contract.book)
     reports = _reports(assembly, contract, cube, p)
-    if (({path.name.casefold() for path in input_paths} & {k.casefold() for k in reports})
-            or request.setup_parameters.get("logFile", "log.txt").casefold()
-            in {path.name.casefold() for path in input_paths}):
+    input_names = tuple(path.name for path in input_paths)
+    if set(map(str.casefold, input_names)) & set(map(str.casefold, reports)):
         raise UnsupportedInputError("CCS XVA cannot publish over an input cube")
     assembly.assert_sources_unchanged()
     if (tuple(_digest(path) for path in input_paths) != digests
@@ -194,4 +193,5 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
           "input_sha256": {path.name: digest for path, digest in zip(input_paths, digests, strict=True)}},
          {"name": "xva_supplemental_native_reports", "analytic": "xva", "requested": True,
           "status": "DEFERRED", "output_files": (), "row_count": None,
-          "blockers": ("native supplemental reports and scenario-cube re-export are not implemented",)}))
+          "blockers": ("native supplemental reports and scenario-cube re-export are not implemented",)}),
+        protected_input_names=input_names)
