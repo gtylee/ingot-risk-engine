@@ -62,6 +62,15 @@ def _cross_currency_swap_portfolio(source: Path, root: ET.Element) -> bool:
         for trade in portfolio.findall("./Trade"))
 
 
+def _all_cross_currency_swaps(source: Path, root: ET.Element) -> bool:
+    portfolio = _portfolio_root(source, root)
+    trades = () if portfolio is None else portfolio.findall("./Trade")
+    return bool(trades) and all(
+        len({(leg.findtext("Currency") or "").strip().upper()
+             for leg in trade.findall("./SwapData/LegData")} - {""}) == 2
+        for trade in trades)
+
+
 def configured_curvebuilding_scope(source: Path, root: ET.Element,
                                    analytics: set[str], products: set[str]) -> bool:
     """Select deterministic mixed linear/curves scope from the declared roles.

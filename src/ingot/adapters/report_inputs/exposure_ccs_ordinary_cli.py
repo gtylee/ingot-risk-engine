@@ -1,27 +1,38 @@
 """Deterministic ordinary NPV/cashflow publication for source-bound CCS swaps."""
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.market_inputs.ore_ordinary_ccs_market import (
     assemble_ordinary_ccs_pricing_market,
 )
-from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
-from ingot.adapters.report_inputs.exposure_ccs_ledger import bind_ccs_report_ledger
-from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import (
-    ccs_npv_rows, price_exposure_ccs_ordinary,
+from ingot.adapters.ore_setup_overrides import (
+    reject_unowned_output_format, reject_unsupported_setup_overrides,
 )
-from ingot.errors import UnsupportedInputError
-from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
+from ingot.adapters.ore_exposure_market_types import OrdinaryCCSPricingMarket
+from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
+from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import (
+    price_exposure_ccs_ordinary,
+)
+from ingot.adapters.report_inputs.exposure_ordinary_rows import ExposureOrdinaryRows
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.errors import UnsupportedInputError
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
+from ingot.reports.ore_request import parse_ore_boolean
 
 
-def price_ordinary_ccs_partition(source: Path, trade_ids: tuple[str, ...]):
+def price_ordinary_ccs_partition(source: Path, trade_ids: tuple[str, ...]) -> ExposureOrdinaryRows:
     """Price an exact subset of the untouched original book on its pricing role."""
     market = assemble_ordinary_ccs_pricing_market(source, trade_ids=trade_ids)
+    return _price_ordinary_ccs(market, trade_ids)
+
+
+def _price_ordinary_ccs(
+    market: OrdinaryCCSPricingMarket, trade_ids: tuple[str, ...] | None = None,
+) -> ExposureOrdinaryRows:
     root = ET.fromstring(market.source_files["pricingEnginesFile"].read_bytes())
     engines = root.findall("./Product[@type='CrossCurrencySwap']")
     if len(engines) != 1:
@@ -54,20 +65,45 @@ def price_ordinary_ccs_partition(source: Path, trade_ids: tuple[str, ...]):
 def build_ordinary_ccs_pricing_bundle(source: Path, bundle_factory):
     """Build only the explicitly requested deterministic CCS reports."""
     source = Path(source).resolve()
-    market = assemble_ordinary_ccs_pricing_market(source)
-    active = market.report_request.active_by_name
+    original = source.read_bytes()
+    root = ET.fromstring(original)
+    reject_unsupported_setup_overrides(root)
+    reject_unowned_output_format(root, "ordinary_ccs_pricing")
+    request = read_ore_report_request(root)
+    active = request.active_by_name
+    # Keep the published lane limited to the demonstrated text-loader and
+    # pricing controls; do not silently ignore alternate ORE input sources.
+    unsupported_setup = set(request.setup_parameters) - {
+        "asofDate", "inputPath", "outputPath", "logFile", "logMask",
+        "marketDataFile", "fixingDataFile", "implyTodaysFixings",
+        "curveConfigFile", "conventionsFile", "marketConfigFile",
+        "pricingEnginesFile", "portfolioFile", "observationModel",
+        "continueOnError", "calendarAdjustment", "csvSeparator", "reportNaString",
+        "csvCommentReportHeader", "baseCurrency",
+    }
+    if unsupported_setup:
+        raise UnsupportedInputError(
+            "ordinary CCS pricing does not support Setup controls: "
+            + ", ".join(sorted(unsupported_setup)))
+    if "npv" not in active or not active.keys() <= {"npv", "cashflow"}:
+        raise UnsupportedInputError("ordinary CCS pricing supports only active NPV and cashflow")
     npv_request = active["npv"]
-    if (npv_request.parameter("additionalResults", "N") or "N").strip().upper() not in {
-            "N", "NO", "FALSE", "0"}:
-        raise ValueError("ordinary CCS pricing does not support requested additionalResults")
-    book = compile_exposure_ccs(
-        market.source_files["portfolioFile"].read_bytes(),
-        market.source_files["conventionsFile"].read_bytes())
-    diagnostic = price_original_exposure_ccs(source, market=market, book=book)
-    _, cashflows = bind_ccs_report_ledger(
-        diagnostic, book, market.source_files["portfolioFile"].read_bytes(),
-        market.asof, market.report_request.base_currency)
-    npvs = ccs_npv_rows(market, book, diagnostic)
+    cashflow_request = active.get("cashflow")
+    if (set(npv_request.parameters) - {
+            "active", "baseCurrency", "outputFileName", "additionalResults",
+            "additionalResultsReportPrecision"}
+            or parse_ore_boolean(npv_request.parameter("additionalResults", "N"), "npv/additionalResults")):
+        raise UnsupportedInputError("ordinary CCS pricing does not support requested NPV controls")
+    if cashflow_request is not None and (
+            set(cashflow_request.parameters) - {"active", "outputFileName", "includePastCashflows"}
+            or parse_ore_boolean(cashflow_request.parameter("includePastCashflows", "N"),
+                                 "cashflow/includePastCashflows")):
+        raise UnsupportedInputError("ordinary CCS pricing does not support requested cashflow controls")
+    market = assemble_ordinary_ccs_pricing_market(source)
+    if market.source_sha256["oreXml"] != sha256(original).hexdigest():
+        raise UnsupportedInputError("ordinary CCS request changed during pricing setup")
+    rows = _price_ordinary_ccs(market)
+    npvs, cashflows = rows.npv, rows.cashflows
 
     reports = {}
     artifacts = []
@@ -78,9 +114,8 @@ def build_ordinary_ccs_pricing_bundle(source: Path, bundle_factory):
     artifacts.append({"name": "npv", "analytic": "npv", "requested": True,
                       "status": "COMPLETE", "output_files": (npv_name,),
                       "row_count": len(npvs), "blockers": ()})
-    cashflow_request = active.get("cashflow")
     if cashflow_request is not None:
-        flows_name = cashflow_request.output_file("flows.csv")
+        flows_name = cashflow_request.output_file("cashflow.csv")
         if flows_name.casefold() == npv_name.casefold():
             raise ValueError("ordinary CCS NPV and cashflow output names collide")
         reports[flows_name] = render_ore_cashflow_report(
@@ -89,6 +124,7 @@ def build_ordinary_ccs_pricing_bundle(source: Path, bundle_factory):
         artifacts.append({"name": "cashflows", "analytic": "cashflow", "requested": True,
                           "status": "COMPLETE", "output_files": (flows_name,),
                           "row_count": len(cashflows), "blockers": ()})
+    market.assert_sources_unchanged()
     return bundle_factory(
         "ordinary_ccs_pricing", source, tuple(active),
         reports, True,
