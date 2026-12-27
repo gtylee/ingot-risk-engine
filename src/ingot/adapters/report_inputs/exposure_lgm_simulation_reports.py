@@ -11,6 +11,7 @@ import QuantLib as ql
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
+from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import NativeMporFlowDepths
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube
 from ingot.conventions.indices import make_index
@@ -18,8 +19,9 @@ from ingot.ore_definitions._grid import _calendar, _calendar_name_from_ore_token
 from ingot.reports.minimal_setup_simulation import (
     AggregationScenarioReportValues, stream_aggregation_scenario_data_report,
 )
-from ingot.reports.chunks import ReportChunks, gzip_report
+from ingot.reports.chunks import ReportChunks, gzip_report, text_chunks
 from ingot.reports.ore_cube import stream_ore_serialized_cube
+from ingot.reports.ore_cube_flows import render_ore_cube_with_flows
 from ingot.scenario_identity import canonical_day_counter
 
 
@@ -106,7 +108,7 @@ def stream_lgm_simulation_artifacts(
     cube: DiscountedMarkCube,
     assembly: ExposureMarketAssembly,
     *, process=None, closeout_raw_cube: TradeMarkCube | None = None,
-    double_precision: bool = False,
+    double_precision: bool = False, flow_depths: NativeMporFlowDepths | None = None,
 ) -> tuple[ReportChunks, ReportChunks]:
     """Bind source-selected LGM paths and serialize their native scenario cube.
 
@@ -134,9 +136,21 @@ def stream_lgm_simulation_artifacts(
             or process.seed != generated.stream_seed
             or canonical_day_counter(process.day_counter) != paths.grid.model_clock):
         raise ValueError("source LGM simulation reports require source dates and complete samples")
-    cube_report = stream_ore_serialized_cube(
-        cube, scenario_generator_xml=_generator_xml(raw, process, paired=closeout_raw_cube is not None),
-        closeout_raw_cube=closeout_raw_cube, double_precision=double_precision)
+    simulation = assembly.report_request.active_by_name.get("simulation")
+    flag = simulation.parameter("storeFlows", "N") if simulation is not None else "N"
+    if flag not in {"Y", "N"} or (flag == "Y") != (flow_depths is not None):
+        raise ValueError("scenario publication requires source-selected and generated MPOR flow depths")
+    xml = _generator_xml(raw, process, paired=closeout_raw_cube is not None)
+    if flow_depths is not None:
+        if (not isinstance(flow_depths, NativeMporFlowDepths)
+                or double_precision or closeout_raw_cube is not None):
+            raise ValueError("stored flows require a native float32 unpaired default cube")
+        sparse = render_ore_cube_with_flows(cube, flow_depths.bind(cube), scenario_generator_xml=xml)
+        cube_report = ReportChunks(lambda: text_chunks((sparse,)))
+    else:
+        cube_report = stream_ore_serialized_cube(
+            cube, scenario_generator_xml=xml,
+            closeout_raw_cube=closeout_raw_cube, double_precision=double_precision)
     aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw, cube_dates))
     return gzip_report(cube_report, compresslevel=1), aggregation
 

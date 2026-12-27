@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_left
-from collections import defaultdict
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -14,24 +12,10 @@ import numpy as np
 from ingot.adapters.exposure_calendar_guard import exposure_calendar_preflight
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.scenario_inputs.exposure_swap_mark_run import build_calibrated_swap_marks
-from ingot.adapters.scenario_inputs.exposure_swap_path_marks import source_bound_ccs_path_bindings
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import compile_exposure_swap_portfolio
+from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import build_ccs_mpor_flow_depths
 from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
 from ingot.ore_definitions.simulation_artifacts import read_ore_npv_cube
-from ingot.scenario_pricing.ccs_lgm import _flows
-from ingot.scenario_pricing.ccs_lgm_cashflows import CcsPathCashflows
-from ingot.scenario_pricing.lgm_swap_paths import (
-    _evaluate_forward, build_lgm_swap_path_bindings, local_swap_coupon_amount,
-)
-from ingot.scenario_pricing.lgm_swap_terms import (
-    ResolvedForwardSource, _backfill_sources, iter_resolved_swap_terms,
-)
-
-
-def flow_row(dates, payment):
-    """Positive future row of (valuation, next valuation], or no stored flow."""
-    row = bisect_left(dates, payment) - 1
-    return row if 1 <= row < len(dates) - 1 else None
 
 
 def generate_flow_depths(source: Path):
@@ -44,55 +28,9 @@ def generate_flow_depths(source: Path):
             raise ValueError("diagnostic requires ActualDate without a paired closeout grid")
         book = compile_exposure_swap_portfolio(assembly)
         run, _, _, default_cube = build_calibrated_swap_marks(assembly, book)
-        market = run.pricing_market
-        dates = market.paths.grid.calendar_dates
-        samples = len(market.paths.path_ids)
-        grouped = defaultdict(lambda: np.zeros(samples))
-        bindings = source_bound_ccs_path_bindings(assembly, run, book.cross_currency)
-        evaluator = CcsPathCashflows(bindings)
-        rates, fx = evaluator.backfilled_rates(), evaluator.backfilled_fx()
-        for contract in bindings.book.contracts:
-            for payment, kind, flow in _flows(contract):
-                row = flow_row(dates, payment)
-                if row is not None:
-                    # Swap::build appends principal-exchange legs separately.
-                    # Combine opposite reset exchanges within that actual leg
-                    # before splitting signs; never net with its coupon leg.
-                    key = contract.trade_id, row, flow.leg_no, flow.currency, kind
-                    grouped[key] += evaluator.flow_amount(flow, kind, dates[row], rates, fx)
-        if book.ordinary is not None:
-            src = book.ordinary
-            active = tuple(f for f in src.cashflows if f.index is not None and f.pay_date > assembly.asof)
-            swap = build_lgm_swap_path_bindings(
-                src.cashflows, market,
-                ibor_indices={f.index: src.ibor_indices[f.index] for f in active},
-                fixing_days_by_leg={(f.trade_id, f.leg_no): src.fixing_days_by_leg[f.trade_id, f.leg_no]
-                                    for f in active},
-                observed_fixings=src.observed_fixings,
-            )
-            swap.require_term_only()
-            backfill = _backfill_sources(swap.cashflows, swap.index_backfills)
-            for term in iter_resolved_swap_terms(
-                    swap.cashflows, dates, swap.observed_fixings, swap.index_periods,
-                    swap.index_backfills, swap.asof_fixing_treatment, backfill_sources=backfill):
-                row, flow = term.row, term.flow
-                if row != flow_row(dates, flow.pay_date):
-                    continue
-                rate = _evaluate_forward(market, term.rate) if isinstance(
-                    term.rate, ResolvedForwardSource) else term.rate
-                scale = flow.notional * flow.accrual * (-1 if flow.payer else 1)
-                key = flow.trade_id, row, flow.leg_no, flow.currency, "coupon"
-                grouped[key] += local_swap_coupon_amount(scale, rate, flow.spread, flow.gearing)
-
-        ids = tuple(book.trade_ids)
-        index = {trade: i for i, trade in enumerate(ids)}
-        values = np.zeros((len(ids), len(dates) - 1, samples, 2))
-        for (trade, row, _, currency, _), local in grouped.items():
-            converted = market.local_to_reporting(currency, local, dates[row])
-            values[index[trade], row - 1, :, 0] += np.maximum(converted, 0.)
-            values[index[trade], row - 1, :, 1] += np.minimum(converted, 0.)
-        numeraire = market.paths.numeraires[market.measure_currency]
-        flows = (values / numeraire[None, 1:, :, None]).astype("float32")
+        artifact = build_ccs_mpor_flow_depths(assembly, run, book, default_cube)
+        ids, dates = artifact.trade_ids, artifact.dates
+        flows = artifact.bind(default_cube)[:, :, 1:, :].transpose(0, 2, 1, 3)
         source_hashes = {**assembly.source_sha256, "simulationFile": assembly.simulation_source.source_sha256}
         currency = assembly.currency_configuration_evidence
         if currency is not None:

@@ -50,3 +50,35 @@ Witness native cube SHA-256:
 Native aggregation scenario SHA-256:
 `2c7d8cbe842d7b4aa4f7164bc09b260dd3ecfd82df854d9b997dbbf98e1dcb7b`.
 The differential prints the bound raw source hashes for an independent receipt.
+
+## Typed producer transport
+
+`stream_ccs_mpor_producer_artifacts(assembly, run)` reuses the source-bound
+BothPay CCS XVA run's existing market and default PV cube. No calibration,
+scenario generation, or default PV pricing is repeated. Signed flows are
+immutable float32 values bound to the exact trade, path and date identity
+before serializing the same native depth-three format used by the saved
+consumer. The associated scenario transport comes from that same market.
+The source must explicitly request `simulation/storeFlows=Y`. The producer
+seam is restricted to the witnessed daily EUR-style same-currency bilateral
+cash CSA terms (one Symmetric 2W agreement, zero thresholds, MTA, IA and
+spreads), a regular unpaired ActualDate grid, and no funding or alternative
+stored depths. The materialized serializer is capped at one million signed
+cells.
+
+The opt-in test serializes both generated transports and reads them back:
+native t0 and all 8,712 future NPV/flow cells are exact after axis alignment;
+the five scenario key series agree to absolute `1e-9`. On the witness, the
+generated cube hash is
+`a450c07899d20973588cdee78e603567945d018b92a7b7613b65480a19cc196f`
+and the generated aggregation scenario hash is
+`50eeab6070afff9ea582d41879f1af307e6923b476d6af0f642677e5294e77a2`.
+These are generated transport hashes, not claims of native serialization byte
+parity or end-to-end ordinary CLI report parity.
+
+Normal ORE XML dispatch is deliberately unchanged. Its serializer refuses a
+`storeFlows=Y` request without a bound generated artifact rather than writing
+a mislabeled depth-one transport. Widening ordinary CCS dispatch needs to own
+the selected mode in XVA aggregation as well as raw/net reports, companion
+coverage and the artifact-completion receipt. The producer seam publishes no
+reports or files on its own.
