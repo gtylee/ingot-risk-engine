@@ -52,8 +52,27 @@ def _stage_active(tmp_path):
     return ore, *(ex / "Case" for ex in examples.values())
 
 
-def test_active_saved_ccs_matches_native_in_memory(tmp_path):
+def _set_usd_csa(case, settings):
+    netting_file = case / "Input/netting.xml"
+    netting = ET.parse(netting_file)
+    details = netting.find("./NettingSet[NettingSetId='CPTY_A']/CSADetails")
+    details.find("CSACurrency").text = "USD"
+    details.find("EligibleCollaterals/Currencies/Currency").text = "USD"
+    details.find("Index").text = "USD-FedFunds"
+    netting.write(netting_file)
+    for selector in ("Indices", "AggregationScenarioDataIndices"):
+        ET.SubElement(settings.find(f"./Market/{selector}"), "Index").text = "USD-FedFunds"
+
+
+@pytest.mark.parametrize("foreign_collateral", [False, True], ids=["eur-csa", "usd-csa"])
+def test_active_saved_ccs_matches_native_in_memory(tmp_path, foreign_collateral):
     ore, native, ingot = _stage_active(tmp_path)
+    if foreign_collateral:
+        for case in (native, ingot):
+            sim_file = case / "Input/simulation_ccs.xml"
+            settings = ET.parse(sim_file)
+            _set_usd_csa(case, settings)
+            settings.write(sim_file)
     entry = ingot / "Input/ore.xml"
     assert entry.read_bytes() == (native / "Input/ore.xml").read_bytes()
     expected = _run([ore], native)
@@ -78,8 +97,9 @@ def test_active_saved_ccs_matches_native_in_memory(tmp_path):
     assert not manifest["complete"]
     for name in reports:
         assert (output / name).read_bytes() == (native / "Output" / name).read_bytes(), name
-    assert b",6.37,29.87," in (output / "xva.csv").read_bytes()
-    assert b"-64.2242" in (output / "netcube.csv").read_bytes()
+    if not foreign_collateral:
+        assert b",6.37,29.87," in (output / "xva.csv").read_bytes()
+        assert b"-64.2242" in (output / "netcube.csv").read_bytes()
 
     snapshot = {name: (output / name).read_bytes() for name in reports | saved.keys()}
     tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']").text = "NoLag"
@@ -103,7 +123,8 @@ def test_active_saved_ccs_matches_native_in_memory(tmp_path):
         else:
             assert (output / name).read_bytes() == expected
 
-def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path):
+@pytest.mark.parametrize("foreign_collateral", [False, True], ids=["eur-csa", "usd-csa"])
+def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path, foreign_collateral):
     ore, native, ingot = _stage_active(tmp_path)
     producer = native / "Input/ore.xml"
     entry = ET.parse(producer)
@@ -117,6 +138,8 @@ def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path):
     if mpor is None:
         mpor = ET.SubElement(settings.find("Parameters"), "MporMode")
     mpor.text = "ActualDate"
+    if foreign_collateral:
+        _set_usd_csa(native, settings)
     settings.write(sim_file)
 
     output = native / "Output"
@@ -143,6 +166,11 @@ def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path):
     entry.find("./Setup/Parameter[@name='outputPath']").text = "Replay"
 
     native_totals = {
+        "BothPay": b",14.09,11.45,",
+        "NonePay": b",1011.38,1844.60,",
+        "WePay": b",11412.54,7.39,",
+        "TheyPay": b",9.54,18892.05,",
+    } if foreign_collateral else {
         "BothPay": b",0.54,30.54,",
         "NonePay": b",998.30,1864.45,",
         "WePay": b",11396.40,22.18,",
@@ -214,3 +242,28 @@ def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path):
     refused = _run(py, ingot)
     assert refused.returncode == 255 and "stored-default-PV layout" in refused.stdout
     assert (ingot / "Replay/xva.csv").read_bytes() == snapshot
+
+    if foreign_collateral:
+        entry.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='storeFlows']").text = "Y"
+        entry.write(ingot / "Input/ore.xml")
+        # A structurally valid cube can still omit the selected collateral FX,
+        # or contain a nonsensical nonpositive rate. Never publish in either case.
+        lines = data.splitlines(keepends=True)
+        fx_key = [line for line in lines if line.startswith(b"# ") and
+                  line.rstrip() in (b"# 1,USD", b"# 1,GBP")]
+        assert fx_key == [b"# 1,USD\n"]
+        key_index = next(i for i, line in enumerate(lines[3:]) if line == fx_key[0])
+        field = f"1,0,{key_index},".encode()
+        mutations = [
+            (data.replace(fx_key[0], b"# 1,GBP\n", 1), "requires its native scenario FX coordinate"),
+            (b"".join(field + b"0\n" if line.startswith(field) else line
+                      for line in lines), "requires positive, bound reporting-currency FX"),
+        ]
+        for wrong, message in mutations:
+            assert wrong != data
+            wrong = gzip.compress(wrong, mtime=0) if compressed else wrong
+            (out / "scenariodata.csv.gz").write_bytes(wrong)
+            refused = _run(py, ingot)
+            assert refused.returncode == 255 and message in refused.stdout
+            assert (out / "xva.csv").read_bytes() == snapshot
+            assert (out / "scenariodata.csv.gz").read_bytes() == wrong

@@ -217,7 +217,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
     contract = source_netting_contract(assembly, saved_cube_consumer=True)
     if contract.active_terms:
         terms, *other = contract.active_terms.values()
-        if (other or len(contract.counterparty_by_netting_set) != 1 or terms.currency != p["baseCurrency"]
+        if (other or len(contract.counterparty_by_netting_set) != 1
                 or terms.call_frequency != "1D" or terms.post_frequency != "1D"
                 or terms.margin_period_days != 14 or p.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}
                 or p.get("MporMode", "ActualDate") != "ActualDate"
@@ -240,7 +240,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
         raise UnsupportedInputError("CCS XVA inputs changed during aggregation")
     return bundle_factory(
         CAPABILITY, source, ("xva",), reports, False,
-        ("active daily same-currency cash CSA; " if contract.active_terms else "inactive CSA; ")
+        ("active daily cash CSA; " if contract.active_terms else "inactive CSA; ")
         + "CCS XVA from saved native cubes; no simulated paths",
         ({"name": "xva", "analytic": "xva", "requested": True, "status": "COMPLETE",
           "output_files": tuple(reports), "row_count": None, "blockers": (),
