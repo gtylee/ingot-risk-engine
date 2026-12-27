@@ -133,6 +133,24 @@ reports the request as incomplete (exit 255) after publishing the computed
 reports because native supplemental reports and the scenario re-export
 are not implemented.
 
+### Active two-week cash CSA replay
+
+The saved-cube route also supports one bilateral same-currency cash agreement
+with daily calls and posts, zero thresholds, minimum transfers, independent
+amount and spreads, and `Symmetric` two-week MPOR on the native ActualDate
+stored-default grid. It selects the source CSA overnight index from the
+scenario keys and feeds the archived rates and numeraires to the existing
+collateral ledger. It does not calibrate or regenerate paths, and does not
+erase the first archived fixing to mirror the pinned ORE reload defect.
+
+On the 64-path three-trade witness (native CVA €6.37 and DVA €29.87), the
+nine supported reports matched both native in-memory and the single-cell
+restored reload, including the collateral ledger and both cube CSVs. Stock
+native reload zeroed the first EUR-EONIA value and moved one pathwise net mark
+by €64.22. This mode keeps the raw producer inputs untouched and still reports
+incomplete supplemental publication. Foreign collateral, alternate margin
+timing and gap flows, and supplied opening balances remain outside scope.
+
 ## Exposure profile file selection
 
 The pinned ORE defaults both XVA exposure profile flags to on. The CCS
