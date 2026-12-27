@@ -17,6 +17,7 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.reports.ore_request import xva_exposure_profile_flags
+from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.report_inputs.exposure_ccs_saved_collateral import saved_ccs_collateral_inputs
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import build_active_csa_mpor_netting_result
@@ -115,21 +116,6 @@ def _bind_cubes(output: Path, params, assembly, book, *, store_flows: bool):
     if flows is not None and (np.any(flows[..., 0] < 0) or np.any(flows[..., 1] > 0)):
         raise UnsupportedInputError("saved MPOR positive or negative cashflow depths have the wrong sign")
     return cube, scenarios, flows, (cube_path, scenario_path), digests
-
-
-def _gap_cashflows(flows, mode):
-    if mode == "BothPay":
-        return None
-    if flows is None:
-        raise UnsupportedInputError("MPOR payment modes require a saved positive and negative flow cube")
-    # ORE nets each stored flow direction independently, then applies the
-    # payment policy. Amounts are already deflated in the source transport.
-    net = np.sum(flows, axis=0, dtype=float)
-    if mode == "WePay":
-        return net[..., 0].T
-    if mode == "TheyPay":
-        return net[..., 1].T
-    return (net[..., 0] + net[..., 1]).T
 
 
 def _reports(assembly, contract, cube, scenarios, scenario_sha256, params, flows, gap):
@@ -245,7 +231,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
     cube, scenarios, flows, input_paths, digests = _bind_cubes(
         output, p, assembly, contract.book, store_flows=flow_flag == "Y")
     reports = _reports(assembly, contract, cube, scenarios, digests[1], p,
-                       flows, _gap_cashflows(flows, mode))
+                       flows, gap_cashflows_from_signed_depths(flows, mode))
     input_names = tuple(path.name for path in input_paths)
     if set(map(str.casefold, input_names)) & set(map(str.casefold, reports)):
         raise UnsupportedInputError("CCS XVA cannot publish over an input cube")

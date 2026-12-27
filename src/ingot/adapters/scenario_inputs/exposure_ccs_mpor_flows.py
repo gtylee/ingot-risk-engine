@@ -11,6 +11,7 @@ import numpy as np
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import ExposureCCSLgmRun
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio
+from ingot.errors import UnsupportedInputError
 from ingot.exposure.array_storage import NativeStoredFloat32Array
 from ingot.exposure.kernels import DiscountedMarkCube
 from ingot.scenario_identity import ScenarioIdentity
@@ -124,3 +125,20 @@ def build_ccs_mpor_flow_depths(
     return NativeMporFlowDepths(ids, dates, cube.identity,
                                NativeStoredFloat32Array.from_values(
                                    stored, stored.shape, name="producer flow depths"))
+
+
+def gap_cashflows_from_signed_depths(flows, mode):
+    if mode not in {"BothPay", "NonePay", "WePay", "TheyPay"}:
+        raise UnsupportedInputError("unsupported MPOR payment mode")
+    if mode == "BothPay":
+        return None
+    if flows is None:
+        raise UnsupportedInputError("MPOR payment modes require a saved positive and negative flow cube")
+    # ORE nets each stored flow direction independently, then applies the
+    # payment policy. Amounts are already deflated in the source transport.
+    net = np.sum(flows, axis=0, dtype=float)
+    if mode == "WePay":
+        return net[..., 0].T
+    if mode == "TheyPay":
+        return net[..., 1].T
+    return (net[..., 0] + net[..., 1]).T

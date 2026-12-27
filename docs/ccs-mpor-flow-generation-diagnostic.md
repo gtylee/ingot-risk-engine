@@ -54,7 +54,7 @@ The differential prints the bound raw source hashes for an independent receipt.
 ## Typed producer transport
 
 `stream_ccs_mpor_producer_artifacts(assembly, run)` reuses the source-bound
-BothPay CCS XVA run's existing market and default PV cube. No calibration,
+CCS XVA run's existing market, default PV cube and signed flow depths. No calibration,
 scenario generation, or default PV pricing is repeated. Signed flows are
 immutable float32 values bound to the exact trade, path and date identity
 before serializing the same native depth-three format used by the saved
@@ -82,3 +82,30 @@ a mislabeled depth-one transport. Widening ordinary CCS dispatch needs to own
 the selected mode in XVA aggregation as well as raw/net reports, companion
 coverage and the artifact-completion receipt. The producer seam publishes no
 reports or files on its own.
+
+### Ordinary source CLI
+
+The same source-owned depths also drive the original CCS simulation + XVA CLI
+route: `simulation/storeFlows=Y` plus a transport `cubeFile`, and
+`xva/mporCashFlowMode` set to `BothPay`, `NonePay`, `WePay` or `TheyPay`.
+The gap modes respectively add no stored flows, both signs, the positive
+depth or the negative depth to post-collateral exposure. Collateral itself
+and its COLVA/floor ledger do not change between those four modes. The raw
+trade cube reports all three stored depths; the post-collateral net cube
+still has one. The simulation transport and raw trade report use the exact
+same generated depths as the exposure calculation; no existing output is
+read as input. The pinned native comparison is limited to the validated
+regular ActualDate grid, one daily same-currency two-week Symmetric CSA,
+zero thresholds/MTA/IA/spreads, no funding or extra storage controls, and
+at most 1,000,000 signed cells (including t0 and terminal boundary rows).
+This does not claim other CSA styles, paired close-out grids or auxiliary
+native market/run diagnostics.
+
+The opt-in `test_ordinary_ccs_mpor_flow_cli.py` uses
+`INGOT_MPOR_FLOW_GENERATION_SOURCE` for the raw case and
+`INGOT_MPOR_FLOW_CLI_ORACLE_ROOT` for separate frozen `{BothPay,NonePay,WePay,TheyPay}/Examples/Case/Output`
+native controls. It checks eight financial CSVs byte-for-byte in each mode,
+the raw cube keyed by its tuple rather than row order, the stored
+trade/path/date/depth values exactly, and aggregation scenario values at
+absolute tolerance `1e-9`. It also verifies a no-flow rerun refuses to
+replace the previous reports when the selected mode needs flows.

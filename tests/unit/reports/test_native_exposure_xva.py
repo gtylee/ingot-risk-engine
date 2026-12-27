@@ -203,7 +203,7 @@ def test_invalid_native_profile_flag_is_not_treated_as_omitted():
 def test_mpor_raw_reports_preserve_both_flow_depths_and_native_axis_order():
     import numpy as np
     from ingot.reports.ore_cube import stream_ore_cube_reports
-    from ingot.adapters.report_inputs.exposure_ccs_saved_cli import _gap_cashflows
+    from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 
     inputs = _inputs()
     cube = inputs.discounted_cube
@@ -222,9 +222,9 @@ def test_mpor_raw_reports_preserve_both_flow_depths_and_native_axis_order():
         ("0", "120.0000"), ("1", "10.0000"), ("2", "-4.0000")]
     net_rows = _rows(b"".join(net.iter_bytes()).decode())
     assert all(row["Depth"] == "0" for row in net_rows)
-    assert _gap_cashflows(flows, "BothPay") is None
-    assert _gap_cashflows(flows, "WePay").tolist() == [[12., 3.], [0., 0.]]
-    assert _gap_cashflows(flows, "TheyPay").tolist() == [[-15., 0.], [0., 0.]]
-    assert _gap_cashflows(flows, "NonePay").tolist() == [[-3., 3.], [0., 0.]]
+    assert gap_cashflows_from_signed_depths(flows, "BothPay") is None
+    assert gap_cashflows_from_signed_depths(flows, "WePay").tolist() == [[12., 3.], [0., 0.]]
+    assert gap_cashflows_from_signed_depths(flows, "TheyPay").tolist() == [[-15., 0.], [0., 0.]]
+    assert gap_cashflows_from_signed_depths(flows, "NonePay").tolist() == [[-3., 3.], [0., 0.]]
     with pytest.raises(ValueError, match="require a saved positive"):
-        _gap_cashflows(None, "NonePay")
+        gap_cashflows_from_signed_depths(None, "NonePay")
