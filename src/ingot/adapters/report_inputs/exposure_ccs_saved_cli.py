@@ -1,4 +1,4 @@
-"""Scoped inactive-CSA XVA using ORE's saved native trade and scenario cubes."""
+"""Scoped XVA using ORE's saved native trade and scenario cubes."""
 from __future__ import annotations
 
 from hashlib import sha256
@@ -18,6 +18,10 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.reports.ore_request import xva_exposure_profile_flags
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.report_inputs.exposure_ccs_saved_collateral import saved_ccs_collateral_inputs
+from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import build_active_csa_mpor_netting_result
+from ingot.collateral.active_adjustments import active_collateral_increments
+from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, NettingAssignments, aggregate_exposures,
 )
@@ -27,7 +31,7 @@ from ingot.ore_definitions.simulation_artifacts import (
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
-from ingot.reports.ore_cube import stream_ore_cube_reports
+from ingot.reports.ore_cube import stream_ore_cube_reports, stream_ore_net_cube_with_collateral
 from ingot.reports.publication import report_filename
 from ingot.scenario_identity import ScenarioIdentity
 
@@ -42,7 +46,7 @@ _SETUP = {
 _XVA = {
     "active", "useXvaRunner", "csaFile", "cubeFile", "scenarioFile", "baseCurrency",
     "exposureProfiles", "exposureProfilesByTrade", "cva", "dva", "dvaName",
-    "quantile", "rawCubeOutputFile", "netCubeOutputFile",
+    "quantile", "rawCubeOutputFile", "netCubeOutputFile", "calculationType", "MporMode",
 }
 _SIM = {
     "active", "simulationConfigFile", "pricingEnginesFile", "baseCurrency",
@@ -86,7 +90,7 @@ def _bind_cubes(output: Path, params, assembly, book):
             or (len(marks.dates), marks.samples) != (scenarios.dim_dates, scenarios.dim_samples)
             or int(configured.findtext("./Parameters/Samples")) != marks.samples
             or numeraires is None or np.any(scenarios.values[:, :, numeraires] <= 0)):
-        raise UnsupportedInputError("saved CCS cube axes or inactive-CSA storage are incompatible")
+        raise UnsupportedInputError("saved CCS cube axes or stored-default-PV layout are incompatible")
     paths = tuple(range(marks.samples))
     dates = (marks.asof, *marks.dates)
     currency = params['baseCurrency']
@@ -103,10 +107,10 @@ def _bind_cubes(output: Path, params, assembly, book):
     values[:, :, 0] = marks.t0_values[:, None]
     values[:, :, 1:] = marks.values[:, :, :, 0].transpose(0, 2, 1)
     cube = DiscountedMarkCube(marks.ids, dates, values, currency, identity.day_counter, paths, identity)
-    return cube, (cube_path, scenario_path), digests
+    return cube, scenarios, (cube_path, scenario_path), digests
 
 
-def _reports(assembly, contract, cube, params):
+def _reports(assembly, contract, cube, scenarios, scenario_sha256, params):
     book = contract.book
     assignments = NettingAssignments(cube.trade_ids, tuple(book.bindings[t][1] for t in cube.trade_ids))
     quantile = float(params.get("quantile", "0.95"))
@@ -134,18 +138,40 @@ def _reports(assembly, contract, cube, params):
     dfs = tuple(float(curve.discount(ql.Date(d.day, d.month, d.year),
                                      bool(curve.allowsExtrapolation()))) for d in dates)
     maturities = book.maturities
+    net_maturities = {
+        label: max(maturities[t] for t, c in zip(assignments.trade_ids, assignments.netting_sets, strict=True)
+                   if c == label) for label in net
+    }
+    active, collateral, side_reports = {}, {}, {}
+    for label, terms in contract.active_terms.items():
+        ledger, numeraires = saved_ccs_collateral_inputs(assembly, cube, scenarios, terms, scenario_sha256)
+        exposure = build_active_csa_mpor_netting_result(
+            cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],
+            quantile=quantile, calculation_type=params["calculationType"],
+        ).exposure
+        active[label] = exposure
+        net[label] = exposure.profiles
+        increments = active_collateral_increments(exposure, terms, ledger, numeraires)
+        collateral[label], companion = render_active_csa_side_reports(
+            label, dates, exposure.expected_collateral[1:], *increments)
+        side_reports.update(companion)
+    adjustments = ("CVA", *(("DVA",) if own else ()), *(("COLVA", "CollateralFloor") if active else ()))
     inputs = NativeInactiveCsaXvaReportInputs(
         discounted_cube=cube, assignments=assignments, profiles_by_netting_set=net,
-        profiles_by_trade=trade, netting_maturities={
-            label: max(maturities[t] for t, c in zip(assignments.trade_ids, assignments.netting_sets, strict=True)
-                       if c == label) for label in net
-        }, trade_maturities=maturities, discount_factors=dfs, discount_reference=ref,
-        credit_by_netting_set=credit, active_adjustments=("CVA", "DVA") if own else ("CVA",),
+        profiles_by_trade=trade, netting_maturities=net_maturities, trade_maturities=maturities,
+        discount_factors=dfs, discount_reference=ref, credit_by_netting_set=credit,
+        active_adjustments=adjustments, active_exposure_by_netting_set=active,
+        expected_collateral_by_netting_set={key: exp.expected_collateral for key, exp in active.items()},
+        computed_adjustments_by_netting_set=collateral,
     )
     net_profiles, trade_profiles = xva_exposure_profile_flags(params)
     reports = dict(render_native_inactive_csa_xva_reports(
         inputs, netting_profiles=net_profiles, trade_profiles=trade_profiles))
+    if net_profiles:
+        reports.update(side_reports)
     raw, netted = stream_ore_cube_reports(cube, assignments, native_ties=True, canonical_display_zero=True)
+    if active and params.get("netCubeOutputFile"):
+        netted = stream_ore_net_cube_with_collateral(cube, assignments, active, native_ties=True)
     for param, report in (("rawCubeOutputFile", raw), ("netCubeOutputFile", netted)):
         if params.get(param):
             name = _file_name(params[param])
@@ -172,15 +198,25 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
             or request.setup_parameters.get("includeTodaysCashFlows", "N") != "N"
             or not p.get("cubeFile") or not p.get("scenarioFile")
             or (p.get("dva", "N") == "Y") != bool(p.get("dvaName"))):
-        raise UnsupportedInputError("unsupported scoped inactive-CSA CCS saved-cube controls")
+        raise UnsupportedInputError("unsupported scoped CCS saved-cube controls")
     assembly = assemble_exposure_market(
         source, include_ccs_calibration_market=False, saved_cube_consumer=True)
     contract = source_netting_contract(assembly, saved_cube_consumer=True)
     if contract.active_terms:
-        raise UnsupportedInputError("active CSA is not supported in CCS saved-cube XVA")
+        terms, *other = contract.active_terms.values()
+        if (other or len(contract.counterparty_by_netting_set) != 1 or terms.currency != p["baseCurrency"]
+                or terms.call_frequency != "1D" or terms.post_frequency != "1D"
+                or terms.margin_period_days != 14 or p.get("calculationType") != "Symmetric"
+                or p.get("MporMode", "ActualDate") != "ActualDate"
+                or any((terms.threshold_pay, terms.threshold_receive, terms.minimum_transfer_amount_pay,
+                        terms.minimum_transfer_amount_receive, terms.independent_amount_held,
+                        terms.remuneration_spread_pay, terms.remuneration_spread_receive))):
+            raise UnsupportedInputError("active CSA is not supported outside single daily two-week Symmetric cash settlement")
+    elif {"calculationType", "MporMode"} & p.keys():
+        raise UnsupportedInputError("saved CCS collateral controls require an active agreement")
     output = report_output_directory(source, root=root)
-    cube, input_paths, digests = _bind_cubes(output, p, assembly, contract.book)
-    reports = _reports(assembly, contract, cube, p)
+    cube, scenarios, input_paths, digests = _bind_cubes(output, p, assembly, contract.book)
+    reports = _reports(assembly, contract, cube, scenarios, digests[1], p)
     input_names = tuple(path.name for path in input_paths)
     if set(map(str.casefold, input_names)) & set(map(str.casefold, reports)):
         raise UnsupportedInputError("CCS XVA cannot publish over an input cube")
@@ -190,7 +226,8 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
         raise UnsupportedInputError("CCS XVA inputs changed during aggregation")
     return bundle_factory(
         CAPABILITY, source, ("xva",), reports, False,
-        "inactive-CSA CCS XVA from saved native cubes; no simulated paths",
+        ("active daily same-currency cash CSA; " if contract.active_terms else "inactive CSA; ")
+        + "CCS XVA from saved native cubes; no simulated paths",
         ({"name": "xva", "analytic": "xva", "requested": True, "status": "COMPLETE",
           "output_files": tuple(reports), "row_count": None, "blockers": (),
           "input_sha256": {path.name: digest for path, digest in zip(input_paths, digests, strict=True)}},
