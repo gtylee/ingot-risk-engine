@@ -18,13 +18,13 @@ def _flows(contract: CCSContract):
         (event.payment_date, "principal", event) for event in contract.principal_events)
 
 
-def _price_marks(bindings: LgmCCSPathBindings) -> tuple[dict[str, np.ndarray],
+def _price_marks(bindings: LgmCCSPathBindings, *, include_payment_date: bool = False) -> tuple[dict[str, np.ndarray],
         dict[CouponKey, np.ndarray], dict[FixingKey, np.ndarray]]:
     with bindings.market.reuse_bonds_by_row():
-        return _price_marks_by_row(bindings)
+        return _price_marks_by_row(bindings, include_payment_date=include_payment_date)
 
 
-def _price_marks_by_row(bindings: LgmCCSPathBindings) -> tuple[dict[str, np.ndarray],
+def _price_marks_by_row(bindings: LgmCCSPathBindings, *, include_payment_date: bool = False) -> tuple[dict[str, np.ndarray],
         dict[CouponKey, np.ndarray], dict[FixingKey, np.ndarray]]:
     market = bindings.market
     dates = market.paths.grid.calendar_dates
@@ -41,11 +41,13 @@ def _price_marks_by_row(bindings: LgmCCSPathBindings) -> tuple[dict[str, np.ndar
                   for payment_date, kind, flow in _flows(contract))
     for row, valuation_date in enumerate(dates):
         for trade_id, payment_date, kind, flow in flows:
-            if payment_date <= valuation_date:
+            if payment_date < valuation_date or (payment_date == valuation_date and not include_payment_date):
                 continue
             amount = evaluator.flow_amount(flow, kind, valuation_date, pseudo_rates, pseudo_fx)
-            marks[trade_id][row] += market.cashflow_mark(
-                flow.currency, amount, valuation_date, payment_date)
+            mark = (market.local_to_reporting(flow.currency, amount, valuation_date)
+                    if payment_date == valuation_date else market.cashflow_mark(
+                        flow.currency, amount, valuation_date, payment_date))
+            marks[trade_id][row] += mark
     return marks, pseudo_rates, pseudo_fx
 
 
@@ -57,7 +59,7 @@ def _source_hashes(bindings: LgmCCSPathBindings) -> tuple[tuple[str, str], ...]:
     )))
 
 
-def price_ccs_lgm_marks(bindings: LgmCCSPathBindings) -> LgmCCSPathMarks:
+def price_ccs_lgm_marks(bindings: LgmCCSPathBindings, *, include_payment_date: bool = False) -> LgmCCSPathMarks:
     """Revalue all live CCS flows on the configured LGM observation dates.
 
     Coupon fixings in a grid interval use ORE FixingManager's current-date
@@ -65,7 +67,7 @@ def price_ccs_lgm_marks(bindings: LgmCCSPathBindings) -> LgmCCSPathMarks:
     dimensions; the exact source term structures price off-grid cashflow dates.
     The result intentionally contains no payment ledger or XVA claim.
     """
-    marks, _pseudo_rates, _pseudo_fx = _price_marks(bindings)
+    marks, _pseudo_rates, _pseudo_fx = _price_marks(bindings, include_payment_date=include_payment_date)
     return LgmCCSPathMarks(
         bindings.market.paths.grid.calendar_dates, bindings.market.paths.identity,
         bindings.market.measure_currency, marks,

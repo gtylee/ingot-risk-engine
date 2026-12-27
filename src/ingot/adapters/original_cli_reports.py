@@ -13,7 +13,7 @@ from ingot.adapters.original_cli_source import (
     has_multiple_portfolio_files,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
-from ingot.errors import UnsupportedScenarioRuleError
+from ingot import errors
 from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete, artifacts_complete
 from ingot.adapters.original_cli_publisher import (
     MANIFEST_FILENAME, publish_original_cli_reports as _publish,
@@ -22,7 +22,6 @@ from ingot.adapters.original_cli_publisher import (
 from ingot.reports.chunks import ReportChunks, ReportContent
 from ingot.reports.publication import report_filename
 from ingot.reports.ore_request import OreReportRequest
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,7 +407,7 @@ def build_original_cli_reports(
             except Exception as exc:
                 bundle = failed(exc)
             return loader.attach_source_loader_snapshots(bundle)
-    except UnsupportedScenarioRuleError:
+    except (errors.UnsupportedCcsPaymentControlError, errors.UnsupportedScenarioRuleError):
         raise
     except Exception as exc:
         return failed(exc)

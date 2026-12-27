@@ -13,7 +13,8 @@ import numpy as np
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
-from ingot.errors import UnsupportedInputError
+from ingot.errors import UnsupportedCcsPaymentControlError, UnsupportedInputError
+from ingot.adapters.ccs_payment_controls import read_ccs_payment_controls
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
     _source_remuneration_ledger, build_active_csa_mpor_netting_result,
@@ -60,13 +61,21 @@ def build_original_exposure_ccs_xva(
     assembly.assert_sources_unchanged()
     source = source_netting_contract(assembly)
     book, xva_params = source.book, source.params
+    payments = read_ccs_payment_controls(assembly.report_request)
+    include_payment_date = payments.exposure_include_payment_date
+    if include_payment_date and (scenario_backend != "numpy" or source.active_terms):
+        raise UnsupportedCcsPaymentControlError(
+            "CCS simulation payment-date inclusion requires NumPy and inactive CSA")
     if scenario_backend == "torch-cpu" and source.active_terms:
         raise UnsupportedInputError("Torch source swap route supports inactive CSA only")
     market_run, raw_marks, raw_cube, stored = build_calibrated_swap_marks(
-        assembly, book, path_batch_size=path_batch_size, scenario_backend=scenario_backend)
+        assembly, book, path_batch_size=path_batch_size, scenario_backend=scenario_backend,
+        include_payment_date=include_payment_date)
     if raw_cube.currency != xva_params["baseCurrency"]:
         raise UnsupportedInputError("CCS XVA reporting currency differs from configured model measure")
-    deterministic = price_original_exposure_ccs(assembly.entrypoint, market=assembly, book=book.cross_currency)
+    deterministic = price_original_exposure_ccs(
+        assembly.entrypoint, market=assembly, book=book.cross_currency,
+        include_asof_principal=payments.ordinary_include_payment_date)
     local_reports = price_local_exposure_swaps(assembly, book.ordinary)
     ordinary_t0_npvs = {**deterministic.npv_base, **{r.trade_id: r.npv_base for r in local_reports.npv}}
     if set(ordinary_t0_npvs) != set(raw_cube.trade_ids):
