@@ -190,3 +190,26 @@ reports matched per mode:
 This is a replay capability, not gap cashflow generation by Ingot. Separate
 closeout grids, StickyDate semantics and broader collateral terms remain
 outside the validated scope.
+
+#### Directional terms and asymmetric exposure treatment
+
+Saved regular-grid EUR replay also accepts separate pay/receive thresholds
+and minimum transfer amounts, with `Symmetric`, `AsymmetricCVA` or
+`AsymmetricDVA` exposure treatment. The active agreement remains bilateral,
+with daily calls and posts, a two-week MPOR, and zero independent amount and
+remuneration spreads. The engine still refuses unsupported inputs instead
+of applying symmetric defaults.
+
+A native four-path, three-trade `NonePay` replay with pay/receive thresholds
+of €100,000/€250,000 and minimum transfers of €15,000/€30,000 matched all
+nine financial CSVs in each mode:
+
+| Treatment | CVA (EUR) | DVA (EUR) |
+|---|---:|---:|
+| Symmetric | 3,410.27 | 4,321.90 |
+| AsymmetricCVA | 3,414.49 | 4,316.21 |
+| AsymmetricDVA | 3,408.95 | 4,321.39 |
+
+The cube and scenario inputs remained unchanged. This validates saved replay
+on this grid only, not general directional CSA support in source-generated
+simulation or complete publication of all native diagnostics.
