@@ -115,6 +115,8 @@ def _bind_cubes(output: Path, params, assembly, book, *, store_flows: bool, mpor
         calendar = resolve_calendar(binding.calendar) if binding else None
         if (configured_lag != "2W" or stored_lag != "2W" or grid is None or grid.mode != mpor_mode
                 or calendar is None or calendar.name() != stored.findtext("./Parameters/Calendar")
+                or binding.grid.kind != "uniform"
+                or binding.day_counter != stored.findtext("./Parameters/DayCounter")
                 or grid.valuation_dates != marks.dates
                 or any(close <= valuation for valuation, close in grid.valuation_to_close_out)):
             raise UnsupportedInputError("saved CCS NoLag requires the bound paired two-week closeout grid")

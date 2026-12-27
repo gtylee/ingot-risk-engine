@@ -23,7 +23,7 @@ still use default-date marks.
 - t0 is a single default PV per trade, not an extra closeout observation.
   The native post-collateral net cube is depth one in all scoped variants.
 
-The adapter verifies the source/transport date, sample, calendar, mode,
+The adapter verifies the source/transport regular-grid dates, samples, calendar, day counter, mode,
 positive two-week lag and depth layout. Only one active daily bilateral
 same-currency EUR cash agreement with two-week MPOR, zero thresholds, MTA,
 IA or remuneration spreads, and no funding or additional stored depths is in
