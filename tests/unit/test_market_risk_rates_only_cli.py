@@ -1008,3 +1008,44 @@ def test_missing_sensitivity_input_is_inert_until_selected(rates_only_case, caps
             assert main([str(entry)]) == 255
             assert diagnostic in capsys.readouterr().out
             assert {p.name: p.read_bytes() for p in output.iterdir()} == previous
+
+
+@pytest.mark.parametrize("par", [False, True])
+def test_market_risk_batch_holds_asof_and_restores_caller_date_on_failure(rates_only_case, monkeypatch, par):
+    from datetime import date
+
+    import QuantLib as ql
+
+    from ingot.adapters.risk_inputs import ore_market_risk_rates as rates
+    from ingot.adapters.risk_inputs.market_risk_scope import reprice_market_risk_rates_scope
+
+    settings = ql.Settings.instance()
+    previous = settings.evaluationDate
+    caller_date = ql.Date(18, 3, 2025)
+    scenario_date = ql.Date(5, 2, 2016)
+    assert caller_date != scenario_date
+    seam = "extract_par_jacobian" if par else "reprice_factor_sensitivities"
+
+    class ExpectedFailure(Exception):
+        pass
+
+    def fail_inside_batch(*args, **kwargs):
+        assert settings.evaluationDate == scenario_date
+        with rates._scenario_evaluation_date(date(2016, 2, 6)):
+            assert settings.evaluationDate == ql.Date(6, 2, 2016)
+        assert settings.evaluationDate == scenario_date
+        raise ExpectedFailure
+
+    entry = rates_only_case
+    tree = ET.parse(entry)
+    risk = tree.find("./Analytics/Analytic[@type='sensitivity']")
+    risk.find("./Parameter[@name='parSensitivity']").text = "Y" if par else "N"
+    tree.write(entry, encoding="utf-8", xml_declaration=True)
+    monkeypatch.setattr(rates, seam, fail_inside_batch)
+    try:
+        settings.evaluationDate = caller_date
+        with pytest.raises(ExpectedFailure):
+            reprice_market_risk_rates_scope(entry, trade_ids=("SWAP_EUR",), include_cross_dependencies=True)
+        assert settings.evaluationDate == caller_date
+    finally:
+        settings.evaluationDate = previous
