@@ -82,10 +82,10 @@ def test_active_saved_ccs_matches_native_in_memory(tmp_path):
     assert b"-64.2242" in (output / "netcube.csv").read_bytes()
 
     snapshot = {name: (output / name).read_bytes() for name in reports | saved.keys()}
-    tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']").text = "AsymmetricCVA"
+    tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']").text = "NoLag"
     tree.write(entry)
     result = _run(cli, ingot)
-    assert result.returncode == 255 and "active CSA is not supported" in result.stdout
+    assert result.returncode == 255 and "active CCS CSA requires calculationType" in result.stdout
     assert snapshot == {name: (output / name).read_bytes() for name in snapshot}
 
 
@@ -172,6 +172,39 @@ def test_saved_signed_mpor_flows_match_all_native_payment_modes(tmp_path):
         assert (out / "scenariodata.csv.gz").read_bytes() == scenarios
         assert (out / "rawcube.csv").read_bytes() == raw_cube
         assert (out / "colva_nettingset_CPTY_A.csv").read_bytes() == native_collateral
+        assert expected in (out / "xva.csv").read_bytes().splitlines()[1]
+        for name in expected_names:
+            assert (out / name).read_bytes() == (native_output / name).read_bytes(), (mode, name)
+    # Same frozen paths; unequal pay/receive terms and both CSA sides exercised.
+    for case in (native, ingot):
+        netting = case / "Input/netting.xml"
+        terms = ET.parse(netting)
+        details = next(
+            n for n in terms.findall("NettingSet") if n.findtext("NettingSetId") == "CPTY_A"
+        ).find("CSADetails")
+        for tag, value in (
+            ("ThresholdPay", "100000"), ("ThresholdReceive", "250000"),
+            ("MinimumTransferAmountPay", "15000"), ("MinimumTransferAmountReceive", "30000"),
+        ):
+            details.find(tag).text = value
+        terms.write(netting)
+    flag.text = "NonePay"
+    calculation = analytic.find("./Parameter[@name='calculationType']")
+    for mode, expected in (
+        ("Symmetric", b",3410.27,4321.90,"),
+        ("AsymmetricCVA", b",3414.49,4316.21,"),
+        ("AsymmetricDVA", b",3408.95,4321.39,"),
+    ):
+        calculation.text = mode
+        for case in (native, ingot):
+            entry.write(case / "Input/ore.xml")
+        reference = _run([ore], native)
+        assert reference.returncode == 0 and "ORE done." in reference.stdout, reference.stdout + reference.stderr
+        candidate = _run(py, ingot)
+        assert candidate.returncode == 255 and "published supported raw reports" in candidate.stdout
+        out = ingot / "Replay"
+        assert (out / "cube.csv.gz").read_bytes() == cube
+        assert (out / "scenariodata.csv.gz").read_bytes() == scenarios
         assert expected in (out / "xva.csv").read_bytes().splitlines()[1]
         for name in expected_names:
             assert (out / name).read_bytes() == (native_output / name).read_bytes(), (mode, name)

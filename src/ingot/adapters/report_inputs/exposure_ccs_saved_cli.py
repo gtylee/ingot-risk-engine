@@ -219,12 +219,11 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
         terms, *other = contract.active_terms.values()
         if (other or len(contract.counterparty_by_netting_set) != 1 or terms.currency != p["baseCurrency"]
                 or terms.call_frequency != "1D" or terms.post_frequency != "1D"
-                or terms.margin_period_days != 14 or p.get("calculationType") != "Symmetric"
+                or terms.margin_period_days != 14 or p.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA"}
                 or p.get("MporMode", "ActualDate") != "ActualDate"
-                or any((terms.threshold_pay, terms.threshold_receive, terms.minimum_transfer_amount_pay,
-                        terms.minimum_transfer_amount_receive, terms.independent_amount_held,
+                or any((terms.independent_amount_held,
                         terms.remuneration_spread_pay, terms.remuneration_spread_receive))):
-            raise UnsupportedInputError("active CSA is not supported outside single daily two-week Symmetric cash settlement")
+            raise UnsupportedInputError("active CSA is not supported outside single daily two-week directional cash settlement")
     elif flow_flag == "Y" or {"calculationType", "MporMode", "mporCashFlowMode"} & p.keys():
         raise UnsupportedInputError("saved CCS collateral controls require an active agreement")
     output = report_output_directory(source, root=root)
