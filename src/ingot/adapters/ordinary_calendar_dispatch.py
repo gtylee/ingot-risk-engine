@@ -74,12 +74,12 @@ def launch_if_needed(ore_xml: Path, scenario_backend: str) -> int | None:
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
 
     if not requires_fixing_aware_swap_contract(ore_xml):
-        from ingot.adapters.exposure_calendar_guard import LINEAR_EXPOSURE, needs_exposure_calendar_worker
+        from ingot.adapters.exposure_calendar_guard import ISOLATED_EXPOSURE_CAPABILITIES, needs_exposure_calendar_worker
         from ingot.adapters.original_cli_reports import select_original_cli_capability
 
         capability = select_original_cli_capability(ore_xml, root=root)
         if capability is not None and (
-                capability != LINEAR_EXPOSURE or not needs_exposure_calendar_worker(ore_xml.resolve())):
+                capability not in ISOLATED_EXPOSURE_CAPABILITIES or not needs_exposure_calendar_worker(ore_xml.resolve())):
             return None
     return subprocess.run([
         sys.executable, "-m", "ingot._calendar_worker", str(ore_xml),

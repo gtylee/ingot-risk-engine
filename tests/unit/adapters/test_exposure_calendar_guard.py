@@ -245,7 +245,8 @@ def test_deterministic_adjustment_parser_retains_its_existing_name_handling(tmp_
     )
 
 
-def test_effective_chf_is_selected_for_only_the_linear_exposure_worker(tmp_path, monkeypatch):
+@pytest.mark.parametrize("supported", ["exposure_linear_lgm_original", "exposure_ccs_original"])
+def test_effective_chf_uses_worker_only_for_supported_exposure(tmp_path, monkeypatch, supported):
     from types import SimpleNamespace
 
     from ingot.adapters import ordinary_calendar_dispatch
@@ -267,14 +268,15 @@ def test_effective_chf_is_selected_for_only_the_linear_exposure_worker(tmp_path,
                         lambda args, **kwargs: launches.append(args) or SimpleNamespace(returncode=0))
     assert ordinary_calendar_dispatch.launch_if_needed(source, "numpy") is None
     assert launches == []
-    capability = "exposure_linear_lgm_original"
+    capability = supported
     assert ordinary_calendar_dispatch.launch_if_needed(source, "numpy") == 0
     assert launches == [[sys.executable, "-m", "ingot._calendar_worker", str(source),
                          "--scenario-backend", "numpy"]]
     assert ql.Switzerland().isBusinessDay(ql.Date(24, 12, 2019))
 
 
-def test_isolated_chf_override_reaches_the_process_calendar_and_restores(tmp_path):
+@pytest.mark.parametrize("capability", ["exposure_linear_lgm_original", "exposure_ccs_original"])
+def test_isolated_chf_override_reaches_the_process_calendar_and_restores(tmp_path, capability):
     import ingot
 
     data = _adjust(name="CHF", holidays="<Date>2019-12-24</Date>")
@@ -298,7 +300,7 @@ assert swiss.isBusinessDay(holiday)
 grid = SimpleNamespace(kind="uniform", count=1, spacing=SimpleNamespace(amount=1, unit="M"))
 try:
     with _isolated_cli_calendar_worker():
-        with exposure_calendar_preflight(source, "exposure_linear_lgm_original"):
+        with exposure_calendar_preflight(source, sys.argv[2]):
             assert swiss.isHoliday(holiday)
             adjustments, raw = read_calendar_adjustments(
                 source.with_name("adjustments.xml"), ("CHF",), entrypoint=source,
@@ -313,7 +315,7 @@ assert swiss.isBusinessDay(holiday)
 """
     package = Path(ingot.__file__).resolve().parent.parent
     bootstrap = f"import sys; sys.path.insert(0, {str(package)!r})\n"
-    result = subprocess.run([sys.executable, "-I", "-c", bootstrap + child, str(source)],
+    result = subprocess.run([sys.executable, "-I", "-c", bootstrap + child, str(source), capability],
                             capture_output=True, text=True, check=False, timeout=30)
     assert result.returncode == 0, result.stderr
     assert ql.Switzerland().isBusinessDay(ql.Date(24, 12, 2019))
