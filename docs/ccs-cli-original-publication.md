@@ -109,3 +109,24 @@ every effective funding adjustment must be explicitly supplied for
 each applicable trade and netting set. Missing active funding numbers
 are rejected, not silently published as zero. This bounded renderer
 supports inactive CSA, zero MPOR and allocation method None only.
+
+## XVA-only replay from saved native cubes
+
+For the scoped EUR-base, inactive-CSA mixed swap book, keep the simulation
+analytic and its configuration reference but set its `active` flag to `N`.
+Enable only XVA, using `cubeFile` and `scenarioFile` to name the two saved
+native ORE transport files in the configured **output** directory. Ingot
+validates the cube coordinates, portfolio IDs, generator metadata and
+numeraire axis, then uses the saved deflated trade marks without rerunning
+simulation. The manifest records input file hashes. Active CSA, funding and
+other unverified controls are refused.
+
+The pinned native reloader zeroes the first saved scenario value when it
+re-exports the file. The witness field is EUR-EONIA at the first date and
+sample; that value is not used by this inactive-CSA calculation. Ingot
+preserves both source files unchanged. The three-trade, 64-path native
+witness reproduced all four trade/net exposure reports, XVA, and both
+requested cube CSVs, including a separate positive-DVA run. The CLI
+reports the request as incomplete (exit 255) after publishing the computed
+reports because native supplemental reports and the scenario re-export
+are not implemented.

@@ -22,7 +22,7 @@ from ingot.adapters.ore_setup_overrides import (
     reject_unsupported_setup_overrides,
     write_setup_formatted_reports,
 )
-from ingot.adapters.ore_cli_publication import (
+from ingot.adapters.ore_cli_output_path import (
     _entrypoint_working_directory,
     report_output_directory,
 )

@@ -17,7 +17,7 @@ from ingot.reports.minimal_setup_simulation import (
 )
 from ingot.adapters.report_inputs.minimal_setup_xva_joint import render_minimal_setup_joint_cubes
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.validation.fast.ore_simulation_artifacts import (
+from ingot.ore_definitions.simulation_artifacts import (
     read_ore_aggregation_scenario_data,
     read_ore_npv_cube,
 )

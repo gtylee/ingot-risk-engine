@@ -85,9 +85,10 @@ def assemble_exposure_market(
     ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
     include_simulation_index_curves: bool = False,
     include_ccs_calibration_market: bool = True,
+    saved_cube_consumer: bool = False,
     yield_selection: ExposureYieldSelection = ExposureYieldSelection.CONFIGURED,
 ) -> ExposureMarketAssembly:
-    """Build source curves and bind each role, reporting missing objects.
+    """Build source curves and bind market roles.
 
     The marginal scenario builder defers the full CCS calibration closure.
     Ordinary FX/rates consumers may explicitly request portfolio yield scope.
@@ -109,7 +110,7 @@ def assemble_exposure_market(
     try:
         report_request = read_ore_report_request(root)
         asof, source_files, simulation_source = resolve_exposure_source_files(
-            entrypoint, root, report_request)
+            entrypoint, root, report_request, saved_cube_consumer=saved_cube_consumer)
     except ExposureMarketAssemblyError:
         raise
     except (ExposureSourceError, OreReportRequestError) as exc:
@@ -136,8 +137,9 @@ def assemble_exposure_market(
         except (OreReportRequestError, UnsupportedCurvesReport, ET.ParseError) as exc:
             curve_request_error = str(exc)
     roles = resolve_market_roles(root, paths["marketConfigFile"])
-    base = report_request.base_currency
-    if base is None:
+    base = (report_request.active_by_name["xva"].parameter("baseCurrency")
+            if saved_cube_consumer else report_request.base_currency)
+    if not base:
         raise ExposureMarketAssemblyError("source NPV report requires an explicit base currency")
     requirements = portfolio_market_requirements(paths["portfolioFile"], base)
     required_currencies, required_indexes, required_pairs, kinds = (

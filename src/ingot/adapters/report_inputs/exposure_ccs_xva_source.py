@@ -59,7 +59,7 @@ def reject_unsupported_ccs_margin_credit(root: ET.Element, params: Mapping[str, 
             raise UnsupportedInputError("CCS active or ambiguous initialMargin analytic is unsupported")
 
 
-def source_netting_contract(assembly) -> SourceCCSNettingContract:
+def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> SourceCCSNettingContract:
     """Resolve source netting sets, credit identities and scoped active CSA terms."""
     try:
         root = ET.fromstring(assembly.entrypoint.read_bytes())
@@ -69,7 +69,8 @@ def source_netting_contract(assembly) -> SourceCCSNettingContract:
         if len(params) != len(analytic.findall("./Parameter")):
             raise UnsupportedInputError("CCS XVA analytic has duplicate parameters")
         reject_unsupported_ccs_margin_credit(root, params)
-        base = assembly.report_request.base_currency
+        base = (params.get("baseCurrency") if saved_cube_consumer
+                else assembly.report_request.base_currency)
         if not base or params.get("active") != "Y" or params.get("baseCurrency") != base:
             raise UnsupportedInputError("CCS XVA requires active reporting in the configured NPV base")
         if params.get("cva") != "Y" or params.get("exposureProfiles") != "Y":

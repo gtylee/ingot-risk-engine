@@ -26,7 +26,7 @@ from ingot.adapters.ordered_source_integrity import (
 from ingot.adapters.ore_cli_publication import (
     CliPublicationPlan, _case_root, _missing_publications, _minimal_setup_report_names,
     _ordinary_report_names, _ordinary_swap_past_cashflow_scope, _parameter_values,
-    _plan_ordinary_publication, _write_cli_log, _VERSION, report_output_directory,
+    _plan_ordinary_publication, _write_cli_log, _VERSION,
 )
 from ingot.cli_calibration import (
     calibration_output_names, calibration_partial_message,

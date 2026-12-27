@@ -13,7 +13,7 @@ from ingot.reports.ore_cube import (
     render_ore_serialized_cube,
 )
 from ingot.scenario_identity import ScenarioIdentity
-from ingot.validation.fast.ore_simulation_artifacts import (
+from ingot.ore_definitions.simulation_artifacts import (
     read_ore_npv_cube,
 )
 

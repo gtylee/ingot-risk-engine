@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 import pytest
 
-from ingot.validation.fast.ore_simulation_artifacts import read_ore_npv_cube
+from ingot.ore_definitions.simulation_artifacts import read_ore_npv_cube
 from .cases import _execute, _matching_cells, _named, _raw_hashes, _stage, _treasury, original_sources
 from .test_linear_fva_one_sided_public_xml import BORROW, LEND, _case, _net_rows
 

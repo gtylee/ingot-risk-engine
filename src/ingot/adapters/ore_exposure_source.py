@@ -132,6 +132,7 @@ def resolve_currency_configuration_path(entrypoint: Path, run_root: ET.Element) 
 
 def resolve_exposure_source_files(
     entrypoint: Path, run_root: ET.Element, report_request: OreReportRequest,
+    *, saved_cube_consumer: bool = False,
 ) -> tuple[date, Mapping[str, Path], ExposureSimulationSource]:
     """Resolve source files from one previously selected analytic contract."""
     if not isinstance(report_request, OreReportRequest):
@@ -148,7 +149,10 @@ def resolve_exposure_source_files(
         is_active = analytic.active
     except OreReportRequestError as exc:
         raise ExposureSourceError("simulation analytic must have one valid active flag") from exc
-    if not is_active:
+    if saved_cube_consumer:
+        if is_active or set(report_request.active_by_name) != {"xva"}:
+            raise ExposureSourceError("saved-cube XVA requires inactive simulation and only active XVA")
+    elif not is_active:
         raise ExposureSourceError("exactly one active simulation analytic is required")
     # Native uses the Setup pricing engine if no simulation override is
     # specified. The current market/conditional adapters share that engine
