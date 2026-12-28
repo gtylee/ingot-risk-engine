@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
-from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import _aggregation_values, _generator_xml
+from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import bind_lgm_aggregation_values, _generator_xml
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report, render_original_curve_diagnostics
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.scenario_inputs.ore_mpor_cli_source import (
@@ -97,7 +97,7 @@ def build_mpor_cli_artifacts(source: Path, *, manifest_name: str):
     sim_xml=_generator_xml(raw,run.source.model.process)
     cube_data=gzip.compress(render_ore_cube_with_flows(stored,flows,scenario_generator_xml=sim_xml).encode(),
                             compresslevel=1,mtime=0)
-    scenario=render_aggregation_scenario_data_report(_aggregation_values(
+    scenario=render_aggregation_scenario_data_report(bind_lgm_aggregation_values(
         run.pricing_market, raw, cubes.grid_deflated.dates[1:]))
     sim_outputs={lineage.producer_cube_file:cube_data,lineage.producer_scenario_file:scenario}
     if receipt is not None:

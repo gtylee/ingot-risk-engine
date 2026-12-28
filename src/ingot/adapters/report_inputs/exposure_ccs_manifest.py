@@ -19,6 +19,7 @@ from ingot.adapters.report_inputs.exposure_ccs_report import (
 )
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import stream_lgm_simulation_artifacts
 from ingot.adapters.report_inputs.exposure_ccs_mpor_producer import stream_ccs_mpor_producer_artifacts
+from ingot.adapters.report_inputs.exposure_ccs_actual_date_transport import build_paired_actual_date_run
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
 from ingot.adapters.report_inputs.exposure_ccs_xva_reports import (
     render_original_exposure_ccs_native_reports,
@@ -162,6 +163,23 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
             omitted("raw_npv_cube", "xva")
         if net_name is None:
             omitted("netting_cube", "xva")
+        if xva.parameter("calculationType") == "NoLag":
+            paired = build_paired_actual_date_run(assembly, scenario_backend=scenario_backend)
+            if sim_files:
+                assert cube_name is not None and scenario_name is not None
+                transport = paired.transports()
+                publish("scenario_cube", "simulation", {cube_name: transport.trade_cube})
+                publish("aggregation_scenario_data", "simulation", {scenario_name: transport.scenarios})
+            else:
+                artifacts.append(_artifact("scenario_in_memory", "simulation", ()))
+            mode = paired.policy.mpor_mode
+            label = "paired_sticky_date_xva" if mode == "StickyDate" else "paired_actual_date_xva"
+            publish(label, "xva", paired.xva_reports())
+            paired.assert_sources_unchanged()
+            return CcsCliManifest(
+                tuple(active), MappingProxyType(reports), tuple(artifacts), True,
+                f"source-owned paired {mode} 2W NoLag CCS MPOR; {paired.policy.payment.value}"
+                + (" with stored flows" if paired.policy.store_flows else " without stored flows"))
         try:
             run = build_original_exposure_ccs_xva(source, market=assembly, scenario_backend=scenario_backend)
         except UnsupportedCcsPaymentControlError:

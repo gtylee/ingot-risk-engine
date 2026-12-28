@@ -98,3 +98,52 @@ def test_stored_grid_must_match_typed_source_clock_dates_and_lag():
     source.find("CloseOutLag").text = "3W"
     with pytest.raises(UnsupportedInputError, match="paired two-week closeout grid"):
         policy.validate_cube_grid(xml(), dates)
+
+
+@pytest.mark.parametrize("calculation", ["Symmetric", "NoLag"])
+@pytest.mark.parametrize("field,value", [("Ordering", "Factors"), ("DirectionIntegers", "JoeKuoD5")])
+def test_stored_sobol_bridge_must_match_effective_source_options(calculation, field, value):
+    root, contract = _case(lag="2W" if calculation == "NoLag" else None)
+    params = {"baseCurrency": "EUR", "calculationType": calculation}
+    asof = date(2016, 2, 5)
+    policy = resolve_saved_ccs_replay_policy(root, params, "N", asof, contract)
+    source = root.find("Parameters")
+    ET.SubElement(source, "DayCounter").text = policy.simulation.day_counter
+    stored = ET.fromstring(ET.tostring(root))
+    stored_params = stored.find("Parameters")
+    ET.SubElement(stored_params, "Ordering").text = "Steps"
+    ET.SubElement(stored_params, "DirectionIntegers").text = "JoeKuoD7"
+    dates = policy.simulation.date_grid.future_pillars
+
+    # Implicit source defaults and explicit native metadata are equivalent.
+    policy.validate_cube_grid(ET.tostring(stored, encoding="unicode"), dates)
+    ET.SubElement(source, field).text = value
+    policy = resolve_saved_ccs_replay_policy(root, params, "N", asof, contract)
+    with pytest.raises(UnsupportedInputError, match=f"Sobol {field} differs"):
+        policy.validate_cube_grid(ET.tostring(stored, encoding="unicode"), dates)
+    stored_params.find(field).text = value
+    policy.validate_cube_grid(ET.tostring(stored, encoding="unicode"), dates)
+
+
+@pytest.mark.parametrize("sequence", ["MersenneTwister", "MersenneTwisterAntithetic", "Sobol",
+                                      "Burley2020SobolBrownianBridge"])
+def test_only_effective_sobol_stream_options_are_compared(sequence):
+    root, contract = _case()
+    source = root.find("Parameters")
+    source.find("Sequence").text = sequence
+    policy = resolve_saved_ccs_replay_policy(
+        root, {"baseCurrency": "EUR", "calculationType": "Symmetric"}, "N", date(2016, 2, 5), contract)
+    ET.SubElement(source, "DayCounter").text = policy.simulation.day_counter
+    dates = policy.simulation.date_grid.future_pillars
+    direction = ET.SubElement(source, "DirectionIntegers")
+    direction.text = "JoeKuoD5"
+    if sequence in {"Sobol", "Burley2020SobolBrownianBridge"}:
+        with pytest.raises(UnsupportedInputError, match="Sobol DirectionIntegers differs"):
+            policy.validate_cube_grid(ET.tostring(root, encoding="unicode"), dates)
+        direction.text = "JoeKuoD7"
+    ET.SubElement(source, "Ordering").text = "Factors"
+    if sequence == "Burley2020SobolBrownianBridge":
+        with pytest.raises(UnsupportedInputError, match="Sobol Ordering differs"):
+            policy.validate_cube_grid(ET.tostring(root, encoding="unicode"), dates)
+    else:
+        policy.validate_cube_grid(ET.tostring(root, encoding="unicode"), dates)
