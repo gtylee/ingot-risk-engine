@@ -51,29 +51,34 @@ Date, layout and coordinate checks are necessary, but cannot prove that two
 native files with identical axes came from the same run. A caller supplying
 raw native transports remains responsible for keeping them together.
 
-## Source-generated ActualDate transport
+## One-pass source-generated ActualDate XVA
 
-The explicit Python adapter `build_paired_actual_date_transport` can now
-generate the two replay inputs without a pre-existing cube. It requires
-active NPV / simulation / XVA source analytics, a uniform two-week ActualDate
-NoLag grid and one supported daily, same-currency cash CSA. It supports
-BothPay with no stored flows. The ordinary source-XVA CLI still rejects
-paired valuation; use the saved-cube CLI to consume these transports.
-The producer uses the existing source calendar preflight; effective calendar
-adjustments require the isolated calendar worker.
+The ordinary `python -m ingot Input/pilot.xml` command now prices the bounded
+paired case and publishes the supported XVA reports in one run, without
+writing and reloading transport files. It requires active NPV, simulation and
+XVA analytics, NumPy, a uniform two-week ActualDate NoLag grid, BothPay,
+no stored flows, and one daily same-currency cash CSA with zero thresholds
+and MTA. The source calendar preflight still isolates effective overrides.
 
-The producer advances coupon fixings across the entire simulated union of
-default and closeout dates. It then selects depth-zero default PVs and raw
-depth-one paired closeout PVs and stores them at native float32 precision.
-Scenario factors are emitted on default dates only. No pricing inputs are
-read from the native evidence or replay output. StickyDate needs a
-separate frozen-clock and frozen-fixing path; source-produced signed
-cashflows are also outside this scope.
+Coupon fixings advance across the entire default/closeout union grid.
+Only default-date scenario factors enter XVA. Both future mark depths first
+round to native float32 storage; the raw depth-one closeouts then divide in
+float64 by the same-row default numeraire. Saved replay uses the same
+closeout binding, collateral calculation and XVA rendering. Only saved
+replay checks the byte hashes of external cube files; source execution
+binds the generated coordinates directly.
 
-The opt-in `test_source_ccs_paired_actual_date_transport.py` compares both
-transport depths and the shared time-zero values with pinned ORE on an
-identical XML input and then runs the supported saved-cube CLI on the
-generated pair. Its receipt carries the producer identity into replay.
+When requested, simulation publishes the two native transports as outputs
+of the same generation. If cube filenames are omitted, XVA still runs and
+neither transport is emitted. The explicit Python transport-only adapter
+remains available. StickyDate and source-generated paired signed flows are
+not supported; a refused paired run leaves the previous reports intact.
+
+The opt-in `test_source_ccs_paired_actual_date_transport.py` runs the installed
+CLI with no pre-existing outputs and compares both mark depths, time-zero
+values and the nine supported XVA CSVs with fresh pinned ORE on identical
+XML. It checks the no-transport path independently, and confirms saved
+replay carries forward the producer receipt for the generated pair.
 
 ## Native differential
 

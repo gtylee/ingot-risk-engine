@@ -1,4 +1,5 @@
 """Build ActualDate closeouts from original XML, with independent ORE at the same inputs."""
+from collections import defaultdict
 import json
 import os
 from pathlib import Path
@@ -11,19 +12,18 @@ import numpy as np
 import pytest
 
 from ingot.adapters.exposure_calendar_guard import exposure_calendar_preflight
-from ingot.adapters.original_cli_publisher import MANIFEST_FILENAME, MANIFEST_SCHEMA
+from ingot.adapters.original_cli_publisher import MANIFEST_FILENAME
 from ingot.adapters.report_inputs.exposure_ccs_actual_date_transport import build_paired_actual_date_transport
 from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions.simulation_artifacts import read_ore_npv_cube, read_ore_aggregation_scenario_data
-from ingot.reports.publication import publish_report_generation
 
 
 _CUBE = "cube.csv.gz"
 _SCENARIOS = "scenariodata.csv.gz"
 
 
-def test_source_paired_actual_date_mark_transport_matches_native_and_replays(tmp_path):
+def test_source_paired_actual_date_cli_matches_native_and_replays(tmp_path):
     source = os.environ.get("INGOT_CCS_NOLAG_BASE_ORACLE")
     executable = os.environ.get("INGOT_STANDALONE_CCS_ORE_BIN")
     if not (source and executable):
@@ -50,19 +50,16 @@ def test_source_paired_actual_date_mark_transport_matches_native_and_replays(tmp
     # Generate before native output exists; input tree contains no cubes.
     output = ingot / "Output"
     assert not output.exists() and not (ore / "Output").exists()
-    with _isolated_cli_calendar_worker(), exposure_calendar_preflight(entry, "exposure_ccs_original"):
-        result = build_paired_actual_date_transport(entry)
-        output.mkdir()
-        producer_artifacts = [
-            {"name": label, "analytic": "simulation", "status": "COMPLETE", "output_files": [name]}
-            for label, name in (("scenario_cube", _CUBE), ("aggregation_scenario_data", _SCENARIOS))
-        ]
-        publish_report_generation(
-            {_CUBE: result.trade_cube, _SCENARIOS: result.scenarios}, output,
-            manifest_name=MANIFEST_FILENAME, schema=MANIFEST_SCHEMA,
-            metadata={"complete": True, "artifacts": producer_artifacts},
-        )
-    producer_id = json.loads((output / MANIFEST_FILENAME).read_bytes())["generation_id"]
+    one_pass = subprocess.run((sys.executable, "-m", "ingot", "Input/pilot.xml"), cwd=ingot,
+                              capture_output=True, text=True, timeout=90)
+    assert one_pass.returncode == 0, one_pass.stdout + one_pass.stderr
+    receipt = json.loads((output / MANIFEST_FILENAME).read_bytes())
+    assert receipt["complete"]
+    producer_id = receipt["generation_id"]
+    one_pass_xva = next(row for row in receipt["artifacts"] if row["name"] == "paired_actual_date_xva")
+    assert len(one_pass_xva["output_files"]) == 9
+    assert "producer_generation_id" not in one_pass_xva
+
     expected = subprocess.run((executable, "Input/pilot.xml"), cwd=ore,
                               capture_output=True, text=True, timeout=90)
     assert expected.returncode == 0 and "ORE done." in expected.stdout, expected.stdout + expected.stderr
@@ -79,6 +76,9 @@ def test_source_paired_actual_date_mark_transport_matches_native_and_replays(tmp
     assert actual_agg.keys == native_agg.keys
     np.testing.assert_allclose(actual_agg.values, native_agg.values, atol=1e-9, rtol=0)
 
+    for name in ("npv.csv", *one_pass_xva["output_files"]):
+        _assert_native_report(output, native_output, name)
+
     tree = ET.parse(entry)
     tree.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='active']").text = "N"
     tree.find("Analytics").remove(tree.find("./Analytics/Analytic[@type='npv']"))
@@ -93,11 +93,7 @@ def test_source_paired_actual_date_mark_transport_matches_native_and_replays(tmp
     reports = xva["output_files"]
     assert len(reports) == 9
     for name in reports:
-        actual, expected = ((directory / name).read_bytes() for directory in (output, native_output))
-        if name == "rawcube.csv":
-            assert sorted(actual.splitlines()) == sorted(expected.splitlines()), name
-        else:
-            assert actual == expected, name
+        _assert_native_report(output, native_output, name)
     assert before == {name: (output / name).read_bytes() for name in before}
 
     # This producer does not yet implement paired signed-flow transport.
@@ -110,4 +106,44 @@ def test_source_paired_actual_date_mark_transport_matches_native_and_replays(tmp
     with _isolated_cli_calendar_worker(), exposure_calendar_preflight(entry, "exposure_ccs_original"):
         with pytest.raises(UnsupportedInputError, match="without stored flows"):
             build_paired_actual_date_transport(entry)
+    rejected = subprocess.run((sys.executable, "-m", "ingot", "Input/pilot.xml"), cwd=ingot,
+                              capture_output=True, text=True, timeout=90)
+    assert rejected.returncode != 0
+    assert "without stored flows" in rejected.stdout + rejected.stderr
     assert protected == {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
+
+    # No transport output configured: XVA still consumes the same in-memory run.
+    simulation.find("./Parameter[@name='storeFlows']").text = "N"
+    for kind, keys in (
+        ("simulation", ("cubeFile", "aggregationScenarioDataFileName")),
+        ("xva", ("cubeFile", "scenarioFile")),
+    ):
+        analytic = tree.find(f"./Analytics/Analytic[@type='{kind}']")
+        for key in keys:
+            analytic.remove(analytic.find(f"./Parameter[@name='{key}']"))
+    tree.find("./Setup/Parameter[@name='outputPath']").text = "NoTransports"
+    tree.write(entry)
+    no_transports = subprocess.run((sys.executable, "-m", "ingot", "Input/pilot.xml"), cwd=ingot,
+                                   capture_output=True, text=True, timeout=90)
+    assert no_transports.returncode == 0, no_transports.stdout + no_transports.stderr
+    no_transport_output = ingot / "NoTransports"
+    assert not (no_transport_output / _CUBE).exists() and not (no_transport_output / _SCENARIOS).exists()
+    for name in ("npv.csv", *reports):
+        _assert_native_report(no_transport_output, native_output, name)
+
+
+def _assert_native_report(output, native_output, name):
+    actual, expected = ((directory / name).read_bytes() for directory in (output, native_output))
+    if name == "rawcube.csv":
+        def rows_by_trade(data):
+            header, *lines = data.splitlines()
+            by_trade = defaultdict(list)
+            # The three fixture trade IDs contain no commas. Preserve every
+            # byte and the row order within each trade.
+            for line in lines:
+                by_trade[line.split(b",", 1)[0]].append(line)
+            return header, dict(by_trade)
+
+        assert rows_by_trade(actual) == rows_by_trade(expected), name
+    else:
+        assert actual == expected, name

@@ -368,6 +368,10 @@ def build_original_cli_reports(
             raise
         if capability == "exposure_ccs_original":
             failed_root = root if root is not None else ET.parse(source).getroot()
+            if any((p.text or "").strip() == "NoLag" for p in failed_root.findall(
+                    "./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']")):
+                # A refused source-generated paired run owns no replacement reports.
+                raise
             selected = (("simulation", "storeFlows", "N"), ("xva", "mporCashFlowMode", "BothPay"))
             if any((p.text or "").strip() != default for analytic, key, default in selected
                    for p in failed_root.findall(

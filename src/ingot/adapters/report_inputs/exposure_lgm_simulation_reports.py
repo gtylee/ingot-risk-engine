@@ -63,7 +63,8 @@ def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
 
 
-def _aggregation_values(market, raw: bytes, valuation_dates) -> AggregationScenarioReportValues:
+def bind_lgm_aggregation_values(market, raw: bytes, valuation_dates, *,
+                                max_cells: int | None = None) -> AggregationScenarioReportValues:
     paths = market.paths
     dates = tuple(valuation_dates)
     date_index = {day: index for index, day in enumerate(paths.grid.calendar_dates)}
@@ -74,6 +75,9 @@ def _aggregation_values(market, raw: bytes, valuation_dates) -> AggregationScena
     root = ET.fromstring(raw)
     names = _unique_names(root, "./Market/AggregationScenarioDataIndices/Index")
     codes = _unique_names(root, "./Market/AggregationScenarioDataCurrencies/Currency")
+    selected_fx = sorted(set(codes) - {market.measure_currency})
+    if max_cells is not None and len(dates) * len(paths.path_ids) * (len(names) + len(selected_fx) + 1) > max_cells:
+        raise ValueError("aggregation scenario dimensions exceed the selected source support")
     if set(names) - set(market.projection_curves):
         raise ValueError("aggregation scenario index is not bound to a selected projection role")
     values = {}
@@ -92,7 +96,7 @@ def _aggregation_values(market, raw: bytes, valuation_dates) -> AggregationScena
             rows.append(market.forward_rate(name, day, _pydate(value_date), _pydate(maturity), accrual))
         keys.append((0, name))
         values[name] = np.vstack(rows)
-    for currency in sorted(set(codes) - {market.measure_currency}):
+    for currency in selected_fx:
         keys.append((1, currency))
         values[currency] = np.vstack([
             market.fx_spot(currency, market.measure_currency, day) for day in dates])
@@ -109,6 +113,7 @@ def stream_lgm_simulation_artifacts(
     assembly: ExposureMarketAssembly,
     *, process=None, closeout_raw_cube: TradeMarkCube | None = None,
     double_precision: bool = False, flow_depths: NativeMporFlowDepths | None = None,
+    aggregation_values: AggregationScenarioReportValues | None = None,
 ) -> tuple[ReportChunks, ReportChunks]:
     """Bind source-selected LGM paths and serialize their native scenario cube.
 
@@ -151,7 +156,12 @@ def stream_lgm_simulation_artifacts(
         cube_report = stream_ore_serialized_cube(
             cube, scenario_generator_xml=xml,
             closeout_raw_cube=closeout_raw_cube, double_precision=double_precision)
-    aggregation = stream_aggregation_scenario_data_report(_aggregation_values(market, raw, cube_dates))
+    if aggregation_values is None:
+        aggregation_values = bind_lgm_aggregation_values(market, raw, cube_dates)
+    elif (aggregation_values.observation_dates != cube_dates
+            or aggregation_values.path_ids != cube.path_ids):
+        raise ValueError("aggregation report coordinates differ from the source cube")
+    aggregation = stream_aggregation_scenario_data_report(aggregation_values)
     return gzip_report(cube_report, compresslevel=1), aggregation
 
 
