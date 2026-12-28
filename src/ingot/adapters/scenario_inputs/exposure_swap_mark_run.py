@@ -31,12 +31,15 @@ def store_native_swap_cube(discounted_cube):
 
 
 def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None = None,
-                                scenario_backend: str = "numpy", include_payment_date: bool = False):
+                                scenario_backend: str = "numpy", include_payment_date: bool = False,
+                                paired_actual_date: bool = False):
     """Resolve one configured full LGM model for all source swaps; no netting or credit logic."""
     if path_batch_size is not None and (type(path_batch_size) is not int or path_batch_size <= 0):
         raise ValueError("path batch size must be a positive integer")
     if scenario_backend not in {"numpy", "torch-cpu"}:
         raise UnsupportedInputError("scenario backend must be numpy or torch-cpu")
+    if paired_actual_date and (scenario_backend != "numpy" or include_payment_date):
+        raise UnsupportedInputError("paired ActualDate marks require NumPy and default payment-date treatment")
     if include_payment_date and any(
             any(coupon.payment_date == assembly.asof for coupon in contract.coupons)
             or any(event.payment_date == assembly.asof and event.reset_notional is not None
@@ -79,12 +82,21 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
     market_run = generate_exposure_ccs_calibrated_run(
         assembly, ir_inputs, ir_results, fx_results, path_count=None,
     )
-    # This CCS mark lane emits a single default cube; a resolved paired grid
-    # would otherwise be flattened into extra depth-zero observations. In
-    # particular, explicit CloseOutLag=0D is a paired grid, not an absent lag.
-    if market_run.generated_paths.closeout_grid is not None:
-        raise UnsupportedInputError("paired close-out grids are unsupported for source CCS XVA")
+    closeout = market_run.generated_paths.closeout_grid
     scenarios = market_run.generated_paths.scenarios
+    # Keep ordinary source XVA fail-closed. Its existing single-depth layout
+    # cannot distinguish default rows from the paired union-grid fixings.
+    if not paired_actual_date and closeout is not None:
+        raise UnsupportedInputError("paired close-out grids are unsupported for source CCS XVA")
+    if paired_actual_date:
+        if (closeout is None or closeout.mode != "ActualDate"
+                or (closeout.lag.amount, closeout.lag.unit) != (2, "W")):
+            raise UnsupportedInputError("paired CCS marks require an ActualDate two-week grid")
+        # ActualDate advances market evaluation and fixes coupons at all
+        # simulated union-grid dates, including closeouts. StickyDate uses
+        # a separate frozen-clock pricer and cannot take this route.
+        market_run = replace(market_run, pricing_market=replace(
+            market_run.pricing_market, fixing_update_dates=scenarios.grid.calendar_dates))
     if include_payment_date and book.ordinary is not None:
         grid = set(scenarios.grid.calendar_dates)
         if any(flow.pay_date in grid for flow in book.ordinary.cashflows):

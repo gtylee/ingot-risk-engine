@@ -51,6 +51,30 @@ Date, layout and coordinate checks are necessary, but cannot prove that two
 native files with identical axes came from the same run. A caller supplying
 raw native transports remains responsible for keeping them together.
 
+## Source-generated ActualDate transport
+
+The explicit Python adapter `build_paired_actual_date_transport` can now
+generate the two replay inputs without a pre-existing cube. It requires
+active NPV / simulation / XVA source analytics, a uniform two-week ActualDate
+NoLag grid and one supported daily, same-currency cash CSA. It supports
+BothPay with no stored flows. The ordinary source-XVA CLI still rejects
+paired valuation; use the saved-cube CLI to consume these transports.
+The producer uses the existing source calendar preflight; effective calendar
+adjustments require the isolated calendar worker.
+
+The producer advances coupon fixings across the entire simulated union of
+default and closeout dates. It then selects depth-zero default PVs and raw
+depth-one paired closeout PVs and stores them at native float32 precision.
+Scenario factors are emitted on default dates only. No pricing inputs are
+read from the native evidence or replay output. StickyDate needs a
+separate frozen-clock and frozen-fixing path; source-produced signed
+cashflows are also outside this scope.
+
+The opt-in `test_source_ccs_paired_actual_date_transport.py` compares both
+transport depths and the shared time-zero values with pinned ORE on an
+identical XML input and then runs the supported saved-cube CLI on the
+generated pair. Its receipt carries the producer identity into replay.
+
 ## Native differential
 
 Use the pinned ORE binary (source `bf423b2`) on the three-trade mixed
