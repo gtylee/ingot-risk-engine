@@ -72,6 +72,7 @@ def ore_symmetric_default_exposure(
     quantile: float,
     calculation_type: str = "Symmetric",
     closeout_cube: DiscountedMarkCube | None = None,
+    gap_cashflows: np.ndarray | None = None,
 ) -> OreSymmetricDefaultExposure:
     """Replay source cash VM in ORE stored default-date cube coordinates.
 
@@ -139,6 +140,11 @@ def ore_symmetric_default_exposure(
         calculation_type=calculation_type,
     )
     values = marks - settled
+    if gap_cashflows is not None:
+        gap = np.asarray(gap_cashflows, dtype=float)
+        if gap.shape != values[1:].shape or not np.isfinite(gap).all():
+            raise UnsupportedInputError("stored MPOR cashflows must match the exact future date/path axes")
+        values[1:] += gap
     # Native t0 report uses uncollateralised NPV in the absence of a supplied
     # opening balance, but its ExpectedCollateral column uses full t0 NPV.
     values[0] = default_marks[0]

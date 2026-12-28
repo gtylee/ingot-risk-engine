@@ -19,7 +19,10 @@ from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
     _source_remuneration_ledger, build_active_csa_mpor_netting_result,
 )
-from ingot.collateral.active_adjustments import active_collateral_adjustments
+from ingot.collateral.active_adjustments import active_collateral_adjustments, active_collateral_increments
+from ingot.reports.active_csa_side import render_active_csa_side_reports
+from ingot.adapters.report_inputs.exposure_ccs_mpor_producer import build_ccs_mpor_producer_depths
+from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 from ingot.exposure.kernels import (
     CreditInputs, NettingAssignments, aggregate_exposures, compute_cva_dva,
 )
@@ -109,6 +112,18 @@ def build_original_exposure_ccs_xva(
                           raw_cube.clock_id, credit_provenance)
         for net, cp in source.counterparty_by_netting_set.items()
     }
+    sim = assembly.report_request.active_by_name.get("simulation")
+    flow_flag = sim.parameter("storeFlows", "N") if sim is not None else "N"
+    if flow_flag not in {"Y", "N"}:
+        raise UnsupportedInputError("unsupported ordinary CCS MPOR flow storage flag")
+    if flow_flag == "N" and xva_params.get("mporCashFlowMode", "BothPay") != "BothPay":
+        raise UnsupportedInputError("ordinary CCS MPOR cashflow modes require storeFlows=Y")
+    flow_depths = (build_ccs_mpor_producer_depths(assembly, source, market_run, stored)
+                   if flow_flag == "Y" else None)
+    gap = (gap_cashflows_from_signed_depths(flow_depths.bind(stored)[:, :, 1:, :],
+                                          xva_params.get("mporCashFlowMode", "BothPay"))
+           if flow_depths is not None else None)
+    mpor_side_reports = {}
     active_exposures = {}
     collateral_adjustments = {}
     history = load_exposure_fixings(assembly) if source.active_terms else {}
@@ -119,11 +134,17 @@ def build_original_exposure_ccs_xva(
         maturity = max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
         active = build_active_csa_mpor_netting_result(stored, assignments, terms, ledger,
             credit_by_netting[net], maturity=maturity, quantile=quantile,
-            calculation_type=xva_params["calculationType"]).exposure
+            calculation_type=xva_params["calculationType"], gap_cashflows=gap).exposure
         active_exposures[net] = active
-        collateral_adjustments[net] = active_collateral_adjustments(
-            active, terms, ledger,
-            market_run.generated_paths.scenarios.numeraires[raw_cube.currency].T)
+        numeraires = market_run.generated_paths.scenarios.numeraires[raw_cube.currency].T
+        if flow_depths is None:
+            collateral_adjustments[net] = active_collateral_adjustments(
+                active, terms, ledger, numeraires)
+        else:
+            increments = active_collateral_increments(active, terms, ledger, numeraires)
+            collateral_adjustments[net], companion = render_active_csa_side_reports(
+                net, stored.dates, active.expected_collateral[1:], *increments)
+            mpor_side_reports.update(companion)
         net_profiles[net] = active.profiles
     adjustment_by_netting = {net: compute_cva_dva(profile, credit_by_netting[net])
                              for net, profile in net_profiles.items()}
@@ -208,6 +229,8 @@ def build_original_exposure_ccs_xva(
         active_exposure_by_netting_set=active_exposures,
         active_collateral_adjustments_by_netting_set=collateral_adjustments,
         computed_adjustments=computed,
+        mpor_flow_depths=flow_depths,
+        mpor_collateral_side_reports=mpor_side_reports,
         funding_by_netting_set=funding_by_net,
         funding_by_trade=funding_by_trade,
     )

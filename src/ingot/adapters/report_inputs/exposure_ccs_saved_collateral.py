@@ -6,9 +6,10 @@ import QuantLib as ql
 
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.ore_mpor_remuneration import _next_fixing, _pydate
-from ingot.collateral.remuneration import PathwiseFixingLedger
+from ingot.collateral.remuneration import CollateralFxPaths, PathwiseFixingLedger
 from ingot.conventions.indices import make_overnight_index
 from ingot.errors import UnsupportedInputError
+from ingot.market.fx import fx_spot_conversion_factor
 
 
 def saved_ccs_collateral_inputs(assembly, cube, scenarios, terms, scenario_sha256):
@@ -36,12 +37,27 @@ def saved_ccs_collateral_inputs(assembly, cube, scenarios, terms, scenario_sha25
     if today is None:
         today = (index_curve.discount(values[0]) / index_curve.discount(maturities[0]) - 1.0) / accruals[0]
     rates = scenarios.values[:, :, scenarios.keys.index((0, name))]
+    fx = None
+    if terms.currency != cube.currency:
+        key = (1, terms.currency)
+        if key not in scenarios.keys:
+            raise UnsupportedInputError("saved CCS collateral requires its native scenario FX coordinate")
+        try:
+            today_fx = fx_spot_conversion_factor(
+                {(pair[:3], pair[3:]): value for pair, value in role.fx_spots.items()},
+                terms.currency, cube.currency,
+            )
+            path_fx = scenarios.values[:, :, scenarios.keys.index(key)]
+            fx = CollateralFxPaths(terms.currency, cube.dates,
+                ((today_fx,) * len(cube.path_ids), *map(tuple, path_fx)), cube.identity)
+        except ValueError as exc:
+            raise UnsupportedInputError("saved CCS collateral requires positive, bound reporting-currency FX") from exc
     ledger = PathwiseFixingLedger(
         name, terms.currency, counter.name(), reference, cube.dates,
         tuple(map(_pydate, fixing_dates)), tuple(map(_pydate, values)),
         tuple(map(_pydate, maturities)), accruals,
         ((today,) * len(cube.path_ids), *map(tuple, rates)),
-        cube.path_ids, cube.identity, scenario_sha256,
+        cube.path_ids, cube.identity, scenario_sha256, fx,
     )
     # The native transport contains future numeraires only.
     numeraires = scenarios.values[:, :, scenarios.keys.index((2, ""))].T

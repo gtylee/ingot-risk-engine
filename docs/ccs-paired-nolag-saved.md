@@ -1,0 +1,90 @@
+# CCS paired NoLag replay of saved ORE cubes
+
+The regular-grid Symmetric stored-default-cube route and this route are
+separate. In the witnessed active EUR CSA, native rejects NoLag without a
+configured closeout grid. With an explicit two-week paired grid, native NoLag
+posts VM from default-date marks without delaying it by MPOR, then reads the
+paired closeout mark for the net exposure. The uncollateralised trade profiles
+still use default-date marks.
+
+## Transport coordinates
+
+- Depth 0: stored float32 **already-deflated** default-date trade PV.
+- Depth 1: stored float32 **raw** closeout-date trade PV. Native
+  `CubeInterpretation` divides each trade by the *same row's default-date*
+  scenario numeraire, not the next observation's numeraire or a separately
+  inferred closeout numeraire. The resulting ratios stay float64 through
+  netting; no second float32 rounding before collateral subtraction.
+- Optional depths 2 and 3: already-deflated positive and negative signed
+  cashflows. ActualDate BothPay adds neither, NonePay adds both, WePay adds the
+  positive depth and TheyPay adds the negative depth. StickyDate accepts
+  NonePay only and does not add a flow again; this route supports it with
+  depth-two transport and no stored flows.
+- t0 is a single default PV per trade, not an extra closeout observation.
+  The native post-collateral net cube is depth one in all scoped variants.
+
+The adapter verifies the source/transport regular-grid dates, samples, calendar, day counter, mode,
+positive two-week lag and depth layout. Only one active daily bilateral
+same-currency EUR cash agreement with two-week MPOR, zero thresholds, MTA,
+IA or remuneration spreads, and no funding or additional stored depths is in
+scope. Malformed binding and unsupported requests fail before report
+publication; the input cube files are never overwritten. Native auxiliary
+reports and scenario cube re-export remain deferred and the manifest
+continues to report partial completion for saved-cube replay.
+
+## Binding both saved transports
+
+The saved CCS adapter resolves the XML and CSA terms into one replay policy.
+The same policy selects the cube layout, collateral calculation and payment
+handling. The numerical kernels receive explicit inputs; report rendering
+does not interpret MPOR XML.
+
+Regular and paired replay both resolve the valuation grid and require the
+trade cube's actual dates, calendar and clock to match it. A validated Ingot
+producer receipt, when it claims either selected input in a simulation role,
+must cover both trade and scenario files and match their byte hashes. Replay
+carries this producer identity forward in its own receipt.
+
+Native ORE pairs still work without a producer receipt. Native scenario rows
+only carry integer date and sample indices, not a joint producer identity.
+Date, layout and coordinate checks are necessary, but cannot prove that two
+native files with identical axes came from the same run. A caller supplying
+raw native transports remains responsible for keeping them together.
+
+## Native differential
+
+Use the pinned ORE binary (source `bf423b2`) on the three-trade mixed
+non-reset CCS, resetting CCS and EUR IRS active-CSA case. Change the source
+simulation parameters to four paths, regular `242,1M`, `CloseOutLag=2W`, and
+the selected `MporMode`. Use XVA `calculationType=NoLag`, the same MPOR mode
+and explicit payment policy, CVA and own-credit DVA. Run native with the
+simulation analytic active; in the replay copy only, switch it to inactive
+and copy the native transport and the unmodified aggregation scenario file
+to the selected output directory. Retain the in-memory native CSVs as the
+oracle; no loader padding is needed for Ingot.
+
+For nonzero signed-flow coverage, shorten both schedules of the non-reset
+CCS to 14 March 2016. This moves the two opposing principal exchanges within
+the native first bucket (7 March default, 21 March closeout). Run with
+`storeFlows=Y` for all four ActualDate modes. In this native version the
+cashflow calculator uses its union-grid indexing, not a generic contractual
+look-forward over every default/closeout interval. This calculation merely
+consumes the stored flow depths; it does not regenerate them on the paired
+grid. All four samples in the first bucket then contain both signs.
+
+| Native transport check | CVA EUR | DVA EUR |
+|---|---:|---:|
+| ActualDate no stored flows, BothPay | 1,540.54 | 2,036.91 |
+| StickyDate no stored flows, NonePay | 1,424.53 | 1,966.54 |
+| ActualDate nonzero flows, BothPay | 1,278.84 | 1,792.34 |
+| ActualDate nonzero flows, NonePay | 1,192.80 | 1,780.37 |
+| ActualDate nonzero flows, WePay | 8,884.52 | 1,766.73 |
+| ActualDate nonzero flows, TheyPay | 1,177.60 | 14,653.73 |
+
+The opt-in `tests/integration/test_saved_ccs_nolag_cli.py` compares the nine
+owned financial CSVs byte-for-byte, verifies input digests, and checks
+fail-closed behaviour for a mismatched lag and StickyDate/BothPay. Set
+`INGOT_CCS_NOLAG_BASE_ORACLE` to the directory containing the native
+`ActualPairBoth/Examples/Case` and `StickyPairNone/Examples/Case` cases, and
+`INGOT_CCS_NOLAG_FLOWS_ORACLE` to the one containing all four native
+payment-mode case trees. Both include `Input` and the native `Output` files.
