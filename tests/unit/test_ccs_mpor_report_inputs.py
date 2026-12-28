@@ -52,7 +52,7 @@ def test_paired_actual_cashflow_uses_union_ordinal_not_each_closeout_interval():
 
     vals, closes = (day(5), day(12), day(19)), (day(9), day(16), day(23))
     union = tuple(sorted((*vals, *closes)))
-    grid = CloseOutGrid(PeriodSpec(2, "W"), "ActualDate", vals, closes, union,
+    grid = CloseOutGrid(PeriodSpec(2, "W", "2W"), "ActualDate", vals, closes, union,
                         tuple(d in vals for d in union), tuple(d in closes for d in union),
                         tuple(zip(vals, closes, strict=True)))
     assert paired_actual_flow_row(grid, day(5)) is None  # exclusive lower endpoint
@@ -66,7 +66,7 @@ def test_paired_actual_cashflow_uses_union_ordinal_not_each_closeout_interval():
     # form a prefix of the union. There is no blanket terminal zero rule.
     vals, closes = (day(5), day(6)), (day(19), day(20))
     union = (*vals, *closes)
-    grid = CloseOutGrid(PeriodSpec(2, "W"), "ActualDate", vals, closes, union,
+    grid = CloseOutGrid(PeriodSpec(2, "W", "2W"), "ActualDate", vals, closes, union,
                         (True, True, False, False), (False, False, True, True),
                         tuple(zip(vals, closes, strict=True)))
     assert paired_actual_flow_row(grid, day(6)) == 1
