@@ -32,14 +32,16 @@ def store_native_swap_cube(discounted_cube):
 
 def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None = None,
                                 scenario_backend: str = "numpy", include_payment_date: bool = False,
-                                paired_actual_date: bool = False):
+                                paired_actual_date: bool = False, paired_sticky_date: bool = False):
     """Resolve one configured full LGM model for all source swaps; no netting or credit logic."""
     if path_batch_size is not None and (type(path_batch_size) is not int or path_batch_size <= 0):
         raise ValueError("path batch size must be a positive integer")
     if scenario_backend not in {"numpy", "torch-cpu"}:
         raise UnsupportedInputError("scenario backend must be numpy or torch-cpu")
-    if paired_actual_date and (scenario_backend != "numpy" or include_payment_date):
-        raise UnsupportedInputError("paired ActualDate marks require NumPy and default payment-date treatment")
+    if paired_actual_date and paired_sticky_date:
+        raise ValueError("paired closeout modes are exclusive")
+    if (paired_actual_date or paired_sticky_date) and (scenario_backend != "numpy" or include_payment_date):
+        raise UnsupportedInputError("paired CCS marks require NumPy and default payment-date treatment")
     if include_payment_date and any(
             any(coupon.payment_date == assembly.asof for coupon in contract.coupons)
             or any(event.payment_date == assembly.asof and event.reset_notional is not None
@@ -86,8 +88,12 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
     scenarios = market_run.generated_paths.scenarios
     # Keep ordinary source XVA fail-closed. Its existing single-depth layout
     # cannot distinguish default rows from the paired union-grid fixings.
-    if not paired_actual_date and closeout is not None:
+    if not (paired_actual_date or paired_sticky_date) and closeout is not None:
         raise UnsupportedInputError("paired close-out grids are unsupported for source CCS XVA")
+    if paired_sticky_date and (
+            closeout is None or closeout.mode != "StickyDate"
+            or (closeout.lag.amount, closeout.lag.unit) != (2, "W")):
+        raise UnsupportedInputError("paired CCS marks require a StickyDate two-week grid")
     if paired_actual_date:
         if (closeout is None or closeout.mode != "ActualDate"
                 or (closeout.lag.amount, closeout.lag.unit) != (2, "W")):

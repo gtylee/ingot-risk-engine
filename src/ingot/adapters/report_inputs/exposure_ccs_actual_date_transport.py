@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -20,6 +21,9 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
 )
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import (
     bind_lgm_aggregation_values, stream_lgm_simulation_artifacts,
+)
+from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
+    price_exposure_heterogeneous_closeout_marks,
 )
 from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
 from ingot.adapters.scenario_inputs.exposure_swap_mark_run import build_calibrated_swap_marks
@@ -113,8 +117,9 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
     extras = (sim.parameters.keys() - _SIM) | (p.keys() - _XVA)
     if extras:
         raise UnsupportedInputError(f"unsupported paired CCS parameters: {', '.join(sorted(extras))}")
-    if (not policy.paired or not policy.applies_gap_flows or policy.store_flows
-            or policy.payment.value != "BothPay" or len(contract.active_terms) != 1
+    sticky = policy.mpor_mode == "StickyDate"
+    if (not policy.paired or policy.store_flows
+            or policy.payment.value != ("NonePay" if sticky else "BothPay") or len(contract.active_terms) != 1
             or policy.currency != assembly.report_request.base_currency
             or sim.parameter("baseCurrency") != policy.currency
             or p.get("useXvaRunner", "N") != "N" or p.get("fva", "N") != "N"
@@ -126,14 +131,14 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
             or policy.closeout_lag != "2W" or grid is None or grid.close_out_grid is None
             or policy.simulation.grid.kind != "uniform"
             or policy.simulation.day_counter != "Actual/Actual (ISDA)"):
-        raise UnsupportedInputError("paired CCS transport supports only two-week ActualDate NoLag without stored flows")
+        raise UnsupportedInputError("paired CCS transport supports only two-week NoLag without stored flows (ActualDate BothPay or StickyDate NonePay)")
     paired = grid.close_out_grid
     if (any(close <= start for start, close in paired.valuation_to_close_out)
             or len(paired.dates) * policy.simulation.samples * len(contract.book.trade_ids) > 1_000_000):
         raise UnsupportedInputError("paired CCS union grid exceeds verified transport support")
 
     run, _, union_raw, union_stored = build_calibrated_swap_marks(
-        assembly, contract.book, paired_actual_date=True)
+        assembly, contract.book, paired_actual_date=not sticky, paired_sticky_date=sticky)
     generated_grid = run.generated_paths.closeout_grid
     if generated_grid != paired:
         raise UnsupportedInputError("generated CCS closeout grid differs from selected source")
@@ -145,7 +150,14 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
     stored = union_stored.values.array[:, :, defaults]
     default_cube = DiscountedMarkCube(union_raw.trade_ids, dates, NativeStoredFloat32Array.from_values(
         stored, stored.shape, name="stored paired default marks"), *axes)
-    raw = union_raw.marks.array[:, :, closeouts].astype(np.float32)
+    if sticky:
+        frozen, pairs = price_exposure_heterogeneous_closeout_marks(
+            SimpleNamespace(assembly=assembly, calibrated_run=run), union_raw.trade_ids)
+        if frozen.identity != union_raw.identity or pairs != paired.valuation_to_close_out:
+            raise UnsupportedInputError("frozen CCS closeout marks differ from selected source")
+        raw = np.stack([frozen.values_by_trade[t][closeouts].T for t in union_raw.trade_ids]).astype(np.float32)
+    else:
+        raw = union_raw.marks.array[:, :, closeouts].astype(np.float32)
     raw[:, :, 0] = stored[:, :, 0]
     # The sparse cube has a single t0 field. Depth one is raw, including
     # float32 storage narrowing; its date labels are the paired default rows.

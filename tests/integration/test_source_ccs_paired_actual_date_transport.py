@@ -23,12 +23,14 @@ _CUBE = "cube.csv.gz"
 _SCENARIOS = "scenariodata.csv.gz"
 
 
-def test_source_paired_actual_date_cli_matches_native_and_replays(tmp_path):
+@pytest.mark.parametrize("fixture,artifact", [("ActualPairBoth", "paired_actual_date_xva"),
+                                             ("StickyPairNone", "paired_sticky_date_xva")])
+def test_source_paired_actual_date_cli_matches_native_and_replays(tmp_path, fixture, artifact):
     source = os.environ.get("INGOT_CCS_NOLAG_BASE_ORACLE")
     executable = os.environ.get("INGOT_STANDALONE_CCS_ORE_BIN")
     if not (source and executable):
         pytest.skip("provide the pinned ActualDate paired source and ORE executable")
-    original = Path(source) / "ActualPairBoth/Examples"
+    original = Path(source) / fixture / "Examples"
     cases = []
     for variant in ("ingot", "ore"):
         root = tmp_path / variant / "Examples"
@@ -56,7 +58,7 @@ def test_source_paired_actual_date_cli_matches_native_and_replays(tmp_path):
     receipt = json.loads((output / MANIFEST_FILENAME).read_bytes())
     assert receipt["complete"]
     producer_id = receipt["generation_id"]
-    one_pass_xva = next(row for row in receipt["artifacts"] if row["name"] == "paired_actual_date_xva")
+    one_pass_xva = next(row for row in receipt["artifacts"] if row["name"] == artifact)
     assert len(one_pass_xva["output_files"]) == 9
     assert "producer_generation_id" not in one_pass_xva
 
@@ -95,6 +97,9 @@ def test_source_paired_actual_date_cli_matches_native_and_replays(tmp_path):
     for name in reports:
         _assert_native_report(output, native_output, name)
     assert before == {name: (output / name).read_bytes() for name in before}
+
+    if fixture == "StickyPairNone":
+        return
 
     # This producer does not yet implement paired signed-flow transport.
     simulation = tree.find("./Analytics/Analytic[@type='simulation']")

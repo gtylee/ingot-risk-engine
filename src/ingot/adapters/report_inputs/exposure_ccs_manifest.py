@@ -172,11 +172,13 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                 publish("aggregation_scenario_data", "simulation", {scenario_name: transport.scenarios})
             else:
                 artifacts.append(_artifact("scenario_in_memory", "simulation", ()))
-            publish("paired_actual_date_xva", "xva", paired.xva_reports())
+            mode = paired.policy.mpor_mode
+            label = "paired_sticky_date_xva" if mode == "StickyDate" else "paired_actual_date_xva"
+            publish(label, "xva", paired.xva_reports())
             paired.assert_sources_unchanged()
             return CcsCliManifest(
                 tuple(active), MappingProxyType(reports), tuple(artifacts), True,
-                "source-owned paired ActualDate 2W NoLag CCS MPOR; BothPay without stored flows")
+                f"source-owned paired {mode} 2W NoLag CCS MPOR; {paired.policy.payment.value} without stored flows")
         try:
             run = build_original_exposure_ccs_xva(source, market=assembly, scenario_backend=scenario_backend)
         except UnsupportedCcsPaymentControlError:
