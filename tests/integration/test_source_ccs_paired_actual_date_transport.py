@@ -153,13 +153,17 @@ def _assert_native_report(output, native_output, name):
     else:
         assert actual == expected, name
 
-@pytest.mark.parametrize("payment", ("BothPay", "NonePay", "WePay", "TheyPay"))
-def test_source_paired_actual_date_signed_depths_match_fresh_native(tmp_path, payment):
-    source = os.environ.get("INGOT_CCS_NOLAG_FLOWS_ORACLE")
+@pytest.mark.parametrize(("payment", "coupon_reset_holdout"), [
+    ("BothPay", False), ("NonePay", False), ("WePay", False), ("TheyPay", False),
+    ("NonePay", True),
+], ids=["BothPay", "NonePay", "WePay", "TheyPay", "coupon-reset-holdout"])
+def test_source_paired_actual_date_signed_depths_match_fresh_native(tmp_path, payment, coupon_reset_holdout):
+    source = os.environ.get(
+        "INGOT_CCS_NOLAG_BASE_ORACLE" if coupon_reset_holdout else "INGOT_CCS_NOLAG_FLOWS_ORACLE")
     executable = os.environ.get("INGOT_STANDALONE_CCS_ORE_BIN")
     if not (source and executable):
         pytest.skip("provide the pinned paired signed source and native ORE executable")
-    original = Path(source) / payment / "Examples"
+    original = Path(source) / ("ActualPairBoth" if coupon_reset_holdout else payment) / "Examples"
     cases = []
     for variant in ("ingot", "ore"):
         root = tmp_path / variant / "Examples"
@@ -169,6 +173,15 @@ def test_source_paired_actual_date_signed_depths_match_fresh_native(tmp_path, pa
         shutil.copytree(original / "Case/Input", case / "Input")
         entry = case / "Input/pilot.xml"
         tree = ET.parse(entry)
+        if coupon_reset_holdout:
+            # Put the original first coupon/reset payments in the first
+            # union-index gap instead of engineering a shortened principal leg.
+            tree.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='storeFlows']").text = "Y"
+            tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='mporCashFlowMode']").text = payment
+            simulation_file = case / "Input/simulation_ccs.xml"
+            simulation = ET.parse(simulation_file)
+            simulation.find("./Parameters/Grid").text = "32,25W"
+            simulation.write(simulation_file)
         analytic = ET.SubElement(tree.find("Analytics"), "Analytic", type="npv")
         for key, value in (("active", "Y"), ("baseCurrency", "EUR"), ("outputFileName", "npv.csv")):
             ET.SubElement(analytic, "Parameter", name=key).text = value
@@ -189,6 +202,9 @@ def test_source_paired_actual_date_signed_depths_match_fresh_native(tmp_path, pa
     assert actual.store_flows and not actual.uses_double_precision
     ids = [native.ids.index(t) for t in actual.ids]
     assert np.count_nonzero(native.values[..., 2]) and np.count_nonzero(native.values[..., 3])
+    if coupon_reset_holdout:
+        assert np.all(np.any(native.values[..., 2:] != 0, axis=(1, 2, 3)))
+        assert np.any(np.ptp(native.values[..., 2:], axis=2) != 0)
     np.testing.assert_array_equal(actual.t0_values, native.t0_values[ids])
     np.testing.assert_array_equal(actual.values, native.values[ids])
     receipt = json.loads((output / MANIFEST_FILENAME).read_bytes())

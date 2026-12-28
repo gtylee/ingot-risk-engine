@@ -97,6 +97,8 @@ values and the nine supported XVA CSVs with fresh pinned ORE on identical
 XML for both ActualDate and StickyDate. It checks the no-transport path independently, and confirms saved
 replay carries forward the producer receipt for the generated pair. It also compares all native depth-four cells and reports for
 BothPay, NonePay, WePay and TheyPay with nonzero signed principal flows.
+A 25-week-grid holdout leaves the original three trades intact and witnesses
+nonzero flows in all three trades, including coupons and FX resets.
 
 ## Native differential
 
