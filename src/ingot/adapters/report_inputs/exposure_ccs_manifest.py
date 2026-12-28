@@ -18,6 +18,7 @@ from ingot.adapters.report_inputs.exposure_ccs_report import (
     build_original_exposure_ccs_reports,
 )
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import stream_lgm_simulation_artifacts
+from ingot.adapters.report_inputs.exposure_ccs_mpor_producer import stream_ccs_mpor_producer_artifacts
 from ingot.adapters.report_inputs.exposure_ccs_xva import build_original_exposure_ccs_xva
 from ingot.adapters.report_inputs.exposure_ccs_xva_reports import (
     render_original_exposure_ccs_native_reports,
@@ -71,6 +72,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
     active = assembly.report_request.active_by_name
     reports: dict[str, ReportContent] = {}
     artifacts: list[Mapping[str, object]] = []
+    flow_ready = False
 
     def publish(name: str, analytic: str, content: Mapping[str, ReportContent]):
         if any(key.casefold() in {filename.casefold() for filename in reports} for key in content):
@@ -132,6 +134,8 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
 
     if "simulation" in active and "xva" in active:
         sim, xva = active["simulation"], active["xva"]
+        signed_mpor_requested = (sim.parameter("storeFlows", "N") != "N"
+                                 or xva.parameter("mporCashFlowMode", "BothPay") != "BothPay")
         cube_name = _optional_filename(sim.parameter("cubeFile"))
         aggregation_name = _optional_filename(sim.parameter("aggregationScenarioDataFileName"))
         # ORE's XvaAnalytic::writeCube returns both transport cubes when
@@ -163,17 +167,25 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
         except UnsupportedCcsPaymentControlError:
             raise
         except (ValueError, RuntimeError, ArithmeticError) as exc:
+            if signed_mpor_requested:
+                raise
             block("simulation", "simulation", sim_files, str(exc))
             block("xva", "xva", xva_files, str(exc))
         else:
             if dict(run.ordinary_pricing_t0_npv_base) != ordinary:
                 raise ValueError("ordinary and scenario pricing source assembly differed")
+            flow_ready = run.mpor_flow_depths is not None
             if sim_files:
                 try:
-                    cube_text, scenario_text = stream_lgm_simulation_artifacts(
-                        run.market_run.generated_paths, run.market_run.pricing_market,
-                        run.discounted_cube, assembly)
+                    if flow_ready:
+                        cube_text, scenario_text = stream_ccs_mpor_producer_artifacts(assembly, run)
+                    else:
+                        cube_text, scenario_text = stream_lgm_simulation_artifacts(
+                            run.market_run.generated_paths, run.market_run.pricing_market,
+                            run.discounted_cube, assembly)
                 except (ValueError, RuntimeError, ArithmeticError) as exc:
+                    if flow_ready:
+                        raise
                     block("simulation", "simulation", sim_files, str(exc))
                 else:
                     assert cube_name is not None and scenario_name is not None
@@ -185,17 +197,28 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                 artifacts.append(_artifact("scenario_in_memory", "simulation", ()))
 
             if raw_name is not None or net_name is not None:
-                raw_text, net_text = stream_ore_cube_reports(run.discounted_cube, run.assignments)
+                raw_text, net_text = stream_ore_cube_reports(
+                    run.discounted_cube, run.assignments, native_ties=flow_ready,
+                    canonical_display_zero=flow_ready,
+                    future_cashflow_depths=(run.mpor_flow_depths.bind(run.discounted_cube)[:, :, 1:, :]
+                                            if flow_ready else None))
                 if raw_name is not None:
                     publish("raw_npv_cube", "xva", {raw_name: raw_text})
             net_profiles, trade_profiles = xva_exposure_profile_flags(xva.parameters)
             if run.active_exposure_by_netting_set:
                 if net_name is not None:
                     net_text = stream_ore_net_cube_with_collateral(
-                        run.discounted_cube, run.assignments, run.active_exposure_by_netting_set)
+                        run.discounted_cube, run.assignments, run.active_exposure_by_netting_set,
+                        native_ties=flow_ready)
                     publish("netting_cube", "xva", {net_name: net_text})
                 publish("active_csa_native_xva", "xva", render_original_exposure_ccs_native_reports(
                     run, netting_profiles=net_profiles, trade_profiles=trade_profiles))
+                if flow_ready:
+                    if net_profiles:
+                        publish("active_csa_colva_and_disabled_cva_sensitivity", "xva",
+                                run.mpor_collateral_side_reports)
+                    else:
+                        omitted("active_csa_colva_and_disabled_cva_sensitivity", "xva")
             else:
                 if net_name is not None:
                     publish("netting_cube", "xva", {net_name: net_text})
@@ -214,8 +237,8 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                                   f"cva_sensitivity_nettingset_{ns}.csv", f"colva_nettingset_{ns}.csv")), str(exc))
                     else:
                         publish("inactive_cva_sensitivity_and_colva", "xva", side)
-            artifacts.append(_artifact("DVA", "xva", (), status="NOT_REQUESTED", requested=False,
-                                       blockers=("CVA-only source; DVA diagnostic is not published as an adjustment",)))
+            if "DVA" not in run.requested_adjustments:
+                omitted("DVA", "xva")
             if scenario_backend != "numpy":
                 artifacts.append(MappingProxyType(dict(_artifact(
                     "scenario_backend", "simulation", (), requested=False),
@@ -230,4 +253,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
         block(kind, kind, (), "analytic is outside the verified original CCS route")
     assembly.assert_sources_unchanged()
     complete = all(row["status"] == "COMPLETE" for row in artifacts if row["requested"])
+    if flow_ready:
+        return CcsCliManifest(tuple(active), MappingProxyType(reports), tuple(artifacts), complete,
+                              "source-owned regular-grid Symmetric CCS MPOR and stored-flow reports")
     return CcsCliManifest(tuple(active), MappingProxyType(reports), tuple(artifacts), complete)

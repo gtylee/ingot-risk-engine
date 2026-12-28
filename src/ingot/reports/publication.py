@@ -81,13 +81,14 @@ def _render_receipt(hashes: Mapping[str, str], *, manifest_name: str, schema: st
     return json.dumps(receipt, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
 
-def _read_previous(output_dir: Path, manifest_name: str, schema: str,
-                   legacy_schema: str | None) -> dict[str, str]:
+def read_generation_receipt(output_dir: Path, manifest_name: str, schema: str,
+                            legacy_schema: str | None = None) -> dict | None:
+    """Return the validated current generation, or None without hash ownership."""
     target = output_dir / manifest_name
     if target.is_symlink() or (target.exists() and not target.is_file()):
         raise ValueError(f"report destination must be a regular file: {target}")
     if not target.exists():
-        return {}
+        return None
     try:
         descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
@@ -105,7 +106,7 @@ def _read_previous(output_dir: Path, manifest_name: str, schema: str,
     if legacy_schema is not None and receipt.get("schema") == legacy_schema:
         # Legacy receipts contain no hashes, so they do not prove ownership
         # of the bytes currently at their declared paths. Leave them alone.
-        return {}
+        return None
     hashes = receipt.get("report_sha256")
     if (receipt.get("schema") != schema or type(receipt.get("complete")) is not bool
             or not isinstance(hashes, dict) or set(names) != set(hashes)
@@ -113,7 +114,13 @@ def _read_previous(output_dir: Path, manifest_name: str, schema: str,
                    for value in hashes.values())
             or receipt.get("generation_id") != _identity(receipt)):
         raise ValueError("invalid previous report generation ownership receipt")
-    return dict(hashes)
+    return receipt
+
+
+def _read_previous(output_dir: Path, manifest_name: str, schema: str,
+                   legacy_schema: str | None) -> dict[str, str]:
+    receipt = read_generation_receipt(output_dir, manifest_name, schema, legacy_schema)
+    return {} if receipt is None else dict(receipt["report_sha256"])
 
 
 def _file_digest(path: Path) -> str | None:

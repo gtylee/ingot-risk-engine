@@ -366,6 +366,14 @@ def build_original_cli_reports(
             # A refused pricing-only rerun must not replace its previously
             # complete report generation with an empty one.
             raise
+        if capability == "exposure_ccs_original":
+            failed_root = root if root is not None else ET.parse(source).getroot()
+            selected = (("simulation", "storeFlows", "N"), ("xva", "mporCashFlowMode", "BothPay"))
+            if any((p.text or "").strip() != default for analytic, key, default in selected
+                   for p in failed_root.findall(
+                       f"./Analytics/Analytic[@type='{analytic}']/Parameter[@name='{key}']")):
+                # A rejected signed-flow run owns no replacement reports.
+                raise
         return failed(exc)
 
 

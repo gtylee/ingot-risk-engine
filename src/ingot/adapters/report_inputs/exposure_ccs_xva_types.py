@@ -9,6 +9,7 @@ from typing import Mapping
 
 import numpy as np
 
+from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import NativeMporFlowDepths
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import ExposureCCSLgmRun
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio
 from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
@@ -55,8 +56,16 @@ class ExposureCCSXvaRun:
     funding_by_netting_set: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     funding_by_trade: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     scope: str = _RUN_SCOPE
+    mpor_flow_depths: NativeMporFlowDepths | None = None
+    mpor_collateral_side_reports: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if self.mpor_flow_depths is not None:
+            self.mpor_flow_depths.bind(self.discounted_cube)
+        elif self.mpor_collateral_side_reports:
+            raise ValueError("MPOR collateral companion reports require source-owned flow depths")
+        object.__setattr__(self, "mpor_collateral_side_reports",
+                           MappingProxyType(dict(self.mpor_collateral_side_reports)))
         profiles = dict(self.profiles_by_netting_set)
         trade_profiles = dict(self.profiles_by_trade)
         hashes = tuple(sorted(tuple(item) for item in self.source_sha256))

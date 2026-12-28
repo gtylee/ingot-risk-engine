@@ -51,6 +51,7 @@ def build_active_csa_mpor_netting_result(
     quantile: float,
     calculation_type: str = "Symmetric",
     closeout_cube: DiscountedMarkCube | None = None,
+    gap_cashflows=None,
 ) -> ActiveCsaMporNettingResult:
     """Apply source Symmetric default-cube/lagged-VM semantics to one net.
 
@@ -82,7 +83,7 @@ def build_active_csa_mpor_netting_result(
     exposure = ore_symmetric_default_exposure(
         cube, assignments, terms, remuneration,
         maturity=maturity, quantile=quantile, calculation_type=calculation_type,
-        closeout_cube=closeout_cube,
+        closeout_cube=closeout_cube, gap_cashflows=gap_cashflows,
     )
     # The stored symmetric exposure is already deflated at each default date.
     # Use the common credit kernel without applying another numeraire factor.
