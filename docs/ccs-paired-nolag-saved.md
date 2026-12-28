@@ -40,7 +40,9 @@ handling. The numerical kernels receive explicit inputs; report rendering
 does not interpret MPOR XML.
 
 Regular and paired replay both resolve the valuation grid and require the
-trade cube's actual dates, calendar and clock to match it. A validated Ingot
+trade cube's actual dates, calendar and clock to match it. Replay also checks
+effective Sobol direction integers and bridge ordering against the selected
+XML. A validated Ingot
 producer receipt, when it claims either selected input in a simulation role,
 must cover both trade and scenario files and match their byte hashes. Replay
 carries this producer identity forward in its own receipt.
@@ -51,16 +53,21 @@ Date, layout and coordinate checks are necessary, but cannot prove that two
 native files with identical axes came from the same run. A caller supplying
 raw native transports remains responsible for keeping them together.
 
-## One-pass source-generated ActualDate XVA
+## One-pass paired XVA from XML
 
 The ordinary `python -m ingot Input/pilot.xml` command now prices the bounded
 paired case and publishes the supported XVA reports in one run, without
 writing and reloading transport files. It requires active NPV, simulation and
-XVA analytics, NumPy, a uniform two-week ActualDate NoLag grid, and one daily
+XVA analytics, NumPy, a uniform two-week NoLag grid, and one daily
 same-currency cash CSA with zero thresholds and MTA. BothPay can omit stored
-flows; with `storeFlows=Y`, all four native payment modes use signed depths. The source calendar preflight still isolates effective overrides.
+flows under ActualDate; with `storeFlows=Y`, all four native ActualDate
+payment modes use signed depths. StickyDate accepts NonePay without stored
+flows and uses instrument-specific frozen-clock closeout pricing. The source
+calendar preflight still isolates effective overrides.
 
-Coupon fixings advance across the entire default/closeout union grid.
+ActualDate coupon fixings advance across the default/closeout union grid.
+StickyDate advances fixings on default dates only, then values closeouts using
+the default clock and the closeout scenario.
 Only default-date scenario factors enter XVA. Both future mark depths first
 round to native float32 storage; the raw depth-one closeouts then divide in
 float64 by the same-row default numeraire. Saved replay uses the same
@@ -71,8 +78,7 @@ binds the generated coordinates directly.
 When requested, simulation publishes the two native transports as outputs
 of the same generation. If cube filenames are omitted, XVA still runs and
 neither transport is emitted. The explicit Python transport-only adapter
-remains available. Source regeneration of StickyDate is separate from this
-ActualDate lane. A refused paired run leaves the previous reports intact.
+remains available. A refused paired run leaves the previous reports intact.
 
 For signed depths, the native cashflow calculator uses the default valuation
 date as the exclusive lower bound and the **next union-grid entry at the
@@ -88,7 +94,7 @@ instead of the existing payment-policy interpretation.
 The opt-in `test_source_ccs_paired_actual_date_transport.py` runs the installed
 CLI with no pre-existing outputs and compares both mark depths, time-zero
 values and the nine supported XVA CSVs with fresh pinned ORE on identical
-XML. It checks the no-transport path independently, and confirms saved
+XML for both ActualDate and StickyDate. It checks the no-transport path independently, and confirms saved
 replay carries forward the producer receipt for the generated pair. It also compares all native depth-four cells and reports for
 BothPay, NonePay, WePay and TheyPay with nonzero signed principal flows.
 
