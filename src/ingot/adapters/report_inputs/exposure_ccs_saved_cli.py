@@ -17,6 +17,7 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
     source_netting_contract,
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+from ingot.adapters.report_inputs.exposure_ccs_saved_lineage import read_saved_ccs_lineage
 from ingot.reports.ore_request import xva_exposure_profile_flags
 from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 from ingot.errors import UnsupportedInputError
@@ -86,7 +87,7 @@ class SavedCcsCubeInputs:
     digests: tuple[str, str]
 
 
-def _bind_cubes(output: Path, params, assembly, book, *, store_flows: bool, mpor_mode: str):
+def _bind_cubes(output: Path, params, assembly, book, configured, *, store_flows: bool, mpor_mode: str):
     cube_path = output / _file_name(params["cubeFile"])
     scenario_path = output / _file_name(params["scenarioFile"])
     if cube_path.name.casefold() == scenario_path.name.casefold():
@@ -95,7 +96,6 @@ def _bind_cubes(output: Path, params, assembly, book, *, store_flows: bool, mpor
     marks = read_ore_npv_cube(cube_path)
     scenarios = read_ore_aggregation_scenario_data(scenario_path)
     numeraires = dict((key, ix) for ix, key in enumerate(scenarios.keys)).get((2, ""))
-    configured = ET.parse(assembly.simulation_source.path).getroot()
     stored = ET.fromstring(marks.scenario_generator_xml) if marks.scenario_generator_xml else None
     paired = params.get("calculationType") == "NoLag"
     if stored is None or any(
@@ -106,19 +106,22 @@ def _bind_cubes(output: Path, params, assembly, book, *, store_flows: bool, mpor
         raise UnsupportedInputError("saved CCS cube generator differs from selected simulation configuration")
     configured_lag = configured.findtext("./Parameters/CloseOutLag")
     stored_lag = stored.findtext("./Parameters/CloseOutLag")
+    # Resolve only the grid and clock, not the original calibration model.
+    grid_source = ET.Element("Simulation")
+    grid_source.append(configured.find("Parameters"))
+    binding = parse_simulation_xml(grid_source, valuation_date=assembly.asof).parameters
+    grid = binding.date_grid if binding else None
+    calendar = resolve_calendar(binding.calendar) if binding else None
+    if (grid is None or calendar is None
+            or calendar.name() != stored.findtext("./Parameters/Calendar")
+            or binding.day_counter != stored.findtext("./Parameters/DayCounter")
+            or grid.future_pillars != marks.dates):
+        raise UnsupportedInputError("saved CCS trade cube dates, calendar or clock differ from selected simulation")
     if paired:
-        # Replay owns the grid only, not the preserved calibration model.
-        grid_source = ET.Element("Simulation")
-        grid_source.append(configured.find("Parameters"))
-        binding = parse_simulation_xml(grid_source, valuation_date=assembly.asof).parameters
-        grid = binding.date_grid.close_out_grid if binding and binding.date_grid else None
-        calendar = resolve_calendar(binding.calendar) if binding else None
-        if (configured_lag != "2W" or stored_lag != "2W" or grid is None or grid.mode != mpor_mode
-                or calendar is None or calendar.name() != stored.findtext("./Parameters/Calendar")
-                or binding.grid.kind != "uniform"
-                or binding.day_counter != stored.findtext("./Parameters/DayCounter")
-                or grid.valuation_dates != marks.dates
-                or any(close <= valuation for valuation, close in grid.valuation_to_close_out)):
+        closeout_grid = grid.close_out_grid
+        if (configured_lag != "2W" or stored_lag != "2W" or closeout_grid is None
+                or closeout_grid.mode != mpor_mode or binding.grid.kind != "uniform"
+                or any(close <= valuation for valuation, close in closeout_grid.valuation_to_close_out)):
             raise UnsupportedInputError("saved CCS NoLag requires the bound paired two-week closeout grid")
     elif any(lag not in (None, "", "0D", "0W") for lag in (configured_lag, stored_lag)):
         raise UnsupportedInputError("saved CCS stored-default mode requires an unpaired grid")
@@ -293,7 +296,9 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
     elif flow_flag == "Y" or {"calculationType", "MporMode", "mporCashFlowMode"} & p.keys():
         raise UnsupportedInputError("saved CCS collateral controls require an active agreement")
     output = report_output_directory(source, root=root)
-    saved = _bind_cubes(output, p, assembly, contract.book, store_flows=flow_flag == "Y", mpor_mode=mpor_mode)
+    saved = _bind_cubes(output, p, assembly, contract.book, configured, store_flows=flow_flag == "Y", mpor_mode=mpor_mode)
+    lineage = read_saved_ccs_lineage(output, dict(zip(
+        (path.name for path in saved.paths), saved.digests, strict=True)))
     gap = gap_cashflows_from_signed_depths(saved.flows, mode) if mpor_mode == "ActualDate" else None
     reports = _reports(assembly, contract, saved, p, gap)
     input_paths, digests = saved.paths, saved.digests
@@ -301,6 +306,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
     if set(map(str.casefold, input_names)) & set(map(str.casefold, reports)):
         raise UnsupportedInputError("CCS XVA cannot publish over an input cube")
     assembly.assert_sources_unchanged()
+    lineage.assert_unchanged()
     if (tuple(_digest(path) for path in input_paths) != digests
             or sha256(contract.path.read_bytes()).hexdigest() != contract.sha256):
         raise UnsupportedInputError("CCS XVA inputs changed during aggregation")
@@ -311,6 +317,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
         + "CCS XVA from saved native cubes; no simulated paths",
         ({"name": "xva", "analytic": "xva", "requested": True, "status": "COMPLETE",
           "output_files": tuple(reports), "row_count": None, "blockers": (),
+          **lineage.metadata,
           "input_sha256": {path.name: digest for path, digest in zip(input_paths, digests, strict=True)}},
          {"name": "xva_supplemental_native_reports", "analytic": "xva", "requested": True,
           "status": "DEFERRED", "output_files": (), "row_count": None,

@@ -32,6 +32,20 @@ publication; the input cube files are never overwritten. Native auxiliary
 reports and scenario cube re-export remain deferred and the manifest
 continues to report partial completion for saved-cube replay.
 
+## Binding both saved transports
+
+Regular and paired replay both resolve the valuation grid and require the
+trade cube's actual dates, calendar and clock to match it. A validated Ingot
+producer receipt, when it claims either selected input in a simulation role,
+must cover both trade and scenario files and match their byte hashes. Replay
+carries this producer identity forward in its own receipt.
+
+Native ORE pairs still work without a producer receipt. Native scenario rows
+only carry integer date and sample indices, not a joint producer identity.
+Date, layout and coordinate checks are necessary, but cannot prove that two
+native files with identical axes came from the same run. A caller supplying
+raw native transports remains responsible for keeping them together.
+
 ## Native differential
 
 Use the pinned ORE binary (source `bf423b2`) on the three-trade mixed

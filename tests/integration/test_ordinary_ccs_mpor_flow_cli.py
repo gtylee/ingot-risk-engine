@@ -1,6 +1,9 @@
 """Ordinary CCS executes on source XML only; compare to independent ORE reports."""
+from datetime import timedelta
+import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,3 +94,52 @@ def test_source_ordinary_cli_generates_and_uses_all_four_mpor_flow_modes(tmp_pat
     assert result.returncode == 255
     assert "MPOR" in result.stdout + result.stderr
     assert snapshot == {name: (output / name).read_bytes() for name in snapshot}
+
+    # Genuine Ingot producer receipt establishes lineage; a replay continues
+    # to carry that proof even after replacing the producer's report receipt.
+    store.text = "Y"
+    sim.find("./Parameter[@name='active']").text = "N"
+    tree.find("Analytics").remove(tree.find("./Analytics/Analytic[@type='npv']"))
+    tree.write(entry)
+    receipt_file = output / "ingot_original_report_manifest.json"
+    original_generation = manifest["generation_id"]
+    for _ in range(2):
+        result = subprocess.run(cli, cwd=case, capture_output=True, text=True, timeout=90)
+        assert result.returncode == 255 and "published supported raw reports" in result.stdout
+        replay = json.loads(receipt_file.read_text())
+        row = next(a for a in replay["artifacts"] if a["name"] == "xva")
+        assert row["producer_generation_id"] == original_generation
+        assert set(replay["computed_report_files"]) == _FINANCIAL_REPORTS
+        assert all((output / name).read_bytes() == snapshot[name] for name in _TRANSPORT)
+
+    # Change only a date label (not the XML grid shape or any coordinate).
+    trade_file = output / "cube.csv.gz"
+    original_trade = trade_file.read_bytes()
+    compressed_trade = original_trade.startswith(b"\x1f\x8b")
+    raw_trade = gzip.decompress(original_trade) if compressed_trade else original_trade
+    first_date = read_ore_npv_cube(trade_file).dates[0]
+    row = re.search(rb"(?m)^# (" + first_date.isoformat().encode() + rb")\r?$", raw_trade)
+    assert row is not None
+    stale_date = (first_date + timedelta(days=1)).isoformat().encode()
+    raw_trade = raw_trade[:row.start(1)] + stale_date + raw_trade[row.end(1):]
+    trade_file.write_bytes(gzip.compress(raw_trade, mtime=0) if compressed_trade else raw_trade)
+    protected_names = _FINANCIAL_REPORTS | _TRANSPORT | {receipt_file.name}
+    protected = {name: (output / name).read_bytes() for name in protected_names}
+    result = subprocess.run(cli, cwd=case, capture_output=True, text=True, timeout=90)
+    assert result.returncode == 255 and "dates, calendar or clock differ" in result.stdout
+    assert protected == {name: (output / name).read_bytes() for name in protected_names}
+    trade_file.write_bytes(original_trade)
+
+    # Same dimensions and decoded values, but not the committed byte stream.
+    # A native replay without a receipt has no such byte-lineage assertion.
+    scenario = output / "scenariodata.csv.gz"
+    original = scenario.read_bytes()
+    raw = gzip.decompress(original) if original.startswith(b"\x1f\x8b") else original
+    altered = gzip.compress(raw, mtime=42)
+    assert altered != original
+    scenario.write_bytes(altered)
+    protected = {name: (output / name).read_bytes()
+                 for name in _FINANCIAL_REPORTS | _TRANSPORT | {receipt_file.name}}
+    result = subprocess.run(cli, cwd=case, capture_output=True, text=True, timeout=90)
+    assert result.returncode == 255 and "differs from recorded Ingot lineage" in result.stdout
+    assert protected == {name: (output / name).read_bytes() for name in protected}
