@@ -99,7 +99,7 @@ def test_inactive_csa_terms_do_not_change_unsecured_netting_identity(source):
     assert selected.sha256 == sha256(definitions.read_bytes()).hexdigest()
     root.find("./NettingSet/ActiveCSAFlag").text = "true"
     root.write(definitions)
-    with pytest.raises(UnsupportedInputError, match="calculationType=Symmetric"):
+    with pytest.raises(UnsupportedInputError, match="unsupported active CCS CSA calculationType"):
         adapter.source_netting_contract(assembly)
 
 
