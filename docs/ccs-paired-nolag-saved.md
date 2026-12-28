@@ -34,6 +34,11 @@ continues to report partial completion for saved-cube replay.
 
 ## Binding both saved transports
 
+The saved CCS adapter resolves the XML and CSA terms into one replay policy.
+The same policy selects the cube layout, collateral calculation and payment
+handling. The numerical kernels receive explicit inputs; report rendering
+does not interpret MPOR XML.
+
 Regular and paired replay both resolve the valuation grid and require the
 trade cube's actual dates, calendar and clock to match it. A validated Ingot
 producer receipt, when it claims either selected input in a simulation role,

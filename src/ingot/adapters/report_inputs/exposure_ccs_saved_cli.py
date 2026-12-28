@@ -18,10 +18,12 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.report_inputs.exposure_ccs_saved_lineage import read_saved_ccs_lineage
+from ingot.adapters.report_inputs.exposure_ccs_saved_policy import (
+    SavedCcsReplayPolicy, resolve_saved_ccs_replay_policy,
+)
 from ingot.reports.ore_request import xva_exposure_profile_flags
 from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 from ingot.errors import UnsupportedInputError
-from ingot.conventions.calendars import resolve_calendar
 from ingot.adapters.report_inputs.exposure_ccs_saved_collateral import saved_ccs_collateral_inputs
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import build_active_csa_mpor_netting_result
 from ingot.collateral.active_adjustments import active_collateral_increments
@@ -38,7 +40,6 @@ from ingot.reports.native_exposure_xva import (
 from ingot.reports.ore_cube import (
     stream_ore_cube_reports, stream_ore_net_cube_with_collateral, stream_ore_paired_raw_cube,
 )
-from ingot.ore_definitions import parse_simulation_xml
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
 from ingot.reports.publication import report_filename
 from ingot.scenario_identity import ScenarioIdentity
@@ -87,7 +88,7 @@ class SavedCcsCubeInputs:
     digests: tuple[str, str]
 
 
-def _bind_cubes(output: Path, params, assembly, book, configured, *, store_flows: bool, mpor_mode: str):
+def _bind_cubes(output: Path, params, assembly, book, policy: SavedCcsReplayPolicy):
     cube_path = output / _file_name(params["cubeFile"])
     scenario_path = output / _file_name(params["scenarioFile"])
     if cube_path.name.casefold() == scenario_path.name.casefold():
@@ -96,52 +97,18 @@ def _bind_cubes(output: Path, params, assembly, book, configured, *, store_flows
     marks = read_ore_npv_cube(cube_path)
     scenarios = read_ore_aggregation_scenario_data(scenario_path)
     numeraires = dict((key, ix) for ix, key in enumerate(scenarios.keys)).get((2, ""))
-    stored = ET.fromstring(marks.scenario_generator_xml) if marks.scenario_generator_xml else None
-    paired = params.get("calculationType") == "NoLag"
-    if stored is None or any(
-            not configured.findtext(f"./Parameters/{field}")
-            or configured.findtext(f"./Parameters/{field}") != stored.findtext(f"./Parameters/{field}")
-            for field in ("Grid", "Samples", "Seed", "Sequence")
-    ) or stored.findtext("./Parameters/MporMode") != mpor_mode:
-        raise UnsupportedInputError("saved CCS cube generator differs from selected simulation configuration")
-    configured_lag = configured.findtext("./Parameters/CloseOutLag")
-    stored_lag = stored.findtext("./Parameters/CloseOutLag")
-    # Resolve only the grid and clock, not the original calibration model.
-    grid_source = ET.Element("Simulation")
-    grid_source.append(configured.find("Parameters"))
-    binding = parse_simulation_xml(grid_source, valuation_date=assembly.asof).parameters
-    grid = binding.date_grid if binding else None
-    calendar = resolve_calendar(binding.calendar) if binding else None
-    if (grid is None or calendar is None
-            or calendar.name() != stored.findtext("./Parameters/Calendar")
-            or binding.day_counter != stored.findtext("./Parameters/DayCounter")
-            or grid.future_pillars != marks.dates):
-        raise UnsupportedInputError("saved CCS trade cube dates, calendar or clock differ from selected simulation")
-    if paired:
-        closeout_grid = grid.close_out_grid
-        if (configured_lag != "2W" or stored_lag != "2W" or closeout_grid is None
-                or closeout_grid.mode != mpor_mode or binding.grid.kind != "uniform"
-                or any(close <= valuation for valuation, close in closeout_grid.valuation_to_close_out)):
-            raise UnsupportedInputError("saved CCS NoLag requires the bound paired two-week closeout grid")
-    elif any(lag not in (None, "", "0D", "0W") for lag in (configured_lag, stored_lag)):
-        raise UnsupportedInputError("saved CCS stored-default mode requires an unpaired grid")
-    flow_index = 1 + int(paired)
+    policy.validate_cube_grid(marks.scenario_generator_xml, marks.dates)
     if (marks.asof != assembly.asof or set(marks.ids) != set(book.trade_ids)
-            or marks.depth != flow_index + 2 * int(store_flows) or marks.uses_double_precision
-            or bool(marks.store_flows) != store_flows
+            or marks.depth != policy.depth or marks.uses_double_precision
+            or bool(marks.store_flows) != policy.store_flows
             or marks.store_credit_state_npvs not in (None, 0)
             or (len(marks.dates), marks.samples) != (scenarios.dim_dates, scenarios.dim_samples)
-            or int(configured.findtext("./Parameters/Samples")) != marks.samples
+            or policy.simulation.samples != marks.samples
             or numeraires is None or np.any(scenarios.values[:, :, numeraires] <= 0)):
         raise UnsupportedInputError("saved CCS cube axes or stored-default-PV layout are incompatible")
     paths = tuple(range(marks.samples))
     dates = (marks.asof, *marks.dates)
-    currency = params['baseCurrency']
-    if configured.findtext('./CrossAssetModel/DomesticCcy') != currency:
-        raise UnsupportedInputError('saved CCS XVA reporting currency must match the model numeraire')
-    clock = stored.findtext("./Parameters/DayCounter")
-    if clock != "Actual/Actual (ISDA)":
-        raise UnsupportedInputError("saved CCS XVA requires the native Actual/Actual (ISDA) clock")
+    currency, clock = policy.currency, policy.simulation.day_counter
     identity = ScenarioIdentity(":".join(digests), currency, currency, "LGM", marks.asof, clock, paths)
     # Native single-precision reports read the separate t0 field at float32
     # precision and replicate it on the path axis. Future marks already carry
@@ -151,7 +118,7 @@ def _bind_cubes(output: Path, params, assembly, book, configured, *, store_flows
     values[:, :, 1:] = marks.values[:, :, :, 0].transpose(0, 2, 1)
     cube = DiscountedMarkCube(marks.ids, dates, values, currency, identity.day_counter, paths, identity)
     raw_closeout, closeout = None, None
-    if paired:
+    if policy.paired:
         # Pinned ORE stores native float32 depth-one raw marks, then divides
         # per trade by the same-row *default* numeraire (not closeout date).
         # Keep the ratios float64 through netting, exactly as CubeInterpretation.
@@ -164,13 +131,13 @@ def _bind_cubes(output: Path, params, assembly, book, configured, *, store_flows
         deflated[:, :, 1:] /= scenarios.values[:, :, numeraires].T[None, ...]
         closeout = DiscountedMarkCube(
             marks.ids, dates, deflated, currency, identity.day_counter, paths, identity)
-    flows = marks.values[:, :, :, flow_index:].transpose(0, 2, 1, 3) if store_flows else None
+    flows = marks.values[:, :, :, policy.flow_index:].transpose(0, 2, 1, 3) if policy.store_flows else None
     if flows is not None and (np.any(flows[..., 0] < 0) or np.any(flows[..., 1] > 0)):
         raise UnsupportedInputError("saved MPOR positive or negative cashflow depths have the wrong sign")
     return SavedCcsCubeInputs(cube, scenarios, flows, raw_closeout, closeout, (cube_path, scenario_path), digests)
 
 
-def _reports(assembly, contract, saved, params, gap):
+def _reports(assembly, contract, saved, params, policy: SavedCcsReplayPolicy, gap):
     cube, scenarios, flows = saved.default, saved.scenarios, saved.flows
     scenario_sha256 = saved.digests[1]
     book = contract.book
@@ -206,10 +173,11 @@ def _reports(assembly, contract, saved, params, gap):
     }
     active, collateral, side_reports = {}, {}, {}
     for label, terms in contract.active_terms.items():
+        assert policy.calculation_type is not None
         ledger, numeraires = saved_ccs_collateral_inputs(assembly, cube, scenarios, terms, scenario_sha256)
         exposure = build_active_csa_mpor_netting_result(
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],
-            quantile=quantile, calculation_type=params["calculationType"],
+            quantile=quantile, calculation_type=policy.calculation_type,
             closeout_cube=saved.closeout, gap_cashflows=gap,
         ).exposure
         active[label] = exposure
@@ -271,36 +239,13 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
         source, include_ccs_calibration_market=False, saved_cube_consumer=True)
     contract = source_netting_contract(assembly, saved_cube_consumer=True)
     configured = ET.parse(assembly.simulation_source.path).getroot()
-    mpor_mode = configured.findtext("./Parameters/MporMode", "ActualDate")
-    paired = p.get("calculationType") == "NoLag"
-    mode = p.get("mporCashFlowMode", "NonePay" if mpor_mode == "StickyDate" else "BothPay")
-    if (flow_flag not in {"Y", "N"} or mode not in {"BothPay", "NonePay", "WePay", "TheyPay"}
-            or mpor_mode not in {"ActualDate", "StickyDate"}
-            or p.get("MporMode", mpor_mode) != mpor_mode
-            or (mpor_mode == "StickyDate" and (not paired or mode != "NonePay" or flow_flag != "N"))):
-        raise UnsupportedInputError("unsupported saved CCS MPOR flow storage or payment mode")
-    if contract.active_terms:
-        terms, *other = contract.active_terms.values()
-        if (other or len(contract.counterparty_by_netting_set) != 1
-                or terms.call_frequency != "1D" or terms.post_frequency != "1D"
-                or terms.margin_period_days != 14
-                or p.get("calculationType") not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA", "NoLag"}
-                or any((terms.independent_amount_held,
-                        terms.remuneration_spread_pay, terms.remuneration_spread_receive))):
-            raise UnsupportedInputError("active CSA is not supported outside single daily two-week cash settlement")
-        if paired and (terms.currency != p["baseCurrency"] or any((
-                terms.threshold_pay, terms.threshold_receive, terms.minimum_transfer_amount_pay,
-                terms.minimum_transfer_amount_receive))):
-            raise UnsupportedInputError(
-                "paired NoLag replay requires same-currency CSA and zero thresholds and minimum transfers")
-    elif flow_flag == "Y" or {"calculationType", "MporMode", "mporCashFlowMode"} & p.keys():
-        raise UnsupportedInputError("saved CCS collateral controls require an active agreement")
+    policy = resolve_saved_ccs_replay_policy(configured, p, flow_flag, assembly.asof, contract)
     output = report_output_directory(source, root=root)
-    saved = _bind_cubes(output, p, assembly, contract.book, configured, store_flows=flow_flag == "Y", mpor_mode=mpor_mode)
+    saved = _bind_cubes(output, p, assembly, contract.book, policy)
     lineage = read_saved_ccs_lineage(output, dict(zip(
         (path.name for path in saved.paths), saved.digests, strict=True)))
-    gap = gap_cashflows_from_signed_depths(saved.flows, mode) if mpor_mode == "ActualDate" else None
-    reports = _reports(assembly, contract, saved, p, gap)
+    gap = gap_cashflows_from_signed_depths(saved.flows, policy.payment) if policy.applies_gap_flows else None
+    reports = _reports(assembly, contract, saved, p, policy, gap)
     input_paths, digests = saved.paths, saved.digests
     input_names = tuple(path.name for path in input_paths)
     if set(map(str.casefold, input_names)) & set(map(str.casefold, reports)):
@@ -313,7 +258,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
     return bundle_factory(
         CAPABILITY, source, ("xva",), reports, False,
         ("active daily cash CSA; " if contract.active_terms else "inactive CSA; ")
-        + (f"paired {mpor_mode}/NoLag; " if paired else "")
+        + (f"paired {policy.mpor_mode}/NoLag; " if policy.paired else "")
         + "CCS XVA from saved native cubes; no simulated paths",
         ({"name": "xva", "analytic": "xva", "requested": True, "status": "COMPLETE",
           "output_files": tuple(reports), "row_count": None, "blockers": (),
