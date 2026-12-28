@@ -9,11 +9,15 @@ from ingot.collateral.gap_types import MporCashFlowMode
 from ingot.conventions.calendars import resolve_calendar
 from ingot.errors import UnsupportedInputError
 from ingot.ore_definitions import parse_simulation_xml
+from ingot.ore_definitions._sobol_options import sobol_options
+from ingot.ore_definitions._xml_common import SimulationXmlError
 from ingot.ore_definitions.types import Parameters
 
 CalculationType = Literal["Symmetric", "AsymmetricCVA", "AsymmetricDVA", "NoLag"]
 MporMode = Literal["ActualDate", "StickyDate"]
 _GRID_FIELDS = ("Grid", "Samples", "Seed", "Sequence")
+_SOBOL_BRIDGES = {"SobolBrownianBridge", "Burley2020SobolBrownianBridge"}
+_SOBOL_SEQUENCES = _SOBOL_BRIDGES | {"Sobol"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +54,19 @@ class SavedCcsReplayPolicy:
                 or tuple(node.findtext(f"./Parameters/{key}") for key in _GRID_FIELDS) != self.generator_fields
                 or node.findtext("./Parameters/MporMode") != self.mpor_mode):
             raise UnsupportedInputError("saved CCS cube generator differs from selected simulation configuration")
+        if self.simulation.sequence in _SOBOL_SEQUENCES:
+            generator_parameters = node.find("./Parameters")
+            assert generator_parameters is not None  # the generator field checks above passed
+            try:
+                ordering, directions = sobol_options(generator_parameters)
+            except SimulationXmlError as exc:
+                raise UnsupportedInputError("invalid saved CCS cube Sobol settings") from exc
+            if (self.simulation.sequence in _SOBOL_BRIDGES
+                    and ordering != self.simulation.ordering):
+                raise UnsupportedInputError("saved CCS cube Sobol Ordering differs from selected simulation")
+            if directions != self.simulation.direction_integers:
+                raise UnsupportedInputError(
+                    "saved CCS cube Sobol DirectionIntegers differs from selected simulation")
         grid = self.simulation.date_grid
         if (grid is None or self.calendar_name != node.findtext("./Parameters/Calendar")
                 or self.simulation.day_counter != node.findtext("./Parameters/DayCounter")
