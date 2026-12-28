@@ -93,7 +93,8 @@ class PairedActualDateRun:
         provenance.update(memoryview(values).cast("B"))
         flows = (self.flow_depths.bind(self.default_cube)[:, :, 1:, :]
                  if self.flow_depths is not None else None)
-        gap = gap_cashflows_from_signed_depths(flows, self.policy.payment)
+        gap = (gap_cashflows_from_signed_depths(flows, self.policy.payment)
+               if self.policy.applies_gap_flows else None)
         inputs = CcsMporCubeInputs(
             default=self.default_cube, scenarios=scenarios, scenario_sha256=provenance.hexdigest(),
             flows=flows, raw_closeout=self.raw_closeout,
