@@ -148,10 +148,15 @@ def stream_lgm_simulation_artifacts(
     xml = _generator_xml(raw, process, paired=closeout_raw_cube is not None)
     if flow_depths is not None:
         if (not isinstance(flow_depths, NativeMporFlowDepths)
-                or double_precision or closeout_raw_cube is not None):
-            raise ValueError("stored flows require a native float32 unpaired default cube")
-        sparse = render_ore_cube_with_flows(cube, flow_depths.bind(cube), scenario_generator_xml=xml)
-        cube_report = ReportChunks(lambda: text_chunks((sparse,)))
+                or double_precision or flow_depths.paired != (closeout_raw_cube is not None)):
+            raise ValueError("stored flows require a native float32 cube with matching paired layout")
+        if closeout_raw_cube is None:
+            sparse = render_ore_cube_with_flows(cube, flow_depths.bind(cube), scenario_generator_xml=xml)
+            cube_report = ReportChunks(lambda: text_chunks((sparse,)))
+        else:
+            cube_report = stream_ore_serialized_cube(
+                cube, scenario_generator_xml=xml, closeout_raw_cube=closeout_raw_cube,
+                paired_flow_depths=flow_depths.bind(cube))
     else:
         cube_report = stream_ore_serialized_cube(
             cube, scenario_generator_xml=xml,

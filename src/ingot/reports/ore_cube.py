@@ -221,19 +221,20 @@ def render_ore_cube_reports(cube: DiscountedMarkCube,
     return b"".join(raw.iter_bytes()).decode("utf-8"), b"".join(net.iter_bytes()).decode("utf-8")
 
 
-def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeout=None, *, double_precision=False):
+def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeout=None, *,
+                      double_precision=False, paired_flows=None):
     precision = ".17g" if double_precision else ".9g"
     yield "\n".join((
         f"# asof       : {dates[0]}",
         f"# numIds     : {len(ids)}",
         f"# numDates   : {len(dates) - 1}",
         f"# samples    : {len(paths)}",
-        f"# depth      : {1 if closeout is None else 2}",
+        f"# depth      : {4 if paired_flows is not None else 1 if closeout is None else 2}",
         f"# usesDblPrc : {str(double_precision).lower()}", "# dates      : ",
         *(f"# {day}" for day in dates[1:]),
         "# ids        : ", *(f"# {trade}" for trade in ids),
         f"# scenGenDta : {scenario_generator_xml}",
-        "# storeFlows : false", "# storeCrSt  : 0", "#id,date,sample,depth,value",
+        f"# storeFlows : {str(paired_flows is not None).lower()}", "# storeCrSt  : 0", "#id,date,sample,depth,value",
     )) + "\n"
     for i in range(len(ids)):
         yield f"{i},0,0,0,{values[i, 0, 0]:{precision}}\n"
@@ -243,11 +244,20 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeou
                 block = values[i, start:start + _PATH_ROW_BLOCK, d]
                 if closeout is not None:
                     paired = closeout[i, start:start + _PATH_ROW_BLOCK, d]
-                    for offset in np.flatnonzero((block != 0) | (paired != 0)):
+                    nonzero = (block != 0) | (paired != 0)
+                    flows = None
+                    if paired_flows is not None:
+                        flows = paired_flows[i, start:start + _PATH_ROW_BLOCK, d]
+                        nonzero |= np.any(flows != 0, axis=1)
+                    for offset in np.flatnonzero(nonzero):
                         if block[offset] != 0:
                             yield f"{prefix}{start + offset},0,{block[offset]:.9g}\n"
                         if paired[offset] != 0:
                             yield f"{prefix}{start + offset},1,{paired[offset]:.9g}\n"
+                        if flows is not None:
+                            for depth, flow in enumerate(flows[offset], 2):
+                                if flow != 0:
+                                    yield f"{prefix}{start + offset},{depth},{flow:.9g}\n"
                     continue
                 # Native sparse output omits both signs of zero, but always
                 # publishes t0. flatnonzero preserves increasing path order.
@@ -258,8 +268,9 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeou
 
 def stream_ore_serialized_cube(cube: DiscountedMarkCube, *,
                                scenario_generator_xml: str, closeout_raw_cube: TradeMarkCube | None = None,
-                               double_precision: bool = False) -> ReportChunks:
-    """Capture the native sparse default and optional raw closeout cube."""
+                               double_precision: bool = False,
+                               paired_flow_depths: np.ndarray | None = None) -> ReportChunks:
+    """Capture the native sparse default, optional raw closeout and signed flows."""
     values = _stored_matrix(cube, double_precision=double_precision)
     if double_precision and closeout_raw_cube is not None:
         raise ValueError("ORE double serialization does not support paired closeout marks")
@@ -270,8 +281,15 @@ def stream_ore_serialized_cube(cube: DiscountedMarkCube, *,
     closeout = None
     if closeout_raw_cube is not None:
         closeout = _paired_raw_marks(cube, closeout_raw_cube)
+    if paired_flow_depths is not None and (
+            closeout is None or paired_flow_depths.shape != (*values.shape, 2)
+            or paired_flow_depths.dtype != np.float32 or paired_flow_depths.flags.writeable
+            or not np.isfinite(paired_flow_depths).all() or np.any(paired_flow_depths[:, :, 0, :] != 0)
+            or np.any(paired_flow_depths[..., 0] < 0) or np.any(paired_flow_depths[..., 1] > 0)):
+        raise ValueError("paired ORE sparse flows must be immutable signed float32 on matching axes")
     return ReportChunks(lambda: text_chunks(_serialized_lines(
-        ids, dates, paths, values, scenario_generator_xml, closeout, double_precision=double_precision)))
+        ids, dates, paths, values, scenario_generator_xml, closeout, double_precision=double_precision,
+        paired_flows=paired_flow_depths)))
 
 
 def render_ore_serialized_cube(cube: DiscountedMarkCube, *, scenario_generator_xml: str) -> str:

@@ -56,9 +56,9 @@ raw native transports remains responsible for keeping them together.
 The ordinary `python -m ingot Input/pilot.xml` command now prices the bounded
 paired case and publishes the supported XVA reports in one run, without
 writing and reloading transport files. It requires active NPV, simulation and
-XVA analytics, NumPy, a uniform two-week ActualDate NoLag grid, BothPay,
-no stored flows, and one daily same-currency cash CSA with zero thresholds
-and MTA. The source calendar preflight still isolates effective overrides.
+XVA analytics, NumPy, a uniform two-week ActualDate NoLag grid, and one daily
+same-currency cash CSA with zero thresholds and MTA. BothPay can omit stored
+flows; with `storeFlows=Y`, all four native payment modes use signed depths. The source calendar preflight still isolates effective overrides.
 
 Coupon fixings advance across the entire default/closeout union grid.
 Only default-date scenario factors enter XVA. Both future mark depths first
@@ -71,14 +71,26 @@ binds the generated coordinates directly.
 When requested, simulation publishes the two native transports as outputs
 of the same generation. If cube filenames are omitted, XVA still runs and
 neither transport is emitted. The explicit Python transport-only adapter
-remains available. StickyDate and source-generated paired signed flows are
-not supported; a refused paired run leaves the previous reports intact.
+remains available. Source regeneration of StickyDate is separate from this
+ActualDate lane. A refused paired run leaves the previous reports intact.
+
+For signed depths, the native cashflow calculator uses the default valuation
+date as the exclusive lower bound and the **next union-grid entry at the
+same default-row ordinal** as the inclusive upper bound. It is not the
+per-default closeout interval. As soon as a union-only node shifts the index,
+these windows can be empty. Resolve coupons and principal on actual-date
+fixing history at the accepted default row. Sum by actual leg before the
+positive/negative split, convert using default-date FX, divide by the same-row
+default numeraire and round once to float32. Depths two and three are the
+resulting signed marks; never apply the same interval to the collateral ledger
+instead of the existing payment-policy interpretation.
 
 The opt-in `test_source_ccs_paired_actual_date_transport.py` runs the installed
 CLI with no pre-existing outputs and compares both mark depths, time-zero
 values and the nine supported XVA CSVs with fresh pinned ORE on identical
 XML. It checks the no-transport path independently, and confirms saved
-replay carries forward the producer receipt for the generated pair.
+replay carries forward the producer receipt for the generated pair. It also compares all native depth-four cells and reports for
+BothPay, NonePay, WePay and TheyPay with nonzero signed principal flows.
 
 ## Native differential
 
@@ -97,9 +109,9 @@ CCS to 14 March 2016. This moves the two opposing principal exchanges within
 the native first bucket (7 March default, 21 March closeout). Run with
 `storeFlows=Y` for all four ActualDate modes. In this native version the
 cashflow calculator uses its union-grid indexing, not a generic contractual
-look-forward over every default/closeout interval. This calculation merely
-consumes the stored flow depths; it does not regenerate them on the paired
-grid. All four samples in the first bucket then contain both signs.
+look-forward over every default/closeout interval. The saved replay consumes
+the supplied depths, whereas the one-pass source CLI generates them directly.
+All four samples in the first bucket then contain both signs.
 
 | Native transport check | CVA EUR | DVA EUR |
 |---|---:|---:|

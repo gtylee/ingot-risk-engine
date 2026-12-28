@@ -41,3 +41,33 @@ def test_paired_closeout_uses_same_row_default_numeraire_at_float64_precision():
     wrong_raw = TradeMarkCube(("other",), dates, stored_raw, *axes)
     with pytest.raises(UnsupportedInputError, match="coordinates differ"):
         bind_paired_closeout(stored_default, wrong_raw, scenario)
+
+
+def test_paired_actual_cashflow_uses_union_ordinal_not_each_closeout_interval():
+    from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import paired_actual_flow_row
+    from ingot.ore_definitions.types import CloseOutGrid, PeriodSpec
+
+    def day(n):
+        return date(2026, 1, n)
+
+    vals, closes = (day(5), day(12), day(19)), (day(9), day(16), day(23))
+    union = tuple(sorted((*vals, *closes)))
+    grid = CloseOutGrid(PeriodSpec(2, "W"), "ActualDate", vals, closes, union,
+                        tuple(d in vals for d in union), tuple(d in closes for d in union),
+                        tuple(zip(vals, closes, strict=True)))
+    assert paired_actual_flow_row(grid, day(5)) is None  # exclusive lower endpoint
+    assert paired_actual_flow_row(grid, day(7)) == 1
+    assert paired_actual_flow_row(grid, day(9)) == 1  # inclusive upper endpoint
+    assert paired_actual_flow_row(grid, day(10)) is None
+    assert paired_actual_flow_row(grid, day(13)) is None  # second window is empty
+    assert paired_actual_flow_row(grid, day(23)) is None
+
+    # A final default row may still have a native flow when valuation dates
+    # form a prefix of the union. There is no blanket terminal zero rule.
+    vals, closes = (day(5), day(6)), (day(19), day(20))
+    union = (*vals, *closes)
+    grid = CloseOutGrid(PeriodSpec(2, "W"), "ActualDate", vals, closes, union,
+                        (True, True, False, False), (False, False, True, True),
+                        tuple(zip(vals, closes, strict=True)))
+    assert paired_actual_flow_row(grid, day(6)) == 1
+    assert paired_actual_flow_row(grid, day(19)) == 2

@@ -101,24 +101,24 @@ def test_source_paired_actual_date_cli_matches_native_and_replays(tmp_path, fixt
     if fixture == "StickyPairNone":
         return
 
-    # This producer does not yet implement paired signed-flow transport.
+    # Other ActualDate payment modes need signed flows.
     simulation = tree.find("./Analytics/Analytic[@type='simulation']")
     simulation.find("./Parameter[@name='active']").text = "Y"
-    simulation.find("./Parameter[@name='storeFlows']").text = "Y"
+    tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='mporCashFlowMode']").text = "NonePay"
     tree.find("Analytics").append(ET.parse(ore / "Input/pilot.xml").find("./Analytics/Analytic[@type='npv']"))
     tree.write(entry)
     protected = {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
     with _isolated_cli_calendar_worker(), exposure_calendar_preflight(entry, "exposure_ccs_original"):
-        with pytest.raises(UnsupportedInputError, match="without stored flows"):
+        with pytest.raises(UnsupportedInputError, match="requires stored signed flows"):
             build_paired_actual_date_transport(entry)
     rejected = subprocess.run((sys.executable, "-m", "ingot", "Input/pilot.xml"), cwd=ingot,
                               capture_output=True, text=True, timeout=90)
     assert rejected.returncode != 0
-    assert "without stored flows" in rejected.stdout + rejected.stderr
+    assert "requires stored signed flows" in rejected.stdout + rejected.stderr
     assert protected == {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
 
     # No transport output configured: XVA still consumes the same in-memory run.
-    simulation.find("./Parameter[@name='storeFlows']").text = "N"
+    tree.find("./Analytics/Analytic[@type='xva']/Parameter[@name='mporCashFlowMode']").text = "BothPay"
     for kind, keys in (
         ("simulation", ("cubeFile", "aggregationScenarioDataFileName")),
         ("xva", ("cubeFile", "scenarioFile")),
@@ -152,3 +152,48 @@ def _assert_native_report(output, native_output, name):
         assert rows_by_trade(actual) == rows_by_trade(expected), name
     else:
         assert actual == expected, name
+
+@pytest.mark.parametrize("payment", ("BothPay", "NonePay", "WePay", "TheyPay"))
+def test_source_paired_actual_date_signed_depths_match_fresh_native(tmp_path, payment):
+    source = os.environ.get("INGOT_CCS_NOLAG_FLOWS_ORACLE")
+    executable = os.environ.get("INGOT_STANDALONE_CCS_ORE_BIN")
+    if not (source and executable):
+        pytest.skip("provide the pinned paired signed source and native ORE executable")
+    original = Path(source) / payment / "Examples"
+    cases = []
+    for variant in ("ingot", "ore"):
+        root = tmp_path / variant / "Examples"
+        (root / "Case").mkdir(parents=True)
+        shutil.copytree(original / "Input", root / "Input")
+        case = root / "Case"
+        shutil.copytree(original / "Case/Input", case / "Input")
+        entry = case / "Input/pilot.xml"
+        tree = ET.parse(entry)
+        analytic = ET.SubElement(tree.find("Analytics"), "Analytic", type="npv")
+        for key, value in (("active", "Y"), ("baseCurrency", "EUR"), ("outputFileName", "npv.csv")):
+            ET.SubElement(analytic, "Parameter", name=key).text = value
+        tree.write(entry)
+        assert not (case / "Output").exists()
+        cases.append(case)
+    ingot, ore = cases
+    assert (ingot / "Input/pilot.xml").read_bytes() == (ore / "Input/pilot.xml").read_bytes()
+    expected = subprocess.run((executable, "Input/pilot.xml"), cwd=ore,
+                              capture_output=True, text=True, timeout=90)
+    assert expected.returncode == 0 and "ORE done." in expected.stdout, expected.stdout + expected.stderr
+    one_pass = subprocess.run((sys.executable, "-m", "ingot", "Input/pilot.xml"), cwd=ingot,
+                              capture_output=True, text=True, timeout=90)
+    assert one_pass.returncode == 0, one_pass.stdout + one_pass.stderr
+    output, native_output = ingot / "Output", ore / "Output"
+    actual, native = [read_ore_npv_cube(path / _CUBE) for path in (output, native_output)]
+    assert (actual.dates, actual.samples, actual.depth) == (native.dates, native.samples, 4)
+    assert actual.store_flows and not actual.uses_double_precision
+    ids = [native.ids.index(t) for t in actual.ids]
+    assert np.count_nonzero(native.values[..., 2]) and np.count_nonzero(native.values[..., 3])
+    np.testing.assert_array_equal(actual.t0_values, native.t0_values[ids])
+    np.testing.assert_array_equal(actual.values, native.values[ids])
+    receipt = json.loads((output / MANIFEST_FILENAME).read_bytes())
+    assert receipt["complete"]
+    reports = next(row for row in receipt["artifacts"] if row["name"] == "paired_actual_date_xva")["output_files"]
+    assert len(reports) == 9
+    for name in ("npv.csv", *reports):
+        _assert_native_report(output, native_output, name)

@@ -178,7 +178,8 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
             paired.assert_sources_unchanged()
             return CcsCliManifest(
                 tuple(active), MappingProxyType(reports), tuple(artifacts), True,
-                f"source-owned paired {mode} 2W NoLag CCS MPOR; {paired.policy.payment.value} without stored flows")
+                f"source-owned paired {mode} 2W NoLag CCS MPOR; {paired.policy.payment.value}"
+                + (" with stored flows" if paired.policy.store_flows else " without stored flows"))
         try:
             run = build_original_exposure_ccs_xva(source, market=assembly, scenario_backend=scenario_backend)
         except UnsupportedCcsPaymentControlError:

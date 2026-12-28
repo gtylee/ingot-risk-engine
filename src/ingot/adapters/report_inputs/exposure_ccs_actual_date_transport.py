@@ -26,6 +26,9 @@ from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
     price_exposure_heterogeneous_closeout_marks,
 )
 from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
+from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import (
+    NativeMporFlowDepths, build_ccs_mpor_flow_depths, gap_cashflows_from_signed_depths,
+)
 from ingot.adapters.scenario_inputs.exposure_swap_mark_run import build_calibrated_swap_marks
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.array_storage import NativeStoredFloat32Array
@@ -63,6 +66,7 @@ class PairedActualDateRun:
     default_cube: DiscountedMarkCube
     raw_closeout: TradeMarkCube
     aggregation: AggregationScenarioReportValues
+    flow_depths: NativeMporFlowDepths | None
 
     def assert_sources_unchanged(self) -> None:
         self.assembly.assert_sources_unchanged()
@@ -72,7 +76,8 @@ class PairedActualDateRun:
     def transports(self) -> PairedActualDateTransport:
         trade, scenarios = stream_lgm_simulation_artifacts(
             self.paths, self.market, self.default_cube, self.assembly,
-            closeout_raw_cube=self.raw_closeout, aggregation_values=self.aggregation)
+            closeout_raw_cube=self.raw_closeout, aggregation_values=self.aggregation,
+            flow_depths=self.flow_depths)
         return PairedActualDateTransport(trade, scenarios)
 
     def xva_reports(self):
@@ -86,11 +91,14 @@ class PairedActualDateRun:
         provenance.update(self.default_cube.identity.run_id.encode())
         provenance.update(repr((self.aggregation.observation_dates, self.aggregation.path_ids, keys)).encode())
         provenance.update(memoryview(values).cast("B"))
+        flows = (self.flow_depths.bind(self.default_cube)[:, :, 1:, :]
+                 if self.flow_depths is not None else None)
+        gap = gap_cashflows_from_signed_depths(flows, self.policy.payment)
         inputs = CcsMporCubeInputs(
             default=self.default_cube, scenarios=scenarios, scenario_sha256=provenance.hexdigest(),
-            raw_closeout=self.raw_closeout,
+            flows=flows, raw_closeout=self.raw_closeout,
             closeout=bind_paired_closeout(self.default_cube, self.raw_closeout, scenarios))
-        return render_ccs_mpor_reports(self.assembly, self.contract, inputs, self.policy, gap=None)
+        return render_ccs_mpor_reports(self.assembly, self.contract, inputs, self.policy, gap=gap)
 
 
 def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
@@ -118,8 +126,7 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
     if extras:
         raise UnsupportedInputError(f"unsupported paired CCS parameters: {', '.join(sorted(extras))}")
     sticky = policy.mpor_mode == "StickyDate"
-    if (not policy.paired or policy.store_flows
-            or policy.payment.value != ("NonePay" if sticky else "BothPay") or len(contract.active_terms) != 1
+    if (not policy.paired or len(contract.active_terms) != 1
             or policy.currency != assembly.report_request.base_currency
             or sim.parameter("baseCurrency") != policy.currency
             or p.get("useXvaRunner", "N") != "N" or p.get("fva", "N") != "N"
@@ -131,7 +138,9 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
             or policy.closeout_lag != "2W" or grid is None or grid.close_out_grid is None
             or policy.simulation.grid.kind != "uniform"
             or policy.simulation.day_counter != "Actual/Actual (ISDA)"):
-        raise UnsupportedInputError("paired CCS transport supports only two-week NoLag without stored flows (ActualDate BothPay or StickyDate NonePay)")
+        raise UnsupportedInputError("paired CCS transport supports only the two-week NoLag scope")
+    if not sticky and policy.payment.value != "BothPay" and not policy.store_flows:
+        raise UnsupportedInputError("paired CCS non-BothPay requires stored signed flows")
     paired = grid.close_out_grid
     if (any(close <= start for start, close in paired.valuation_to_close_out)
             or len(paired.dates) * policy.simulation.samples * len(contract.book.trade_ids) > 1_000_000):
@@ -163,8 +172,9 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
     # float32 storage narrowing; its date labels are the paired default rows.
     closeout_cube = TradeMarkCube(union_raw.trade_ids, dates, raw, *axes)
     aggregation = bind_lgm_aggregation_values(run.pricing_market, model_source, dates[1:], max_cells=1_000_000)
+    flows = build_ccs_mpor_flow_depths(assembly, run, contract.book, default_cube) if policy.store_flows else None
     result = PairedActualDateRun(assembly, contract, policy, run.generated_paths,
-                                 run.pricing_market, default_cube, closeout_cube, aggregation)
+                                 run.pricing_market, default_cube, closeout_cube, aggregation, flows)
     result.assert_sources_unchanged()
     return result
 
