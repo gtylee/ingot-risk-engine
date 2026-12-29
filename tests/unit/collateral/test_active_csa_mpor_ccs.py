@@ -303,3 +303,32 @@ def test_active_diagnostic_uses_native_float_epe_ene_but_double_basel():
     assert row["EPE"] == f"{float(np.float32(profile.epe[0])):.2f}"
     assert row["BaselEE"] == f"{profile.epe[0]:.2f}"
     assert row["EPE"] != row["BaselEE"]
+
+
+def test_directional_mta_follows_the_required_transfer_and_includes_equality():
+    from ingot.collateral.ore_margin_account import _margin
+
+    terms = NettingSetTerms("A", "EUR", "EUR-EONIA", 100_000., 250_000.,
+                            15_000., 30_000., 0., "FIXED", "1D", "1D", "2W",
+                            14, 0., 0., ("EUR",))
+    marks = np.array([295_000., 295_001., -120_000., -120_001., 250_000., -100_000.])
+    settled = np.array([60_000., 60_000., -50_000., -50_000., 20_000., -20_000.])
+    np.testing.assert_array_equal(_margin(terms, marks, settled, 0.),
+                                  [-15_000., 0., 30_000., 0., -20_000., 0.])
+    # An outstanding receipt also reduces the call that is tested against MTA.
+    assert _margin(terms, -120_000., -50_000., 1.) == 0.
+
+
+def test_foreign_csa_opening_balance_can_survive_a_below_mta_fx_topup():
+    from dataclasses import replace
+    from ingot.collateral.ore_margin_account import replay_margin_account
+
+    zero = NettingSetTerms("A", "USD", "USD-FedFunds", 0., 0., 0., 0.,
+                           0., "FIXED", "1D", "1D", "2W", 14, 0., 0., ("USD",))
+    marks = np.full((2, 1), 160_000.)
+    fx = np.full_like(marks, 0.8)
+    for terms, future in ((zero, 160_000.),
+                          (replace(zero, minimum_transfer_amount_receive=50_000.), 128_000.)):
+        result = replay_margin_account(terms, marks, fx, np.zeros_like(marks),
+                                       np.array([0, 1]), 1, calculation_type="NoLag")
+        assert result[1, 0] == future
