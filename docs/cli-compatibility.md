@@ -29,6 +29,16 @@ launch directory, separate from input data. Python path-only adapters
 (and an explicit `ingot.cli.main([...])` call) still default to the
 source case directory.
 
+CSA files in scoped XVA calculations, exercise, CVA sensitivity and companion
+reports bind the configured local filename under the same resolved Input
+directory. The selected regular file's exact bytes and digest are retained;
+a missing or symlinked CSA is not a reason to inspect sibling XML-directory
+decoys or replace a previously published generation. The legacy Symmetric MPOR
+predecessor/consumer transport requires both entrypoints to be siblings in the
+same configured case Input; alternate layouts are refused before selecting a
+producer or a consumer CSA. The original source-case API remains independent
+of the process working directory.
+
 ## Native command behavior
 
 The pinned ORE executable was built from `bf423b2bfe863914618ff8062a28c58038a0d0ab`
