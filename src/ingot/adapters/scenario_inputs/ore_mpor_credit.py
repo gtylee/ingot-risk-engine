@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
+from ingot.adapters.market_inputs.credit_quote_index import CreditQuoteIndex
 from ingot.adapters.scenario_inputs.ore_mpor_predecessor import OreMporPredecessorRun
 from ingot.errors import UnsupportedInputError
 from ingot.scenario_identity import canonical_day_counter
@@ -81,7 +82,7 @@ def _tenor(value: str) -> ql.Period:
 def _source_hazard_curve(
     *, curve_config_text: str, conventions_text: str, market_text: str,
     asof: date, curve_reference: str, role_configuration: str,
-    role_source_id: str,
+    role_source_id: str, market_index: CreditQuoteIndex | None = None,
 ) -> OreSourceHazardCurve:
     """Build the configured direct hazard-rate curve using QuantLib BackwardFlat."""
     if not curve_reference.startswith("Default/"):
@@ -154,28 +155,11 @@ def _source_hazard_curve(
     if recovery_key != "RECOVERY_RATE/" + prefix.split("/", 1)[1]:
         raise UnsupportedInputError("selected recovery quote does not match the hazard quote identity")
     market_keys = set(quote_keys) | {recovery_key}
-    observed: dict[str, float] = {}
-    for line in market_text.splitlines():
-        row = line.partition("#")[0].split()
-        if not row:
-            continue
-        if len(row) != 3:
-            raise UnsupportedInputError("selected raw market rows must contain date, key and value")
-        raw_date, key, raw_value = row
-        if raw_date != asof.strftime("%Y%m%d") or key not in market_keys:
-            continue
-        try:
-            value = float(raw_value)
-        except ValueError as exc:
-            raise UnsupportedInputError(f"invalid selected hazard market quote {key!r}") from exc
-        if not isfinite(value):
-            raise UnsupportedInputError(f"non-finite selected hazard market quote {key!r}")
-        if key in observed and observed[key] != value:
-            raise UnsupportedInputError(f"conflicting duplicate selected hazard market quote {key!r}")
-        observed[key] = value
-    missing = market_keys - set(observed)
-    if missing:
-        raise UnsupportedInputError(f"selected hazard market quotes are missing: {sorted(missing)}")
+    if market_index is None:
+        market_index = CreditQuoteIndex(market_text.encode(), market_keys, asof, strip_comments=True)
+    elif market_index.asof != asof or market_index.text != market_text:
+        raise UnsupportedInputError("selected hazard quote index differs from source snapshot")
+    observed = market_index.read(market_keys, style="direct")
     recovery = observed[recovery_key]
     if not 0.0 <= recovery < 1.0:
         raise UnsupportedInputError("selected hazard recovery must lie in [0, 1)")
@@ -205,7 +189,7 @@ def _source_hazard_curve(
         "role_source_id": role_source_id,
         "curve_config": sha256(curve_config_text.encode()).hexdigest(),
         "conventions": sha256(conventions_text.encode()).hexdigest(),
-        "market": sha256(market_text.encode()).hexdigest(),
+        "market": market_index.digest,
         "quote_keys": quote_keys,
         "recovery_key": recovery_key,
     }, sort_keys=True).encode()).hexdigest()

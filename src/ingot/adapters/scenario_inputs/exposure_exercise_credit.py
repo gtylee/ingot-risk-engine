@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from ingot.adapters.ore_netting_identity import ore_netting_definitions
+from ingot.adapters.market_inputs.credit_quote_index import CreditQuoteIndex, selected_curve_quote_keys
 
 from ingot.adapters.scenario_inputs.ore_mpor_credit import _source_hazard_curve
 
@@ -72,18 +73,30 @@ def resolve_exercise_credit(assembly, csa: ExerciseCsaSource, netting_sets,
         raw = assembly.source_files[name].read_bytes()
         if sha256(raw).hexdigest() != assembly.source_sha256[name]:
             raise ValueError(f"selected exercise credit source changed: {name}")
-        source[name] = raw.decode("utf-8")
+        source[name] = raw
+    curve_config = source["curveConfigFile"].decode("utf-8")
+    conventions = source["conventionsFile"].decode("utf-8")
+    # The role/source ID is part of published hazard provenance. Share only
+    # exact bindings; aliases with a different source ID remain distinct.
+    bindings = {net: (default_curves.values[counterparties[net]],
+                      default_curves.source_ids[counterparties[net]]) for net in netting_sets}
+    curve_ids = {reference.split("/")[-1] for reference, _ in bindings.values()}
+    keys = selected_curve_quote_keys(ET.fromstring(curve_config).findall(
+        "./DefaultCurves/DefaultCurve"), curve_ids)
+    market_index = CreditQuoteIndex(source["marketDataFile"], keys, assembly.asof, strip_comments=True)
+    market_text = market_index.text
+    resolved = {}
     credits = {}
-    for netting in netting_sets:
-        cp = counterparties[netting]
-        curve = _source_hazard_curve(
-            curve_config_text=source["curveConfigFile"],
-            conventions_text=source["conventionsFile"],
-            market_text=source["marketDataFile"], asof=assembly.asof,
-            curve_reference=default_curves.values[cp],
-            role_configuration=role.selected_configuration,
-            role_source_id=default_curves.source_ids[cp],
-        )
-        credits[netting] = (curve, tuple(curve.survival(day) for day in dates))
+    for netting, binding in bindings.items():
+        if binding not in resolved:
+            reference, source_id = binding
+            curve = _source_hazard_curve(
+                curve_config_text=curve_config, conventions_text=conventions,
+                market_text=market_text, asof=assembly.asof,
+                curve_reference=reference, role_configuration=role.selected_configuration,
+                role_source_id=source_id, market_index=market_index,
+            )
+            resolved[binding] = (curve, tuple(curve.survival(day) for day in dates))
+        credits[netting] = resolved[binding]
     csa.assert_unchanged()
     return credits

@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-from math import isfinite
 from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.market_inputs.credit_quote_index import CreditQuoteIndex
 from ingot.conventions.daycounts import day_counter
 from ingot.credit.bootstrap import (CdsScheduleConvention, CreditSpreadQuote,
                                     SpreadCdsBootstrapSpec)
@@ -25,7 +25,7 @@ class RawCreditInputs(SpreadCdsBootstrapSpec):
 
 def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
                             conventions_xml: str, market_text: str,
-                            obligor: str) -> RawCreditInputs:
+                            obligor: str, market_index: CreditQuoteIndex | None = None) -> RawCreditInputs:
     """Select one named curve from unchanged XML and date-prefixed market rows."""
     if not isinstance(asof, date) or not curve_id or not obligor:
         raise ValueError("asof, curve_id, and obligor are required")
@@ -114,25 +114,12 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
         coupon_day_counter=day_counter(raw_convention["DayCounter"]),
         settles_accrual=bool_fields[0] == "true",
         pays_at_default_time=bool_fields[1] == "true")
-    rows = {}
-    for line in market_text.splitlines():
-        parts = line.split()
-        if not parts or parts[0].startswith("#"):
-            continue
-        if len(parts) != 3:
-            raise ValueError("market row must be date key value")
-        raw_date, key, raw_value = parts
-        if raw_date != asof.strftime("%Y%m%d") or key not in set(quote_keys + [recovery_key]):
-            continue
-        value = float(raw_value)
-        if not isfinite(value):
-            raise ValueError("market quotes must be finite")
-        if key in rows and rows[key] != value:
-            raise ValueError(f"conflicting duplicate market quote {key}")
-        rows[key] = value
-    for key in (*quote_keys, recovery_key):
-        if key not in rows:
-            raise ValueError(f"missing market quote {key}")
+    market_keys = (*quote_keys, recovery_key)
+    if market_index is None:
+        market_index = CreditQuoteIndex(market_text.encode(), set(market_keys), asof)
+    elif market_index.asof != asof or market_index.text != market_text:
+        raise ValueError("selected SpreadCDS quote index differs from source snapshot")
+    rows = market_index.read(market_keys, style="spread")
     recovery = rows[recovery_key]
     if not 0 <= recovery < 1:
         raise ValueError("recovery must be in [0, 1)")
@@ -154,6 +141,6 @@ def parse_spread_cds_inputs(*, asof: date, curve_id: str, curveconfig_xml: str,
         curve_day_count=day_counter(required(curve, "DayCounter")).name(),
         extrapolation=extrapolation_text == "true", recovery=recovery,
         quotes=tuple(quotes), convention=convention,
-        source_digests=tuple((name, sha256(raw.encode()).hexdigest())
+        source_digests=tuple((name, market_index.digest if name == "market" else sha256(raw.encode()).hexdigest())
                              for name, raw in sources),
         convention_id=convention_id, source_quote_keys=tuple(quote_keys))
