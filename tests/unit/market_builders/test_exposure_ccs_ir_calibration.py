@@ -502,8 +502,10 @@ def test_original_ccs_netting_contract_rejects_duplicate_policy_fields(
               for node in xva.findall("./Parameter")}
     csa_filename = params["csaFile"]
     original_csa = (assembly.entrypoint.parent / csa_filename).read_bytes()
-    local_entrypoint = tmp_path / "ore_ccs.xml"
-    local_csa = tmp_path / csa_filename
+    local_input = tmp_path / "Input"
+    local_input.mkdir()
+    local_entrypoint = local_input / "ore_ccs.xml"
+    local_csa = local_input / csa_filename
     local_entrypoint.write_bytes(ore_bytes)
     local_assembly = replace(assembly, entrypoint=local_entrypoint)
 
@@ -527,5 +529,11 @@ def test_original_ccs_netting_contract_rejects_duplicate_policy_fields(
         duplicate.text = conflicting_value
         parent.append(duplicate)
         local_csa.write_bytes(ET.tostring(csa_root, encoding="utf-8"))
-        with pytest.raises(UnsupportedInputError, match="exactly one"):
-            source_netting_contract(local_assembly)
+        if parent_path is None:
+            with pytest.raises(UnsupportedInputError, match="exactly one"):
+                source_netting_contract(local_assembly)
+        elif definition.findtext("ActiveCSAFlag").lower() == "false":
+            assert not source_netting_contract(local_assembly).active_terms
+        else:
+            with pytest.raises(UnsupportedInputError, match="exactly one"):
+                source_netting_contract(local_assembly)

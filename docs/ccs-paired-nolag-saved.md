@@ -154,3 +154,30 @@ fail-closed behaviour for a mismatched lag and StickyDate/BothPay. Set
 `ActualPairBoth/Examples/Case` and `StickyPairNone/Examples/Case` cases, and
 `INGOT_CCS_NOLAG_FLOWS_ORACLE` to the one containing all four native
 payment-mode case trees. Both include `Input` and the native `Output` files.
+
+## Source XML binding
+
+The source CCS XVA adapter binds the CSA filename under configured
+`Setup/inputPath`, consistently with its market and portfolio source files.
+A same-named file beside the entrypoint is not a fallback; missing configured
+CSA input fails before publication. Inactive agreements never consume
+`CSADetails` (absent, empty or legacy populated details are equivalent);
+active agreements still require their strict supported economic fields.
+`cva` and the CSA active flag use the finite pinned ORE boolean vocabulary.
+
+The bounded public NoLag CLI still uses the source-relative case root across
+its other adapters and output publication. Unlike native ORE, it does not
+yet accept relative input/output paths when the working directory differs
+from the inferred case directory. It refuses that combination rather than
+selecting the wrong source. Use explicit absolute Setup paths for separated
+launch and configuration directories, with output contained within the
+configuration's case directory. Other CLI routes and direct APIs retain
+their existing root contract.
+
+An independent regular-grid inactive witness uses the three-trade
+CPTY_A book with CVA and DVA. An inactive agreement's padded, absent and empty
+details produce the same financial CSVs; the side-report CSA source uses the
+same configured input directory and selected-file hash. Inactive adjustment
+mapping must not supply collateral adjustment fields unless an active
+collateral calculation actually selected them. This does not assert exact
+regular-grid raw/net cube rounding parity with ORE.

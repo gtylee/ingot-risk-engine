@@ -50,7 +50,7 @@ def build_original_exposure_ccs_xva(
 ) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
-    This bounded route accepts inactive CSAs with zero MPOR and scoped active
+    This bounded route accepts inactive CSAs and scoped active
     Symmetric stored-default-cube CSA profiles. It returns a diagnostic,
     not a claim of native report or full ORE path numerical parity. Path
     batching bounds the pricing slab (not the fully materialized outputs),

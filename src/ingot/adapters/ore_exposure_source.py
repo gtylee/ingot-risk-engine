@@ -85,6 +85,16 @@ def _configured_file(input_dir: Path, value: str, label: str) -> Path:
     return result.resolve()
 
 
+def resolve_exposure_input_directory(entrypoint: Path, run_root: ET.Element) -> Path:
+    """Resolve the shared exposure input directory."""
+    setup = run_root.find("./Setup")
+    if setup is None:
+        raise ExposureSourceError("ORE Setup is required")
+    configured = Path(_parameter(setup, "inputPath", default="Input"))
+    case_root = entrypoint.parent.parent if entrypoint.parent.name == "Input" else entrypoint.parent
+    return (configured if configured.is_absolute() else case_root / configured).resolve()
+
+
 def resolve_common_source_files(
     entrypoint: Path, run_root: ET.Element,
 ) -> tuple[date, Path, Mapping[str, Path]]:
@@ -96,11 +106,7 @@ def resolve_common_source_files(
         asof = date.fromisoformat(_parameter(setup, "asofDate"))
     except ValueError as exc:
         raise ExposureSourceError("ORE asofDate must be an ISO calendar date") from exc
-    input_value = _parameter(setup, "inputPath", default="Input")
-    case_root = entrypoint.parent.parent if entrypoint.parent.name == "Input" else entrypoint.parent
-    configured_input = Path(input_value)
-    input_dir = (configured_input if configured_input.is_absolute()
-                 else case_root / configured_input).resolve()
+    input_dir = resolve_exposure_input_directory(entrypoint, run_root)
     names = (
         "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
         "portfolioFile", "fixingDataFile", "pricingEnginesFile",
@@ -122,11 +128,7 @@ def resolve_currency_configuration_path(entrypoint: Path, run_root: ET.Element) 
     value = _parameter(setup, "currencyConfiguration", default="")
     if not value:
         return None
-    input_value = _parameter(setup, "inputPath", default="Input")
-    case_root = entrypoint.parent.parent if entrypoint.parent.name == "Input" else entrypoint.parent
-    configured_input = Path(input_value)
-    input_dir = (configured_input if configured_input.is_absolute()
-                 else case_root / configured_input).resolve()
+    input_dir = resolve_exposure_input_directory(entrypoint, run_root)
     return _configured_file(input_dir, value, "currencyConfiguration")
 
 

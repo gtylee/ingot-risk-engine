@@ -8,7 +8,8 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.errors import UnsupportedInputError
-from ingot.reports.ore_request import xva_exposure_profile_flags
+from ingot.reports.ore_request import parse_ore_boolean, xva_exposure_profile_flags
+from ingot.adapters.ore_exposure_source import resolve_exposure_input_directory
 from ingot.reports.inactive_csa_side import (
     InactiveCsaSideReportInputs, render_inactive_csa_side_reports,
 )
@@ -27,7 +28,8 @@ def build_source_inactive_csa_side_reports(
     if not isinstance(assembly, ExposureMarketAssembly):
         raise TypeError("source-bound Exposure market assembly is required")
     assembly.assert_sources_unchanged()
-    request = read_ore_report_request(ET.fromstring(assembly.entrypoint.read_bytes()))
+    raw_root = ET.fromstring(assembly.entrypoint.read_bytes())
+    request = read_ore_report_request(raw_root)
     if request != assembly.report_request:
         raise UnsupportedInputError("side-report analytic flags differ from raw source")
     xva = request.active_by_name.get("xva")
@@ -46,7 +48,7 @@ def build_source_inactive_csa_side_reports(
     csa_file = xva.parameter("csaFile")
     if not csa_file or Path(csa_file).name != csa_file or csa_file in {".",".."}:
         raise UnsupportedInputError("selected CSA source must be a local input filename")
-    path = assembly.entrypoint.parent / csa_file
+    path = resolve_exposure_input_directory(assembly.entrypoint, raw_root) / csa_file
     if path.is_symlink() or not path.is_file():
         raise UnsupportedInputError("selected CSA source must be a regular file")
     text = path.read_bytes()
@@ -62,7 +64,7 @@ def build_source_inactive_csa_side_reports(
         if len(nodes) != 1:
             raise UnsupportedInputError("calculated netting set lacks a unique selected CSA")
         flag = nodes[0].findall("./ActiveCSAFlag")
-        if len(flag) != 1 or (flag[0].text or "").strip().lower() != "false":
+        if len(flag) != 1 or parse_ore_boolean((flag[0].text or "").strip(), "ActiveCSAFlag"):
             raise UnsupportedInputError("active/unresolved CSA cannot use inactive side reports")
         selected[netting] = False
     return render_inactive_csa_side_reports(InactiveCsaSideReportInputs(

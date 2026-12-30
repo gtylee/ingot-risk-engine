@@ -71,6 +71,20 @@ def _ordinary_run_inline(
 ) -> int:
     try:
         root = ET.parse(ore_xml).getroot()
+        # The bounded NoLag route still uses the source-relative case root
+        # throughout its adapters. Do not price an alternate native launch
+        # directory's relative paths against files beside the entrypoint.
+        xva = root.find("./Analytics/Analytic[@type='xva']")
+        if (xva is not None
+                and (xva.findtext("./Parameter[@name='calculationType']") or "").strip() == "NoLag"
+                and xva.findtext("./Parameter[@name='csaFile']")
+                and Path.cwd().resolve() != _case_root(ore_xml)):
+            for key, default in (("inputPath", "Input"), ("outputPath", "Output")):
+                configured = Path(root.findtext(f"./Setup/Parameter[@name='{key}']", default).strip())
+                if not configured.is_absolute():
+                    raise ValueError(
+                        f"CCS NoLag relative Setup {key} requires launching from the ORE case directory; "
+                        "use absolute Setup paths for a separate launch directory")
         listed_sources = _snapshot_ordered_list_sources(Path(ore_xml))
         backend_options = {} if scenario_backend == "numpy" else {"scenario_backend": scenario_backend}
         dispatch = dispatch_ore_capability(

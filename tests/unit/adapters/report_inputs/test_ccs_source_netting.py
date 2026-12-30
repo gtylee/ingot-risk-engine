@@ -12,7 +12,7 @@ from ingot.errors import UnsupportedInputError
 @pytest.fixture
 def source(tmp_path, monkeypatch):
     entrypoint = tmp_path / "ore.xml"
-    entrypoint.write_text("""<ORE><Analytics><Analytic type="xva">
+    entrypoint.write_text("""<ORE><Setup><Parameter name="inputPath">.</Parameter></Setup><Analytics><Analytic type="xva">
       <Parameter name="active">Y</Parameter><Parameter name="baseCurrency">GBP</Parameter>
       <Parameter name="cva">Y</Parameter><Parameter name="exposureProfiles">Y</Parameter>
       <Parameter name="exposureProfilesByTrade">Y</Parameter><Parameter name="csaFile">netting.xml</Parameter>
@@ -168,4 +168,63 @@ def test_source_rejects_enabled_or_ambiguous_initial_margin_analytic(source, val
         ET.SubElement(analytic, "Parameter", name="active").text = value
     root.write(assembly.entrypoint)
     with pytest.raises(UnsupportedInputError, match="initialMargin"):
+        adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("token", ["Y", "YES", "TRUE", "True", "true", "1"])
+def test_native_cva_true_tokens(source, token):
+    assembly, _, _ = source
+    root = ET.parse(assembly.entrypoint)
+    root.find(".//Parameter[@name='cva']").text = token
+    root.write(assembly.entrypoint)
+    assert adapter.source_netting_contract(assembly).params["cva"] == "Y"
+
+
+@pytest.mark.parametrize("token", ["yes", "y", "TrUe", "N", "false", "0"])
+def test_native_cva_invalid_or_disabled(source, token):
+    assembly, _, _ = source
+    root = ET.parse(assembly.entrypoint)
+    root.find(".//Parameter[@name='cva']").text = token
+    root.write(assembly.entrypoint)
+    with pytest.raises(UnsupportedInputError, match="cva|CVA"):
+        adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("mode", ["absent", "empty", "ignored"])
+def test_inactive_csa_details_are_not_consumed(source, mode):
+    assembly, _, definitions = source
+    root = ET.parse(definitions)
+    for node in root.findall("./NettingSet"):
+        details = node.find("./CSADetails")
+        if mode == "absent":
+            node.remove(details)
+        elif mode == "empty":
+            details.clear()
+        else:
+            details.find("MarginPeriodOfRisk").text = "2W"
+        node.find("ActiveCSAFlag").text = "N"
+    root.write(definitions)
+    assert not adapter.source_netting_contract(assembly).active_terms
+    node = root.find("./NettingSet")
+    node.find("ActiveCSAFlag").text = "Y"
+    root.write(definitions)
+    with pytest.raises(UnsupportedInputError):
+        adapter.source_netting_contract(assembly)
+
+
+def test_configured_input_directory_binds_csa_not_xml_neighbour(source):
+    assembly, _, definitions = source
+    path = definitions.parent / "inputs"
+    path.mkdir()
+    intended = path / definitions.name
+    intended.write_bytes(definitions.read_bytes())
+    definitions.write_text("<NettingSetDefinitions/>")
+    tree = ET.parse(assembly.entrypoint)
+    tree.find("./Setup/Parameter[@name='inputPath']").text = "inputs"
+    tree.write(assembly.entrypoint)
+    contract = adapter.source_netting_contract(assembly)
+    assert contract.path == intended
+    assert contract.sha256 == sha256(intended.read_bytes()).hexdigest()
+    intended.unlink()
+    with pytest.raises(UnsupportedInputError, match="configured Setup inputPath"):
         adapter.source_netting_contract(assembly)

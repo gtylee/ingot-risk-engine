@@ -27,8 +27,9 @@ def render_original_exposure_ccs_native_reports(
         for net in run.profiles_by_netting_set:
             net_adjustments[net] = {
                 **{name: run.funding_by_netting_set[net][name] for name in funding_fields},
-                **run.active_collateral_adjustments_by_netting_set.get(
+                **(run.active_collateral_adjustments_by_netting_set.get(
                     net, {"COLVA": 0.0, "CollateralFloor": 0.0})
+                   if run.active_exposure_by_netting_set else {})
             }
     trade_adjustments = {trade: {name: run.funding_by_trade[trade][name]
                                 for name in funding_fields}
