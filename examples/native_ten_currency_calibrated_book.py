@@ -1,6 +1,8 @@
 """Build the 41-contract synthetic, source-calibrated ten-currency book.
 
-Run from the repository root with INGOT installed. The source quote and
+Run from the repository root with INGOT installed:
+    python -m examples.native_ten_currency_calibrated_book
+ The source quote and
 contract inputs live under tests/fixtures/ten_currency_curves/Input; the
 reader-facing construction is shared with the acceptance tests. No ORE
 outputs are consumed. The LGM/credit parameters are illustrative, not fitted

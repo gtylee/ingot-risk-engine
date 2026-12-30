@@ -8,7 +8,7 @@
 | --- | --- |
 | Install INGOT and price a first swap | [First run](../README.md#get-started) · [Release artifacts and optional dependencies](packaging.md) |
 | Price a portfolio or run an XML case | [Native Python API](native-python-api.md) · [XML CLI and report completion](cli-compatibility.md) |
-| Work through an example | [Notebook guide](../notebooks/README.md) |
+| Work through an example | [Standalone example inventory and installed-wheel runner](../examples/README.md) · [Notebook guide](../notebooks/README.md) |
 | Check what has matched native ORE | [Capability matrix, evidence labels and limitations](current-status.md) |
 | Understand or change the engine | [Developer walkthrough](developer-walkthrough.md) · [Architecture](architecture.md) · [Folder ownership](../AGENTS.md) |
 | Check correctness or speed | [Independent validation](validation-infrastructure.md) · [Tests](parallel-unit-tests.md) · [Architecture gate](architecture-gates.md) · [Performance measurements](performance.md) |

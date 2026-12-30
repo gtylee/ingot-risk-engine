@@ -27,7 +27,7 @@ Priced 5 contractual cashflows
 
 **Next example.** Run `python examples/native_python_xva.py` to build curves
 from GBP quotes and inspect CVA, DVA and the effect of a one-basis-point bump.
-[Pricing example](examples/native_python_pricing.py) · [Native API guide](docs/native-python-api.md) · [Worked notebooks](notebooks/README.md)
+[Pricing example](examples/native_python_pricing.py) · [All examples](examples/README.md) · [Native API guide](docs/native-python-api.md) · [Worked notebooks](notebooks/README.md)
 
 **Already have ORE XML?** Try the [included EUR swap case](docs/cli-compatibility.md#try-the-included-eur-swap)
 to produce `npv.csv` and `flows.csv`. For original-report cases, an exit code of

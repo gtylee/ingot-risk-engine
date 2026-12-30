@@ -102,7 +102,11 @@ the historical curve tests. It also runs on manual dispatch and weekly schedule:
   broad optional AAD suite on every pull request.
 
 Before a release, run the full test and notebook checks with the locked
-environments, then run Package smoke. For a release candidate, record the
+environments, then run Package smoke. The [installed example inventory](../examples/README.md)
+includes a serial runner that copies source examples to scratch, refuses
+checkout imports, bounds each process and records actual output. Run the
+appropriate optional lanes with their installed dependencies; an omitted lane
+is not a pass. For a release candidate, record the
 source commit, artifact filenames and SHA-256 hashes. A maintainer may create
 the matching version tag and publish only after reviewing that receipt; this
 workflow does not tag or publish artifacts.
