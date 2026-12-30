@@ -177,11 +177,27 @@ def simulate_cross_asset_paths(
     initial_rate_states: Mapping[str, float],
     initial_fx_spots: Mapping[str, float],
     equity: EquityLgmFactor | None = None,
+    path_start: int = 0,
+    global_path_count: int | None = None,
 ) -> CrossAssetPaths:
-    """Simulate ordered LGM states and FX log spots from explicit initial data."""
-    if (isinstance(path_count, bool) or not isinstance(path_count, int)
-            or path_count <= 0 or path_count > len(stream.path_ids)):
-        raise ValueError("path count must be a positive prefix of the resolved stream")
+    """Simulate ordered LGM states and FX log spots from explicit initial data.
+
+    The default still evaluates the requested prefix at its existing matrix
+    width. An explicit global path count opts into a slab of that full
+    population; preserve the original global GEMM shape independently of
+    the slab width, so BLAS kernel selection cannot quietly perturb the
+    transition arithmetic. The extra workspace is one transition, not a
+    full date-factor-path draw cube.
+    """
+    if global_path_count is None:
+        if path_start != 0:
+            raise ValueError("a non-prefix slab requires its global path count")
+        global_path_count = path_count
+    if (type(path_count) is not int or type(path_start) is not int
+            or type(global_path_count) is not int or path_count <= 0
+            or path_start < 0 or path_start + path_count > global_path_count
+            or global_path_count > len(stream.path_ids)):
+        raise ValueError("requested path slab is outside the global stream population")
     factor_order = spec.factor_order if equity is None else (*spec.factor_order, equity.factor_key)
     if (grid.model_clock != spec.process_clock
             or tuple(stream.model_times) != tuple(grid.model_times)
@@ -210,12 +226,23 @@ def simulate_cross_asset_paths(
         equity.require_model(spec, grid.model_times[-1])
         eq_states = np.full((n_dates, path_count), log(equity.spot), dtype=float)
         eq_model = models[equity.currency]
-    draws = stream.draws(path_count=path_count)
+    draws = stream.draws(path_start=path_start, path_count=path_count)
+    padding = (None if path_count == global_path_count else
+               np.zeros((len(factor_order), global_path_count), dtype=np.float64))
+    slab = slice(path_start, path_start + path_count)
     for step, (start, end) in enumerate(zip(grid.model_times, grid.model_times[1:])):
         moments = cross_asset_transition(spec, start, end, equity=equity)
         covariance = np.asarray(moments.covariance, dtype=float)
         factor = _ore_exact_covariance_factor(covariance)
-        innovations = factor @ draws[step, :factor.shape[1], :]
+        step_draws = draws[step, :factor.shape[1], :]
+        if padding is None:
+            innovations = factor @ step_draws
+        else:
+            # The other columns are independent and their values discarded.
+            # Keep the same contiguous leading dimension, global columns
+            # and matrix shape as the existing full-population BLAS call.
+            padding[:, slab] = step_draws
+            innovations = (factor @ padding)[:, slab]
         for rate_index, currency in enumerate(spec.currencies):
             states[currency][step + 1] = (states[currency][step]
                 + moments.mean[rate_index] + innovations[rate_index])
@@ -233,7 +260,7 @@ def simulate_cross_asset_paths(
             eq_states[step + 1] = (eq_states[step] + moments.mean[-1] + innovations[-1]
                                     + (eq_model.H(end) - eq_model.H(start)) * states[equity.currency][step])
 
-    path_ids = tuple(stream.path_ids[:path_count])
+    path_ids = tuple(stream.path_ids[slab])
     return CrossAssetPaths(grid, spec.measure, factor_order,
         tuple((currency, states[currency]) for currency in spec.currencies),
         tuple((factor.pair, fx_states[factor.pair]) for factor in spec.fx_factors),

@@ -428,3 +428,39 @@ def test_native_lgm_numeraire_formula_is_checked_separately_from_index_curves():
         np.testing.assert_allclose(model.numeraire(time, state, curve), expected,
                                    rtol=2e-15, atol=0.0)
 
+
+
+@pytest.mark.parametrize("count", [1025, 2048])
+@pytest.mark.parametrize("width", [127, 256, 257])
+def test_explicit_global_path_slab_preserves_factor_and_numeraire_bits(count, width):
+    spec = _spec()
+    dates = tuple(ASOF + timedelta(days=round(time * 365.0))
+                  for time in (0.0, .21, .91, 2.15))
+    grid = SimulationGrid(dates, (0.0, .21, .91, 2.15), "ACT/365F")
+    stream = SobolBridgeStream(42, grid.model_times, spec.factor_order,
+                               tuple(range(count)), "domestic_cross_asset")
+    initial = dict(initial_rate_states={currency: 0.0 for currency in spec.currencies},
+                   initial_fx_spots={factor.pair: 1.0 + .1 * index
+                                     for index, factor in enumerate(spec.fx_factors)})
+    full = simulate_cross_asset_paths(spec, grid, stream, count, **initial)
+    models = {code: LGM1F(params) for code, params in spec.rate_params}
+    curves = dict(spec.rate_curves)
+    for start in range(0, count, width):
+        size = min(width, count-start)
+        part = simulate_cross_asset_paths(
+            spec, grid, stream, size, path_start=start, global_path_count=count, **initial)
+        ids = full.path_ids[start:start+size]
+        assert part.path_ids == ids
+        for code in spec.currencies:
+            expected = full.rate(code)
+            actual = part.rate(code)
+            assert actual.tobytes() == expected[:, start:start+size].tobytes()
+            for i, time in enumerate(grid.model_times):
+                expected_n = models[code].numeraire(time, expected[i], curves[code])
+                actual_n = models[code].numeraire(time, actual[i], curves[code])
+                assert actual_n.tobytes() == expected_n[start:start+size].tobytes()
+        for factor in spec.fx_factors:
+            expected = full.fx_log_spot(factor.pair)
+            actual = part.fx_log_spot(factor.pair)
+            assert actual.tobytes() == expected[:, start:start+size].tobytes()
+            assert np.exp(actual).tobytes() == np.exp(expected)[:, start:start+size].tobytes()
