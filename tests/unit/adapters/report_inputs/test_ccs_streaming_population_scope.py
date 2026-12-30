@@ -152,3 +152,31 @@ def test_compact_model_refuses_seed_outside_native_uint32_range():
                              simulation=SimpleNamespace(samples=parsed.process.samples, seed=parsed.process.seed))
     with pytest.raises(UnsupportedInputError, match="resolved IR/FX source identity"):
         validate_compact_model(ET.tostring(root), policy)
+
+
+def test_widened_saved_cube_rejects_extra_family_before_hash_or_read(tmp_path, monkeypatch):
+    from pathlib import Path
+    from ingot.adapters.report_inputs import exposure_ccs_saved_cli as saved
+    source = Path(__file__).resolve().parents[3] / "fixtures/ore_exposure_model/Exposure/Input/simulation_lgm_fixed.xml"
+    contract, policy, paired, scope_xml = _scope()
+    # Use the same known supported metadata/keys and add an uncorrelated
+    # asset declaration that the low-level IR/FX parser would overlook.
+    root = ET.parse(source).getroot()
+    equities = root.find("./CrossAssetModel/Equities")
+    if equities is None:
+        equities = ET.SubElement(root.find("./CrossAssetModel"), "Equities")
+    ET.SubElement(equities, "Name").text = "ExtraEquity"
+    old_market = root.find("./Market")
+    if old_market is not None:
+        root.remove(old_market)
+    root.append(scope_xml.find("./Market"))
+    xml = tmp_path / "simulation.xml"
+    xml.write_bytes(ET.tostring(root))
+    policy.depth = 4
+    policy.simulation.date_grid = SimpleNamespace(close_out_grid=paired)
+    assembly = SimpleNamespace(simulation_source=SimpleNamespace(path=xml))
+    for name in ("_digest", "read_ore_npv_cube", "read_ore_aggregation_scenario_data"):
+        monkeypatch.setattr(saved, name, lambda *a, **kw: pytest.fail("cube accessed before source admission"))
+    with pytest.raises(UnsupportedInputError, match="unsupported factor families"):
+        saved._bind_cubes(tmp_path, {"cubeFile": "cube.csv.gz", "scenarioFile": "scenariodata.csv.gz"},
+                          assembly, contract, policy)
