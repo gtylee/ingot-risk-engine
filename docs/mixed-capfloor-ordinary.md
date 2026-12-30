@@ -84,5 +84,61 @@ The receipt confirms core analytics and active CSA reports; supplemental
 today's-market calibration remains deferred. This witness is limited to these
 term optionlets, source-selected static normal volatility and EUR reporting
 on the symmetric active CSA route. It does not establish generic cap/floor
-XVA, arbitrary collateral currencies, paired ActualDate or cross-platform
-native parity.
+XVA, arbitrary collateral currencies, or cross-platform native parity.
+The separate narrow paired ActualDate witness is described below.
+
+## Paired MPOR source transport
+
+The paired term-option/IRS book uses the common two-week NoLag producer
+and saved-cube consumer. Both default-date deflated PV and closeout-date
+raw PV use native float32 storage. On ActualDate, optionlets and term IRS
+use the same full union-grid fixing history; StickyDate uses the frozen
+default fixing history. Signed flow amounts are grouped by source leg
+before FX conversion and default-date numeraire deflation.
+
+Signed ActualDate transport deliberately excludes short cap/floor and
+collar positions. In pinned ORE, `OREData/ored/portfolio/capfloor.cpp:83`
+applies the long/short multiplier to the instrument while line 519 sets
+`legPayers_` false; `OREAnalytics/orea/engine/valuationcalculator.cpp:153-177`
+does not apply that multiplier to non-OptionWrapper legs. On the
+independent short-floor fixture, native time-zero NPV is negative
+(EUR -42,520.4453), but native signed depth 2 contains positive receipts
+(EUR +3,376.9060 on the first default date, path 1) rather than payments.
+This is not economically correct signed transport. Both the ordinary
+producer and XVA-only consumer reject that scope before publishing;
+the short floor remains available for no-flow BothPay ActualDate or
+NonePay StickyDate valuation. Long single-strike term optionlets with
+known fixings at the default-date payment window remain the bounded
+signed-flow scope.
+
+
+### Fresh pinned-ORE differential (bf423b2)
+
+Each case uses three trades (EUR cap, EUR floor, USD term IRS), eight
+Sobol paths, 32 default/closeout pairs and one shared active EUR cash CSA.
+The directional nonzero EUR thresholds and transfer amounts are preserved.
+
+| Source case | Stored depths | Net CVA (EUR) | Net DVA (EUR) |
+| --- | ---: | ---: | ---: |
+| StickyDate / NonePay (short floor, no flows) | 2 | 228.15 | 248.15 |
+| ActualDate / BothPay (short floor, no flows) | 2 | 225.09 | 219.01 |
+| ActualDate / NonePay (long cap and floor, signed flows) | 4 | 374.97 | 132.55 |
+
+All three cases completed in the installed wheel with raw source fixtures
+shared identically with the native executable. Default-date t0 values
+were exact; maximum absolute deserialised cube discrepancy was
+5.69e-12 EUR (including signed flow depths); all 6,153 raw-cube
+displayed rows matched by key, including depth labels, economically
+signed amounts, and date indexes. All eight other requested XVA report artifacts, including the net cube,
+match byte-for-byte; NPV rows
+match exactly, and all 70 ordinary cashflow rows are matched to their
+field tolerances in each case. Saved XVA-only replay republishes the
+same supported XVA outputs, preserves the original cube and scenario
+files, and returns the existing incomplete-source-report status 255
+rather than claiming unsupported calibration-report parity.
+
+Signed-short ordinary and external saved-replay negative controls
+both refuse before publishing the XVA result; the latter preserves
+existing cube and scenario bytes. These witnesses do not establish
+short/collar signed-flow parity, overnight optionlets, arbitrary CSA
+currencies or time grids, or cross-platform parity.

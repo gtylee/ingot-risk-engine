@@ -9,7 +9,7 @@ from ingot.adapters.ore_netting_identity import UnsupportedNettingIdentityError
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio, _all_cross_currency_swaps,
     _active_analytics, configured_curvebuilding_scope, equity_mixed_xva_candidate,
-    generic_linear_exposure_candidate, has_multiple_portfolio_files,
+    generic_linear_exposure_candidate, has_multiple_portfolio_files, paired_option_capability,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot import errors
@@ -67,6 +67,8 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         selected = select_mpor_cli_capability(source, root)
         if selected:
             return selected
+    if paired := paired_option_capability(product_kinds, analytics, source, root, paths=paths):
+        return paired
     if (product_kinds == {"swap"} and analytics == {"xva"}
             and root.find("./Analytics/Analytic[@type='simulation']") is not None
             and _cross_currency_swap_portfolio(source, root, paths=paths)):

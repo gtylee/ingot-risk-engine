@@ -126,7 +126,7 @@ def test_stored_grid_must_match_typed_source_clock_dates_and_lag():
         policy.validate_cube_grid(xml(), dates)
     source.find("DayCounter").text = policy.simulation.day_counter
     source.find("CloseOutLag").text = "3W"
-    with pytest.raises(UnsupportedInputError, match="paired two-week closeout grid"):
+    with pytest.raises(UnsupportedInputError, match="paired closeout grid"):
         policy.validate_cube_grid(xml(), dates)
 
 
@@ -177,3 +177,154 @@ def test_only_effective_sobol_stream_options_are_compared(sequence):
             policy.validate_cube_grid(ET.tostring(root, encoding="unicode"), dates)
     else:
         policy.validate_cube_grid(ET.tostring(root, encoding="unicode"), dates)
+
+
+@pytest.mark.parametrize("extra", [
+    {"independent_amount_held": 100_000},
+    {"independent_amount_held": -100_000},
+    {"remuneration_spread_pay": .03},
+    {"remuneration_spread_receive": .08},
+])
+def test_paired_actual_date_allows_ia_and_spreads_only_same_eur(extra):
+    params = {"baseCurrency": "EUR", "calculationType": "NoLag"}
+    root, contract = _case(lag="2W", overrides=extra)
+    assert resolve_saved_ccs_replay_policy(
+        root, params, "Y", date(2016, 2, 5), contract).paired
+    for mode, lag, override, calc in (
+        ("StickyDate", "2W", {}, "NoLag"),
+        ("ActualDate", "2W", {"currency": "USD"}, "NoLag"),
+        ("ActualDate", None, {}, "Symmetric"),
+    ):
+        root, contract = _case(mode=mode, lag=lag, overrides=extra | override)
+        with pytest.raises(UnsupportedInputError, match="nonzero fixed independent amount"):
+            resolve_saved_ccs_replay_policy(
+                root, params | {"calculationType": calc}, "N", date(2016, 2, 5), contract)
+
+
+@pytest.mark.parametrize("lag,days,call,post", [("1W", 7, "1W", "1W"), ("3W", 21, "1W", "2W")])
+def test_variable_paired_timing_binds_matching_weekly_grid(lag, days, call, post):
+    root, contract = _case(lag=lag, overrides={
+        "margin_period_days": days, "call_frequency": call, "post_frequency": post})
+    params = {"baseCurrency": "EUR", "calculationType": "NoLag"}
+    policy = resolve_saved_ccs_replay_policy(root, params, "Y", date(2016, 2, 5), contract)
+    assert policy.closeout_lag == lag
+    assert policy.simulation.date_grid.close_out_grid.lag.amount == days // 7
+    ET.SubElement(root.find("Parameters"), "DayCounter").text = policy.simulation.day_counter
+    dates = policy.simulation.date_grid.future_pillars
+    policy.validate_cube_grid(ET.tostring(root, encoding="unicode"), dates)
+    root.find("Parameters/CloseOutLag").text = "2W"
+    with pytest.raises(UnsupportedInputError, match="bound paired closeout grid"):
+        policy.validate_cube_grid(ET.tostring(root, encoding="unicode"), dates)
+    with pytest.raises(UnsupportedInputError, match="matching CSA MPOR"):
+        resolve_saved_ccs_replay_policy(root, params, "Y", date(2016, 2, 5), contract)
+
+
+@pytest.mark.parametrize("controls", [
+    {"post_frequency": "3D"},
+    {"post_frequency": "2W"},
+    {"currency": "USD"},
+    {"minimum_transfer_amount_pay": 1000},
+])
+def test_extended_timing_refuses_unverified_or_beyond_mpor_terms(controls):
+    root, contract = _case(lag="1W", overrides={
+        "margin_period_days": 7, "call_frequency": "1W", "post_frequency": "1W", **controls})
+    with pytest.raises(UnsupportedInputError, match="active CSA timing"):
+        resolve_saved_ccs_replay_policy(root, {"baseCurrency":"EUR", "calculationType": "NoLag"},
+                                        "Y", date(2016, 2, 5), contract)
+
+
+def test_multiple_legal_sets_are_scoped_per_agreement():
+    root, contract = _case(lag="2W")
+    contract.counterparty_by_netting_set["other"] = "same-counterparty"
+    other = SimpleNamespace(**vars(contract.active_terms["net"]))
+    other.minimum_transfer_amount_pay = 30000
+    contract.active_terms["other"] = other
+    params = {"baseCurrency": "EUR", "calculationType": "NoLag"}
+    assert resolve_saved_ccs_replay_policy(root, params, "N", date(2016, 2, 5), contract).paired
+    other.currency = "GBP"
+    with pytest.raises(UnsupportedInputError, match="requires ActualDate"):
+        resolve_saved_ccs_replay_policy(root, params, "N", date(2016, 2, 5), contract)
+
+
+def test_mixed_active_inactive_signed_scope_is_explicit():
+    root, contract = _case(lag="2W")
+    contract.counterparty_by_netting_set["unsecured"] = "other-counterparty"
+    assert resolve_saved_ccs_replay_policy(
+        root, {"baseCurrency": "EUR", "calculationType": "NoLag", "mporCashFlowMode": "WePay"},
+        "Y", date(2016, 2, 5), contract).paired
+    with pytest.raises(UnsupportedInputError, match="require paired NoLag"):
+        resolve_saved_ccs_replay_policy(
+            root, {"baseCurrency": "EUR", "calculationType": "Symmetric"},
+            "N", date(2016, 2, 5), contract)
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("NonePay", (12.0, -12.0)),
+    ("WePay", (20.0, 0.0)),
+    ("TheyPay", (-8.0, -12.0)),
+])
+def test_gap_payment_resolves_each_net_even_when_portfolio_flows_cancel(mode, expected):
+    import numpy as np
+    from ingot.exposure.kernels import NettingAssignments
+    from ingot.adapters.report_inputs.exposure_ccs_mpor_reports import _netting_gap_cashflows
+
+    root, contract = _case(lag="2W")
+    contract.counterparty_by_netting_set["other"] = "other-counterparty"
+    contract.active_terms["other"] = SimpleNamespace(**vars(contract.active_terms["net"]))
+    policy = resolve_saved_ccs_replay_policy(
+        root, {"baseCurrency": "EUR", "calculationType": "NoLag", "mporCashFlowMode": mode},
+        "Y", date(2016, 2, 5), contract)
+    assignments = NettingAssignments(("A", "B", "C"), ("net", "other", "net"))
+    signed = np.array([[[[20., 0.]]], [[[0., -12.]]], [[[0., -8.]]]])
+    assert [_netting_gap_cashflows(signed, assignments, key, policy)[0, 0]
+            for key in ("net", "other")] == list(expected)
+
+
+def test_inactive_net_uses_default_exposure_plus_own_signed_gap():
+    import numpy as np
+    from ingot.adapters.report_inputs.exposure_ccs_mpor_reports import _inactive_gap_marks
+    from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, aggregate_exposures
+    from ingot.scenario_identity import ScenarioIdentity
+
+    days = (date(2016, 2, 5), date(2016, 3, 7))
+    paths = (0, 1)
+    identity = ScenarioIdentity("mixed", "EUR", "EUR", "LGM", days[0], "ACT/365F", paths)
+    cube = DiscountedMarkCube(
+        ("A", "B", "C"), days,
+        np.array([[[10., 100_000_000.], [10., -20.]],
+                  [[5., 30.], [5., 40.]], [[100., 1000.], [100., 2000.]]], dtype=np.float32),
+        "EUR", "ACT/365F", paths, identity)
+    marks = _inactive_gap_marks(cube, NettingAssignments(cube.trade_ids, ("net", "net", "other")),
+                               "net", np.array([[1.25, -30.]]))
+    np.testing.assert_array_equal(marks.values.array[0], [[15., 100_000_031.25], [15., -10.]])
+    profile = aggregate_exposures(marks, NettingAssignments(("net",), ("net",)))["net"]
+    assert profile.epe == (15., 50_000_015.625)
+    assert profile.ene == (0., 5.)
+    import csv
+    from io import StringIO
+    from ingot.reports.ore_cube import stream_ore_net_cube_with_collateral
+
+    report = stream_ore_net_cube_with_collateral(
+        cube, NettingAssignments(cube.trade_ids, ("net", "net", "other")),
+        {"other": SimpleNamespace(stored_exposure=np.array([[7., 8.]]))},
+        inactive_future={"net": marks.values.array[0, :, 1:].T}, closeout_depth=True)
+    rows = list(csv.DictReader(StringIO(b"".join(report.iter_bytes()).decode())))
+    assert [(r["#Id"], r["Depth"], float(r["Value"])) for r in rows] == [
+        ("net", "0", 15.), ("other", "0", 100.),
+        ("net", "0", 100_000_032.), ("net", "0", -10.),
+        ("other", "1", 7.), ("other", "1", 8.),
+    ]
+
+
+@pytest.mark.parametrize("overrides,lag", [
+    ({"independent_amount_held": 100_000}, "2W"),
+    ({"margin_period_days": 7, "call_frequency": "1W", "post_frequency": "1W"}, "1W"),
+])
+def test_crossed_new_multi_net_controls_remain_explicitly_unverified(overrides, lag):
+    root, contract = _case(lag=lag, overrides=overrides)
+    contract.counterparty_by_netting_set["other"] = "other-counterparty"
+    contract.active_terms["other"] = SimpleNamespace(**vars(contract.active_terms["net"]))
+    with pytest.raises(UnsupportedInputError, match="requires one non-option netting set"):
+        resolve_saved_ccs_replay_policy(
+            root, {"baseCurrency": "EUR", "calculationType": "NoLag"},
+            "Y", date(2016, 2, 5), contract)

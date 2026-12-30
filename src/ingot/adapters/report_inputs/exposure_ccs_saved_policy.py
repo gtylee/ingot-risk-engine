@@ -5,6 +5,7 @@ from typing import Literal, Mapping, cast
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import SourceCCSNettingContract
+from ingot.adapters.scenario_inputs.exposure_paired_option_book import ExposurePairedOptionBook
 from ingot.collateral.gap_types import MporCashFlowMode
 from ingot.conventions.calendars import resolve_calendar
 from ingot.errors import UnsupportedInputError
@@ -18,6 +19,26 @@ MporMode = Literal["ActualDate", "StickyDate"]
 _GRID_FIELDS = ("Grid", "Samples", "Seed", "Sequence")
 _SOBOL_BRIDGES = {"SobolBrownianBridge", "Burley2020SobolBrownianBridge"}
 _SOBOL_SEQUENCES = _SOBOL_BRIDGES | {"Sobol"}
+_PAIRED_WEEK_LAGS = {"1W": 7, "2W": 14, "3W": 21}
+_VERIFIED_FREQUENCIES = {"1D": 1, "1W": 7, "2W": 14}
+
+
+def _validate_active_ccs_timing(terms, mpor_mode: str, currency: str) -> None:
+    # The previously witnessed two-week daily timing remains valid with the
+    # other already supported CSA terms. New schedules get a narrower gate
+    # rather than claiming parity for previously untested crossed controls.
+    if terms.margin_period_days == 14 and terms.call_frequency == terms.post_frequency == "1D":
+        return
+    frequencies = tuple(_VERIFIED_FREQUENCIES.get(f)
+                        for f in (terms.call_frequency, terms.post_frequency))
+    if (terms.margin_period_days not in _PAIRED_WEEK_LAGS.values()
+            or any(days is None or days > terms.margin_period_days for days in frequencies)
+            or mpor_mode != "ActualDate" or terms.currency != currency
+            or any((terms.threshold_pay, terms.threshold_receive, terms.minimum_transfer_amount_pay,
+                    terms.minimum_transfer_amount_receive, terms.independent_amount_held,
+                    terms.remuneration_spread_pay, terms.remuneration_spread_receive))):
+        raise UnsupportedInputError(
+            "active CSA timing requires supported one-to-three-week ActualDate cash settlement")
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,10 +96,11 @@ class SavedCcsReplayPolicy:
         stored_lag = node.findtext("./Parameters/CloseOutLag")
         if self.paired:
             closeout_grid = grid.close_out_grid
-            if (self.closeout_lag != "2W" or stored_lag != "2W" or closeout_grid is None
+            if (self.closeout_lag not in _PAIRED_WEEK_LAGS
+                    or stored_lag != self.closeout_lag or closeout_grid is None
                     or closeout_grid.mode != self.mpor_mode or self.simulation.grid.kind != "uniform"
                     or any(close <= valuation for valuation, close in closeout_grid.valuation_to_close_out)):
-                raise UnsupportedInputError("saved CCS NoLag requires the bound paired two-week closeout grid")
+                raise UnsupportedInputError("saved CCS NoLag requires the bound paired closeout grid")
         elif any(lag not in (None, "", "0D", "0W") for lag in (self.closeout_lag, stored_lag)):
             raise UnsupportedInputError("saved CCS stored-default mode requires an unpaired grid")
         if self.simulation.day_counter != "Actual/Actual (ISDA)":
@@ -104,24 +126,42 @@ def resolve_saved_ccs_replay_policy(
 
     currency = params["baseCurrency"]
     if contract.active_terms:
-        terms, *other = contract.active_terms.values()
-        if (other or len(contract.counterparty_by_netting_set) != 1
-                or terms.call_frequency != "1D" or terms.post_frequency != "1D"
-                or terms.margin_period_days != 14
-                or calculation_type not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA", "NoLag"}
-                or any((terms.independent_amount_held,
-                        terms.remuneration_spread_pay, terms.remuneration_spread_receive))):
-            raise UnsupportedInputError("active CSA is not supported outside single daily two-week cash settlement")
-        if calculation_type == "NoLag":
-            nonzero_terms = any((terms.threshold_pay, terms.threshold_receive,
-                                 terms.minimum_transfer_amount_pay,
-                                 terms.minimum_transfer_amount_receive))
-            extended = terms.currency != currency or nonzero_terms
-            if extended and (mpor_mode != "ActualDate" or currency != "EUR"
-                             or terms.currency not in {"EUR", "USD"}):
+        nets = set(contract.counterparty_by_netting_set)
+        active = set(contract.active_terms)
+        if active - nets:
+            raise UnsupportedInputError("active CSA terms must belong to source netting sets")
+        if len(nets) > 1 and calculation_type != "NoLag":
+            raise UnsupportedInputError("multiple netting sets with active CSA require paired NoLag")
+        if calculation_type not in {"Symmetric", "AsymmetricCVA", "AsymmetricDVA", "NoLag"}:
+            raise UnsupportedInputError("unsupported active CSA calculation type")
+        option_book = isinstance(getattr(contract, "book", None), ExposurePairedOptionBook)
+        for terms in contract.active_terms.values():
+            nonzero_ia_or_spreads = any((terms.independent_amount_held,
+                                        terms.remuneration_spread_pay,
+                                        terms.remuneration_spread_receive))
+            if nonzero_ia_or_spreads and (calculation_type != "NoLag" or mpor_mode != "ActualDate"
+                                         or currency != "EUR" or terms.currency != currency):
                 raise UnsupportedInputError(
-                    "paired NoLag with foreign collateral or nonzero thresholds/MTAs "
-                    "requires ActualDate with EUR reporting and an EUR or USD CSA")
+                    "nonzero fixed independent amount or remuneration spreads require "
+                    "paired ActualDate NoLag and an EUR cash CSA with EUR reporting")
+            extended_timing = not (terms.margin_period_days == 14
+                                   and terms.call_frequency == terms.post_frequency == "1D")
+            if (len(nets) > 1 or option_book) and (extended_timing or nonzero_ia_or_spreads):
+                raise UnsupportedInputError("extended timing or IA/spreads requires one non-option netting set")
+            if option_book and (len(nets) != 1 or terms.currency != currency or currency != "EUR"):
+                raise UnsupportedInputError("paired option book requires one EUR cash agreement")
+            _validate_active_ccs_timing(terms, mpor_mode, currency)
+            if calculation_type == "NoLag":
+                nonzero_terms = any((terms.threshold_pay, terms.threshold_receive,
+                                     terms.minimum_transfer_amount_pay,
+                                     terms.minimum_transfer_amount_receive))
+                extended = terms.currency != currency or nonzero_terms
+                option_sticky = option_book and mpor_mode == "StickyDate"
+                if extended and not option_sticky and (mpor_mode != "ActualDate" or currency != "EUR"
+                                 or terms.currency not in {"EUR", "USD"}):
+                    raise UnsupportedInputError(
+                        "paired NoLag with foreign collateral or nonzero thresholds/MTAs "
+                        "requires ActualDate with EUR reporting and an EUR or USD CSA")
     elif flow_flag == "Y" or {"calculationType", "MporMode", "mporCashFlowMode"} & params.keys():
         raise UnsupportedInputError("saved CCS collateral controls require an active agreement")
 
@@ -137,6 +177,12 @@ def resolve_saved_ccs_replay_policy(
     simulation = parse_simulation_xml(grid_source, valuation_date=asof).parameters
     if simulation is None:
         raise UnsupportedInputError("saved CCS replay requires a simulation date grid")
+    if calculation_type == "NoLag":
+        lag = raw_parameters.findtext("CloseOutLag")
+        if (lag not in _PAIRED_WEEK_LAGS or any(terms.margin_period_days != _PAIRED_WEEK_LAGS[lag]
+                                                for terms in contract.active_terms.values())
+                or (mpor_mode == "StickyDate" and lag != "2W")):
+            raise UnsupportedInputError("saved CCS NoLag requires the bound paired closeout grid and matching CSA MPOR")
     return SavedCcsReplayPolicy(
         calculation_type=cast(CalculationType | None, calculation_type),
         mpor_mode=cast(MporMode, mpor_mode), payment=payment, store_flows=flow_flag == "Y",

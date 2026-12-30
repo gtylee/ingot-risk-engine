@@ -14,6 +14,9 @@ from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_serie
 from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import allocation_controls
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio, compile_exposure_swap_portfolio
+from ingot.adapters.scenario_inputs.exposure_paired_option_book import (
+    ExposurePairedOptionBook, compile_paired_option_book,
+)
 from ingot.errors import UnsupportedInputError
 from ingot.collateral.ore_request_types import NettingSetTerms
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
@@ -36,7 +39,7 @@ class SourceCCSNettingContract:
     path: Path
     sha256: str
     params: Mapping[str, str]
-    book: ExposureSwapPortfolio
+    book: ExposureSwapPortfolio | ExposurePairedOptionBook
     counterparty_by_netting_set: Mapping[str, str]
     active_terms: Mapping[str, NettingSetTerms]
 
@@ -115,7 +118,10 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
             raise UnsupportedInputError("CCS netting source must resolve under configured Setup inputPath")
         raw_netting = path.read_bytes()
         netting_root = ET.fromstring(raw_netting)
-        book = compile_exposure_swap_portfolio(assembly)
+        book = (compile_paired_option_book(assembly)
+                if saved_cube_consumer and params.get("calculationType") == "NoLag"
+                and set(assembly.product_types) == {"CapFloor", "Swap"}
+                else compile_exposure_swap_portfolio(assembly))
         counterparties = {}
         for cp, net in book.bindings.values():
             if counterparties.setdefault(net, cp) != cp:

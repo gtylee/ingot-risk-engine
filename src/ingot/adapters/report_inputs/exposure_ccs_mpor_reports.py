@@ -9,6 +9,7 @@ from ingot.adapters.report_inputs.exposure_ccs_mpor_collateral import bind_ccs_m
 from ingot.adapters.report_inputs.exposure_ccs_saved_policy import SavedCcsReplayPolicy
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import build_active_csa_mpor_netting_result
+from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 from ingot.collateral.active_adjustments import active_collateral_increments
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import (
@@ -63,8 +64,35 @@ def bind_paired_closeout(default: DiscountedMarkCube, raw: TradeMarkCube,
                               raw.path_ids, raw.identity)
 
 
+def _netting_gap_cashflows(flows, assignments: NettingAssignments, label: str,
+                           policy: SavedCcsReplayPolicy):
+    """Select signed flow depths by legal set before applying the payment mode."""
+    if not policy.applies_gap_flows or policy.payment == "BothPay":
+        return None
+    members = [i for i, netting in enumerate(assignments.netting_sets) if netting == label]
+    if not members:
+        raise UnsupportedInputError("CCS MPOR cashflows require an assigned netting set")
+    selected = flows
+    if selected is not None and len(members) != len(assignments.netting_sets):
+        selected = selected[members[0]:members[0]+1] if len(members) == 1 else selected[members]
+    return gap_cashflows_from_signed_depths(selected, policy.payment)
+
+
+def _inactive_gap_marks(cube: DiscountedMarkCube, assignments: NettingAssignments,
+                        label: str, gap: np.ndarray) -> DiscountedMarkCube:
+    """Inactive paired exposure uses default marks plus that legal net's gap."""
+    members = [i for i, netting in enumerate(assignments.netting_sets) if netting == label]
+    values = (cube.values.array[members[0]].astype(np.float64, copy=True) if len(members) == 1
+              else np.sum(cube.values.array[members], axis=0, dtype=np.float64))
+    if gap.shape != values[:, 1:].T.shape:
+        raise UnsupportedInputError("inactive net gap does not match the source cube axes")
+    values[:, 1:] += gap.T
+    return DiscountedMarkCube((label,), cube.dates, values[None, ...], cube.currency,
+                              cube.clock_id, cube.path_ids, cube.identity)
+
+
 def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
-                            policy: SavedCcsReplayPolicy, gap):
+                            policy: SavedCcsReplayPolicy):
     params = contract.params
     cube, scenarios, flows = inputs.default, inputs.scenarios, inputs.flows
     book = contract.book
@@ -73,8 +101,20 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
     # Active CSA profiles come from collateralised closeout, not unsecured marks.
     inactive = tuple(label for label in dict.fromkeys(assignments.netting_sets)
                      if label not in contract.active_terms)
-    net = (aggregate_exposures(cube, assignments, quantile=quantile, netting_sets=inactive)
-           if inactive else {})
+    net, inactive_future, ordinary_inactive = {}, {}, []
+    for label in inactive:
+        gap = _netting_gap_cashflows(flows, assignments, label, policy) if contract.active_terms else None
+        if gap is None:
+            ordinary_inactive.append(label)
+            continue
+        marks = _inactive_gap_marks(cube, assignments, label, gap)
+        net[label] = aggregate_exposures(marks, NettingAssignments((label,), (label,)),
+                                         quantile=quantile)[label]
+        if params.get("netCubeOutputFile"):
+            inactive_future[label] = marks.values.array[0, :, 1:].T
+    if ordinary_inactive:
+        net.update(aggregate_exposures(cube, assignments, quantile=quantile,
+                                       netting_sets=tuple(ordinary_inactive)))
     trade = aggregate_exposures(cube, NettingAssignments(cube.trade_ids, cube.trade_ids), quantile=quantile)
     own = params.get("dvaName")
     names = set(contract.counterparty_by_netting_set.values())
@@ -106,6 +146,7 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
     for label, terms in contract.active_terms.items():
         assert policy.calculation_type is not None
         ledger, numeraires = bind_ccs_mpor_collateral_inputs(assembly, cube, scenarios, terms, inputs.scenario_sha256)
+        gap = _netting_gap_cashflows(flows, assignments, label, policy)
         result = build_active_csa_mpor_netting_result(
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],
             quantile=quantile, calculation_type=policy.calculation_type,
@@ -119,6 +160,14 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         collateral[label], companion = render_active_csa_side_reports(
             label, dates, exposure.expected_collateral[1:], *increments, native_ties=inputs.closeout is not None)
         side_reports.update(companion)
+    if active:
+        zero = (0.0,) * (len(dates) - 1)
+        for label in inactive:
+            # An explicitly inactive agreement has no future VM or collateral
+            # adjustments, even if other agreements in the run are active.
+            collateral[label], companion = render_active_csa_side_reports(
+                label, dates, zero, zero, zero, native_ties=inputs.closeout is not None)
+            side_reports.update(companion)
     adjustments = ("CVA", *(("DVA",) if own else ()), *(("COLVA", "CollateralFloor") if active else ()))
     report_inputs = NativeInactiveCsaXvaReportInputs(
         discounted_cube=cube, assignments=assignments,
@@ -148,7 +197,8 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         raw = stream_ore_paired_raw_cube(
             cube, inputs.raw_closeout, assignments, native_ties=True, future_cashflow_depths=flows)
     if active and want_net:
-        netted = stream_ore_net_cube_with_collateral(cube, assignments, active, native_ties=True)
+        netted = stream_ore_net_cube_with_collateral(
+            cube, assignments, active, native_ties=True, inactive_future=inactive_future)
     for param, report in (("rawCubeOutputFile", raw), ("netCubeOutputFile", netted)):
         if params.get(param):
             name = ccs_report_filename(params[param])

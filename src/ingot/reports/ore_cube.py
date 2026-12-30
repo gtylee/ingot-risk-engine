@@ -183,26 +183,32 @@ def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
 
 def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
                                        assignments: NettingAssignments,
-                                       active_exposures, *, closeout_depth=False, native_ties=False) -> ReportChunks:
+                                       active_exposures, *, closeout_depth=False, native_ties=False,
+                                       inactive_future=None) -> ReportChunks:
     """Stream ORE's netted cube, substituting computed active-CSA exposure.
 
     The native netted cube contains the post-VM, post-MPOR net exposure for
-    active agreements and the ordinary summed NPVs for inactive agreements.
+    active agreements and summed default NPVs (plus paired signed gaps when
+    supplied) for inactive agreements.
     Its as-of values remain the uncollateralised net NPV.
     """
     values = _stored_matrix(cube)
     if assignments.trade_ids != cube.trade_ids:
         raise ValueError("cube netting assignments differ from stored trade identities")
     nets = tuple(sorted(set(assignments.netting_sets)))
+    inactive = inactive_future or {}
+    if set(inactive) - set(nets) or set(inactive) & set(active_exposures):
+        raise ValueError("inactive net exposures must match distinct source netting sets")
     net_values = []
     for net in nets:
         members = [i for i, label in enumerate(assignments.netting_sets) if label == net]
         raw = np.sum(values[members], axis=0, dtype=float).astype(np.float32)
         active = active_exposures.get(net)
-        if active is not None:
-            path_values = np.asarray(active.stored_exposure, dtype=np.float32).T
+        future = active.stored_exposure if active is not None else inactive.get(net)
+        if future is not None:
+            path_values = np.asarray(future, dtype=np.float32).T
             if path_values.shape != (len(cube.path_ids), len(cube.dates) - 1):
-                raise ValueError("active net exposure does not match the source cube axes")
+                raise ValueError("net exposure does not match the source cube axes")
             raw[:, 1:] = path_values
         net_values.append(raw)
     net_values = np.frombuffer(np.stack(net_values).tobytes(), dtype=np.float32).reshape(

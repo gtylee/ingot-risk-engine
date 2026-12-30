@@ -89,34 +89,47 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
     def omitted(name, analytic):
         artifacts.append(_artifact(name, analytic, (), status="NOT_REQUESTED", requested=False))
 
-    book = compile_exposure_swap_portfolio(assembly)
-    ordinary_include = payment_controls.ordinary_include_payment_date
-    if ordinary_include:
-        require_fixed_asof_principal_scope(assembly, book)
-    asof_rows = (asof_principal_report_rows(assembly, book)
-                 if payment_controls.cashflow_include_past and not ordinary_include else ())
-    population = build_original_exposure_ccs_reports(source, market=assembly, book=book.cross_currency,
-                                                       include_asof_principal=ordinary_include)
-    local = price_local_exposure_swaps(assembly, book.ordinary)
-    npvs = (*ccs_npv_rows(assembly, book.cross_currency, population.diagnostic), *local.npv)
-    if {row.trade_id for row in npvs} != set(book.trade_ids):
-        raise ValueError("ordinary swap pricing did not resolve every portfolio trade")
-    ordinary = {**population.diagnostic.npv_base, **{row.trade_id: row.npv_base for row in local.npv}}
-    npv_name = active["npv"].output_file("npv.csv")
-    publish("npv", "npv", {npv_name: render_ore_npv_report(
-        sorted(npvs, key=lambda row: row.trade_id), number_format=OreNpvNumberFormat.SOURCE_FIXED)})
-    if (active["npv"].parameter("additionalResults") or "N").upper() == "Y":
-        publish("additional_results", "npv", {"additional_results.csv": render_native_additional_results(
-            (*population.additional_results, *local.additional_results), precision=population.additional_results_precision)})
+    paired_options = (set(assembly.product_types) == {"CapFloor", "Swap"}
+                      and active.get("xva") is not None
+                      and active["xva"].parameter("calculationType") == "NoLag")
+    if paired_options:
+        from ingot.adapters.report_inputs.exposure_heterogeneous_ordinary import (
+            build_heterogeneous_ordinary_artifacts,
+        )
+        ordinary_reports, statuses, _ = build_heterogeneous_ordinary_artifacts(assembly)
+        if not all(status["status"] == "COMPLETE" for status in statuses):
+            raise ValueError("paired option book requires complete ordinary reports")
+        reports.update(ordinary_reports)
+        artifacts.extend(statuses)
     else:
-        omitted("additional_results", "npv")
-    if "cashflow" in active:
-        publish("cashflows", "cashflow", {active["cashflow"].output_file("flows.csv"):
-            render_ore_cashflow_report(sorted((*population.cashflows, *local.cashflows, *asof_rows),
-                key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no)),
-                number_format=OreCashflowNumberFormat.SOURCE_FIXED)})
-    else:
-        omitted("cashflows", "cashflow")
+        book = compile_exposure_swap_portfolio(assembly)
+        ordinary_include = payment_controls.ordinary_include_payment_date
+        if ordinary_include:
+            require_fixed_asof_principal_scope(assembly, book)
+        asof_rows = (asof_principal_report_rows(assembly, book)
+                     if payment_controls.cashflow_include_past and not ordinary_include else ())
+        population = build_original_exposure_ccs_reports(source, market=assembly, book=book.cross_currency,
+                                                           include_asof_principal=ordinary_include)
+        local = price_local_exposure_swaps(assembly, book.ordinary)
+        npvs = (*ccs_npv_rows(assembly, book.cross_currency, population.diagnostic), *local.npv)
+        if {row.trade_id for row in npvs} != set(book.trade_ids):
+            raise ValueError("ordinary swap pricing did not resolve every portfolio trade")
+        ordinary = {**population.diagnostic.npv_base, **{row.trade_id: row.npv_base for row in local.npv}}
+        npv_name = active["npv"].output_file("npv.csv")
+        publish("npv", "npv", {npv_name: render_ore_npv_report(
+            sorted(npvs, key=lambda row: row.trade_id), number_format=OreNpvNumberFormat.SOURCE_FIXED)})
+        if (active["npv"].parameter("additionalResults") or "N").upper() == "Y":
+            publish("additional_results", "npv", {"additional_results.csv": render_native_additional_results(
+                (*population.additional_results, *local.additional_results), precision=population.additional_results_precision)})
+        else:
+            omitted("additional_results", "npv")
+        if "cashflow" in active:
+            publish("cashflows", "cashflow", {active["cashflow"].output_file("flows.csv"):
+                render_ore_cashflow_report(sorted((*population.cashflows, *local.cashflows, *asof_rows),
+                    key=lambda row: (row.trade_id, row.leg_no, row.cashflow_no)),
+                    number_format=OreCashflowNumberFormat.SOURCE_FIXED)})
+        else:
+            omitted("cashflows", "cashflow")
 
     if "curves" in active:
         coverage = inspect_original_curves_report(assembly)
@@ -180,7 +193,7 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
             paired.assert_sources_unchanged()
             return CcsCliManifest(
                 tuple(active), MappingProxyType(reports), tuple(artifacts), True,
-                f"source-owned paired {mode} 2W NoLag CCS MPOR; {paired.policy.payment.value}"
+                f"source-owned paired {mode} {paired.policy.closeout_lag} NoLag CCS MPOR; {paired.policy.payment.value}"
                 + (" with stored flows" if paired.policy.store_flows else " without stored flows"))
         try:
             run = build_original_exposure_ccs_xva(source, market=assembly, scenario_backend=scenario_backend)
