@@ -126,6 +126,8 @@ def resolve_saved_ccs_replay_policy(
                 or payment != MporCashFlowMode.NONE_PAY or flow_flag != "N"))):
         raise UnsupportedInputError("unsupported saved CCS MPOR flow storage or payment mode")
 
+    if params.get("collateralBalancesFile") and mpor_mode != "ActualDate":
+        raise UnsupportedInputError("opening collateral requires paired ActualDate NoLag")
     currency = params["baseCurrency"]
     if contract.active_terms:
         nets = set(contract.counterparty_by_netting_set)

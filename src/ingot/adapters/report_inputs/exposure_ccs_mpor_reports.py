@@ -152,6 +152,7 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],
             quantile=quantile, calculation_type=policy.calculation_type,
             closeout_cube=inputs.closeout, gap_cashflows=gap, native_credit=True,
+            opening_vm=contract.opening_balances.get(label),
         )
         exposure = active[label] = result.exposure
         assert result.native_credit is not None

@@ -14,7 +14,7 @@ from pathlib import Path
 import json
 import xml.etree.ElementTree as ET
 
-from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
 from ingot.adapters.scenario_inputs.active_csa_mpor_types import (
     ActiveCsaMporNettingResult, ActiveCsaMporSourceRun,
 )
@@ -56,6 +56,7 @@ def build_active_csa_mpor_netting_result(
     closeout_cube: DiscountedMarkCube | None = None,
     gap_cashflows=None,
     native_credit: bool = False,
+    opening_vm: OpeningVariationMargin | None = None,
 ) -> ActiveCsaMporNettingResult:
     """Apply source Symmetric default-cube/lagged-VM semantics to one net.
 
@@ -88,7 +89,7 @@ def build_active_csa_mpor_netting_result(
     exposure = ore_symmetric_default_exposure(
         cube, assignments, terms, remuneration,
         maturity=maturity, quantile=quantile, calculation_type=calculation_type,
-        closeout_cube=closeout_cube, gap_cashflows=gap_cashflows,
+        closeout_cube=closeout_cube, gap_cashflows=gap_cashflows, opening_vm=opening_vm,
     )
     # The stored symmetric exposure is already deflated at each default date.
     # Use the common credit kernel without applying another numeraire factor.

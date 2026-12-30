@@ -17,7 +17,8 @@ from ingot.adapters.scenario_inputs.exposure_paired_option_book import (
     ExposurePairedOptionBook, compile_paired_option_book,
 )
 from ingot.errors import UnsupportedInputError
-from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
+from ingot.adapters.source_binding import BoundSourceFile
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
 from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.exposure.closeout import DefaultProbabilityIncrements
@@ -41,14 +42,51 @@ class SourceCCSNettingContract:
     book: ExposureSwapPortfolio | ExposurePairedOptionBook
     counterparty_by_netting_set: Mapping[str, str]
     active_terms: Mapping[str, NettingSetTerms]
+    opening_balances: Mapping[str, OpeningVariationMargin]
+    opening_balance_source: BoundSourceFile | None
+
+    def assert_sources_unchanged(self) -> None:
+        if self.path.is_symlink() or sha256(self.path.read_bytes()).hexdigest() != self.sha256:
+            raise UnsupportedInputError("CCS netting source changed during calculation")
+        source = self.opening_balance_source
+        if source is not None and (source.path.is_symlink() or source.path.read_bytes() != source.contents):
+            raise UnsupportedInputError("CCS opening collateral source changed during calculation")
 
     def __post_init__(self):
         mappings = dict(self.counterparty_by_netting_set)
         if set(mappings.items()) != {(net, cp) for cp, net in self.book.bindings.values()}:
             raise UnsupportedInputError("CCS netting assignment must bind each set to one counterparty")
         object.__setattr__(self, "active_terms", MappingProxyType(dict(self.active_terms)))
+        object.__setattr__(self, "opening_balances", MappingProxyType(dict(self.opening_balances)))
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
         object.__setattr__(self, "counterparty_by_netting_set", MappingProxyType(mappings))
+
+
+def _read_opening_balances(source: BoundSourceFile, active_terms: Mapping[str, NettingSetTerms],
+                           currency: str) -> dict[str, OpeningVariationMargin]:
+    root = ET.fromstring(source.contents)
+    if root.tag != "CollateralBalances" or root.attrib or not len(root):
+        raise UnsupportedInputError("opening collateral requires nonempty CollateralBalances XML")
+    balances = {}
+    for row in root:
+        fields = {field.tag: (field.text or "").strip() for field in row}
+        if (row.tag != "CollateralBalance" or row.attrib
+                or len(row) != 4 or any(field.attrib or len(field) for field in row)
+                or set(fields) != {"NettingSetId", "Currency", "InitialMargin", "VariationMargin"}):
+            raise UnsupportedInputError("opening collateral requires one explicit VM and zero IM per row")
+        net = fields["NettingSetId"]
+        terms = active_terms.get(net)
+        if (net in balances or terms is None or currency != terms.currency
+                or currency != fields["Currency"]):
+            raise UnsupportedInputError(
+                "opening collateral must match a unique active netting set in the reporting and CSA currency")
+        try:
+            if float(fields["InitialMargin"]) != 0.:
+                raise ValueError("nonzero IM")
+            balances[net] = OpeningVariationMargin(net, currency, float(fields["VariationMargin"]))
+        except ValueError as exc:
+            raise UnsupportedInputError("opening collateral requires finite VM and zero IM") from exc
+    return balances
 
 
 def reject_unsupported_ccs_margin_credit(root: ET.Element, params: Mapping[str, str]) -> None:
@@ -93,8 +131,7 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                 or params.get("cvaSensi", "N") != "N"
                 or any(params.get(key, "N") != "N" for key in (
                     "flipViewXVA", "fullInitialCollateralisation", "exposureProfilesUseCloseOutValues",
-                    "useDoublePrecisionCubes", "mva", "kva"))
-                or params.get("collateralBalancesFile")):
+                    "useDoublePrecisionCubes", "mva", "kva"))):
             raise UnsupportedInputError("unsupported CCS XVA allocation, IM, dynamic credit or sensitivity controls")
         allocation_controls(params)
         if params.get("dva", "N") not in {"Y", "N"} or params.get("fva", "N") not in {"Y", "N"}:
@@ -155,7 +192,7 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                 if (terms.remuneration_index not in aggregation_indices
                         or (terms.currency != base and terms.currency not in aggregation_currencies)):
                     raise UnsupportedInputError("source aggregation is missing the selected CSA index or FX")
-        if active_terms and (params.get("collateralBalancesFile") or params.get("cvaSensi", "N") != "N"
+        if active_terms and (params.get("cvaSensi", "N") != "N"
                              or (params.get("MporMode", "ActualDate") != "ActualDate"
                                  and not (saved_cube_consumer and params.get("calculationType") == "NoLag"
                                           and params.get("MporMode") == "StickyDate"))
@@ -165,10 +202,19 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                                  and (assembly.report_request.active_by_name.get("simulation") is None
                                       or assembly.report_request.active_by_name["simulation"].parameter(
                                           "storeFlows", "N") != "Y"))):
-            raise UnsupportedInputError("unsupported active CSA opening collateral, sensitivity, or MPOR mode")
+            raise UnsupportedInputError("unsupported active CSA sensitivity or MPOR mode")
         if path.is_symlink() or not path.is_file() or path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")
-        return SourceCCSNettingContract(path, bound.sha256, params, book, counterparties, active_terms)
+        balances, balance_source = {}, None
+        if reference := params.get("collateralBalancesFile"):
+            if not saved_cube_consumer or params.get("calculationType") != "NoLag" or not active_terms:
+                raise UnsupportedInputError("opening collateral requires paired ActualDate NoLag with active CSA")
+            balance_source = bind_ore_csa_source(
+                assembly.entrypoint, root, reference, paths=getattr(assembly, "run_paths", None),
+                label="opening collateral source")
+            balances = _read_opening_balances(balance_source, active_terms, base)
+        return SourceCCSNettingContract(
+            path, bound.sha256, params, book, counterparties, active_terms, balances, balance_source)
     except (OSError, ET.ParseError, OreReportRequestError) as exc:
         raise UnsupportedInputError(f"cannot resolve original CCS XVA source: {exc}") from exc
 
