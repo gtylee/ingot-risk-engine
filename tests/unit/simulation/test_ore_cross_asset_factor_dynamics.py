@@ -464,3 +464,38 @@ def test_explicit_global_path_slab_preserves_factor_and_numeraire_bits(count, wi
             actual = part.fx_log_spot(factor.pair)
             assert actual.tobytes() == expected[:, start:start+size].tobytes()
             assert np.exp(actual).tobytes() == np.exp(expected)[:, start:start+size].tobytes()
+
+
+@pytest.mark.parametrize("width", [127, 256, 257])
+def test_forward_path_slab_iterator_prepares_each_transition_once(width, monkeypatch):
+    from ingot.simulation import cross_asset_paths as module
+    spec = _spec()
+    grid = SimulationGrid(
+        (ASOF, ASOF + timedelta(days=77), ASOF + timedelta(days=332)),
+        (0.0, .21, .91), "ACT/365F")
+    count = 1025
+    stream = SobolBridgeStream(42, grid.model_times, spec.factor_order,
+                               tuple(range(count + 5)), "domestic_cross_asset")
+    initial = dict(initial_rate_states={currency: 0.0 for currency in spec.currencies},
+                   initial_fx_spots={factor.pair: 1.0 + .1 * index
+                                     for index, factor in enumerate(spec.fx_factors)})
+    full = module.simulate_cross_asset_paths(spec, grid, stream, count, **initial)
+    calls = []
+    original = module.cross_asset_transition
+    def counted(*args, **kwargs):
+        calls.append(args[1:])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(module, "cross_asset_transition", counted)
+    start = 0
+    for part in module.iter_cross_asset_path_slabs(spec, grid, stream, count, width, **initial):
+        stop = min(count, start + width)
+        assert part.path_ids == full.path_ids[start:stop]
+        for code, state in part.rate_states:
+            assert state.tobytes() == full.rate(code)[:, start:stop].tobytes()
+        for pair, logs in part.fx_log_spots:
+            assert logs.tobytes() == full.fx_log_spot(pair)[:, start:stop].tobytes()
+        # A consumer changing the original mappings cannot change later slabs.
+        initial["initial_rate_states"][spec.currencies[0]] = 7.0
+        start = stop
+    assert start == count
+    assert calls == list(zip(grid.model_times, grid.model_times[1:]))
