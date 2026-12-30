@@ -5,6 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 from xml.etree import ElementTree as ET
+from ingot.adapters.ore_netting_identity import ore_netting_id
 from ingot.domain.source_manifest import PortfolioFileManifest
 
 
@@ -45,6 +46,9 @@ def read_portfolio_file_list(configured: str, input_dir: Path) -> tuple[Portfoli
                 duplicates.append((trade_id, path))
                 continue
             ids.append(trade_id)
+            envelope = trade.find("./Envelope")
+            if envelope is not None and envelope.find("./NettingSetDetails") is not None:
+                ore_netting_id(envelope)
             if combined is not None:
                 combined.append(trade)
     manifest = PortfolioFileManifest(paths, tuple(hashes), tuple(ids), tuple(duplicates))

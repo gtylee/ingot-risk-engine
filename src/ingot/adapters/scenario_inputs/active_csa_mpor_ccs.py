@@ -24,6 +24,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
     OreSymmetricDefaultExposure, ore_symmetric_default_exposure,
 )
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
     build_selected_ccs_credit, reject_unsupported_ccs_margin_credit,
@@ -152,13 +153,10 @@ def active_terms_from_source(raw: bytes, netting_set_id: str) -> NettingSetTerms
         source = ET.fromstring(raw)
     except ET.ParseError as exc:
         raise UnsupportedInputError("selected active CSA XML is unreadable") from exc
-    if source.tag != "NettingSetDefinitions":
-        raise UnsupportedInputError("active CSA XML requires NettingSetDefinitions")
-    selected = [node for node in source.findall("./NettingSet")
-                if (node.findtext("./NettingSetId") or "").strip() == netting_set_id]
-    if len(selected) != 1:
+    selected = ore_netting_definitions(source).get(netting_set_id)
+    if selected is None:
         raise UnsupportedInputError("portfolio netting set must resolve to one selected source CSA")
-    details = selected[0].find("./CSADetails")
+    details = selected.find("./CSADetails")
     if details is None:
         raise UnsupportedInputError("selected active CSA requires CSADetails")
     for flag in ("ApplyInitialMargin", "CalculateIMAmount", "CalculateVMAmount"):
@@ -166,7 +164,7 @@ def active_terms_from_source(raw: bytes, netting_set_id: str) -> NettingSetTerms
         if len(nodes) > 1 or (nodes and (nodes[0].text or "").strip().casefold() not in {"false", "0", "n", "no"}):
             raise UnsupportedInputError(f"selected active CSA {flag} is unsupported")
     wrapper = ET.Element("NettingSetDefinitions")
-    wrapper.append(selected[0])
+    wrapper.append(selected)
     try:
         terms, = _parse_netting_sets(wrapper)
     except UnsupportedOreCollateralRequest as exc:

@@ -8,6 +8,7 @@ from ingot.domain import CapFloorTrade, Swap, SwapLeg, Trade
 from ingot.errors import UnsupportedInputError
 from ingot.conventions.indices import resolve_index
 from .ore_trade_validation import UnsupportedTradeTerm, validate_leg
+from .ore_netting_identity import ore_netting_id
 from .product_inputs.ore_fx_forward import is_eur_usd_deliverable, parse_fx_forward_data
 from .product_inputs.ore_fx_swap import parse_fx_swap_data
 from .ore_xml import _date_ore, _single_text, _xml
@@ -227,7 +228,10 @@ def _parse_portfolio_document(root: ET.Element, *, trade_ids: tuple[str, ...] | 
             continue
         envelope = trade.find("./Envelope")
         cp = _single_text(envelope, "./CounterParty", "counterparty") if envelope is not None else "UNKNOWN"
-        ns = (envelope.findtext("./NettingSetId") or cp).strip() if envelope is not None else "UNKNOWN"
+        ns = "UNKNOWN"
+        if envelope is not None:
+            ns = (ore_netting_id(envelope) if envelope.find("./NettingSetDetails") is not None
+                  else (envelope.findtext("./NettingSetId") or cp).strip())
         kind = _single_text(trade, "./TradeType", "trade type").lower()
         if kind == "swap":
             data = trade.find("./SwapData")

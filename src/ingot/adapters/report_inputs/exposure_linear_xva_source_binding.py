@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.ore_netting_identity import ore_netting_id
 from ingot.adapters.product_inputs.exposure_trade_partition import (
     ExposureTradeKind, partition_exposure_portfolio,
 )
@@ -57,7 +58,8 @@ def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_ba
     for trade in portfolio.findall("./Trade"):
         key = trade.get("id")
         cp = (trade.findtext("./Envelope/CounterParty") or "").strip()
-        net = (trade.findtext("./Envelope/NettingSetId") or "").strip()
+        envelope = trade.find("./Envelope")
+        net = ore_netting_id(envelope, required=False) if envelope is not None else ""
         if not key or not cp or not net or key in bindings or csa.get(net) not in {"false", "true"}:
             raise UnsupportedInputError("source static credit requires unique configured CSA trade binding")
         bindings[key] = (net, cp)

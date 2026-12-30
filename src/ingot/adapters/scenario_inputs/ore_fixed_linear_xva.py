@@ -27,6 +27,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_credit import _source_hazard_curve
 from ingot.conventions.registry import IndexConventionRegistry
 from ingot.domain import FXForward, Swap
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.exposure import CreditInputs, DiscountedMarkCube, NettingAssignments, TradeMarkCube, aggregate_exposures, compute_cva_dva
 from ingot.exposure.kernels import DeflatedExposureProfiles, XvaResult
 from ingot.exposure.array_storage import NativeStoredFloat32Array
@@ -53,15 +54,11 @@ class OreFixedLinearXvaResult:
 
 
 def _inactive_netting_sets(raw: bytes, portfolio) -> dict[str, str]:
-    root = ET.fromstring(raw)
-    if root.tag != "NettingSetDefinitions":
-        raise UnsupportedInputError("fixed-linear XVA requires explicit CSA definitions")
     inactive = {}
-    for node in root.findall("NettingSet"):
-        ids, flags = node.findall("NettingSetId"), node.findall("ActiveCSAFlag")
-        name = ids[0].text.strip() if len(ids) == 1 and ids[0].text else ""
+    for name, node in ore_netting_definitions(ET.fromstring(raw)).items():
+        flags = node.findall("ActiveCSAFlag")
         flag = flags[0].text.strip().casefold() if len(flags) == 1 and flags[0].text else ""
-        if not name or name in inactive or flag not in {"false", "true"}:
+        if flag not in {"false", "true"}:
             raise UnsupportedInputError("fixed-linear XVA has invalid netting definitions")
         inactive[name] = flag == "false"
     counterparties = {}

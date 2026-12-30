@@ -22,6 +22,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_stored_flows import stored_swap_flo
 from ingot.adapters.scenario_inputs.ore_mpor_ordinary import render_mpor_ordinary_reports
 from ingot.adapters.scenario_inputs.ore_mpor_native_xva import render_mpor_native_xva
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.exposure.kernels import NettingAssignments
 from ingot.reports.minimal_setup_simulation import render_aggregation_scenario_data_report
 from ingot.reports.ore_cube_flows import render_ore_cube_with_flows, render_ore_cube_flow_reports
@@ -45,13 +46,13 @@ def _selected_csa(source: Path, params, netting_sets):
     path=source.parent/filename
     if path.is_symlink() or not path.is_file():
         raise UnsupportedInputError('MPOR selected CSA source must be a regular file')
-    raw=path.read_bytes(); root=ET.fromstring(raw)
-    if root.tag!='NettingSetDefinitions':raise UnsupportedInputError('MPOR selected CSA root is invalid')
+    raw=path.read_bytes()
+    definitions=ore_netting_definitions(ET.fromstring(raw))
     active={}
     for net in netting_sets:
-        nodes=[node for node in root.findall('./NettingSet') if node.findtext('NettingSetId')==net]
-        if len(nodes)!=1:raise UnsupportedInputError('MPOR used netting set lacks source CSA')
-        flag=(nodes[0].findtext('ActiveCSAFlag') or '').strip().casefold()
+        node=definitions.get(net)
+        if node is None:raise UnsupportedInputError('MPOR used netting set lacks source CSA')
+        flag=(node.findtext('ActiveCSAFlag') or '').strip().casefold()
         if flag not in ('true','false'):raise UnsupportedInputError('unresolved selected CSA flag')
         active[net]=flag=='true'
     return path,sha256(raw).hexdigest(),active

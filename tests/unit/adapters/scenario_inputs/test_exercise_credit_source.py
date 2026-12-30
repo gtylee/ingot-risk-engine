@@ -50,7 +50,7 @@ def test_csa_binding_rejects_duplicate_sets_and_external_path(tmp_path):
     tree = ET.parse(csa_path)
     tree.getroot().append(tree.getroot()[0])
     tree.write(csa_path)
-    with pytest.raises(ValueError, match="duplicate or malformed"):
+    with pytest.raises(ValueError, match="duplicate netting set"):
         bind_exercise_csa_source(assembly)
     with pytest.raises(ValueError, match="local CSA file"):
         bind_exercise_csa_source(_assembly(tmp_path, "../netting.xml"))

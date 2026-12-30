@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_trade_input import _parse_leg
+from ingot.adapters.ore_netting_identity import ore_netting_id
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_declarations
 from ingot.conventions.indices import make_index, resolve_index, resolve_index_dates
@@ -131,13 +132,13 @@ def compile_ore_term_swap_portfolio(
         if (swap_data is None or any(child.tag != "LegData" for child in swap_data)):
             raise UnsupportedInputError(f"unsupported source SwapData in {trade_id}")
         envelope = node.find("./Envelope")
-        if (envelope is None or any(child.tag not in {"CounterParty", "NettingSetId", "AdditionalFields"}
+        if (envelope is None or any(child.tag not in {"CounterParty", "NettingSetId", "NettingSetDetails", "AdditionalFields"}
                                     for child in envelope)
                 or len(envelope.findall("AdditionalFields")) > 1
                 or any(len(child) or (child.text or "").strip() for child in envelope.findall("AdditionalFields"))):
             raise UnsupportedInputError(f"source swap {trade_id} has no Envelope")
         counterparty = _text(envelope, "./CounterParty", "CounterParty")
-        netting = _text(envelope, "./NettingSetId", "NettingSetId")
+        netting = ore_netting_id(envelope)
         leg_nodes = node.findall("./SwapData/LegData")
         if len(leg_nodes) != 2:
             raise UnsupportedInputError(f"source swap {trade_id} must have exactly two legs")

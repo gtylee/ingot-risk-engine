@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_netting_identity import ore_netting_id
+
 
 class UnsupportedNettingRequest(ValueError):
     """A netting agreement outside the inactive zero-MPOR profile."""
@@ -23,10 +25,10 @@ def validate_supported_inactive_csa(path: Path) -> tuple[str, str, str]:
     if root.tag != "NettingSetDefinitions" or len(netting_sets) != 1:
         raise UnsupportedNettingRequest("one MinimalSetup netting set is required")
     netting = netting_sets[0]
-    ids = netting.findall("./NettingSetId")
+    netting_id = ore_netting_id(netting, error=UnsupportedNettingRequest)
     active = netting.findall("./ActiveCSAFlag")
     details = netting.findall("./CSADetails")
-    if (len(ids) != 1 or (ids[0].text or "").strip() != "CPTY_A"
+    if (netting_id != "CPTY_A"
             or len(active) != 1 or (active[0].text or "").strip().lower() != "false"
             or len(details) != 1):
         raise UnsupportedNettingRequest(

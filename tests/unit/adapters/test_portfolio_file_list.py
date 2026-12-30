@@ -113,3 +113,15 @@ def test_read_request_uses_all_source_members_in_declared_trade_order(tmp_path: 
     dispatch = dispatch_ore_capability(ore, root=ore_root.getroot())
     assert dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED
     assert "support ordinary NPV and cashflow" in (dispatch.error or "")
+
+
+def test_manifest_does_not_allow_unrepresented_legal_netting_identity(tmp_path: Path) -> None:
+    path = tmp_path / "book.xml"
+    path.write_text(
+        '<Portfolio><Trade id="A"><Envelope><NettingSetId>REAL</NettingSetId>'
+        '<NettingSetDetails><NettingSetId>REAL</NettingSetId><LegalEntityId>BankOne</LegalEntityId>'
+        '</NettingSetDetails></Envelope><TradeType>Swap</TradeType></Trade></Portfolio>',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="qualified NettingSetDetails LegalEntityId"):
+        read_portfolio_file_list(path.name, tmp_path)

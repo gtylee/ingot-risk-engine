@@ -6,6 +6,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.errors import UnsupportedInputError
 from ingot.reports.ore_request import parse_ore_boolean, xva_exposure_profile_flags
@@ -55,16 +56,13 @@ def build_source_inactive_csa_side_reports(
     text = path.read_bytes()
     if sha256(text).hexdigest() != expected_netting_sha256:
         raise UnsupportedInputError("side-report CSA source differs from the calculated exposure run")
-    root = ET.fromstring(text)
-    if root.tag != "NettingSetDefinitions":
-        raise UnsupportedInputError("selected CSA root is invalid")
+    definitions = ore_netting_definitions(ET.fromstring(text))
     selected = {}
     for netting in netting_sets:
-        nodes = [node for node in root.findall("./NettingSet")
-                 if (node.findtext("NettingSetId") or "").strip() == netting]
-        if len(nodes) != 1:
+        definition = definitions.get(netting)
+        if definition is None:
             raise UnsupportedInputError("calculated netting set lacks a unique selected CSA")
-        flag = nodes[0].findall("./ActiveCSAFlag")
+        flag = definition.findall("./ActiveCSAFlag")
         if len(flag) != 1 or parse_ore_boolean((flag[0].text or "").strip(), "ActiveCSAFlag"):
             raise UnsupportedInputError("active/unresolved CSA cannot use inactive side reports")
         selected[netting] = False

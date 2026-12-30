@@ -185,3 +185,29 @@ same configured input directory and selected-file hash. Inactive adjustment
 mapping must not supply collateral adjustment fields unless an active
 collateral calculation actually selected them. This does not assert exact
 regular-grid raw/net cube rounding parity with ORE.
+
+### CSA identity and economic defaults
+
+For paired CCS ordinary and saved XVA, an ID-only `NettingSetDetails` in a trade
+envelope or netting definition takes precedence over the legacy flat
+`NettingSetId`. The netting and report axes do not yet represent a qualified
+legal key. If AgreementType, CallType, InitialMarginType, or LegalEntityId is
+nonempty, Ingot refuses the request rather than falling back to another
+agreement. This is intentionally stricter than native ORE's ordinary XVA
+fallback for agreements not found by its flat grouping key.
+
+An explicitly active CSA still needs a currency, a remuneration index and
+eligible collateral currencies. Missing or empty optional economic terms now
+take native defaults: bilateral; zero thresholds, minimum transfer amounts,
+and remuneration spreads; 2W MPOR; 1D calls and posts; zero fixed independent
+amount. This does not change support for other CSA schedules or currencies.
+Nonempty malformed, non-finite or disallowed negative amounts are rejected.
+
+The pinned native differential preserves NPV, exposure cubes and ordinary XVA
+when the agreement is written in minimal or fully explicit form. The same
+equivalence is tested within each engine's replay. The independent, existing
+replay caveat is the collateral floor: on the four-path EUR BothPay witness,
+pinned ORE ordinary and Ingot ordinary/replay report 42,820.93, while native
+ORE replay reports 42,784.87. The published exposure cubes and all other
+reported XVA fields, including CVA 1,540.54 and DVA 2,036.91, match. The XML
+change does not alter that floor calculation or claim its cross-mode parity.
