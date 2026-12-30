@@ -126,12 +126,20 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         report_inputs, netting_profiles=net_profiles, trade_profiles=trade_profiles))
     if net_profiles:
         reports.update(side_reports)
-    raw, netted = stream_ore_cube_reports(
-        cube, assignments, native_ties=True, canonical_display_zero=True, future_cashflow_depths=flows)
-    if inputs.raw_closeout is not None and params.get("rawCubeOutputFile"):
+    want_raw = bool(params.get("rawCubeOutputFile"))
+    want_net = bool(params.get("netCubeOutputFile"))
+    generic_raw = want_raw and inputs.raw_closeout is None
+    generic_net = want_net and not active
+    raw = netted = None
+    if generic_raw or generic_net:
+        raw, netted = stream_ore_cube_reports(
+            cube, assignments, native_ties=True, canonical_display_zero=True,
+            future_cashflow_depths=flows if generic_raw else None,
+            raw_requested=generic_raw, net_requested=generic_net)
+    if inputs.raw_closeout is not None and want_raw:
         raw = stream_ore_paired_raw_cube(
             cube, inputs.raw_closeout, assignments, native_ties=True, future_cashflow_depths=flows)
-    if active and params.get("netCubeOutputFile"):
+    if active and want_net:
         netted = stream_ore_net_cube_with_collateral(cube, assignments, active, native_ties=True)
     for param, report in (("rawCubeOutputFile", raw), ("netCubeOutputFile", netted)):
         if params.get(param):
