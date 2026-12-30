@@ -181,3 +181,32 @@ def test_variable_paired_timing_native_ordinary_and_replay(
     assert "bound paired closeout grid" in refused.stdout
     assert protected == {p.name: p.read_bytes() for p in output.iterdir() if p.is_file()}
     print(lag, call, post, payment, len(native_vm), (expected / "xva.csv").read_text().splitlines()[1])
+
+
+@pytest.mark.parametrize("calculation", ["Symmetric", "AsymmetricCVA", "AsymmetricDVA"])
+def test_variable_timing_saved_unpaired_cli_fails_before_cube_read(tmp_path, calculation):
+    root = _stage(tmp_path, "BothPay")
+    _variant(root, "1W", "1W", "1W", "BothPay")
+    _saved_replay(root)
+    entrypoint = root / "Input/pilot.xml"
+    request = ET.parse(entrypoint)
+    request.find("./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']").text = calculation
+    request.write(entrypoint)
+    model_path = root / "Input/simulation_ccs.xml"
+    model = ET.parse(model_path)
+    parameters = model.find("Parameters")
+    parameters.remove(parameters.find("CloseOutLag"))
+    model.write(model_path)
+
+    output = root / "Output"
+    output.mkdir()
+    # A refusal must precede cube decoding and leave both transports and
+    # pre-existing reports untouched. These bytes intentionally aren't cubes.
+    prior = {"cube.csv.gz": b"protected trade cube",
+             "scenariodata.csv.gz": b"protected scenario cube",
+             "xva.csv": b"previous published report"}
+    for name, data in prior.items():
+        (output / name).write_bytes(data)
+    result = _execute((sys.executable, "-m", "ingot", "Input/pilot.xml"), root, 255)
+    assert "extended active CSA timing requires paired ActualDate NoLag" in result.stdout + result.stderr
+    assert prior == {name: (output / name).read_bytes() for name in prior}

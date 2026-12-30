@@ -328,3 +328,19 @@ def test_crossed_new_multi_net_controls_remain_explicitly_unverified(overrides, 
         resolve_saved_ccs_replay_policy(
             root, {"baseCurrency": "EUR", "calculationType": "NoLag"},
             "Y", date(2016, 2, 5), contract)
+
+
+@pytest.mark.parametrize("calculation", ["Symmetric", "AsymmetricCVA", "AsymmetricDVA"])
+def test_stored_default_modes_retain_daily_two_week_timing(calculation):
+    params = {"baseCurrency": "EUR", "calculationType": calculation}
+    root, contract = _case()
+    standard = resolve_saved_ccs_replay_policy(root, params, "Y", date(2016, 2, 5), contract)
+    assert not standard.paired and standard.closeout_lag is None
+    for controls in (
+        {"margin_period_days": 7, "call_frequency": "1W", "post_frequency": "1W"},
+        {"margin_period_days": 21},
+        {"call_frequency": "1W", "post_frequency": "2W"},
+    ):
+        root, contract = _case(overrides=controls)
+        with pytest.raises(UnsupportedInputError, match="extended active CSA timing requires paired ActualDate NoLag"):
+            resolve_saved_ccs_replay_policy(root, params, "Y", date(2016, 2, 5), contract)

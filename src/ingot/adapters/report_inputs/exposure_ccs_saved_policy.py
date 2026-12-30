@@ -23,12 +23,14 @@ _PAIRED_WEEK_LAGS = {"1W": 7, "2W": 14, "3W": 21}
 _VERIFIED_FREQUENCIES = {"1D": 1, "1W": 7, "2W": 14}
 
 
-def _validate_active_ccs_timing(terms, mpor_mode: str, currency: str) -> None:
+def _validate_active_ccs_timing(terms, calculation_type: str, mpor_mode: str, currency: str) -> None:
     # The previously witnessed two-week daily timing remains valid with the
     # other already supported CSA terms. New schedules get a narrower gate
     # rather than claiming parity for previously untested crossed controls.
     if terms.margin_period_days == 14 and terms.call_frequency == terms.post_frequency == "1D":
         return
+    if calculation_type != "NoLag":
+        raise UnsupportedInputError("extended active CSA timing requires paired ActualDate NoLag")
     frequencies = tuple(_VERIFIED_FREQUENCIES.get(f)
                         for f in (terms.call_frequency, terms.post_frequency))
     if (terms.margin_period_days not in _PAIRED_WEEK_LAGS.values()
@@ -150,7 +152,7 @@ def resolve_saved_ccs_replay_policy(
                 raise UnsupportedInputError("extended timing or IA/spreads requires one non-option netting set")
             if option_book and (len(nets) != 1 or terms.currency != currency or currency != "EUR"):
                 raise UnsupportedInputError("paired option book requires one EUR cash agreement")
-            _validate_active_ccs_timing(terms, mpor_mode, currency)
+            _validate_active_ccs_timing(terms, calculation_type, mpor_mode, currency)
             if calculation_type == "NoLag":
                 nonzero_terms = any((terms.threshold_pay, terms.threshold_receive,
                                      terms.minimum_transfer_amount_pay,

@@ -28,11 +28,13 @@ positive supported weekly lag and depth layout. The original scope is one active
 daily bilateral cash agreement with two-week MPOR, zero IA and remuneration spreads, and no
 funding or additional stored depths. ActualDate extends the zero-term
 same-currency scope to directional thresholds and MTAs for EUR reporting with
-EUR or USD collateral. Variable timing is separately bounded to ActualDate, same-currency,
+EUR or USD collateral. Variable timing is separately bounded to paired ActualDate NoLag, same-currency,
 zero threshold, MTA, IA and spread agreements: 1W/2W/3W MPOR and 1D/1W/2W
 call and post periods no longer than the legal MPOR. The paired CloseOutLag must
 match the agreement MPOR and the stored generator metadata; this is an Ingot
 support boundary, not a claim that ORE forbids every alternative combination.
+Stored-default saved replay (Symmetric or either Asymmetric mode) retains its
+original daily 2W timing scope.
 StickyDate retains the original narrower scope. Malformed binding and unsupported requests fail before report
 publication; the input cube files are never overwritten. Native auxiliary
 reports and scenario cube re-export remain deferred and the manifest
