@@ -13,7 +13,9 @@ from ingot.adapters.original_cli_source import (
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot import errors
-from ingot.adapters.original_cli_bundle import OriginalCliReportBundle
+from ingot.adapters.original_cli_bundle import (
+    OriginalCliReportBundle, build_original_report_bundle as _bundle,
+)
 from ingot.adapters.original_cli_completion import _artifact_row, artifacts_complete
 from ingot.adapters.original_cli_publisher import (
     MANIFEST_FILENAME, publish_original_cli_reports as _publish,
@@ -101,17 +103,6 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         if npv is not None and additional_results.strip().upper() == "Y":
             return "exposure_capfloor_deterministic"
     return None
-
-
-def _bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
-            complete: bool, scope: str, artifacts=(), *,
-            protected_input_names: tuple[str, ...] = ()) -> OriginalCliReportBundle:
-    raw = source.read_bytes()
-    return OriginalCliReportBundle(
-        capability, source, sha256(raw).hexdigest(), requested, dict(reports),
-        bool(complete), scope, tuple(_artifact_row(item) for item in artifacts),
-        protected_input_names=protected_input_names,
-    )
 
 
 def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBundle:
