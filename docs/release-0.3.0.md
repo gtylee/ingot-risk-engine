@@ -83,8 +83,21 @@ candidate: full relevant CI, locked and installed-artifact checks (including
 optional CPU Torch), fresh notebook runs under their stated environments,
 and source/wheel/sdist digests. The release-preparation documentation audit
 checked relative links, script references, all 22 notebook code sources and
-295 distinct INGOT imports across notebook/example sources, plus the first
-pricing example (USD 9,133.22; five contractual cashflows). Import/syntax
-checks and historical notebook displays do not constitute execution of every
-notebook or full native ORE verification. Tag and publish only after the final
-receipt is reviewed.
+295 distinct INGOT imports across notebook/example sources. Fresh execution
+then passed **22/22 notebooks (226 code cells)**, including every optional
+raw-source, CPU Torch AAD and SciPy lesson. The lesson 18 export was corrected
+and rerun without changing the historical benchmark archive. See the
+[notebook execution receipt](../notebooks/README.md#release-030-notebook-execution-30-december-2026).
+Separately, **22/22 installed-wheel example checks** passed, including real
+historical replay against the pinned trade P&Ls; see the
+[installed-example receipt](evidence/installed-examples-0.3.0.md). These are
+bounded candidate execution results, not full native ORE verification.
+
+The integrated candidate `c93b7f1a49724567a470a9a08b96ce8f37e5762c` also built
+both distributions from the locked dependency environment and passed **142
+focused installed-wheel tests**, including the recovered source calendar,
+MarketRisk, observation CSA, diagnostics and native fixed/CPI redemption
+regressions; architecture checks reported zero findings. Candidate version
+and CLI were both 0.3.0. The subsequent documentation-only receipt does not
+change executable source. Tag only after the final merged tree and fresh
+Linux CI/package-smoke gates are verified.
