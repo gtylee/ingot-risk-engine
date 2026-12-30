@@ -8,6 +8,7 @@ from ingot.adapters.report_inputs.exposure_linear_xva_controls import read_alloc
 from ingot.reports.exposure import rows_from_deflated_profile
 from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
 from ingot.reports.exposure_xva import render_exposure_xva_bundle
+from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
@@ -37,13 +38,16 @@ def render_original_exposure_ccs_native_reports(
     allocation_method, allocation_limit = read_allocation_controls(run.entrypoint)
     inputs = NativeInactiveCsaXvaReportInputs(
         discounted_cube=run.discounted_cube, assignments=run.assignments,
-        profiles_by_netting_set=run.profiles_by_netting_set,
-        profiles_by_trade=run.profiles_by_trade,
+        credit_book=calculate_ore_static_credit_book(
+            run.discounted_cube, run.assignments, run.profiles_by_netting_set,
+            run.profiles_by_trade, run.credit_by_netting_set,
+            allocation_method=allocation_method, marginal_limit=allocation_limit,
+            active_exposure_by_netting_set=run.active_exposure_by_netting_set,
+            netting_credit=run.native_credit_by_netting_set),
         netting_maturities=run.netting_maturities,
         trade_maturities=maturities,
         discount_factors=run.base_currency_discount_factors,
         discount_reference=run.base_currency_discount_reference,
-        credit_by_netting_set=run.credit_by_netting_set,
         active_adjustments=((*run.computed_adjustments, "COLVA", "CollateralFloor")
                             if run.active_exposure_by_netting_set else run.computed_adjustments),
         computed_adjustments_by_netting_set=net_adjustments,
@@ -51,8 +55,6 @@ def render_original_exposure_ccs_native_reports(
         expected_collateral_by_netting_set={net: value.expected_collateral
             for net, value in run.active_exposure_by_netting_set.items()},
         allocation_method=allocation_method,
-        active_exposure_by_netting_set=run.active_exposure_by_netting_set,
-        marginal_allocation_limit=allocation_limit,
     )
     return render_native_inactive_csa_xva_reports(
         inputs, netting_profiles=netting_profiles, trade_profiles=trade_profiles)

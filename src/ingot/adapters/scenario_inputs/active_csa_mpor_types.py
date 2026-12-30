@@ -6,6 +6,7 @@ from datetime import date
 
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.exposure.kernels import CreditInputs, NettingAssignments, XvaResult
+from ingot.exposure.ore_credit import OreStaticCredit
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,13 +17,18 @@ class ActiveCsaMporNettingResult:
     exposure: OreSymmetricDefaultExposure
     credit: CreditInputs
     adjustments: XvaResult
+    native_credit: OreStaticCredit | None = None
 
     def __post_init__(self) -> None:
         if (not self.netting_set_id
                 or self.exposure.netting_set != self.netting_set_id
                 or self.credit.dates != self.exposure.profiles.dates
                 or self.credit.clock_id != self.exposure.profiles.clock_id
-                or not isinstance(self.adjustments, XvaResult)):
+                or not isinstance(self.adjustments, XvaResult)
+                or (self.native_credit is not None and (
+                    self.native_credit.profile is not self.exposure.profiles
+                    or self.native_credit.credit != self.credit or self.native_credit.double_precision
+                    or self.native_credit.adjustment != self.adjustments))):
             raise ValueError("active-CSA MPOR result must share one netting, date and scenario identity")
 
 

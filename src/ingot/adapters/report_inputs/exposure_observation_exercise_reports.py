@@ -9,6 +9,7 @@ from typing import Mapping
 
 from ingot.adapters.scenario_inputs.exposure_observation_exercise import ObservationExerciseExposure
 from ingot.reports.chunks import ReportChunks, ReportContent, csv_chunks
+from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
@@ -80,9 +81,10 @@ def render_observation_exercise_scoped_reports(
     cube = run.stored_discounted_cube if active is None else active.default_cube
     discount_factors = run.discount_factors if active is None else active.discount_factors
     native = render_native_inactive_csa_xva_reports(NativeInactiveCsaXvaReportInputs(
-        cube, run.assignments, run.profiles_by_netting_set,
-        run.profiles_by_trade, net_maturities, run.maturity_by_trade,
-        discount_factors, run.discount_reference, run.credit_by_netting_set,
+        cube, run.assignments, calculate_ore_static_credit_book(
+            cube, run.assignments, run.profiles_by_netting_set, run.profiles_by_trade,
+            run.credit_by_netting_set),
+        net_maturities, run.maturity_by_trade, discount_factors, run.discount_reference,
         active_adjustments=("CVA",) if active is None else ("CVA", "COLVA", "CollateralFloor"),
         computed_adjustments_by_netting_set={} if active is None else {
             net: {"COLVA": sum(colva), "CollateralFloor": sum(floor)}

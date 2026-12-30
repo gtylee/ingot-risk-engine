@@ -9,6 +9,7 @@ from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
 )
 from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.reports.active_exposure_xva import render_active_csa_diagnostic_reports
+from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
@@ -32,18 +33,21 @@ def render_original_exposure_linear_lgm_reports(run: ExposureLinearLgmXvaRun) ->
                 run.active_collateral_adjustments_by_netting_set.get(
                     net, {"COLVA": 0.0, "CollateralFloor": 0.0}))
     allocation_method, allocation_limit = read_allocation_controls(run.source.assembly.entrypoint)
-    native_inputs = NativeInactiveCsaXvaReportInputs(
+    credit_book = calculate_ore_static_credit_book(
         run.discounted_cube, run.assignments, run.profiles_by_netting_set, run.profiles_by_trade,
+        run.credit_by_netting_set, double_precision=run.double_precision_cubes,
+        allocation_method=allocation_method, marginal_limit=allocation_limit,
+        active_exposure_by_netting_set=run.active_exposure_by_netting_set,
+    )
+    native_inputs = NativeInactiveCsaXvaReportInputs(
+        run.discounted_cube, run.assignments, credit_book,
         run.netting_maturities, run.maturity_by_trade,
         run.base_currency_discount_factors, run.base_currency_discount_reference,
-        run.credit_by_netting_set, report_adjustments,
+        report_adjustments,
         net_adjustments, trade_adjustments,
         {net: active.expected_collateral
          for net, active in run.active_exposure_by_netting_set.items()},
         allocation_method=allocation_method,
-        active_exposure_by_netting_set=run.active_exposure_by_netting_set,
-        marginal_allocation_limit=allocation_limit,
-        double_precision=run.double_precision_cubes,
     )
     return render_native_inactive_csa_xva_reports(native_inputs)
 

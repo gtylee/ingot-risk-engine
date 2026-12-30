@@ -35,6 +35,7 @@ from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, NettingAssignments, XvaResult, compute_cva_dva,
 )
+from ingot.exposure.ore_credit import calculate_ore_static_credit
 from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure
 from ingot.reports.xva import XVA_FIELDS, XvaRow, render_xva
 import QuantLib as ql
@@ -52,6 +53,7 @@ def build_active_csa_mpor_netting_result(
     calculation_type: str = "Symmetric",
     closeout_cube: DiscountedMarkCube | None = None,
     gap_cashflows=None,
+    native_credit: bool = False,
 ) -> ActiveCsaMporNettingResult:
     """Apply source Symmetric default-cube/lagged-VM semantics to one net.
 
@@ -60,7 +62,8 @@ def build_active_csa_mpor_netting_result(
     nets all assigned trades before applying the selected CSA and uses the
     configured pathwise remuneration ledger.  This supports a heterogeneous
     set of local IRS and cross-currency swaps because their marks share the
-    source reporting currency and path identity.
+    source reporting currency and path identity. Native report routes request
+    stored-endpoint credit; analytical callers retain full precision.
     """
     if not isinstance(cube, DiscountedMarkCube):
         raise TypeError("native-compatible deflated per-trade cube is required")
@@ -87,8 +90,9 @@ def build_active_csa_mpor_netting_result(
     )
     # The stored symmetric exposure is already deflated at each default date.
     # Use the common credit kernel without applying another numeraire factor.
-    adjustments = compute_cva_dva(exposure.profiles, credit)
-    return ActiveCsaMporNettingResult(terms.netting_set_id, exposure, credit, adjustments)
+    native = calculate_ore_static_credit(exposure.profiles, credit) if native_credit else None
+    result = native.adjustment if native is not None else compute_cva_dva(exposure.profiles, credit)
+    return ActiveCsaMporNettingResult(terms.netting_set_id, exposure, credit, result, native)
 
 
 def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:

@@ -3,19 +3,22 @@ import csv
 from dataclasses import replace
 from datetime import date
 from io import StringIO
+from importlib import import_module
 
+import numpy as np
 import pytest
 
 from ingot.exposure.kernels import (
-    CreditInputs, DiscountedMarkCube, NettingAssignments, aggregate_exposures,
+    CreditInputs, DiscountedMarkCube, NettingAssignments, aggregate_exposures, compute_cva_dva,
 )
+from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
 from ingot.scenario_identity import ScenarioIdentity
 
 
-def _inputs():
+def _inputs(*, allocation_method="None"):
     dates = (date(2025, 1, 1), date(2025, 7, 1), date(2026, 1, 1))
     identity = ScenarioIdentity("native-profile", "GBP", "GBP", "LGM",
                                 dates[0], "ACT/365F", (0, 1))
@@ -35,13 +38,16 @@ def _inputs():
                             identity.day_counter, "credit beta")
     return NativeInactiveCsaXvaReportInputs(
         discounted_cube=cube, assignments=assignments,
-        profiles_by_netting_set=aggregate_exposures(cube, assignments),
-        profiles_by_trade=aggregate_exposures(cube, NettingAssignments(ids, ids)),
+        credit_book=calculate_ore_static_credit_book(
+            cube, assignments, aggregate_exposures(cube, assignments),
+            aggregate_exposures(cube, NettingAssignments(ids, ids)),
+            {"N1": credit_a, "N2": credit_b}, allocation_method=allocation_method,
+            marginal_limit=10.0),
         netting_maturities={"N1": dates[1], "N2": dates[2]},
         trade_maturities={"Z": dates[2], "A": dates[1], "B": dates[2]},
         discount_factors=(1.0, 0.99, 0.98),
         discount_reference="source GBP discount",
-        credit_by_netting_set={"N1": credit_a, "N2": credit_b},
+        allocation_method=allocation_method,
     )
 
 
@@ -102,9 +108,9 @@ def test_active_computed_funding_is_not_silently_zeroed():
     inputs = _inputs()
     active = ("CVA", "DVA", "FBA", "FCAexOwnSP")
     nets = {key: {"FBA": 4.5, "FCAexOwnSP": 7.25}
-            for key in inputs.profiles_by_netting_set}
+            for key in inputs.credit_book.netting}
     trades = {key: {"FBA": 1.25, "FCAexOwnSP": 2.5}
-              for key in inputs.profiles_by_trade}
+              for key in inputs.credit_book.trades}
     inputs = replace(inputs, active_adjustments=active,
                      computed_adjustments_by_netting_set=nets,
                      computed_adjustments_by_trade=trades)
@@ -120,7 +126,7 @@ def test_active_computed_funding_is_not_silently_zeroed():
 
 
 def test_native_marginal_allocation_publishes_signed_trade_exposure_and_xva():
-    inputs = replace(_inputs(), allocation_method="Marginal", marginal_allocation_limit=10.0)
+    inputs = _inputs(allocation_method="Marginal")
     reports = render_native_inactive_csa_xva_reports(inputs)
     rows = _rows(reports["xva.csv"])
     assert all(row["AllocationMethod"] == "Marginal" for row in rows)
@@ -135,38 +141,106 @@ def test_native_marginal_allocation_publishes_signed_trade_exposure_and_xva():
 def test_native_report_rejects_incompatible_credit_or_maturities():
     inputs = _inputs()
     with pytest.raises(ValueError, match="credit inputs"):
-        replace(inputs, credit_by_netting_set={})
+        _reprice_credit(inputs, inputs.discounted_cube, credits={})
     with pytest.raises(ValueError, match="trade identities"):
         replace(inputs, trade_maturities={})
     with pytest.raises(ValueError, match="unsupported or duplicated"):
         replace(inputs, active_adjustments=("CVA", "XVA"))
 
 
+def _reprice_credit(inputs, cube, *, credits=None, **options):
+    assignments = inputs.assignments
+    return calculate_ore_static_credit_book(
+        cube, assignments, aggregate_exposures(cube, assignments),
+        aggregate_exposures(cube, NettingAssignments(cube.trade_ids, cube.trade_ids)),
+        ({key: value.credit for key, value in inputs.credit_book.netting.items()}
+         if credits is None else credits), **options)
+
+
 def test_double_exposure_and_credit_publication_preserve_unrounded_profiles():
     original = _inputs()
     old = original.discounted_cube
-    from ingot.exposure.kernels import compute_cva_dva
-    from ingot.reports.exposure import native_float_exposure_profile
-
     values = old.values.array.copy()
     # One path chosen so mean EPE and PFE are different non-binary32
     # endpoints; reporting CVA cents diverge under an accidental recast.
     values[1, 0, 1] = 10_000_000.52
     cube = replace(old, values=values)
-    net_profiles = aggregate_exposures(cube, original.assignments)
-    trade_profiles = aggregate_exposures(cube, NettingAssignments(cube.trade_ids, cube.trade_ids))
+    wide = _reprice_credit(original, cube, double_precision=True)
+    narrowed = _reprice_credit(original, cube)
     result = render_native_inactive_csa_xva_reports(replace(
-        original, discounted_cube=cube, profiles_by_netting_set=net_profiles,
-        profiles_by_trade=trade_profiles, double_precision=True))
-    expected = compute_cva_dva(net_profiles["N1"], original.credit_by_netting_set["N1"])
-    narrowed = compute_cva_dva(
-        native_float_exposure_profile(net_profiles["N1"]), original.credit_by_netting_set["N1"])
+        original, discounted_cube=cube, credit_book=wide))
+    expected = compute_cva_dva(wide.netting["N1"].profile, wide.netting["N1"].credit)
     assert _rows(result["xva.csv"])[0]["CVA"] == f"{expected.cva:.2f}"
-    assert f"{expected.cva:.2f}" != f"{narrowed.cva:.2f}"
+    assert f"{expected.cva:.2f}" != f"{narrowed.netting['N1'].adjustment.cva:.2f}"
     with pytest.raises(ValueError, match="selected cube precision"):
-        replace(original, discounted_cube=cube)
+        replace(original, discounted_cube=cube, credit_book=narrowed)
     with pytest.raises(ValueError, match="selected cube precision"):
-        replace(original, double_precision=True, allocation_method="Marginal")
+        _reprice_credit(original, cube, double_precision=True, allocation_method="Marginal")
+
+
+def test_ore_credit_book_reuses_bound_netting_credit(monkeypatch):
+    inputs = _inputs()
+    original = inputs.credit_book
+    calc = import_module("ingot.exposure.ore_credit")
+    integrate = calc.cva_dva_endpoint_values
+    calls = []
+
+    def count(epe, ene, credit):
+        calls.append((epe, ene, credit))
+        return integrate(epe, ene, credit)
+
+    monkeypatch.setattr(calc, "cva_dva_endpoint_values", count)
+    net_profiles = {name: result.profile for name, result in original.netting.items()}
+    trade_profiles = {name: result.profile for name, result in original.trades.items()}
+    credit = {name: result.credit for name, result in original.netting.items()}
+    book = calc.calculate_ore_static_credit_book(
+        inputs.discounted_cube, inputs.assignments, net_profiles, trade_profiles, credit,
+        netting_credit=original.netting)
+    assert len(calls) == len(original.trades)
+    assert all(book.netting[name] is value for name, value in original.netting.items())
+    with pytest.raises(ValueError, match="precalculated native net credit"):
+        calc.calculate_ore_static_credit_book(
+            inputs.discounted_cube, inputs.assignments, net_profiles, trade_profiles,
+            dict(credit, N1=replace(credit["N1"], counterparty_recovery=.5)),
+            netting_credit=original.netting)
+
+
+@pytest.mark.parametrize("dva", [True, False])
+def test_static_credit_reads_stored_endpoints_before_report_rounding(dva, monkeypatch):
+    baseline = _inputs()
+    old = baseline.discounted_cube
+    values = old.values.array.copy()
+    # Two native float32 trade marks yield a non-float32 mean of the
+    # signed net. Both sides cross a CVA/DVA display-cent boundary.
+    values[0, :, 1], values[2, :, 1] = (20_000_000., -20_000_000.), (1., -1.)
+    np.testing.assert_array_equal(values, values.astype(np.float32))
+    cube = replace(old, values=values)
+    credits = {key: value.credit for key, value in baseline.credit_book.netting.items()}
+    credits["N2"] = replace(credits["N2"], own_survival=(1., .97, .94) if dva else (1., 1., 1.))
+    book = _reprice_credit(baseline, cube, credits=credits)
+    result = book.netting["N2"]
+    assert result.profile.epe[1] == result.profile.ene[1] == 10_000_000.5
+    assert result.stored.epe[1] == result.stored.ene[1] == 10_000_000.
+    wide = compute_cva_dva(result.profile, credits["N2"])
+    assert f"{wide.cva:.2f}" != f"{result.adjustment.cva:.2f}"
+    if dva:
+        assert f"{wide.dva:.2f}" != f"{result.adjustment.dva:.2f}"
+    else:
+        assert result.adjustment.dva == 0.0
+
+    # Formatting must not call credit integration after receiving the book.
+    def unexpected(*args, **kwargs):
+        raise AssertionError("report attempted to recalculate native credit")
+    monkeypatch.setattr(import_module("ingot.exposure.ore_credit"), "cva_dva_endpoint_values", unexpected)
+    reports = render_native_inactive_csa_xva_reports(replace(
+        baseline, discounted_cube=cube, credit_book=book,
+        active_adjustments=("CVA", "DVA") if dva else ("CVA",)))
+    n2 = _rows(reports["xva.csv"])[2]
+    assert n2["CVA"] == n2["AllocatedCVA"] == "180000.18"
+    assert n2["DVA"] == n2["AllocatedDVA"] == ("150000.11" if dva else "0.00")
+    net = _rows(reports["exposure_nettingset_N2.csv"])[1]
+    assert net["EPE"] == net["ENE"] == "10000000.00"
+    assert net["PFE"] == "20000001.00"
 
 
 @pytest.mark.parametrize(("parameters", "expected"), [

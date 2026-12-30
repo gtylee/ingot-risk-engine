@@ -16,6 +16,7 @@ from ingot.exposure.kernels import (
 )
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
 from ingot.reports.active_csa_side import render_active_csa_side_reports
+from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
@@ -101,16 +102,18 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
     for trade_id, label in zip(assignments.trade_ids, assignments.netting_sets, strict=True):
         maturity = maturities[trade_id]
         net_maturities[label] = max(net_maturities.get(label, maturity), maturity)
-    active, collateral, side_reports = {}, {}, {}
+    active, collateral, side_reports, native_credit = {}, {}, {}, {}
     for label, terms in contract.active_terms.items():
         assert policy.calculation_type is not None
         ledger, numeraires = bind_ccs_mpor_collateral_inputs(assembly, cube, scenarios, terms, inputs.scenario_sha256)
-        exposure = build_active_csa_mpor_netting_result(
+        result = build_active_csa_mpor_netting_result(
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],
             quantile=quantile, calculation_type=policy.calculation_type,
-            closeout_cube=inputs.closeout, gap_cashflows=gap,
-        ).exposure
-        active[label] = exposure
+            closeout_cube=inputs.closeout, gap_cashflows=gap, native_credit=True,
+        )
+        exposure = active[label] = result.exposure
+        assert result.native_credit is not None
+        native_credit[label] = result.native_credit
         net[label] = exposure.profiles
         increments = active_collateral_increments(exposure, terms, ledger, numeraires)
         collateral[label], companion = render_active_csa_side_reports(
@@ -118,10 +121,11 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         side_reports.update(companion)
     adjustments = ("CVA", *(("DVA",) if own else ()), *(("COLVA", "CollateralFloor") if active else ()))
     report_inputs = NativeInactiveCsaXvaReportInputs(
-        discounted_cube=cube, assignments=assignments, profiles_by_netting_set=net,
-        profiles_by_trade=trade, netting_maturities=net_maturities, trade_maturities=maturities,
-        discount_factors=dfs, discount_reference=ref, credit_by_netting_set=credit,
-        active_adjustments=adjustments, active_exposure_by_netting_set=active,
+        discounted_cube=cube, assignments=assignments,
+        credit_book=calculate_ore_static_credit_book(
+            cube, assignments, net, trade, credit, netting_credit=native_credit),
+        netting_maturities=net_maturities, trade_maturities=maturities,
+        discount_factors=dfs, discount_reference=ref, active_adjustments=adjustments,
         expected_collateral_by_netting_set={key: exp.expected_collateral for key, exp in active.items()},
         computed_adjustments_by_netting_set=collateral,
     )
