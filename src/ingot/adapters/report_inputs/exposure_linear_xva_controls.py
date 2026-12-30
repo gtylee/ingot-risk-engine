@@ -10,6 +10,7 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 
 
 FUNDING_FIELDS = ("FBA","FCA","FBAexOwnSP","FCAexOwnSP","FBAexAllSP","FCAexAllSP")
@@ -260,13 +261,7 @@ def read_linear_xva_source_controls(
         raise UnsupportedInputError("selected CSA file must be a regular file")
     raw=path.read_bytes()
     csa={}
-    netting_root=ET.fromstring(raw)
-    if netting_root.tag!="NettingSetDefinitions":
-        raise UnsupportedInputError("source netting definitions root is unsupported")
-    for node in netting_root.findall("./NettingSet"):
-        net=(node.findtext("./NettingSetId") or "").strip()
-        if not net or net in csa:
-            raise UnsupportedInputError("invalid source netting definitions")
+    for net, node in ore_netting_definitions(ET.fromstring(raw)).items():
         csa[net]=(node.findtext("./ActiveCSAFlag") or "").strip().lower()
         # Explicit margin application requires a represented IM ledger,
         # even if this bounded route otherwise handles only inactive CSA.

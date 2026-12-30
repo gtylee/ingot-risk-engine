@@ -217,10 +217,10 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
         def unexpected_calendar_worker(*_args, **_kwargs):
             pytest.fail("ineligible original report tried to start the EUR swap calendar worker")
         monkeypatch.setattr("ingot.adapters.ordinary_calendar_dispatch.subprocess.run", unexpected_calendar_worker)
-        monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda _: False)
+        monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda *_, **__: False)
     report_content = {name: f"source,{name}\n" for name in files}
 
-    def builder(path, selected, *, root, report_request):
+    def builder(path, selected, *, root, report_request, paths=None):
         calls.append((path.resolve(), selected))
         return OriginalCliReportBundle(selected, path.resolve(),
             sha256(path.read_bytes()).hexdigest(), ("npv",), report_content,
@@ -246,9 +246,9 @@ def test_real_source_dispatch_publishes_only_prepared_partial_files(relative, ca
 
 def test_cli_succeeds_for_complete_core_with_truthful_supplemental_gap(tmp_path, monkeypatch, capsys):
     source = _stage(tmp_path, "Exposure/Input/ore_capfloor.xml")
-    monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda _: False)
+    monkeypatch.setattr("ingot.adapters.exposure_calendar_guard.needs_exposure_calendar_worker", lambda *_, **__: False)
 
-    def builder(path, selected, *, root, report_request):
+    def builder(path, selected, *, root, report_request, paths=None):
         reports = {"npv.csv": "npv\n", "flows.csv": "flows\n",
                    "additional_results.csv": "additional\n",
                    "curves_supported.csv": "curve\n", "curves_coverage.csv": "coverage\n"}

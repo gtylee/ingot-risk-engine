@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.reports.ore_request import OreReportRequest, OreReportRequestError
 
@@ -85,8 +86,17 @@ def _configured_file(input_dir: Path, value: str, label: str) -> Path:
     return result.resolve()
 
 
+def resolve_exposure_input_directory(entrypoint: Path, run_root: ET.Element, *,
+                                     paths: OreRunPaths | None = None) -> Path:
+    """Resolve the shared exposure input directory."""
+    setup = run_root.find("./Setup")
+    if setup is None:
+        raise ExposureSourceError("ORE Setup is required")
+    return (paths or OreRunPaths.bind(entrypoint, run_root)).input_dir
+
+
 def resolve_common_source_files(
-    entrypoint: Path, run_root: ET.Element,
+    entrypoint: Path, run_root: ET.Element, *, paths: OreRunPaths | None = None,
 ) -> tuple[date, Path, Mapping[str, Path]]:
     """Resolve the raw source files shared by ordinary pricing and Exposure."""
     setup = run_root.find("./Setup")
@@ -96,11 +106,7 @@ def resolve_common_source_files(
         asof = date.fromisoformat(_parameter(setup, "asofDate"))
     except ValueError as exc:
         raise ExposureSourceError("ORE asofDate must be an ISO calendar date") from exc
-    input_value = _parameter(setup, "inputPath", default="Input")
-    case_root = entrypoint.parent.parent if entrypoint.parent.name == "Input" else entrypoint.parent
-    configured_input = Path(input_value)
-    input_dir = (configured_input if configured_input.is_absolute()
-                 else case_root / configured_input).resolve()
+    input_dir = resolve_exposure_input_directory(entrypoint, run_root, paths=paths)
     names = (
         "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
         "portfolioFile", "fixingDataFile", "pricingEnginesFile",
@@ -114,7 +120,8 @@ def resolve_common_source_files(
     return asof, input_dir, MappingProxyType(paths)
 
 
-def resolve_currency_configuration_path(entrypoint: Path, run_root: ET.Element) -> Path | None:
+def resolve_currency_configuration_path(entrypoint: Path, run_root: ET.Element, *,
+                                        paths: OreRunPaths | None = None) -> Path | None:
     """Resolve the optional external currency registry file without mutating it."""
     setup = run_root.find("./Setup")
     if setup is None:
@@ -122,25 +129,21 @@ def resolve_currency_configuration_path(entrypoint: Path, run_root: ET.Element) 
     value = _parameter(setup, "currencyConfiguration", default="")
     if not value:
         return None
-    input_value = _parameter(setup, "inputPath", default="Input")
-    case_root = entrypoint.parent.parent if entrypoint.parent.name == "Input" else entrypoint.parent
-    configured_input = Path(input_value)
-    input_dir = (configured_input if configured_input.is_absolute()
-                 else case_root / configured_input).resolve()
+    input_dir = resolve_exposure_input_directory(entrypoint, run_root, paths=paths)
     return _configured_file(input_dir, value, "currencyConfiguration")
 
 
 def resolve_exposure_source_files(
     entrypoint: Path, run_root: ET.Element, report_request: OreReportRequest,
-    *, saved_cube_consumer: bool = False,
+    *, saved_cube_consumer: bool = False, paths: OreRunPaths | None = None,
 ) -> tuple[date, Mapping[str, Path], ExposureSimulationSource]:
-    """Resolve source files from one previously selected analytic contract."""
+    """Resolve the selected simulation and sensitivity sources."""
     if not isinstance(report_request, OreReportRequest):
         raise TypeError("resolved ORE analytics are required for Exposure source selection")
     setup = run_root.find("./Setup")
     if setup is None:
         raise ExposureSourceError("ORE Setup is required")
-    asof, input_dir, common_paths = resolve_common_source_files(entrypoint, run_root)
+    asof, input_dir, common_paths = resolve_common_source_files(entrypoint, run_root, paths=paths)
     paths = dict(common_paths)
     analytic = report_request.by_name.get("simulation")
     if analytic is None:
@@ -154,9 +157,7 @@ def resolve_exposure_source_files(
             raise ExposureSourceError("saved-cube XVA requires inactive simulation and only active XVA")
     elif not is_active:
         raise ExposureSourceError("exactly one active simulation analytic is required")
-    # Native uses the Setup pricing engine if no simulation override is
-    # specified. The current market/conditional adapters share that engine
-    # contract; a distinct override must never be silently ignored.
+    # Without a simulation override, ORE uses the Setup pricing engine.
     simulation_engines = analytic.parameter("pricingEnginesFile")
     if simulation_engines:
         selected_engines = _configured_file(

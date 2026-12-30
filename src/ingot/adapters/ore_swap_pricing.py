@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_swap_request import ConfiguredEurSwapRequest, read_configured_eur_swap_request
 from ingot.adapters.ore_swap_portfolio import (
     dated_inputs_from_market_closure, parse_global_fixings,
@@ -57,8 +58,8 @@ def _source_digest(graph_digest: str, hashes: tuple[tuple[str, str], ...]) -> st
          "source_hashes": hashes}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def price_configured_eur_swaps(ore_xml: Path) -> ConfiguredEurSwapPricingResult:
-    request = read_configured_eur_swap_request(ore_xml)
+def price_configured_eur_swaps(ore_xml: Path, *, paths: OreRunPaths | None = None) -> ConfiguredEurSwapPricingResult:
+    request = read_configured_eur_swap_request(ore_xml, paths=paths)
     hashes = _source_hashes(request)
     index_names = tuple(sorted({leg.terms.index_name for leg in request.legs
                                 if leg.terms.index_name is not None}))

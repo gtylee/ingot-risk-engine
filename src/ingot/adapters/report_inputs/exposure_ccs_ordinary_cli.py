@@ -5,6 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.market_inputs.ore_ordinary_ccs_market import (
     assemble_ordinary_ccs_pricing_market,
 )
@@ -62,7 +63,7 @@ def _price_ordinary_ccs(
     return rows
 
 
-def build_ordinary_ccs_pricing_bundle(source: Path, bundle_factory):
+def build_ordinary_ccs_pricing_bundle(source: Path, bundle_factory, *, paths: OreRunPaths | None = None):
     """Build only the explicitly requested deterministic CCS reports."""
     source = Path(source).resolve()
     original = source.read_bytes()
@@ -99,7 +100,7 @@ def build_ordinary_ccs_pricing_bundle(source: Path, bundle_factory):
             or parse_ore_boolean(cashflow_request.parameter("includePastCashflows", "N"),
                                  "cashflow/includePastCashflows")):
         raise UnsupportedInputError("ordinary CCS pricing does not support requested cashflow controls")
-    market = assemble_ordinary_ccs_pricing_market(source)
+    market = assemble_ordinary_ccs_pricing_market(source, paths=paths)
     if market.source_sha256["oreXml"] != sha256(original).hexdigest():
         raise UnsupportedInputError("ordinary CCS request changed during pricing setup")
     rows = _price_ordinary_ccs(market)

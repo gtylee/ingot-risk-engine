@@ -9,21 +9,20 @@ from xml.etree import ElementTree as ET
 from ingot.ore_definitions.curves import CurvesRequest
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import _inflation_mappings
 from ingot.adapters.portfolio_file_list import read_portfolio_file_list
+from ingot.adapters.ore_run_paths import OreRunPaths, source_case_directory
 
 
 def _case_root(source: Path) -> Path:
-    return source.parent.parent if source.parent.name.casefold() == "input" else source.parent
+    return source_case_directory(source)
 
 
-def _portfolio_root(source: Path, root: ET.Element) -> ET.Element | None:
+def _portfolio_root(source: Path, root: ET.Element, *, paths: OreRunPaths | None = None) -> ET.Element | None:
     setup = root.find("./Setup")
     if setup is None:
         return None
     values = {node.get("name"): (node.text or "").strip()
               for node in setup.findall("./Parameter")}
-    input_dir = Path(values.get("inputPath") or "Input")
-    if not input_dir.is_absolute():
-        input_dir = _case_root(source) / input_dir
+    input_dir = (paths or OreRunPaths.bind(source, root)).input_dir
     portfolio_name = values.get("portfolioFile", "")
     if not portfolio_name:
         return None
@@ -31,8 +30,8 @@ def _portfolio_root(source: Path, root: ET.Element) -> ET.Element | None:
     return portfolio_root
 
 
-def _portfolio_types(source: Path, root: ET.Element) -> tuple[str, ...]:
-    portfolio = _portfolio_root(source, root)
+def _portfolio_types(source: Path, root: ET.Element, *, paths: OreRunPaths | None = None) -> tuple[str, ...]:
+    portfolio = _portfolio_root(source, root, paths=paths)
     if portfolio is None:
         return ()
     return tuple((node.findtext("./TradeType") or "").strip().casefold()
@@ -45,25 +44,22 @@ def has_multiple_portfolio_files(source: Path, root: ET.Element) -> bool:
         return False
     values = {node.get("name"): (node.text or "").strip()
               for node in setup.findall("./Parameter")}
-    input_dir = Path(values.get("inputPath") or "Input")
-    if not input_dir.is_absolute():
-        input_dir = _case_root(source) / input_dir
     portfolio_ref = values.get("portfolioFile", "")
     # This is dispatch selection only. Keep source validation in the selected
     # builder so a missing member returns its request-owned diagnostic.
     return bool(portfolio_ref and len(re.split(r"[,;]", portfolio_ref)) > 1)
 
 
-def _cross_currency_swap_portfolio(source: Path, root: ET.Element) -> bool:
-    portfolio = _portfolio_root(source, root)
+def _cross_currency_swap_portfolio(source: Path, root: ET.Element, *, paths: OreRunPaths | None = None) -> bool:
+    portfolio = _portfolio_root(source, root, paths=paths)
     return portfolio is not None and any(
         len({(leg.findtext("Currency") or "").strip().upper()
              for leg in trade.findall("./SwapData/LegData")}) > 1
         for trade in portfolio.findall("./Trade"))
 
 
-def _all_cross_currency_swaps(source: Path, root: ET.Element) -> bool:
-    portfolio = _portfolio_root(source, root)
+def _all_cross_currency_swaps(source: Path, root: ET.Element, *, paths: OreRunPaths | None = None) -> bool:
+    portfolio = _portfolio_root(source, root, paths=paths)
     trades = () if portfolio is None else portfolio.findall("./Trade")
     return bool(trades) and all(
         len({(leg.findtext("Currency") or "").strip().upper()
@@ -72,7 +68,8 @@ def _all_cross_currency_swaps(source: Path, root: ET.Element) -> bool:
 
 
 def configured_curvebuilding_scope(source: Path, root: ET.Element,
-                                   analytics: set[str], products: set[str]) -> bool:
+                                   analytics: set[str], products: set[str], *,
+                                   paths: OreRunPaths | None = None) -> bool:
     """Select deterministic mixed linear/curves scope from the declared roles.
 
     A zero-inflation curves-report object needs the source curves/portfolio
@@ -87,9 +84,7 @@ def configured_curvebuilding_scope(source: Path, root: ET.Element,
         request = CurvesRequest.from_ore_xml(source.read_bytes())
         parameters = {n.get("name"): (n.text or "").strip()
                       for n in root.findall("./Setup/Parameter")}
-        input_dir = Path(parameters.get("inputPath") or "Input")
-        if not input_dir.is_absolute():
-            input_dir = _case_root(source) / input_dir
+        input_dir = (paths or OreRunPaths.bind(source, root)).input_dir
         market_file = input_dir / parameters["marketConfigFile"]
         return bool(_inflation_mappings(market_file.read_bytes(), request.configuration))
     except (OSError, ValueError, KeyError):
@@ -101,7 +96,8 @@ def equity_xva_analytics(analytics: Collection[str]) -> bool:
     return required <= set(analytics) <= required | {"cashflow"}
 
 
-def equity_mixed_xva_candidate(source: Path, root: ET.Element, analytics: Collection[str]) -> bool:
+def equity_mixed_xva_candidate(source: Path, root: ET.Element, analytics: Collection[str], *,
+                               paths: OreRunPaths | None = None) -> bool:
     """Match the typed family boundary before advertising an equity XVA route."""
     if not equity_xva_analytics(analytics):
         return False
@@ -109,21 +105,22 @@ def equity_mixed_xva_candidate(source: Path, root: ET.Element, analytics: Collec
         classify_exposure_trade_kind, supports_equity_xva_partition,
     )
     try:
-        portfolio = _portfolio_root(source, root)
+        portfolio = _portfolio_root(source, root, paths=paths)
         return portfolio is not None and supports_equity_xva_partition({
             classify_exposure_trade_kind(trade) for trade in portfolio.findall("./Trade")})
     except (OSError, ET.ParseError, ValueError):
         return False
 
 
-def generic_linear_exposure_candidate(products: set[str], source: Path, root: ET.Element) -> bool:
+def generic_linear_exposure_candidate(products: set[str], source: Path, root: ET.Element, *,
+                                      paths: OreRunPaths | None = None) -> bool:
     """Route supported linear source families, including a single term swap."""
     if not products or not products <= {"capfloor","swap","fxforward","forwardrateagreement"}:
         return False
     from ingot.adapters.product_inputs.exposure_trade_partition import (
         ExposureTradeKind, classify_exposure_trade_kind,
     )
-    portfolio=_portfolio_root(source,root)
+    portfolio=_portfolio_root(source, root, paths=paths)
     if portfolio is None:
         return False
     if products == {"capfloor"}:

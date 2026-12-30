@@ -218,7 +218,8 @@ def test_fixing_aware_route_rejects_unsupported_curve_coupon_mode(tmp_path):
 
 def _calendar_cli_reports(ore_xml):
     completed = subprocess.run(
-        [sys.executable, "-m", "ingot", str(ore_xml)], capture_output=True, text=True)
+        [sys.executable, "-m", "ingot", str(ore_xml)], cwd=ore_xml.parent.parent,
+        capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr + completed.stdout
     output = ore_xml.parent.parent / "Output"
     npv, flows = [(output / f"{name}.csv").read_text() for name in ("npv", "flows")]

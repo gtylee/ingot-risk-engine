@@ -2,10 +2,12 @@
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.domain import Swap
 
 
-def allow_ordinary_swap_curve_override(ore_xml: Path, root: ET.Element) -> bool:
+def allow_ordinary_swap_curve_override(ore_xml: Path, root: ET.Element, *,
+                                      paths: OreRunPaths | None = None) -> bool:
     """Admit only one deterministic swap with NPV and cashflow reports."""
     setup = root.find("./Setup")
     if setup is None:
@@ -21,7 +23,7 @@ def allow_ordinary_swap_curve_override(ore_xml: Path, root: ET.Element) -> bool:
         report = read_ore_report_request(root)
         if set(report.active_by_name) != {"npv", "cashflow"}:
             return False
-        request, _ = resolve_pricing_request(ore_xml, root=root)
+        request, _ = resolve_pricing_request(ore_xml, root=root, paths=paths)
     except (OSError, ValueError, ET.ParseError):
         return False
     return (len(request.portfolio) == 1 and isinstance(request.portfolio[0], Swap)

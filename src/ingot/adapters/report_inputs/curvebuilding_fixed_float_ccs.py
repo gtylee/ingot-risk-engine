@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read_quotes
@@ -42,7 +43,8 @@ def _parameters(node: ET.Element, label: str) -> dict[str, str]:
 
 
 def supports_fixed_float_ccs_report(source: Path, root: ET.Element,
-                                    analytics: set[str], products: set[str]) -> bool:
+                                    analytics: set[str], products: set[str], *,
+                                    paths: OreRunPaths | None = None) -> bool:
     """Select only raw cross-currency Swap cases with active deterministic reports."""
     if analytics != {"npv", "cashflow", "curves"} or products != {"swap"}:
         return False
@@ -52,9 +54,7 @@ def supports_fixed_float_ccs_report(source: Path, root: ET.Element,
             return False
         values = _parameters(setup, "ORE Setup")
         portfolio_path = Path(values["portfolioFile"])
-        input_dir = Path(values.get("inputPath") or "Input")
-        if not input_dir.is_absolute():
-            input_dir = source.parent.parent / input_dir
+        input_dir = (paths or OreRunPaths.bind(source, root)).input_dir
         if not portfolio_path.is_absolute():
             portfolio_path = input_dir / portfolio_path
         portfolio = ET.parse(portfolio_path).getroot()

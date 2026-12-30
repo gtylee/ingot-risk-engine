@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Literal, Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.report_inputs.source_calibration_scope import (
     PricingCalibrationEvidence,
@@ -125,7 +126,7 @@ def render_pricing_scope_calibration_stage(
 def stage_pricing_scope_calibration_reports(
     entrypoint: str | Path,
     *,
-    owned_report_names: tuple[str, ...] = (),
+    owned_report_names: tuple[str, ...] = (), paths: OreRunPaths | None = None,
 ) -> CalibrationReportStage:
     """Resolve and stage eligible yield companions without publishing them.
 
@@ -134,7 +135,7 @@ def stage_pricing_scope_calibration_reports(
     cashflow output.
     """
     try:
-        scope = resolve_pricing_calibration_scope(entrypoint)
+        scope = resolve_pricing_calibration_scope(entrypoint, paths=paths)
         if not scope.calibration_requested:
             return CalibrationReportStage("NOT_REQUESTED", {}, scope.blockers)
         if not scope.supported:

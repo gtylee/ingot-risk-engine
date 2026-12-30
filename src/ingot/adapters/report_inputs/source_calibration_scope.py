@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_market_selection import ResolvedMarketRole, resolve_market_roles
 from ingot.adapters.ore_market_selection import _configuration
 from ingot.adapters.ore_input import resolve_pricing_request
@@ -161,7 +162,7 @@ class PricingCalibrationEvidence:
     source_hashes: tuple[tuple[str, str], ...]
 
 
-def resolve_pricing_calibration_scope(entrypoint: str | Path) -> PricingCalibrationScope:
+def resolve_pricing_calibration_scope(entrypoint: str | Path, *, paths: OreRunPaths | None = None) -> PricingCalibrationScope:
     """Resolve output flag, analytic activity and active pricing market together.
 
     `curves.configuration` is retained as metadata but is never used as the
@@ -170,7 +171,7 @@ def resolve_pricing_calibration_scope(entrypoint: str | Path) -> PricingCalibrat
     """
     path = Path(entrypoint).resolve()
     raw = path.read_bytes()
-    root, asof, source_paths = _bound_sources(path, raw)
+    root, asof, source_paths = _bound_sources(path, raw, run_paths=paths)
     report_request = read_ore_report_request(root)
     active = tuple(sorted(report_request.active_by_name))
     curve_request = report_request.by_name.get("curves")
@@ -191,7 +192,7 @@ def resolve_pricing_calibration_scope(entrypoint: str | Path) -> PricingCalibrat
         calibration_precision = parsed_curves.todays_market_calibration_precision
 
     request, roles = resolve_pricing_request(
-        path, root=root, analytic_scope=frozenset({"npv", "cashflow"}),
+        path, root=root, paths=paths, analytic_scope=frozenset({"npv", "cashflow"}),
         allow_past_cashflows=True,
     )
     pricing_role = roles["pricing"]

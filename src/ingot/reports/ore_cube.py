@@ -83,8 +83,11 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
                             assignments: NettingAssignments, *, future_depth_by_id=None, native_ties=False,
                             double_precision: bool = False, canonical_display_zero: bool = False,
                             future_cashflow_depths: np.ndarray | None = None,
-                            ) -> tuple[ReportChunks, ReportChunks]:
-    """Capture native rawcube/netcube values and stream the existing CSV rows."""
+                            raw_requested: bool = True, net_requested: bool = True,
+                            ) -> tuple[ReportChunks | None, ReportChunks | None]:
+    """Capture only requested cube outputs and stream the existing CSV rows."""
+    if not (raw_requested or net_requested):
+        return None, None
     if canonical_display_zero and (not native_ties or double_precision):
         raise ValueError("canonical display zero requires native fixed binary32 cube rendering")
     values = _stored_matrix(cube, double_precision=double_precision)
@@ -95,27 +98,28 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
         raise ValueError("ORE raw cashflow depths must be immutable and follow the default cube axes")
     if assignments.trade_ids != cube.trade_ids:
         raise ValueError("cube netting assignments differ from stored trade identities")
-    nets = tuple(sorted(set(assignments.netting_sets)))
-    dtype = np.float64 if double_precision else np.float32
-    net_values = np.stack([
-        np.sum(values[[i for i, value in enumerate(assignments.netting_sets) if value == net]],
-               axis=0, dtype=float).astype(dtype, copy=False)
-        for net in nets
-    ])
-    # Preserve the exact native summation/cast boundary, but detach the net
-    # matrix to immutable storage before handing its deferred writer over.
-    net_values = np.frombuffer(net_values.tobytes(), dtype=dtype).reshape(net_values.shape)
     ids, labels = cube.trade_ids, assignments.netting_sets
     dates, paths = tuple(day.isoformat() for day in cube.dates), cube.path_ids
     format_mark = (_ore_fixed_mark_positive_zero if canonical_display_zero
                    else native_fixed_four if native_ties else None)
-    return (
-        ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths,
-            future_depth_by_id=future_depth_by_id, format_mark=format_mark,
-            future_cashflow_depths=future_cashflow_depths))),
-        ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets), net_values, dates, paths,
-            future_depth_by_id=future_depth_by_id, format_mark=format_mark))),
-    )
+    raw = (ReportChunks(lambda: text_chunks(_report_lines(ids, labels, values, dates, paths,
+        future_depth_by_id=future_depth_by_id, format_mark=format_mark,
+        future_cashflow_depths=future_cashflow_depths))) if raw_requested else None)
+    net = None
+    if net_requested:
+        nets = tuple(sorted(set(assignments.netting_sets)))
+        dtype = np.float64 if double_precision else np.float32
+        net_values = np.stack([
+            np.sum(values[[i for i, value in enumerate(assignments.netting_sets) if value == net]],
+                   axis=0, dtype=float).astype(dtype, copy=False)
+            for net in nets
+        ])
+        # Preserve the exact native summation/cast boundary, but detach the net
+        # matrix to immutable storage before handing its deferred writer over.
+        net_values = np.frombuffer(net_values.tobytes(), dtype=dtype).reshape(net_values.shape)
+        net = ReportChunks(lambda: text_chunks(_report_lines(nets, ("",) * len(nets),
+            net_values, dates, paths, future_depth_by_id=future_depth_by_id, format_mark=format_mark)))
+    return raw, net
 
 
 def _paired_raw_marks(cube, closeout_raw_cube):
@@ -209,8 +213,10 @@ def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
     )
     _raw, net = stream_ore_cube_reports(
         net_cube, NettingAssignments(nets, nets), native_ties=native_ties,
+        raw_requested=False,
         future_depth_by_id=({key:(1 if key in active_exposures else 0) for key in nets}
                             if closeout_depth else None))
+    assert net is not None
     return net
 
 

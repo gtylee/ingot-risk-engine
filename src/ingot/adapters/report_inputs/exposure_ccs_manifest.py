@@ -6,6 +6,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.errors import UnsupportedCcsPaymentControlError
@@ -66,9 +67,10 @@ def _optional_filename(value: str | None) -> str | None:
 
 
 def build_original_exposure_ccs_cli_manifest(source: Path, *,
-                                             scenario_backend: str = "numpy") -> CcsCliManifest:
+                                             scenario_backend: str = "numpy",
+                                             paths: OreRunPaths | None = None) -> CcsCliManifest:
     """Compute supported raw outputs once; never read existing native reports."""
-    assembly = assemble_exposure_market(Path(source))
+    assembly = assemble_exposure_market(Path(source), paths=paths)
     payment_controls = read_ccs_payment_controls(assembly.report_request)
     active = assembly.report_request.active_by_name
     reports: dict[str, ReportContent] = {}
@@ -214,12 +216,14 @@ def build_original_exposure_ccs_cli_manifest(source: Path, *,
                 # transport filename was selected. This is not a skipped run.
                 artifacts.append(_artifact("scenario_in_memory", "simulation", ()))
 
-            if raw_name is not None or net_name is not None:
+            generic_net = net_name is not None and not run.active_exposure_by_netting_set
+            if raw_name is not None or generic_net:
                 raw_text, net_text = stream_ore_cube_reports(
                     run.discounted_cube, run.assignments, native_ties=flow_ready,
                     canonical_display_zero=flow_ready,
                     future_cashflow_depths=(run.mpor_flow_depths.bind(run.discounted_cube)[:, :, 1:, :]
-                                            if flow_ready else None))
+                                            if flow_ready and raw_name is not None else None),
+                    raw_requested=raw_name is not None, net_requested=generic_net)
                 if raw_name is not None:
                     publish("raw_npv_cube", "xva", {raw_name: raw_text})
             net_profiles, trade_profiles = xva_exposure_profile_flags(xva.parameters)

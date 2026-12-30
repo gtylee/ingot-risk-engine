@@ -17,8 +17,11 @@ from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapP
 from ingot.errors import UnsupportedInputError
 from ingot.collateral.ore_request_types import NettingSetTerms
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.exposure.closeout import DefaultProbabilityIncrements
-from ingot.reports.ore_request import xva_exposure_profile_flags
+from ingot.reports.ore_request import (OreReportRequestError, parse_ore_boolean,
+                                       xva_exposure_profile_flags)
+from ingot.adapters.ore_exposure_source import resolve_exposure_input_directory
 
 
 def _one(root: ET.Element, path: str, label: str) -> ET.Element:
@@ -74,8 +77,9 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                 else assembly.report_request.base_currency)
         if not base or params.get("active") != "Y" or params.get("baseCurrency") != base:
             raise UnsupportedInputError("CCS XVA requires active reporting in the configured NPV base")
-        if params.get("cva") != "Y":
+        if not parse_ore_boolean(params.get("cva", "N"), "XVA/cva"):
             raise UnsupportedInputError("CCS XVA requires configured CVA")
+        params["cva"] = "Y"
         xva_exposure_profile_flags(params)
         if params.get("writeIndividualExposureReports", "Y").strip().casefold() not in {"y", "yes", "true", "1"}:
             raise UnsupportedInputError("CCS route requires writeIndividualExposureReports enabled")
@@ -101,41 +105,33 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
         filename = params.get("csaFile")
         if not filename or Path(filename).name != filename:
             raise UnsupportedInputError("CCS xva csaFile must be a local input filename")
-        candidate = assembly.entrypoint.parent / filename
+        input_dir = resolve_exposure_input_directory(
+            assembly.entrypoint, root, paths=getattr(assembly, "run_paths", None))
+        candidate = input_dir / filename
         if candidate.is_symlink() or not candidate.is_file():
-            raise UnsupportedInputError("CCS netting source must be a regular file beside its entrypoint")
+            raise UnsupportedInputError("CCS netting source must be a regular file under configured Setup inputPath")
         path = candidate.resolve()
-        if path.parent != assembly.entrypoint.parent:
-            raise UnsupportedInputError("CCS netting source must resolve beside its entrypoint")
+        if path.parent != input_dir:
+            raise UnsupportedInputError("CCS netting source must resolve under configured Setup inputPath")
         raw_netting = path.read_bytes()
         netting_root = ET.fromstring(raw_netting)
-        if netting_root.tag != "NettingSetDefinitions":
-            raise UnsupportedInputError("CCS input must contain NettingSetDefinitions")
         book = compile_exposure_swap_portfolio(assembly)
         counterparties = {}
         for cp, net in book.bindings.values():
             if counterparties.setdefault(net, cp) != cp:
                 raise UnsupportedInputError("one source netting set cannot mix counterparties")
-        netting_sets = {}
-        for node in netting_root.findall("./NettingSet"):
-            net_id = (_one(node, "./NettingSetId", "CCS netting set identity").text or "").strip()
-            if not net_id or net_id in netting_sets:
-                raise UnsupportedInputError("CCS netting set IDs must be unique")
-            netting_sets[net_id] = node
+        netting_sets = ore_netting_definitions(netting_root)
         active_terms = {}
         for net, cp in counterparties.items():
             definition = netting_sets.get(net)
             if definition is None:
                 raise UnsupportedInputError("CCS portfolio netting set is not defined by source CSA file")
-            details = _one(definition, "./CSADetails", "CCS CSA details")
             active_csa = (_one(definition, "./ActiveCSAFlag", "CCS CSA active flag").text or "").strip()
-            # ORE's NettingSetDefinition::fromXML only consumes collateral
-            # currency and remuneration index when ActiveCSAFlag is true.
-            # Retain the existing source shape/zero-MPOR bounds, but the
-            # stored currency carries no economic meaning for unsecured trades.
-            _one(details, "./CSACurrency", "CCS CSA currency")
-            mpor = (_one(details, "./MarginPeriodOfRisk", "CCS CSA margin period of risk").text or "").strip()
-            if active_csa.casefold() == "true":
+            # ORE consumes CSADetails only for active agreements. Inactive
+            # definitions are unsecured regardless of any retained details.
+            if parse_ore_boolean(active_csa, "ActiveCSAFlag"):
+                details = _one(definition, "./CSADetails", "CCS CSA details")
+                _one(details, "./CSACurrency", "CCS CSA currency")
                 for flag in ("ApplyInitialMargin", "CalculateIMAmount", "CalculateVMAmount"):
                     nodes = details.findall(flag)
                     if len(nodes) > 1 or (nodes and (nodes[0].text or "").strip().casefold() not in {"false", "0", "n", "no"}):
@@ -145,15 +141,15 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                         and not (saved_cube_consumer and calculation_type == "NoLag")):
                     raise UnsupportedInputError("unsupported active CCS CSA calculationType")
                 wrapper = ET.Element("NettingSetDefinitions")
-                wrapper.append(definition)
+                normalized = ET.fromstring(ET.tostring(definition))
+                normalized.find("./ActiveCSAFlag").text = "true"
+                wrapper.append(normalized)
                 terms, = _parse_netting_sets(wrapper)
                 if terms.eligible_collateral_currencies != (terms.currency,):
                     raise UnsupportedInputError("active CCS CSA requires cash collateral in the CSA currency")
                 if terms.independent_amount_type != "FIXED" or not terms.bilateral:
                     raise UnsupportedInputError("active CCS CSA requires bilateral fixed-amount collateral")
                 active_terms[net] = terms
-            elif active_csa.casefold() != "false" or mpor != "0W":
-                raise UnsupportedInputError("inactive CCS CSA requires zero MPOR")
         if active_terms:
             sim = ET.parse(assembly.source_files["simulationFile"]).getroot()
             aggregation_indices = {(node.text or "").strip() for node in sim.findall(".//AggregationScenarioDataIndices/Index")}
@@ -176,7 +172,7 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
         if path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")
         return SourceCCSNettingContract(path, sha256(raw_netting).hexdigest(), params, book, counterparties, active_terms)
-    except (OSError, ET.ParseError) as exc:
+    except (OSError, ET.ParseError, OreReportRequestError) as exc:
         raise UnsupportedInputError(f"cannot resolve original CCS XVA source: {exc}") from exc
 
 

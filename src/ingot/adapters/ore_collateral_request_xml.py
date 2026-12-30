@@ -9,6 +9,7 @@ import re
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
 from ingot.collateral.ore_request_types import NettingSetTerms, _period_days
 
@@ -112,50 +113,57 @@ def _normalize_relative(value: PurePosixPath) -> PurePosixPath:
     return PurePosixPath(*parts)
 
 
-def _amount(root: ET.Element, path: str, role: str, *, nonnegative: bool = True) -> float:
-    value = _required_text(root, path, role)
-    try:
-        result = float(value)
-    except ValueError as exc:
-        raise UnsupportedOreCollateralRequest(f"{role} must be numeric") from exc
+def _optional_node(root: ET.Element, name: str, role: str) -> ET.Element | None:
+    values = root.findall(f"./{name}")
+    if len(values) > 1:
+        raise UnsupportedOreCollateralRequest(f"{role} appears more than once")
+    return values[0] if values else None
+
+
+def _default_text(root: ET.Element | None, name: str, role: str, default: str) -> str:
+    node = _optional_node(root, name, role) if root is not None else None
+    if node is None:
+        return default
+    if node.attrib or len(node):
+        raise UnsupportedOreCollateralRequest(f"{role} must be text")
+    # ORE's XML reader returns its default for an explicitly empty node.
+    return (node.text or "").strip() or default
+
+
+def _amount(root: ET.Element | None, name: str, role: str, *, nonnegative: bool = True) -> float:
+    value = _default_text(root, name, role, "0")
+    if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?", value) is None:
+        raise UnsupportedOreCollateralRequest(f"{role} must be numeric")
+    result = float(value)
     if not math.isfinite(result) or (nonnegative and result < 0):
         raise UnsupportedOreCollateralRequest(f"{role} must be finite and {'non-negative' if nonnegative else 'valid'}")
     return result
 
 
 def _parse_netting_sets(root: ET.Element) -> tuple[NettingSetTerms, ...]:
-    if root.tag != "NettingSetDefinitions":
-        raise UnsupportedOreCollateralRequest("CSA XML root must be NettingSetDefinitions")
-    nodes = root.findall("./NettingSet")
-    if not nodes:
+    definitions = ore_netting_definitions(root, error=UnsupportedOreCollateralRequest)
+    if not definitions:
         raise UnsupportedOreCollateralRequest("CSA XML must define at least one netting set")
     result = []
-    seen = set()
-    for node in nodes:
-        netting_id = _required_text(node, "./NettingSetId", "NettingSetId")
-        if netting_id in seen:
-            raise UnsupportedOreCollateralRequest(f"duplicate netting set {netting_id}")
-        seen.add(netting_id)
+    for netting_id, node in definitions.items():
         if _required_text(node, "./ActiveCSAFlag", f"{netting_id} ActiveCSAFlag").lower() != "true":
             raise UnsupportedOreCollateralRequest(f"netting set {netting_id} does not have an active CSA")
         details_nodes = node.findall("./CSADetails")
         if len(details_nodes) != 1:
             raise UnsupportedOreCollateralRequest(f"netting set {netting_id} requires one CSADetails block")
         details = details_nodes[0]
-        bilateral = _required_text(details, "./Bilateral", f"{netting_id} Bilateral")
+        bilateral = _default_text(details, "Bilateral", f"{netting_id} Bilateral", "Bilateral")
         if bilateral != "Bilateral":
             raise UnsupportedOreCollateralRequest(f"netting set {netting_id} must be bilateral")
         currency = _required_text(details, "./CSACurrency", f"{netting_id} CSACurrency").upper()
         index = _required_text(details, "./Index", f"{netting_id} Index")
-        call = _required_text(details, "./MarginingFrequency/CallFrequency", f"{netting_id} CallFrequency")
-        post = _required_text(details, "./MarginingFrequency/PostFrequency", f"{netting_id} PostFrequency")
-        mpor = _required_text(details, "./MarginPeriodOfRisk", f"{netting_id} MarginPeriodOfRisk")
+        frequency = _optional_node(details, "MarginingFrequency", f"{netting_id} MarginingFrequency")
+        call = _default_text(frequency, "CallFrequency", f"{netting_id} CallFrequency", "1D")
+        post = _default_text(frequency, "PostFrequency", f"{netting_id} PostFrequency", "1D")
+        mpor = _default_text(details, "MarginPeriodOfRisk", f"{netting_id} MarginPeriodOfRisk", "2W")
         mpor_days = _period_days(mpor, f"{netting_id} MarginPeriodOfRisk", allow_zero=True)
-        independent = details.findall("./IndependentAmount")
-        if len(independent) != 1:
-            raise UnsupportedOreCollateralRequest(f"netting set {netting_id} requires one IndependentAmount block")
-        ia = independent[0]
-        ia_type = _required_text(ia, "./IndependentAmountType", f"{netting_id} IndependentAmountType")
+        ia = _optional_node(details, "IndependentAmount", f"{netting_id} IndependentAmount")
+        ia_type = _default_text(ia, "IndependentAmountType", f"{netting_id} IndependentAmountType", "FIXED")
         currencies = tuple(
             (item.text or "").strip().upper()
             for item in details.findall("./EligibleCollaterals/Currencies/Currency")
@@ -167,13 +175,13 @@ def _parse_netting_sets(root: ET.Element) -> tuple[NettingSetTerms, ...]:
             netting_set_id=netting_id,
             currency=currency,
             remuneration_index=index,
-            threshold_pay=_amount(details, "./ThresholdPay", f"{netting_id} ThresholdPay"),
-            threshold_receive=_amount(details, "./ThresholdReceive", f"{netting_id} ThresholdReceive"),
+            threshold_pay=_amount(details, "ThresholdPay", f"{netting_id} ThresholdPay"),
+            threshold_receive=_amount(details, "ThresholdReceive", f"{netting_id} ThresholdReceive"),
             minimum_transfer_amount_pay=_amount(
-                details, "./MinimumTransferAmountPay", f"{netting_id} MinimumTransferAmountPay"),
+                details, "MinimumTransferAmountPay", f"{netting_id} MinimumTransferAmountPay"),
             minimum_transfer_amount_receive=_amount(
-                details, "./MinimumTransferAmountReceive", f"{netting_id} MinimumTransferAmountReceive"),
-            independent_amount_held=_amount(ia, "./IndependentAmountHeld",
+                details, "MinimumTransferAmountReceive", f"{netting_id} MinimumTransferAmountReceive"),
+            independent_amount_held=_amount(ia, "IndependentAmountHeld",
                                             f"{netting_id} IndependentAmountHeld", nonnegative=False),
             independent_amount_type=ia_type,
             call_frequency=call,
@@ -181,10 +189,10 @@ def _parse_netting_sets(root: ET.Element) -> tuple[NettingSetTerms, ...]:
             margin_period_of_risk=mpor,
             margin_period_days=mpor_days,
             remuneration_spread_pay=_amount(
-                details, "./CollateralCompoundingSpreadPay", f"{netting_id} CollateralCompoundingSpreadPay",
+                details, "CollateralCompoundingSpreadPay", f"{netting_id} CollateralCompoundingSpreadPay",
                 nonnegative=False),
             remuneration_spread_receive=_amount(
-                details, "./CollateralCompoundingSpreadReceive", f"{netting_id} CollateralCompoundingSpreadReceive",
+                details, "CollateralCompoundingSpreadReceive", f"{netting_id} CollateralCompoundingSpreadReceive",
                 nonnegative=False),
             eligible_collateral_currencies=currencies,
         ))

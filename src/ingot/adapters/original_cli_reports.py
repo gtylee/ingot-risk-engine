@@ -4,15 +4,18 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
+from ingot.adapters.ore_netting_identity import UnsupportedNettingIdentityError
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio, _all_cross_currency_swaps,
-    _active_analytics,
-    configured_curvebuilding_scope, equity_mixed_xva_candidate, generic_linear_exposure_candidate,
-    has_multiple_portfolio_files,
+    _active_analytics, configured_curvebuilding_scope, equity_mixed_xva_candidate,
+    generic_linear_exposure_candidate, has_multiple_portfolio_files,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot import errors
-from ingot.adapters.original_cli_bundle import OriginalCliReportBundle
+from ingot.adapters.original_cli_bundle import (
+    OriginalCliReportBundle, build_original_report_bundle as _bundle,
+)
 from ingot.adapters.original_cli_completion import _artifact_row, artifacts_complete
 from ingot.adapters.original_cli_publisher import (
     MANIFEST_FILENAME, publish_original_cli_reports as _publish,
@@ -22,7 +25,8 @@ from ingot.reports.ore_request import OreReportRequest
 
 
 
-def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | None = None) -> str | None:
+def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | None = None,
+                                   paths: OreRunPaths | None = None) -> str | None:
     source = Path(ore_xml).resolve()
     try:
         if root is None:
@@ -32,25 +36,32 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         if has_multiple_portfolio_files(source, root):
             return None
         analytics = set(_active_analytics(root))
-        trade_types = _portfolio_types(source, root)
+        trade_types = _portfolio_types(source, root, paths=paths)
         product_kinds = set(trade_types)
+    except UnsupportedNettingIdentityError:
+        # A detected unrepresentable legal key must not fall through to
+        # another route that could silently use the legacy flat ID.
+        raise
     except (OSError, ET.ParseError, ValueError):
         return None
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         supports_fixed_float_ccs_report,
     )
-    if supports_fixed_float_ccs_report(source, root, analytics, product_kinds):
+    if supports_fixed_float_ccs_report(source, root, analytics, product_kinds, paths=paths):
         return "curvebuilding_fixed_float_ccs"
-    if configured_curvebuilding_scope(source, root, analytics, product_kinds):
+    if configured_curvebuilding_scope(source, root, analytics, product_kinds, paths=paths):
         return "curvebuilding_scoped_reports"
     equity = {"equityoption", "equityforward"}
-    if product_kinds & equity and equity_mixed_xva_candidate(source, root, analytics):
+    if product_kinds & equity and equity_mixed_xva_candidate(source, root, analytics, paths=paths):
         return "equity_mixed_xva"
     if product_kinds and product_kinds <= equity:
         return "equity_linear_deterministic"
     if "sensitivity" in analytics:
         return "market_risk_sensitivity"
-    if product_kinds == {"swap"} and "xva" in analytics and not _cross_currency_swap_portfolio(source, root):
+    if (product_kinds == {"swap"} and "xva" in analytics
+            and not _cross_currency_swap_portfolio(source, root, paths=paths)):
+        if paths and paths.source_layout_differs:
+            raise ValueError("single-currency MPOR predecessor requires the source case layout")
         from ingot.adapters.scenario_inputs.ore_mpor_cli_source import select_mpor_cli_capability
 
         selected = select_mpor_cli_capability(source, root)
@@ -58,13 +69,13 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
             return selected
     if (product_kinds == {"swap"} and analytics == {"xva"}
             and root.find("./Analytics/Analytic[@type='simulation']") is not None
-            and _cross_currency_swap_portfolio(source, root)):
+            and _cross_currency_swap_portfolio(source, root, paths=paths)):
         return "exposure_ccs_saved_xva"
     if (product_kinds == {"swap"} and {"npv", "simulation", "xva"} <= analytics
-            and _cross_currency_swap_portfolio(source, root)):
+            and _cross_currency_swap_portfolio(source, root, paths=paths)):
         return "exposure_ccs_original"
     if (product_kinds == {"swap"} and "npv" in analytics
-            and analytics <= {"npv", "cashflow"} and _all_cross_currency_swaps(source, root)):
+            and analytics <= {"npv", "cashflow"} and _all_cross_currency_swaps(source, root, paths=paths)):
         return "ordinary_ccs_pricing"
     linear_lgm={"npv","simulation"}<=analytics and bool(analytics&{"xva","xvaSensitivity"})
     if (linear_lgm and product_kinds & {"swaption", "callableswap"}
@@ -76,7 +87,7 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
     if ("forwardrateagreement" in product_kinds
             and product_kinds <= {"forwardrateagreement", "swap"} and "npv" in analytics):
         return "exposure_linear_lgm_original" if linear_lgm else "exposure_fra_deterministic"
-    if linear_lgm and generic_linear_exposure_candidate(product_kinds,source,root):
+    if linear_lgm and generic_linear_exposure_candidate(product_kinds, source, root, paths=paths):
         return "exposure_linear_lgm_original"
     if product_kinds == {"capfloor"} and "npv" in analytics:
         if linear_lgm:
@@ -92,17 +103,6 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         if npv is not None and additional_results.strip().upper() == "Y":
             return "exposure_capfloor_deterministic"
     return None
-
-
-def _bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
-            complete: bool, scope: str, artifacts=(), *,
-            protected_input_names: tuple[str, ...] = ()) -> OriginalCliReportBundle:
-    raw = source.read_bytes()
-    return OriginalCliReportBundle(
-        capability, source, sha256(raw).hexdigest(), requested, dict(reports),
-        bool(complete), scope, tuple(_artifact_row(item) for item in artifacts),
-        protected_input_names=protected_input_names,
-    )
 
 
 def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBundle:
@@ -218,12 +218,12 @@ def _build_capfloor(source: Path) -> OriginalCliReportBundle:
                    manifest.artifacts)
 
 
-def _build_ccs(source: Path, *, scenario_backend: str = "numpy") -> OriginalCliReportBundle:
+def _build_ccs(source: Path, *, scenario_backend: str = "numpy", paths: OreRunPaths | None = None) -> OriginalCliReportBundle:
     from ingot.adapters.report_inputs.exposure_ccs_manifest import (
         build_original_exposure_ccs_cli_manifest,
     )
 
-    manifest = build_original_exposure_ccs_cli_manifest(source, scenario_backend=scenario_backend)
+    manifest = build_original_exposure_ccs_cli_manifest(source, scenario_backend=scenario_backend, paths=paths)
     return _bundle("exposure_ccs_original", source, manifest.requested_analytics,
                    manifest.reports, manifest.requested_artifacts_complete,
                    manifest.scope, manifest.artifacts)
@@ -294,8 +294,13 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
 def build_original_cli_reports(
     ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
     root: ET.Element | None = None, report_request: OreReportRequest | None = None,
+    paths: OreRunPaths | None = None,
 ) -> OriginalCliReportBundle:
     source = Path(ore_xml).resolve()
+    if paths and paths.source_layout_differs and capability not in {
+        "exposure_ccs_original", "exposure_ccs_saved_xva", "ordinary_ccs_pricing",
+    }:
+        raise ValueError(f"{capability} requires the source case layout")
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         build_fixed_float_ccs_reports,
     )
@@ -313,9 +318,9 @@ def build_original_cli_reports(
         "exposure_fra_deterministic": _build_fra,
         "exposure_capfloor_deterministic": _build_capfloor,
         "market_risk_sensitivity": lambda path: build_market_risk_bundle(path, _bundle, root, report_request),
-        "exposure_ccs_original": _build_ccs,
-        "exposure_ccs_saved_xva": lambda path: build_saved_ccs_xva_bundle(path, _bundle),
-        "ordinary_ccs_pricing": lambda path: build_ordinary_ccs_pricing_bundle(path, _bundle),
+        "exposure_ccs_original": lambda path: _build_ccs(path, paths=paths),
+        "exposure_ccs_saved_xva": lambda path: build_saved_ccs_xva_bundle(path, _bundle, paths=paths),
+        "ordinary_ccs_pricing": lambda path: build_ordinary_ccs_pricing_bundle(path, _bundle, paths=paths),
         "exposure_linear_lgm_original": _build_linear_lgm,
         "exposure_observation_exercise": _build_observation_exercise,
         "exposure_mpor_producer": _build_mpor,
@@ -343,15 +348,15 @@ def build_original_cli_reports(
         if scenario_backend == "numpy":
             bundle = builders[capability](source)
         elif scenario_backend == "torch-cpu" and capability == "exposure_ccs_original":
-            bundle = _build_ccs(source, scenario_backend=scenario_backend)
+            bundle = _build_ccs(source, scenario_backend=scenario_backend, paths=paths)
         else:
             raise ValueError("optional CPU Torch source scenario pricing supports only configured CCS-containing swap portfolios")
         if capability.startswith("exposure_") and not linear and capability != "exposure_ccs_saved_xva":
-            return cal.attach_source_calibration_reports(bundle)
+            return cal.attach_source_calibration_reports(bundle, paths=paths)
         return bundle
 
     try:
-        with exposure_calendar_preflight(source, capability):
+        with exposure_calendar_preflight(source, capability, paths=paths):
             if not linear:
                 return prepare()
             try:
@@ -363,20 +368,17 @@ def build_original_cli_reports(
         raise
     except Exception as exc:
         if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva"}:
-            # A refused pricing-only rerun must not replace its previously
-            # complete report generation with an empty one.
+            # Refusal preserves the previous publication.
             raise
         if capability == "exposure_ccs_original":
             failed_root = root if root is not None else ET.parse(source).getroot()
             if any((p.text or "").strip() == "NoLag" for p in failed_root.findall(
                     "./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']")):
-                # A refused source-generated paired run owns no replacement reports.
                 raise
             selected = (("simulation", "storeFlows", "N"), ("xva", "mporCashFlowMode", "BothPay"))
             if any((p.text or "").strip() != default for analytic, key, default in selected
                    for p in failed_root.findall(
                        f"./Analytics/Analytic[@type='{analytic}']/Parameter[@name='{key}']")):
-                # A rejected signed-flow run owns no replacement reports.
                 raise
         return failed(exc)
 

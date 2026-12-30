@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
+from ingot.adapters.ore_netting_identity import ore_netting_definitions
 
 from ingot.adapters.scenario_inputs.ore_mpor_credit import _source_hazard_curve
 
@@ -38,21 +39,19 @@ def bind_exercise_csa_source(assembly) -> ExerciseCsaSource:
     if path.is_symlink() or not path.is_file():
         raise ValueError("selected exercise CSA source must be a regular file")
     csa_raw = path.read_bytes()
-    root = ET.fromstring(csa_raw)
-    if root.tag != "NettingSetDefinitions":
-        raise ValueError("invalid exercise CSA source root")
-    seen, inactive = set(), set()
-    for node in root.findall("NettingSet"):
-        ids, flags = node.findall("NettingSetId"), node.findall("ActiveCSAFlag")
-        if len(ids) != 1 or len(flags) != 1:
-            raise ValueError("exercise CSA requires unique netting identity and active flag")
-        name, flag = (ids[0].text or "").strip(), (flags[0].text or "").strip().lower()
-        if not name or name in seen or flag not in {"true", "false"}:
-            raise ValueError("duplicate or malformed exercise CSA netting definition")
-        seen.add(name)
+    definitions = ore_netting_definitions(ET.fromstring(csa_raw))
+    inactive = set()
+    for name, node in definitions.items():
+        flags = node.findall("ActiveCSAFlag")
+        if len(flags) != 1:
+            raise ValueError("exercise CSA requires unique active flag")
+        flag = (flags[0].text or "").strip().lower()
+        if flag not in {"true", "false"}:
+            raise ValueError("malformed exercise CSA active flag")
         if flag == "false":
             inactive.add(name)
-    return ExerciseCsaSource(path, sha256(csa_raw).hexdigest(), frozenset(inactive), frozenset(seen - inactive))
+    return ExerciseCsaSource(path, sha256(csa_raw).hexdigest(), frozenset(inactive),
+                             frozenset(definitions.keys() - inactive))
 
 
 def resolve_exercise_credit(assembly, csa: ExerciseCsaSource, netting_sets,

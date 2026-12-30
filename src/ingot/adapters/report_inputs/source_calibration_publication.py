@@ -87,7 +87,8 @@ def _defer_explicit_calibration_without_curves(bundle, *, pricing_assembly=None,
     return replace(bundle, artifacts=(*bundle.artifacts, artifact), complete=False)
 
 
-def attach_source_calibration_reports(bundle, *, volatility_assembly=None, calibration_capture=None, generated_paths=None):
+def attach_source_calibration_reports(bundle, *, volatility_assembly=None, calibration_capture=None,
+                                      generated_paths=None, paths=None):
     """Keep publication transactional and explicitly distinguish scoped results."""
     if bundle.error or not bundle.reports:
         return bundle
@@ -99,8 +100,9 @@ def attach_source_calibration_reports(bundle, *, volatility_assembly=None, calib
         requested = requested_source_calibration_spec(bundle.entrypoint.read_bytes())
         if requested is None:
             return bundle
-        result = (build_requested_source_calibration_reports(bundle.entrypoint, capture=calibration_capture)
-                  if calibration_capture is not None else build_requested_source_calibration_reports(bundle.entrypoint))
+        options = {**({"capture": calibration_capture} if calibration_capture is not None else {}),
+                   **({"paths": paths} if paths is not None else {})}
+        result = build_requested_source_calibration_reports(bundle.entrypoint, **options)
         if result is None:
             raise ValueError("requested today's-market calibration reports were not produced")
     except (ValueError, RuntimeError, ArithmeticError, OSError, KeyError) as exc:

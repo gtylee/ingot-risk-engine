@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 import numpy as np
 
 from ingot.adapters.ore_cli_output_path import report_output_directory
@@ -109,7 +110,7 @@ def _bind_cubes(output: Path, params, assembly, book, policy: SavedCcsReplayPoli
     return SavedCcsCubeInputs(inputs, (cube_path, scenario_path), digests)
 
 
-def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
+def build_saved_ccs_xva_bundle(source: Path, bundle_factory, *, paths: OreRunPaths | None = None):
     original = source.read_bytes()
     root = ET.fromstring(original)
     reject_unowned_output_format(root, CAPABILITY)
@@ -129,11 +130,11 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory):
         raise UnsupportedInputError("unsupported scoped CCS saved-cube controls")
     flow_flag = simulation.parameter("storeFlows", "N")
     assembly = assemble_exposure_market(
-        source, include_ccs_calibration_market=False, saved_cube_consumer=True)
+        source, include_ccs_calibration_market=False, saved_cube_consumer=True, paths=paths)
     contract = source_netting_contract(assembly, saved_cube_consumer=True)
     configured = ET.parse(assembly.simulation_source.path).getroot()
     policy = resolve_saved_ccs_replay_policy(configured, p, flow_flag, assembly.asof, contract)
-    output = report_output_directory(source, root=root)
+    output = report_output_directory(source, root=root, paths=paths)
     saved = _bind_cubes(output, p, assembly, contract.book, policy)
     lineage = read_saved_ccs_lineage(output, dict(zip(
         (path.name for path in saved.paths), saved.digests, strict=True)))

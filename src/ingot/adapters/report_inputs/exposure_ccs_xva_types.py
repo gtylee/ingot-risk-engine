@@ -19,8 +19,9 @@ from ingot.adapters.report_inputs.exposure_linear_xva_controls import (
 )
 from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, DeflatedExposureProfiles, NettingAssignments,
-    TradeMarkCube, XvaResult, compute_cva_dva,
+    TradeMarkCube, XvaResult,
 )
+from ingot.exposure.ore_credit import OreStaticCredit
 
 _RUN_SCOPE = "source_ccs_lgm_native_schema_active_or_inactive"
 
@@ -42,7 +43,7 @@ class ExposureCCSXvaRun:
     profiles_by_trade: Mapping[str, DeflatedExposureProfiles]
     assignments: NettingAssignments
     credit_by_netting_set: Mapping[str, CreditInputs]
-    adjustments_by_netting_set: Mapping[str, XvaResult]
+    native_credit_by_netting_set: Mapping[str, OreStaticCredit]
     counterparty_by_netting_set: Mapping[str, str]
     netting_maturities: Mapping[str, date]
     base_currency_discount_factors: tuple[float, ...]
@@ -96,7 +97,7 @@ class ExposureCCSXvaRun:
                 or set(profiles) != set(self.assignments.netting_sets)
                 or set(trade_profiles) != set(ids)
                 or set(profiles) != set(self.credit_by_netting_set)
-                or set(profiles) != set(self.adjustments_by_netting_set)
+                or set(profiles) != set(self.native_credit_by_netting_set)
                 or set(profiles) != set(self.counterparty_by_netting_set)
                 or set(profiles) != set(self.netting_maturities)
                 or {(n, cp) for n, cp in self.counterparty_by_netting_set.items()}
@@ -130,8 +131,10 @@ class ExposureCCSXvaRun:
             expected = max(self.trade_book.maturities[t] for t, ns in zip(ids,self.assignments.netting_sets) if ns == net)
             if self.netting_maturities[net] != expected:
                 raise ValueError("CCS netting maturity must follow the assigned trades")
-            if self.adjustments_by_netting_set[net] != compute_cva_dva(profiles[net], credit):
-                raise ValueError("CCS credit adjustment differs from its bound profile")
+            result = self.native_credit_by_netting_set[net]
+            if (not isinstance(result, OreStaticCredit) or result.profile is not profiles[net]
+                    or result.credit != credit or result.double_precision):
+                raise ValueError("CCS native credit differs from its bound profile, curve or precision")
         if not set(self.active_exposure_by_netting_set) <= set(profiles):
             raise ValueError("active exposure must belong to a source netting set")
         collateral_adjustments = {net: MappingProxyType(dict(values)) for net, values in
@@ -155,7 +158,8 @@ class ExposureCCSXvaRun:
         object.__setattr__(self, "active_exposure_by_netting_set", MappingProxyType(dict(self.active_exposure_by_netting_set)))
         object.__setattr__(self, "active_collateral_adjustments_by_netting_set",
                            MappingProxyType(collateral_adjustments))
-        for name in ("credit_by_netting_set", "adjustments_by_netting_set", "counterparty_by_netting_set", "netting_maturities"):
+        for name in ("credit_by_netting_set", "native_credit_by_netting_set",
+                     "counterparty_by_netting_set", "netting_maturities"):
             object.__setattr__(self,name,MappingProxyType(dict(getattr(self,name))))
         object.__setattr__(self, "entrypoint", Path(self.entrypoint).resolve())
         object.__setattr__(self, "profiles_by_netting_set", MappingProxyType(profiles))
@@ -170,5 +174,12 @@ class ExposureCCSXvaRun:
         object.__setattr__(self, "funding_by_trade", MappingProxyType({
             key: MappingProxyType(value) for key, value in funding_trade.items()}))
         object.__setattr__(self, "base_currency_discount_factors", discounts)
+
+    @property
+    def adjustments_by_netting_set(self) -> Mapping[str, XvaResult]:
+        """Credit at the same endpoint precision used by native reports."""
+        return MappingProxyType({net: value.adjustment
+                                 for net, value in self.native_credit_by_netting_set.items()})
+
 
 __all__ = ["ExposureCCSXvaRun"]

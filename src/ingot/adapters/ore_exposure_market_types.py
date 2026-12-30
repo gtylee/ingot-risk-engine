@@ -9,6 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.exposure_fx_vol import ExposureFxVolClosure
@@ -81,8 +82,11 @@ class ExposureMarketAssembly:
     currency_configuration_evidence: CurrencyConfigurationSourceEvidence | None = None
     selected_helper_currency_uses: tuple[SelectedHelperCurrencyUse, ...] = ()
     selected_curve_dependencies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    run_paths: OreRunPaths | None = None
 
     def __post_init__(self) -> None:
+        if self.run_paths is not None:
+            self.run_paths.assert_entrypoint(self.entrypoint)
         required_files = {
             "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
             "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",

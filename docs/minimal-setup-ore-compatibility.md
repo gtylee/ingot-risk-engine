@@ -198,9 +198,8 @@ cp -a "$ORE_SOURCE_ROOT/Examples/MinimalSetup/Input" \
   "$RUNROOT/Examples/MinimalSetup/"
 cp "$ORE_SOURCE_ROOT/Examples/Input/pricingengine.xml" \
   "$RUNROOT/Examples/Input/"
-PYTHONPATH="$INGOT_ROOT/src" \
-  python -m ingot \
-  "$RUNROOT/Examples/MinimalSetup/Input/ore.xml"
+(cd "$RUNROOT/Examples/MinimalSetup" &&
+  PYTHONPATH="$INGOT_ROOT/src" python -m ingot Input/ore.xml)
 ```
 
 The selected 11-case original-input matrix (one complete Example51 report

@@ -138,7 +138,7 @@ def test_malformed_payment_control_preserves_previous_cli_generation(tmp_path, m
     monkeypatch.setattr(original_cli_reports, "select_original_cli_capability",
                         lambda *args, **kwargs: "exposure_ccs_original")
     with monkeypatch.context() as success:
-        success.setattr(original_cli_reports, "_build_ccs", lambda path: OriginalCliReportBundle(
+        success.setattr(original_cli_reports, "_build_ccs", lambda path, **_: OriginalCliReportBundle(
             "exposure_ccs_original", path, baseline_hash, ("npv",), {"npv.csv": "NPV\n42\n"},
             True, "test", ({"name": "npv", "analytic": "npv", "requested": True,
                            "status": "COMPLETE", "output_files": ("npv.csv",)},),
@@ -156,7 +156,7 @@ def test_malformed_payment_control_preserves_previous_cli_generation(tmp_path, m
     tree.write(source)
     refused_hash = sha256(source.read_bytes()).hexdigest()
     assert refused_hash != baseline_hash
-    monkeypatch.setattr(exposure_ccs_manifest, "assemble_exposure_market", lambda path: SimpleNamespace(
+    monkeypatch.setattr(exposure_ccs_manifest, "assemble_exposure_market", lambda path, **_: SimpleNamespace(
         report_request=read_ore_report_request(ET.parse(path).getroot()),
     ))
     capsys.readouterr()

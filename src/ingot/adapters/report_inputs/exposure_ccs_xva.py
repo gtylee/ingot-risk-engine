@@ -24,8 +24,9 @@ from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.adapters.report_inputs.exposure_ccs_mpor_producer import build_ccs_mpor_producer_depths
 from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 from ingot.exposure.kernels import (
-    CreditInputs, NettingAssignments, aggregate_exposures, compute_cva_dva,
+    CreditInputs, NettingAssignments, aggregate_exposures,
 )
+from ingot.exposure.ore_credit import calculate_ore_static_credit
 from ingot.adapters.scenario_inputs.exposure_swap_mark_run import build_calibrated_swap_marks
 from ingot.adapters.report_inputs.exposure_local_swap_reports import price_local_exposure_swaps
 from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import price_original_exposure_ccs
@@ -50,7 +51,7 @@ def build_original_exposure_ccs_xva(
 ) -> ExposureCCSXvaRun:
     """Run the original configured CCS sample/path grid through generic XVA kernels.
 
-    This bounded route accepts inactive CSAs with zero MPOR and scoped active
+    This bounded route accepts inactive CSAs and scoped active
     Symmetric stored-default-cube CSA profiles. It returns a diagnostic,
     not a claim of native report or full ORE path numerical parity. Path
     batching bounds the pricing slab (not the fully materialized outputs),
@@ -125,6 +126,7 @@ def build_original_exposure_ccs_xva(
            if flow_depths is not None else None)
     mpor_side_reports = {}
     active_exposures = {}
+    native_credit = {}
     collateral_adjustments = {}
     history = load_exposure_fixings(assembly) if source.active_terms else {}
     for net, terms in source.active_terms.items():
@@ -132,10 +134,12 @@ def build_original_exposure_ccs_xva(
             historical_fixings=history, asof=assembly.asof,
             source_hashes=tuple(sorted(assembly.source_sha256.items())))
         maturity = max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
-        active = build_active_csa_mpor_netting_result(stored, assignments, terms, ledger,
+        result = build_active_csa_mpor_netting_result(stored, assignments, terms, ledger,
             credit_by_netting[net], maturity=maturity, quantile=quantile,
-            calculation_type=xva_params["calculationType"], gap_cashflows=gap).exposure
-        active_exposures[net] = active
+            calculation_type=xva_params["calculationType"], gap_cashflows=gap, native_credit=True)
+        active = active_exposures[net] = result.exposure
+        assert result.native_credit is not None
+        native_credit[net] = result.native_credit
         numeraires = market_run.generated_paths.scenarios.numeraires[raw_cube.currency].T
         if flow_depths is None:
             collateral_adjustments[net] = active_collateral_adjustments(
@@ -146,8 +150,8 @@ def build_original_exposure_ccs_xva(
                 net, stored.dates, active.expected_collateral[1:], *increments)
             mpor_side_reports.update(companion)
         net_profiles[net] = active.profiles
-    adjustment_by_netting = {net: compute_cva_dva(profile, credit_by_netting[net])
-                             for net, profile in net_profiles.items()}
+    native_credit.update({net: calculate_ore_static_credit(profile, credit_by_netting[net])
+                          for net, profile in net_profiles.items() if net not in native_credit})
     maturities = {net: max(book.maturities[t] for t in book.trade_ids if book.bindings[t][1] == net)
                   for net in net_profiles}
     assembly.assert_sources_unchanged()
@@ -218,7 +222,7 @@ def build_original_exposure_ccs_xva(
         profiles_by_trade=trade_profiles,
         assignments=assignments,
         credit_by_netting_set=credit_by_netting,
-        adjustments_by_netting_set=adjustment_by_netting,
+        native_credit_by_netting_set=native_credit,
         counterparty_by_netting_set=source.counterparty_by_netting_set,
         netting_maturities=maturities,
         base_currency_discount_factors=discount_factors,

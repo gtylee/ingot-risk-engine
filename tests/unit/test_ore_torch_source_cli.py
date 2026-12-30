@@ -12,11 +12,13 @@ from tests.fixtures.test_source_roots import NATIVE_EXAMPLES
 
 
 def test_torch_source_cli_rejects_unsupported_without_publishing(tmp_path, capsys):
-    (tmp_path / "book.xml").write_text("<Portfolio><Trade id='S'><TradeType>Swap</TradeType>"
+    input_dir = tmp_path / "Input"
+    input_dir.mkdir()
+    (input_dir / "book.xml").write_text("<Portfolio><Trade id='S'><TradeType>Swap</TradeType>"
         "<SwapData><LegData><Currency>GBP</Currency></LegData>"
         "<LegData><Currency>GBP</Currency></LegData></SwapData></Trade></Portfolio>")
     source = tmp_path / "ore.xml"
-    source.write_text("<ORE><Setup><Parameter name='inputPath'>.</Parameter>"
+    source.write_text("<ORE><Setup><Parameter name='inputPath'>Input</Parameter>"
         "<Parameter name='portfolioFile'>book.xml</Parameter>"
         "<Parameter name='outputPath'>Output</Parameter></Setup><Analytics>"
         "<Analytic type='npv'><Parameter name='active'>Y</Parameter></Analytic>"

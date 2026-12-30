@@ -16,6 +16,7 @@ from ingot.exposure.kernels import (
 )
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
 from ingot.reports.active_csa_side import render_active_csa_side_reports
+from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
     NativeInactiveCsaXvaReportInputs, render_native_inactive_csa_xva_reports,
 )
@@ -69,7 +70,11 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
     book = contract.book
     assignments = NettingAssignments(cube.trade_ids, tuple(book.bindings[t][1] for t in cube.trade_ids))
     quantile = float(params.get("quantile", "0.95"))
-    net = aggregate_exposures(cube, assignments, quantile=quantile)
+    # Active CSA profiles come from collateralised closeout, not unsecured marks.
+    inactive = tuple(label for label in dict.fromkeys(assignments.netting_sets)
+                     if label not in contract.active_terms)
+    net = (aggregate_exposures(cube, assignments, quantile=quantile, netting_sets=inactive)
+           if inactive else {})
     trade = aggregate_exposures(cube, NettingAssignments(cube.trade_ids, cube.trade_ids), quantile=quantile)
     own = params.get("dvaName")
     names = set(contract.counterparty_by_netting_set.values())
@@ -93,20 +98,22 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
     dfs = tuple(float(curve.discount(ql.Date(d.day, d.month, d.year),
                                      bool(curve.allowsExtrapolation()))) for d in dates)
     maturities = book.maturities
-    net_maturities = {
-        label: max(maturities[t] for t, c in zip(assignments.trade_ids, assignments.netting_sets, strict=True)
-                   if c == label) for label in net
-    }
-    active, collateral, side_reports = {}, {}, {}
+    net_maturities = {}
+    for trade_id, label in zip(assignments.trade_ids, assignments.netting_sets, strict=True):
+        maturity = maturities[trade_id]
+        net_maturities[label] = max(net_maturities.get(label, maturity), maturity)
+    active, collateral, side_reports, native_credit = {}, {}, {}, {}
     for label, terms in contract.active_terms.items():
         assert policy.calculation_type is not None
         ledger, numeraires = bind_ccs_mpor_collateral_inputs(assembly, cube, scenarios, terms, inputs.scenario_sha256)
-        exposure = build_active_csa_mpor_netting_result(
+        result = build_active_csa_mpor_netting_result(
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],
             quantile=quantile, calculation_type=policy.calculation_type,
-            closeout_cube=inputs.closeout, gap_cashflows=gap,
-        ).exposure
-        active[label] = exposure
+            closeout_cube=inputs.closeout, gap_cashflows=gap, native_credit=True,
+        )
+        exposure = active[label] = result.exposure
+        assert result.native_credit is not None
+        native_credit[label] = result.native_credit
         net[label] = exposure.profiles
         increments = active_collateral_increments(exposure, terms, ledger, numeraires)
         collateral[label], companion = render_active_csa_side_reports(
@@ -114,10 +121,11 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         side_reports.update(companion)
     adjustments = ("CVA", *(("DVA",) if own else ()), *(("COLVA", "CollateralFloor") if active else ()))
     report_inputs = NativeInactiveCsaXvaReportInputs(
-        discounted_cube=cube, assignments=assignments, profiles_by_netting_set=net,
-        profiles_by_trade=trade, netting_maturities=net_maturities, trade_maturities=maturities,
-        discount_factors=dfs, discount_reference=ref, credit_by_netting_set=credit,
-        active_adjustments=adjustments, active_exposure_by_netting_set=active,
+        discounted_cube=cube, assignments=assignments,
+        credit_book=calculate_ore_static_credit_book(
+            cube, assignments, net, trade, credit, netting_credit=native_credit),
+        netting_maturities=net_maturities, trade_maturities=maturities,
+        discount_factors=dfs, discount_reference=ref, active_adjustments=adjustments,
         expected_collateral_by_netting_set={key: exp.expected_collateral for key, exp in active.items()},
         computed_adjustments_by_netting_set=collateral,
     )
@@ -126,12 +134,20 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         report_inputs, netting_profiles=net_profiles, trade_profiles=trade_profiles))
     if net_profiles:
         reports.update(side_reports)
-    raw, netted = stream_ore_cube_reports(
-        cube, assignments, native_ties=True, canonical_display_zero=True, future_cashflow_depths=flows)
-    if inputs.raw_closeout is not None and params.get("rawCubeOutputFile"):
+    want_raw = bool(params.get("rawCubeOutputFile"))
+    want_net = bool(params.get("netCubeOutputFile"))
+    generic_raw = want_raw and inputs.raw_closeout is None
+    generic_net = want_net and not active
+    raw = netted = None
+    if generic_raw or generic_net:
+        raw, netted = stream_ore_cube_reports(
+            cube, assignments, native_ties=True, canonical_display_zero=True,
+            future_cashflow_depths=flows if generic_raw else None,
+            raw_requested=generic_raw, net_requested=generic_net)
+    if inputs.raw_closeout is not None and want_raw:
         raw = stream_ore_paired_raw_cube(
             cube, inputs.raw_closeout, assignments, native_ties=True, future_cashflow_depths=flows)
-    if active and params.get("netCubeOutputFile"):
+    if active and want_net:
         netted = stream_ore_net_cube_with_collateral(cube, assignments, active, native_ties=True)
     for param, report in (("rawCubeOutputFile", raw), ("netCubeOutputFile", netted)):
         if params.get(param):

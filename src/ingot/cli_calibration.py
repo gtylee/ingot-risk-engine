@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.report_inputs.source_calibration_stage import (
     CalibrationReportStage, stage_pricing_scope_calibration_reports,
 )
@@ -170,12 +171,12 @@ def plan_ordinary_publication(ore_xml: Path, dispatch, *,
 
 
 
-def stage_cli_calibration(ore_xml: Path, dispatch, *, log_name: str) -> CalibrationReportStage | None:
+def stage_cli_calibration(ore_xml: Path, dispatch, *, log_name: str, paths: OreRunPaths | None = None) -> CalibrationReportStage | None:
     """Stage source-owned yield companions only for the generic ordinary route."""
     if dispatch.status is not EngineCapabilityStatus.NOT_APPLICABLE:
         return None
     stage = stage_pricing_scope_calibration_reports(
-        ore_xml,
+        ore_xml, paths=paths,
         owned_report_names=("ingot_original_report_manifest.json", log_name,
                             SCOPED_CALIBRATION_FILENAME,
                             SCOPED_HELPER_CASHFLOWS_FILENAME,
@@ -194,7 +195,7 @@ def calibration_output_names(stage: CalibrationReportStage | None) -> tuple[str,
 
 
 def stage_ordinary_cli_calibration(ore_xml: Path, root: ET.Element, dispatch,
-                                   *, isolated_calendar: bool) -> CalibrationReportStage | None:
+                                   *, isolated_calendar: bool, paths: OreRunPaths | None = None) -> CalibrationReportStage | None:
     """Stage companions from the ordinary CLI's validated Setup/Logging blocks."""
     if isolated_calendar:
         return None
@@ -206,7 +207,7 @@ def stage_ordinary_cli_calibration(ore_xml: Path, root: ET.Element, dispatch,
     log_name = (parameter_values(logging_block, "Logging").get("logFile")
                 if logging_block is not None else None)
     return stage_cli_calibration(ore_xml, dispatch,
-                                 log_name=log_name or setup.get("logFile") or "log.txt")
+                                 log_name=log_name or setup.get("logFile") or "log.txt", paths=paths)
 
 
 def ordinary_report_mapping(root: ET.Element,

@@ -4,9 +4,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Mapping
 
-from ingot.reports.exposure import (
-    rows_from_deflated_profile, render_netting_exposure, native_float_exposure_profile,
-)
+from ingot.exposure.ore_credit import ore_exposure_storage
+from ingot.reports.exposure import rows_from_deflated_profile, render_netting_exposure
 from ingot.reports.xva import XVA_FIELDS, XvaRow, render_xva
 
 
@@ -41,7 +40,7 @@ def render_active_csa_diagnostic_reports(
         )
         # ORE exposes float32-stored EPE/ENE, while PFE and Basel
         # quantities stay independently accumulated doubles.
-        published = native_float_exposure_profile(profile)
+        published = ore_exposure_storage(profile)
         rows = tuple(replace(row, values=dict(row.values, EPE=published.epe[i], ENE=published.ene[i]))
                      for i, row in enumerate(rows))
         reports[f"exposure_nettingset_{net}_diagnostic.csv"] = render_netting_exposure(

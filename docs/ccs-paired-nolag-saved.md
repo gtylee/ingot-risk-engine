@@ -154,3 +154,65 @@ fail-closed behaviour for a mismatched lag and StickyDate/BothPay. Set
 `ActualPairBoth/Examples/Case` and `StickyPairNone/Examples/Case` cases, and
 `INGOT_CCS_NOLAG_FLOWS_ORACLE` to the one containing all four native
 payment-mode case trees. Both include `Input` and the native `Output` files.
+
+## Source XML binding
+
+The source CCS XVA adapter binds the CSA filename under configured
+`Setup/inputPath`, consistently with its market and portfolio source files.
+A same-named file beside the entrypoint is not a fallback; missing configured
+CSA input fails before publication. Inactive agreements never consume
+`CSADetails` (absent, empty or legacy populated details are equivalent);
+active agreements still require their strict supported economic fields.
+`cva` and the CSA active flag use the finite pinned ORE boolean vocabulary.
+
+The process CLI resolves relative Setup paths from the launch directory,
+not the directory holding the XML. The same binding selects portfolio,
+calendars, market inputs, CSA and publication locations for the ordinary
+CCS and saved CCS routes. For example, from `run/`, invoke
+`ingot ../config/ore.xml` with `inputPath=inputs` and
+`outputPath=published/reports` to select `run/inputs` and
+`run/published/reports`. Saved CCS cubes are read from the bound output
+directory, not from a similarly named folder beside the XML. Keep
+publication separate from source inputs. The older single-currency MPOR
+sibling receipt and other unmigrated specialty routes explicitly reject
+split launch-relative layouts. Path-only Python APIs retain their original
+source-relative defaults.
+
+An independent regular-grid inactive witness uses the three-trade
+CPTY_A book with CVA and DVA. An inactive agreement's padded, absent and empty
+details produce the same financial CSVs; the side-report CSA source uses the
+same configured input directory and selected-file hash. Inactive adjustment
+mapping must not supply collateral adjustment fields unless an active
+collateral calculation actually selected them. This does not assert exact
+regular-grid raw/net cube rounding parity with ORE.
+
+### CSA identity and economic defaults
+
+For paired CCS ordinary and saved XVA, an ID-only `NettingSetDetails` in a trade
+envelope or netting definition takes precedence over the legacy flat
+`NettingSetId`. The netting and report axes do not yet represent a qualified
+legal key. If AgreementType, CallType, InitialMarginType, or LegalEntityId is
+nonempty, Ingot refuses the request rather than falling back to another
+agreement. This is intentionally stricter than native ORE's ordinary XVA
+fallback for agreements not found by its flat grouping key.
+
+An explicitly active CSA still needs a currency, a remuneration index and
+eligible collateral currencies. Missing or empty optional economic terms now
+take native defaults: bilateral; zero thresholds, minimum transfer amounts,
+and remuneration spreads; 2W MPOR; 1D calls and posts; zero fixed independent
+amount. This does not change support for other CSA schedules or currencies.
+Nonempty malformed, non-finite or disallowed negative amounts are rejected.
+
+The pinned native differential preserves NPV, exposure cubes and ordinary XVA
+when the agreement is written in minimal or fully explicit form. The same
+equivalence is tested within each engine's replay. The independent, existing
+replay caveat is the collateral floor: on the four-path EUR BothPay witness,
+pinned ORE ordinary and Ingot ordinary/replay report 42,820.93, while native
+ORE replay reports 42,784.87. The published exposure cubes and all other
+reported XVA fields, including CVA 1,540.54 and DVA 2,036.91, match. In pinned
+ORE `bf423b2`, `loadAggregationScenarioData` reads two header lines where its
+writer emits one (`cube_io.cpp:277,282`), discarding the first market datum.
+The first EUR-EONIA fixing re-exports as zero instead of −0.00270964135;
+the first floor increment falls by 36.0554, fully explaining the total.
+The XML change neither emulates that native loader behaviour nor changes
+any collateral calculation.

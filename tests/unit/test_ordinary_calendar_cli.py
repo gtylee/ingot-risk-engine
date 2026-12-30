@@ -97,3 +97,42 @@ def test_generic_calendar_failure_restores_parent_and_prior_reports(tmp_path, mo
         engine.run_ordinary_pricing(ore_xml)
     assert target.isBusinessDay(date)
     assert old == tuple((tmp_path / "Output" / p).read_bytes() for p in ("npv.csv", "flows.csv"))
+
+
+def test_split_launch_selects_ordinary_portfolio_calendar_and_output(tmp_path):
+    launch = tmp_path / "launch"
+    xml = _case(launch)
+    calendar = _declare_calendar(xml)
+    _write_calendar(calendar)
+    config_dir = tmp_path / "config"
+    shutil.copytree(xml.parent, config_dir / "Input")
+    config = config_dir / "ore.xml"
+    xml.rename(config)
+    decoy_calendar = config_dir / "Input" / calendar.name
+    _write_calendar(decoy_calendar, holiday=False)
+    portfolio = config_dir / "Input/portfolio_swap.xml"
+    decoy = ET.parse(portfolio)
+    for node in decoy.findall(".//Notional"):
+        node.text = str(float(node.text) * 2)
+    decoy.write(portfolio)
+    decoy_out = config_dir / "Output"
+    decoy_out.mkdir()
+    (decoy_out / "npv.csv").write_text("wrong output tree")
+    command = (sys.executable, "-m", "ingot", str(config))
+    run = subprocess.run(command, cwd=launch, text=True, capture_output=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    real = launch / "Output"
+    npv = (real / "npv.csv").read_bytes()
+    assert float(_rows(npv)[0]["NPV"]) == pytest.approx(1335.206507, abs=5e-7, rel=0)
+    rows = _rows((real / "flows.csv").read_bytes())
+    assert any(row["LegNo"] == "1" and row["CashflowNo"] == "1"
+               and row["PayDate"] == "2016-09-02" for row in rows)
+    assert (decoy_out / "npv.csv").read_text() == "wrong output tree"
+    before = {path.name: path.read_bytes() for path in real.iterdir() if path.is_file()}
+    for intended in (launch / "Input/portfolio_swap.xml", calendar):
+        data = intended.read_bytes()
+        intended.unlink()
+        result = subprocess.run(command, cwd=launch, text=True, capture_output=True, timeout=60)
+        assert result.returncode == 255, result.stdout + result.stderr
+        assert before == {path.name: path.read_bytes() for path in real.iterdir() if path.is_file()}
+        intended.write_bytes(data)

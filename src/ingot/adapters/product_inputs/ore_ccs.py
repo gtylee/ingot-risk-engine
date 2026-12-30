@@ -15,6 +15,7 @@ from ingot.cashflows.schedules import _calendar
 from ingot.conventions.indices import make_index
 from ingot.adapters.scenario_inputs.ore_ccs_lgm_schedule import resolve_ore_fx_fixing_conventions
 from ingot.adapters.ore_exercise_conventions import validate_standard_index_declarations
+from ingot.adapters.ore_netting_identity import ore_netting_id
 from ingot.errors import UnsupportedInputError
 
 
@@ -118,7 +119,7 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes, *,
         for trade in tuple(root):
             if trade.get("id") not in trade_ids:
                 root.remove(trade)
-    containers = {"Portfolio", "Trade", "Envelope", "AdditionalFields", "SwapData",
+    containers = {"Portfolio", "Trade", "Envelope", "NettingSetDetails", "AdditionalFields", "SwapData",
                   "LegData", "Notionals", "Exchanges", "FXReset", "FixedLegData",
                   "FloatingLegData", "Rates", "Spreads", "ScheduleData", "Rules"}
     for node in root.iter():
@@ -138,13 +139,13 @@ def compile_exposure_ccs(portfolio_xml: bytes, conventions_xml: bytes, *,
         swap = trade.find("./SwapData")
         if envelope is None or swap is None:
             raise UnsupportedCCSContract("CCS envelope and SwapData required")
-        _fields(envelope, {"CounterParty", "NettingSetId", "AdditionalFields"})
+        _fields(envelope, {"CounterParty", "NettingSetId", "NettingSetDetails", "AdditionalFields"})
         _fields(swap, {"LegData"}, repeated={"LegData"})
         additional = envelope.find("AdditionalFields")
         if additional is not None and (len(additional) or (additional.text or "").strip()):
             raise UnsupportedCCSContract("CCS additional envelope fields are unsupported")
         counterparty = _text(trade, "./Envelope/CounterParty")
-        netting = _text(trade, "./Envelope/NettingSetId")
+        netting = ore_netting_id(envelope, error=UnsupportedCCSContract)
         legs = trade.findall("./SwapData/LegData")
         if len(legs) != 2:
             raise UnsupportedCCSContract("CCS requires exactly two legs")

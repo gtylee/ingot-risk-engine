@@ -15,6 +15,7 @@ from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_netting_identity import ore_netting_definitions, ore_netting_id
 from ingot.exposure.cva_sensitivity import calculate_cva_spread_sensitivity
 from ingot.reports.cva_sensitivity import render_cva_spread_sensitivity
 
@@ -165,7 +166,8 @@ def build_source_cva_sensitivity_reports(
     portfolio_root = ET.fromstring(assembly.source_files["portfolioFile"].read_bytes())
     counterparty_by_net = {}
     for trade in portfolio_root.findall("./Trade"):
-        net = (trade.findtext("./Envelope/NettingSetId") or "").strip()
+        envelope = trade.find("./Envelope")
+        net = ore_netting_id(envelope, required=False) if envelope is not None else ""
         counterparty = (trade.findtext("./Envelope/CounterParty") or "").strip()
         if net in nets and (not net or not counterparty or
                             counterparty_by_net.setdefault(net, counterparty) != counterparty):
@@ -173,8 +175,7 @@ def build_source_cva_sensitivity_reports(
     if set(counterparty_by_net) != set(nets):
         raise UnsupportedInputError("CVA sensitivity source lacks a unique netting counterparty")
     selected_csa = {}
-    for node in netting_root.findall("./NettingSet"):
-        net = (node.findtext("./NettingSetId") or "").strip()
+    for net, node in ore_netting_definitions(netting_root).items():
         if net in nets:
             flags = node.findall("./ActiveCSAFlag")
             if len(flags) != 1 or (flags[0].text or "").strip().casefold() not in {"true", "false"}:

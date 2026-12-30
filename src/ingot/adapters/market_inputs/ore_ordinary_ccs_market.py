@@ -5,6 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
 from ingot.adapters.ore_exposure_market_types import (
     ExposureRoleMarket, OrdinaryCCSPricingMarket,
@@ -24,7 +25,8 @@ from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
 
 def assemble_ordinary_ccs_pricing_market(ore_xml: Path, *,
-                                         trade_ids: tuple[str, ...] | None = None) -> OrdinaryCCSPricingMarket:
+                                         trade_ids: tuple[str, ...] | None = None,
+                                         paths: OreRunPaths | None = None) -> OrdinaryCCSPricingMarket:
     """Resolve only common raw inputs and the configured ``pricing`` market role.
 
     No simulation analytic, simulation configuration, or scenario market is
@@ -45,7 +47,7 @@ def assemble_ordinary_ccs_pricing_market(ore_xml: Path, *,
     if not base:
         raise ExposureMarketAssemblyError("ordinary CCS NPV requires an explicit base currency")
     try:
-        asof, _input_dir, source_files = resolve_common_source_files(entrypoint, root)
+        asof, _input_dir, source_files = resolve_common_source_files(entrypoint, root, paths=paths)
         setup = root.find("./Setup")
         if setup is None:
             raise ExposureMarketAssemblyError("one ORE Setup is required")
@@ -53,7 +55,7 @@ def assemble_ordinary_ccs_pricing_market(ore_xml: Path, *,
         fixing_selection = select_fixing_source(
             source_files["fixingDataFile"], asof=asof,
             imply_today=imply_today, cutoff=fixing_cutoff)
-        if resolve_currency_configuration_path(entrypoint, root) is not None:
+        if resolve_currency_configuration_path(entrypoint, root, paths=paths) is not None:
             raise ExposureMarketAssemblyError(
                 "ordinary CCS pricing does not yet verify currencyConfiguration semantics")
         market_blocks = root.findall("./Markets")

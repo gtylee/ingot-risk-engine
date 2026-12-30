@@ -237,3 +237,24 @@ def test_native_wire_text_canonicalizes_only_displayed_zero():
     assert render_ore_serialized_cube(cube, scenario_generator_xml="<Simulation/>") == packed
     with pytest.raises(ValueError, match="native fixed binary32"):
         stream_ore_cube_reports(cube, assignments, canonical_display_zero=True)
+
+
+def test_cube_output_selection_never_sums_unrequested_net(monkeypatch):
+    from ingot.reports import ore_cube
+
+    cube = _cube()
+    assignments = NettingAssignments(cube.trade_ids, ("N", "N"))
+    both_raw, both_net = ore_cube.stream_ore_cube_reports(cube, assignments)
+    _, only_net = ore_cube.stream_ore_cube_reports(cube, assignments, raw_requested=False)
+    assert b"".join(only_net.iter_bytes()) == b"".join(both_net.iter_bytes())
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unrequested cube reduction")
+
+    monkeypatch.setattr(ore_cube.np, "sum", unexpected)
+    only_raw, net = ore_cube.stream_ore_cube_reports(cube, assignments, net_requested=False)
+    assert net is None
+    assert b"".join(only_raw.iter_bytes()) == b"".join(both_raw.iter_bytes())
+    monkeypatch.setattr(ore_cube, "_stored_matrix", unexpected)
+    assert ore_cube.stream_ore_cube_reports(
+        cube, assignments, raw_requested=False, net_requested=False) == (None, None)

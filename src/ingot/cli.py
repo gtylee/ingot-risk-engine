@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
 from ingot.adapters.curve_config_override_route import allow_supported_curve_config_override
 from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
@@ -54,27 +55,39 @@ def _error(message: str) -> int:
     return 255
 
 
-def _ordinary_run(ore_xml: Path, *, scenario_backend: str = "numpy") -> int:
+def _ordinary_run(
+    ore_xml: Path, *, scenario_backend: str = "numpy", working_directory: Path | None = None,
+) -> int:
     from ingot.adapters.ordinary_calendar_dispatch import launch_if_needed
 
     try:
-        result = launch_if_needed(ore_xml, scenario_backend)
-    except OSError as exc:
-        return _error(f"could not start isolated calendar worker: {exc}")
+        root = ET.parse(ore_xml).getroot()
+        paths = OreRunPaths.bind(ore_xml, root, working_directory=working_directory)
+        paths.publication_directory()
+        result = launch_if_needed(ore_xml, scenario_backend, root=root, paths=paths)
+    except Exception as exc:
+        return _error(str(exc))
     if result is not None:
         return result
-    return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend)
+    return _ordinary_run_inline(ore_xml, scenario_backend=scenario_backend, root=root, paths=paths)
 
 
 def _ordinary_run_inline(
     ore_xml: Path, *, scenario_backend: str = "numpy", isolated_calendar: bool = False,
+    root: ET.Element | None = None, paths: OreRunPaths | None = None,
 ) -> int:
     try:
-        root = ET.parse(ore_xml).getroot()
-        listed_sources = _snapshot_ordered_list_sources(Path(ore_xml))
+        if root is None:
+            root = ET.parse(ore_xml).getroot()
+        paths = paths or OreRunPaths.bind(ore_xml, root, working_directory=Path.cwd())
+        paths.publication_directory()
+        # Existing narrow Python adapters keep source-layout defaults when
+        # called directly. The CLI passes a resolved binding for every lane
+        # that owns path selection; other split routes fail before valuation.
+        listed_sources = _snapshot_ordered_list_sources(Path(ore_xml), root=root, paths=paths)
         backend_options = {} if scenario_backend == "numpy" else {"scenario_backend": scenario_backend}
         dispatch = dispatch_ore_capability(
-            ore_xml, working_directory=_case_root(Path(ore_xml)), root=root, **backend_options)
+            ore_xml, working_directory=paths.launch_dir, root=root, paths=paths, **backend_options)
         _validate_ordered_list_sources(listed_sources)
         if dispatch.status is EngineCapabilityStatus.INVALID_SUPPORTED:
             raise ValueError(dispatch.error or "invalid supported ORE request")
@@ -82,12 +95,12 @@ def _ordinary_run_inline(
             from ingot.adapters.ore_setup_overrides import reject_unowned_output_format
             reject_unsupported_setup_overrides(
                 root, allow_curve_config_override=allow_supported_curve_config_override(
-                    Path(ore_xml), root))
+                    Path(ore_xml), root, paths=paths))
             reject_unowned_output_format(root, dispatch.capability)
         calibration_stage = stage_ordinary_cli_calibration(
-            ore_xml, root, dispatch, isolated_calendar=isolated_calendar)
+            ore_xml, root, dispatch, isolated_calendar=isolated_calendar, paths=paths)
         configuration = _plan_ordinary_publication(
-            ore_xml, dispatch, root=root,
+            ore_xml, dispatch, root=root, paths=paths,
             extra_report_names=calibration_output_names(calibration_stage))
         if dispatch.status is EngineCapabilityStatus.RESOLVED:
             if dispatch.capability in {"original_cli_reports", "curvebuilding_discount_ratio"}:
@@ -147,7 +160,7 @@ def _ordinary_run_inline(
             calendar_scope = _isolated_cli_calendar_worker()
         with calendar_scope:
             report_only_cashflows = []
-            result = run_ordinary_pricing(ore_xml, root=root,
+            result = run_ordinary_pricing(ore_xml, root=root, paths=paths,
                                           publish_reports=calibration_stage is None,
                                           report_only_cashflows_out=report_only_cashflows)
         if calibration_stage is not None and not isinstance(
@@ -177,7 +190,7 @@ def _ordinary_run_inline(
         return _error(str(exc))
 
 
-def _compatibility_run(tokens: list[str]) -> int:
+def _compatibility_run(tokens: list[str], *, working_directory: Path | None = None) -> int:
     parser = _IngotArgumentParser(
         prog="ingot", description="INGOT-specific MinimalSetup compatibility diagnostic",
         add_help=False, allow_abbrev=False)
@@ -203,13 +216,18 @@ def _compatibility_run(tokens: list[str]) -> int:
             return 0
         if args.pinned_input is not None or args.diagnostic_output is not None:
             raise ValueError("--pinned-input and --diagnostic-output require compatibility mode")
-        return _ordinary_run(args.ore_xml)
+        return _ordinary_run(args.ore_xml, working_directory=working_directory)
     except Exception as exc:
         return _error(str(exc))
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run one ORE XML request and return an ORE-compatible shell status."""
+    """Run one ORE XML request and return an ORE-compatible shell status.
+
+    A process invocation uses its launch directory. Passing an explicit
+    argument vector from Python retains the path-only reader convention.
+    """
+    working_directory = Path.cwd() if argv is None else None
     tokens = list(sys.argv[1:] if argv is None else argv)
     if tokens in (["-v"], ["--version"]):
         print(f"INGOT version {_VERSION}")
@@ -218,21 +236,22 @@ def main(argv: list[str] | None = None) -> int:
         print("INGOT source hash unavailable (not embedded in this Python build)")
         return 0
     if any(token == "--minimal-setup-compatibility" for token in tokens):
-        return _compatibility_run(tokens)
+        return _compatibility_run(tokens, working_directory=working_directory)
     if tokens and any(token in ("--pinned-input", "--diagnostic-output") for token in tokens):
-        return _compatibility_run(tokens)
+        return _compatibility_run(tokens, working_directory=working_directory)
     if "--scenario-backend" in tokens:
         parser = _IngotArgumentParser(prog="ingot", add_help=False, allow_abbrev=False)
         parser.add_argument("ore_xml", type=Path)
         parser.add_argument("--scenario-backend", choices=("numpy", "torch-cpu"), required=True)
         try:
             args = parser.parse_args(tokens)
-            return _ordinary_run(args.ore_xml, scenario_backend=args.scenario_backend)
+            return _ordinary_run(args.ore_xml, scenario_backend=args.scenario_backend,
+                                 working_directory=working_directory)
         except ValueError as exc:
             return _error(str(exc))
     if len(tokens) != 1:
         return _usage_error()
-    return _ordinary_run(Path(tokens[0]))
+    return _ordinary_run(Path(tokens[0]), working_directory=working_directory)
 
 
 if __name__ == "__main__":
