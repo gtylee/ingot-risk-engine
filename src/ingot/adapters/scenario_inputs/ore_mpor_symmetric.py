@@ -19,7 +19,7 @@ from ingot.collateral.remuneration import PathwiseFixingLedger
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments
 from ingot.exposure.array_storage import Float64Array
-from ingot.exposure.pfe import native_pfe_order_statistic
+from ingot.exposure.pfe import native_pfe_order_statistic, native_pfe_rank, native_pfe_from_path_slabs
 from ingot.scenario_identity import ScenarioIdentity
 
 
@@ -179,7 +179,18 @@ def ore_symmetric_default_exposure(
     values[0] = default_marks[0]
     epe = np.maximum(values, 0).mean(axis=1)
     ene = np.maximum(-values, 0).mean(axis=1)
-    pfe = native_pfe_order_statistic(values, quantile, path_axis=1)
+    # For a high-tail/low-tail statistic, bound the scratch array in the
+    # common larger path runs. The slabs are slices of the actual signed
+    # post-VM/post-gap exposure, never separate batch PFE estimates.
+    npaths = values.shape[1]
+    rank = native_pfe_rank(npaths, quantile)
+    slab_paths = 256
+    if min(rank + 1, npaths - rank) + slab_paths < npaths // 2:
+        pfe = native_pfe_from_path_slabs(
+            (values[:, start:start + slab_paths] for start in range(0, npaths, slab_paths)),
+            npaths, quantile)
+    else:
+        pfe = native_pfe_order_statistic(values, quantile, path_axis=1)
     expected = np.mean(settled, axis=1)
     expected[0] = default_marks[0, 0]
     profiles = DeflatedExposureProfiles(cube.dates, tuple(epe), tuple(ene), tuple(pfe),

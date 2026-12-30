@@ -50,3 +50,46 @@ def test_pfe_is_positive_zero_and_output_only():
     assert not actual.requires_grad and not bool(torch.signbit(actual))
     half_rank = native_pfe_order_statistic(torch.arange(31, dtype=torch.float64), .95)
     assert half_rank.item() == 29.0
+
+
+@pytest.mark.parametrize("quantile", [0., .05, .25, .5, .95, 1.])
+@pytest.mark.parametrize("count", [2, 31, 2049])
+def test_global_pfe_tail_matches_full_sort_across_uneven_slabs(count, quantile):
+    from ingot.exposure.pfe import native_pfe_from_path_slabs
+
+    rng = np.random.default_rng(count)
+    values = rng.integers(-5, 7, size=(5, count)).astype(float)
+    values[0] = -0.0
+    values[1, 0] = -0.0
+    values[2] = -np.abs(values[2])
+    saved = values.tobytes()
+    starts = np.arange(0, count, 137)
+    slabs = (values[:, start:stop] for start, stop in zip(starts, (*starts[1:], count), strict=True))
+    actual = native_pfe_from_path_slabs(slabs, count, quantile)
+    expected = np.maximum(np.sort(values, axis=1)[:, native_pfe_rank(count, quantile)], 0.)
+    assert actual.tobytes() == expected.tobytes()
+    assert not np.signbit(actual[0]) and not np.signbit(actual[2])
+    assert values.tobytes() == saved
+
+
+def test_global_pfe_tail_uses_global_rank_not_average_of_slab_pfe():
+    from ingot.exposure.pfe import native_pfe_from_path_slabs
+
+    a = np.array([[0., 100.]])
+    b = np.array([[0., 0., 0.]])
+    assert native_pfe_from_path_slabs([a, b], 5, .5).item() == 0.
+
+
+@pytest.mark.parametrize("slabs,npaths", [
+    ([np.array([[1., 2.]])], 3),
+    ([np.array([[1., 2.]])], 1),
+    ([np.array([[1.]]), np.array([[1.], [2.]])], 2),
+    ([np.array([[1.]], dtype=np.float32), np.array([[2.]], dtype=np.float64)], 2),
+    ([np.array([[np.nan]])], 1),
+    ([np.array([[1.+1j]])], 1),
+    ([np.empty((2,0))], 1),
+])
+def test_global_pfe_tail_rejects_inconsistent_or_nonfinite_paths(slabs, npaths):
+    from ingot.exposure.pfe import native_pfe_from_path_slabs
+    with pytest.raises(ValueError):
+        native_pfe_from_path_slabs(slabs, npaths, .95)

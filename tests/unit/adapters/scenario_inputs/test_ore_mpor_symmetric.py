@@ -164,5 +164,5 @@ def test_exposure_dense_views_snapshot_legacy_inputs_without_boxing_or_mutabilit
             view.setflags(write=True)
     # Metadata changes are local to this fresh view, not the storage owner.
     view = copy.stored_exposure_array
-    view.dtype = np.uint64
-    assert copy.stored_exposure_array.dtype == np.float64
+    assert view is not copy.stored_exposure_array
+    assert np.shares_memory(view, copy.stored_exposure_array)

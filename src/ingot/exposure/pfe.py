@@ -7,6 +7,7 @@ in one place so an optional Torch path cannot silently inherit Torch's
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -66,4 +67,45 @@ def native_pfe_order_statistic(
     return torch.where(selected > 0.0, selected, torch.zeros_like(selected))
 
 
-__all__ = ["native_pfe_rank", "native_pfe_order_statistic"]
+def native_pfe_from_path_slabs(
+    slabs: Iterable[np.ndarray], npaths: int, quantile: float,
+) -> np.ndarray:
+    """Exact global PFE across a stream of finite [date, path] slabs.
+
+    Keep the smaller of the bottom k+1 or top N-k values at each date. Every
+    previously discarded value lies beyond the selected tail, so no
+    discarded value can affect the final global nearest rank. The temporary
+    partition workspace is bounded by one incoming slab plus that tail,
+    independent of the number of slabs. This is not a mean of slab PFEs.
+    """
+    rank = native_pfe_rank(npaths, quantile)
+    lower = rank + 1 <= npaths - rank
+    keep = rank + 1 if lower else npaths - rank
+    tail = None
+    seen = 0
+    for slab in slabs:
+        if (not isinstance(slab, np.ndarray) or slab.ndim != 2
+                or min(slab.shape) <= 0 or slab.dtype.kind not in "fiu"
+                or not np.isfinite(slab).all()):
+            raise ValueError("PFE slabs must be finite, real, nonempty date/path arrays")
+        if tail is not None and (slab.shape[0] != tail.shape[0] or slab.dtype != tail.dtype):
+            raise ValueError("PFE slabs must share date and precision axes")
+        seen += slab.shape[1]
+        if seen > npaths:
+            raise ValueError("PFE slabs contain more paths than declared")
+        scratch = slab.copy() if tail is None else np.concatenate((tail, slab), axis=1)
+        width = scratch.shape[1]
+        if width <= keep:
+            tail = scratch
+            continue
+        boundary = keep - 1 if lower else width - keep
+        scratch.partition(boundary, axis=1)
+        # A narrow view would retain the full partition workspace.
+        tail = (scratch[:, :keep] if lower else scratch[:, -keep:]).copy()
+    if seen != npaths or tail is None:
+        raise ValueError("PFE slab path count must exactly match the declared total")
+    selected = tail.max(axis=1) if lower else tail.min(axis=1)
+    return np.where(selected > 0.0, selected, 0.0)
+
+
+__all__ = ["native_pfe_rank", "native_pfe_order_statistic", "native_pfe_from_path_slabs"]
