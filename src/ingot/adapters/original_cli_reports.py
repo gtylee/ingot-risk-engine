@@ -368,6 +368,11 @@ def build_original_cli_reports(
         if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva"}:
             # Refusal preserves the previous publication.
             raise
+        if capability == "exposure_observation_exercise":
+            failed_root = root if root is not None else ET.parse(source).getroot()
+            if any((p.text or "").strip() for p in failed_root.findall(
+                    "./Analytics/Analytic[@type='xva']/Parameter[@name='collateralBalancesFile']")):
+                raise
         if capability == "exposure_ccs_original":
             failed_root = root if root is not None else ET.parse(source).getroot()
             if any((p.text or "").strip() == "NoLag" for p in failed_root.findall(

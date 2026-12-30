@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_csa_source import assert_opening_balances_unchanged
 from ingot.adapters.report_inputs.exposure_observation_exercise_reports import (
     render_observation_exercise_scoped_reports, render_recorded_bermudan_active_csa_side_reports,
 )
@@ -310,4 +311,6 @@ def build_observation_exercise_cli_artifacts(source: Path):
                 blockers=("Requested analytic is outside this observation exercise report route.",)))
     run.source.assembly.assert_sources_unchanged()
     run.csa_source.assert_unchanged()
+    if run.active_csa is not None:
+        assert_opening_balances_unchanged(run.active_csa.opening_balance_source)
     return reports, tuple(artifacts), tuple(active)

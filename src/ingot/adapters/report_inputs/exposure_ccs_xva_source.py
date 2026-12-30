@@ -24,7 +24,9 @@ from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.exposure.closeout import DefaultProbabilityIncrements
 from ingot.reports.ore_request import (OreReportRequestError, parse_ore_boolean,
                                        xva_exposure_profile_flags)
-from ingot.adapters.ore_csa_source import bind_ore_csa_source
+from ingot.adapters.ore_csa_source import (
+    assert_opening_balances_unchanged, bind_ore_csa_source, read_opening_balances,
+)
 
 
 def _one(root: ET.Element, path: str, label: str) -> ET.Element:
@@ -48,9 +50,7 @@ class SourceCCSNettingContract:
     def assert_sources_unchanged(self) -> None:
         if self.path.is_symlink() or sha256(self.path.read_bytes()).hexdigest() != self.sha256:
             raise UnsupportedInputError("CCS netting source changed during calculation")
-        source = self.opening_balance_source
-        if source is not None and (source.path.is_symlink() or source.path.read_bytes() != source.contents):
-            raise UnsupportedInputError("CCS opening collateral source changed during calculation")
+        assert_opening_balances_unchanged(self.opening_balance_source)
 
     def __post_init__(self):
         mappings = dict(self.counterparty_by_netting_set)
@@ -60,33 +60,6 @@ class SourceCCSNettingContract:
         object.__setattr__(self, "opening_balances", MappingProxyType(dict(self.opening_balances)))
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
         object.__setattr__(self, "counterparty_by_netting_set", MappingProxyType(mappings))
-
-
-def _read_opening_balances(source: BoundSourceFile, active_terms: Mapping[str, NettingSetTerms],
-                           currency: str) -> dict[str, OpeningVariationMargin]:
-    root = ET.fromstring(source.contents)
-    if root.tag != "CollateralBalances" or root.attrib or not len(root):
-        raise UnsupportedInputError("opening collateral requires nonempty CollateralBalances XML")
-    balances = {}
-    for row in root:
-        fields = {field.tag: (field.text or "").strip() for field in row}
-        if (row.tag != "CollateralBalance" or row.attrib
-                or len(row) != 4 or any(field.attrib or len(field) for field in row)
-                or set(fields) != {"NettingSetId", "Currency", "InitialMargin", "VariationMargin"}):
-            raise UnsupportedInputError("opening collateral requires one explicit VM and zero IM per row")
-        net = fields["NettingSetId"]
-        terms = active_terms.get(net)
-        if (net in balances or terms is None or currency != terms.currency
-                or currency != fields["Currency"]):
-            raise UnsupportedInputError(
-                "opening collateral must match a unique active netting set in the reporting and CSA currency")
-        try:
-            if float(fields["InitialMargin"]) != 0.:
-                raise ValueError("nonzero IM")
-            balances[net] = OpeningVariationMargin(net, currency, float(fields["VariationMargin"]))
-        except ValueError as exc:
-            raise UnsupportedInputError("opening collateral requires finite VM and zero IM") from exc
-    return balances
 
 
 def reject_unsupported_ccs_margin_credit(root: ET.Element, params: Mapping[str, str]) -> None:
@@ -212,7 +185,7 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
             balance_source = bind_ore_csa_source(
                 assembly.entrypoint, root, reference, paths=getattr(assembly, "run_paths", None),
                 label="opening collateral source")
-            balances = _read_opening_balances(balance_source, active_terms, base)
+            balances = read_opening_balances(balance_source, active_terms, base)
         return SourceCCSNettingContract(
             path, bound.sha256, params, book, counterparties, active_terms, balances, balance_source)
     except (OSError, ET.ParseError, OreReportRequestError) as exc:

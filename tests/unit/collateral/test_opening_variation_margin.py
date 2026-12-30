@@ -4,7 +4,7 @@ from hashlib import sha256
 import numpy as np
 import pytest
 
-from ingot.adapters.report_inputs.exposure_ccs_xva_source import _read_opening_balances
+from ingot.adapters.ore_csa_source import read_opening_balances
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import ore_symmetric_default_exposure
 from ingot.adapters.source_binding import BoundSourceFile
 from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
@@ -64,4 +64,4 @@ def test_opening_balance_binding_refuses_ambiguous_or_unrepresented_rows(tmp_pat
     raw = f"<CollateralBalances>{row * count}</CollateralBalances>".encode()
     bound = BoundSourceFile(tmp_path / "opening.xml", raw, sha256(raw).hexdigest())
     with pytest.raises(UnsupportedInputError, match="opening collateral"):
-        _read_opening_balances(bound, {"A": terms}, "GBP")
+        read_opening_balances(bound, {"A": terms}, "GBP")
