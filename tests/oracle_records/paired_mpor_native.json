@@ -145,6 +145,77 @@
           "TimeWeightedBaselEPE": "198713.40",
           "TimeWeightedBaselEEPE": "198713.40"
         }
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "788.23",
+          "ENE": "21155.30",
+          "PFE": "2097.64",
+          "ExpectedCollateral": "287777.06"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "102884.79",
+          "ENE": "26239.09",
+          "PFE": "234436.86",
+          "ExpectedCollateral": "125126.88"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "38644.09",
+          "ENE": "20728.11",
+          "PFE": "136978.41",
+          "ExpectedCollateral": "-17915.98"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      },
+      "reset_raw_cells": [
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "11",
+          "Date": "2017-01-05",
+          "Sample": "1",
+          "Depth": "0",
+          "Value": "352940.6875"
+        },
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "11",
+          "Date": "2017-01-05",
+          "Sample": "1",
+          "Depth": "1",
+          "Value": "353183.0625"
+        },
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "12",
+          "Date": "2017-02-06",
+          "Sample": "1",
+          "Depth": "0",
+          "Value": "313130.7188"
+        },
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "12",
+          "Date": "2017-02-06",
+          "Sample": "1",
+          "Depth": "1",
+          "Value": "313292.8750"
+        }
       ]
     },
     "NonePay": {
@@ -279,7 +350,44 @@
           "TimeWeightedBaselEPE": "29826.40",
           "TimeWeightedBaselEEPE": "29826.40"
         }
-      ]
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "788.23",
+          "ENE": "21155.30",
+          "PFE": "2097.64",
+          "ExpectedCollateral": "287777.06"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "102884.79",
+          "ENE": "26239.09",
+          "PFE": "234436.86",
+          "ExpectedCollateral": "125126.88"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "38644.09",
+          "ENE": "20728.11",
+          "PFE": "136978.41",
+          "ExpectedCollateral": "-17915.98"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      }
     },
     "WePay": {
       "input_sha256": {
@@ -413,7 +521,44 @@
           "TimeWeightedBaselEPE": "15128019.75",
           "TimeWeightedBaselEEPE": "15128019.75"
         }
-      ]
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "788.23",
+          "ENE": "21155.30",
+          "PFE": "2097.64",
+          "ExpectedCollateral": "287777.06"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "102884.79",
+          "ENE": "26239.09",
+          "PFE": "234436.86",
+          "ExpectedCollateral": "125126.88"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "38644.09",
+          "ENE": "20728.11",
+          "PFE": "136978.41",
+          "ExpectedCollateral": "-17915.98"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      }
     },
     "TheyPay": {
       "input_sha256": {
@@ -547,7 +692,44 @@
           "TimeWeightedBaselEPE": "0.00",
           "TimeWeightedBaselEEPE": "0.00"
         }
-      ]
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "788.23",
+          "ENE": "21155.30",
+          "PFE": "2097.64",
+          "ExpectedCollateral": "287777.06"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "102884.79",
+          "ENE": "26239.09",
+          "PFE": "234436.86",
+          "ExpectedCollateral": "125126.88"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "38644.09",
+          "ENE": "20728.11",
+          "PFE": "136978.41",
+          "ExpectedCollateral": "-17915.98"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      }
     },
     "StickyPairNone": {
       "input_sha256": {
@@ -680,6 +862,77 @@
           "BaselEEE": "20962.01",
           "TimeWeightedBaselEPE": "20962.01",
           "TimeWeightedBaselEEPE": "20962.01"
+        }
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "30619.79",
+          "ENE": "50060.63",
+          "PFE": "122479.16",
+          "ExpectedCollateral": "-813152.26"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "80229.25",
+          "ENE": "43700.25",
+          "PFE": "166900.32",
+          "ExpectedCollateral": "-1047215.78"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "0.34",
+          "ENE": "0.03",
+          "PFE": "1.00",
+          "ExpectedCollateral": "-18260.50"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      },
+      "reset_raw_cells": [
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "11",
+          "Date": "2017-01-05",
+          "Sample": "1",
+          "Depth": "0",
+          "Value": "352940.6875"
+        },
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "11",
+          "Date": "2017-01-05",
+          "Sample": "1",
+          "Depth": "1",
+          "Value": "358869.3438"
+        },
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "12",
+          "Date": "2017-02-06",
+          "Sample": "1",
+          "Depth": "0",
+          "Value": "313130.7188"
+        },
+        {
+          "#Id": "Funding-Reset",
+          "DateIndex": "12",
+          "Date": "2017-02-06",
+          "Sample": "1",
+          "Depth": "1",
+          "Value": "318498.5938"
         }
       ]
     },
@@ -821,7 +1074,50 @@
         -384557.39,
         -650514.47,
         -446272.0
-      ]
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "5144.60",
+          "ENE": "125992.46",
+          "PFE": "20578.42",
+          "ExpectedCollateral": "-708489.61"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "72935.99",
+          "ENE": "70210.66",
+          "PFE": "176202.75",
+          "ExpectedCollateral": "-944125.96"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "8800.21",
+          "ENE": "0.00",
+          "PFE": "35200.83",
+          "ExpectedCollateral": "-8800.21"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      },
+      "late_vm_path0": {
+        "22": -864276.9,
+        "23": -978452.99,
+        "71": 0.0,
+        "72": 0.0
+      }
     },
     "USDZero": {
       "input_sha256": {
@@ -961,7 +1257,50 @@
         -484611.17,
         -750713.28,
         -546230.05
-      ]
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "30121.36",
+          "ENE": "47481.32",
+          "PFE": "120485.42",
+          "ExpectedCollateral": "-811977.50"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "140022.23",
+          "ENE": "35384.65",
+          "PFE": "277784.29",
+          "ExpectedCollateral": "-1046038.21"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "38644.09",
+          "ENE": "20728.11",
+          "PFE": "136978.41",
+          "ExpectedCollateral": "-17915.98"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      },
+      "late_vm_path0": {
+        "22": -970974.8,
+        "23": -1078617.84,
+        "71": -17597.97,
+        "72": 0.0
+      }
     },
     "USDHigh": {
       "input_sha256": {
@@ -1101,7 +1440,50 @@
         -549456.52,
         -537501.91,
         -536995.3
-      ]
+      ],
+      "exposure_tail": {
+        "11": {
+          "Date": "2017-01-05",
+          "EPE": "30126.28",
+          "ENE": "99708.80",
+          "PFE": "120505.12",
+          "ExpectedCollateral": "-759754.94"
+        },
+        "12": {
+          "Date": "2017-02-06",
+          "EPE": "141230.28",
+          "ENE": "36662.80",
+          "PFE": "279319.26",
+          "ExpectedCollateral": "-1045968.10"
+        },
+        "72": {
+          "Date": "2022-02-07",
+          "EPE": "32030.84",
+          "ENE": "83135.12",
+          "PFE": "128123.37",
+          "ExpectedCollateral": "51104.27"
+        },
+        "73": {
+          "Date": "2022-03-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        },
+        "242": {
+          "Date": "2036-04-07",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00"
+        }
+      },
+      "late_vm_path0": {
+        "22": -855844.44,
+        "23": -1079391.85,
+        "71": 24482.01,
+        "72": 0.0
+      }
     }
   }
 }
