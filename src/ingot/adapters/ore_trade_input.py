@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.domain import CapFloorTrade, Swap, SwapLeg, Trade
 from ingot.errors import UnsupportedInputError
+from ingot.conventions.calendars import has_non_ore_us_calendar_spelling
 from ingot.conventions.indices import resolve_index
 from .ore_trade_validation import UnsupportedTradeTerm, validate_leg
 from .ore_netting_identity import ore_netting_id
@@ -72,6 +73,8 @@ def _parse_leg(node: ET.Element) -> SwapLeg:
     end = _date_ore(_single_text(schedule, "./EndDate", "schedule end"), "schedule end")
     tenor = _single_text(schedule, "./Tenor", "schedule tenor")
     calendar = _single_text(schedule, "./Calendar", "schedule calendar")
+    if has_non_ore_us_calendar_spelling(calendar):
+        raise UnsupportedInputError(f"unsupported ORE swap ScheduleData/Rules/Calendar {calendar!r}")
     convention = _single_text(schedule, "./Convention", "schedule convention")
     term_convention = _single_text(schedule, "./TermConvention", "schedule term convention")
     day_count = _single_text(node, "./DayCounter", "day counter")
