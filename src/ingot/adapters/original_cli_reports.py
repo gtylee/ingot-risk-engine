@@ -10,6 +10,7 @@ from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio, _all_cross_currency_swaps,
     _active_analytics, configured_curvebuilding_scope, equity_mixed_xva_candidate,
     generic_linear_exposure_candidate, has_multiple_portfolio_files, paired_option_capability,
+    preserves_prior_reports_on_failure,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot import errors
@@ -369,24 +370,8 @@ def build_original_cli_reports(
     except (errors.UnsupportedCcsPaymentControlError, errors.UnsupportedScenarioRuleError):
         raise
     except Exception as exc:
-        if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva", "market_risk_stress"}:
-            # Refusal preserves the previous publication.
+        if preserves_prior_reports_on_failure(capability, source, root):
             raise
-        if capability == "exposure_observation_exercise":
-            failed_root = root if root is not None else ET.parse(source).getroot()
-            if any((p.text or "").strip() for p in failed_root.findall(
-                    "./Analytics/Analytic[@type='xva']/Parameter[@name='collateralBalancesFile']")):
-                raise
-        if capability == "exposure_ccs_original":
-            failed_root = root if root is not None else ET.parse(source).getroot()
-            if any((p.text or "").strip() == "NoLag" for p in failed_root.findall(
-                    "./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']")):
-                raise
-            selected = (("simulation", "storeFlows", "N"), ("xva", "mporCashFlowMode", "BothPay"))
-            if any((p.text or "").strip() != default for analytic, key, default in selected
-                   for p in failed_root.findall(
-                       f"./Analytics/Analytic[@type='{analytic}']/Parameter[@name='{key}']")):
-                raise
         return failed(exc)
 
 

@@ -16,7 +16,9 @@ from ingot.adapters.market_inputs.exposure_ccs_surface_market import CcsFxSpot
 from ingot.adapters.market_inputs.inventory_sources import InventorySources
 from ingot.adapters.market_inputs.exposure_ccs_yield_cross_currency import build_ccs_cross_currency_curve
 from ingot.adapters.ore_market_snapshot import _selected_mappings
-from ingot.adapters.risk_inputs.ore_cross_currency_declarations import ConfiguredCrossCurrencySegment as _Segment
+from ingot.adapters.risk_inputs.ore_cross_currency_declarations import (
+    ConfiguredCrossCurrencySegment as _Segment, _configured_convention, _source_flag, _source_segments, _unique_text,
+)
 from ingot.adapters.risk_inputs.ore_cross_currency_curve import build_cross_currency_curve
 from ingot.adapters.risk_inputs.ore_cross_currency_dependencies import build_dependencies, load_quote_values
 from ingot.adapters.risk_inputs.ore_fx_risk_market import (
@@ -56,50 +58,6 @@ class BuiltRiskMarket:
     curve_evidences: tuple[CrossCurrencyMarketEvidence, ...]
     risk_snapshot: MarketSnapshot
     fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
-
-
-def _unique_text(node: ET.Element, child: str, label: str, *, required: bool = True) -> str:
-    values = [(item.text or "").strip() for item in node.findall(f"./{child}")]
-    if len(values) > 1 or (required and (not values or not values[0])):
-        raise UnsupportedSensitivityError(f"selected {label} has missing or duplicate {child}")
-    return values[0] if values else ""
-
-
-def _source_flag(value: str, label: str) -> bool:
-    normalized = value.strip().casefold()
-    if normalized in {"y", "yes", "true", "1"}:
-        return True
-    if normalized in {"n", "no", "false", "0", ""}:
-        return False
-    raise UnsupportedSensitivityError(f"selected {label} flag {value!r} is invalid")
-
-
-def _source_segments(curve: ET.Element) -> tuple[_Segment, ...]:
-    rows = []
-    for node in curve.findall("./Segments/CrossCurrency"):
-        kind = _unique_text(node, "Type", "cross-currency curve")
-        quotes = tuple((quote.text or "").strip() for quote in node.findall("./Quotes/Quote"))
-        if not quotes or any(not item for item in quotes) or len(set(quotes)) != len(quotes):
-            raise UnsupportedSensitivityError("cross-currency segment quotes must be unique and explicit")
-        rows.append(_Segment(
-            kind, _unique_text(node, "Conventions", "cross-currency segment"), quotes,
-            _unique_text(node, "DiscountCurve", "cross-currency segment"),
-            _unique_text(node, "SpotRate", "cross-currency segment"),
-            _unique_text(node, "ProjectionCurveDomestic", "basis segment", required=False),
-            _unique_text(node, "ProjectionCurveForeign", "basis segment", required=False),
-        ))
-    return tuple(rows)
-
-
-def _configured_convention(path: Path, identifier: str, tag: str) -> dict[str, str]:
-    root = ET.parse(path).getroot()
-    matches = [node for node in root.iter(tag)
-               if _unique_text(node, "Id", f"{tag} convention") == identifier]
-    if len(matches) != 1:
-        raise UnsupportedSensitivityError(
-            f"selected {tag} convention {identifier!r} is missing or ambiguous")
-    return {child.tag: (child.text or "").strip() for child in matches[0]
-            if child.tag != "Id"}
 
 
 def _curve_nodes(root: ET.Element) -> dict[str, ET.Element]:
