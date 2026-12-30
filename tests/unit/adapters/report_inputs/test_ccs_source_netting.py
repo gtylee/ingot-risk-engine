@@ -228,3 +228,36 @@ def test_configured_input_directory_binds_csa_not_xml_neighbour(source):
     intended.unlink()
     with pytest.raises(UnsupportedInputError, match="configured Setup inputPath"):
         adapter.source_netting_contract(assembly)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_minimal_nested_active_contract_resolves_default_economics(source, saved):
+    assembly, _, definitions = source
+    settings = ET.parse(assembly.entrypoint)
+    ET.SubElement(settings.find("./Analytics/Analytic"), "Parameter", name="calculationType").text = (
+        "NoLag" if saved else "Symmetric")
+    settings.write(assembly.entrypoint)
+
+    tree = ET.parse(definitions)
+    first = tree.find("./NettingSet")
+    first.find("./NettingSetId").text = "DECOY"
+    identity = ET.SubElement(first, "NettingSetDetails")
+    ET.SubElement(identity, "NettingSetId").text = "first"
+    first.find("./ActiveCSAFlag").text = "true"
+    details = first.find("./CSADetails")
+    details.remove(details.find("./MarginPeriodOfRisk"))
+    ET.SubElement(details, "Index").text = "GBP-SONIA"
+    eligible = ET.SubElement(ET.SubElement(details, "EligibleCollaterals"), "Currencies")
+    ET.SubElement(eligible, "Currency").text = "GBP"
+    tree.write(definitions)
+
+    simulation = definitions.parent / "simulation.xml"
+    simulation.write_text("<Simulation><Market><AggregationScenarioDataIndices><Index>GBP-SONIA</Index>"
+                          "</AggregationScenarioDataIndices></Market></Simulation>")
+    assembly.source_files = {"simulationFile": simulation}
+    terms = adapter.source_netting_contract(assembly, saved_cube_consumer=saved).active_terms["first"]
+    assert terms.margin_period_of_risk == "2W"
+    assert terms.call_frequency == terms.post_frequency == "1D"
+    assert terms.independent_amount_type == "FIXED" and not terms.independent_amount_held
+    assert terms.threshold_pay == terms.threshold_receive == 0
+    assert terms.minimum_transfer_amount_pay == terms.minimum_transfer_amount_receive == 0
