@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
+from ingot.adapters.ore_run_paths import assembly_run_paths
 from ingot.adapters.ore_netting_identity import ore_netting_id
 from ingot.adapters.product_inputs.exposure_trade_partition import (
     ExposureTradeKind, partition_exposure_portfolio,
@@ -30,7 +31,7 @@ def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_ba
     market = source.calibrated_run.pricing_market
     controls=read_linear_xva_source_controls(
         assembly.entrypoint, allow_sensitivity_base=allow_sensitivity_base,
-        allow_one_sided_funding=allow_one_sided_funding)
+        allow_one_sided_funding=allow_one_sided_funding, paths=getattr(assembly, "run_paths", None))
     params=controls.params
     if params["baseCurrency"]!=market.measure_currency:
         raise UnsupportedInputError("source static credit base differs from calibrated measure")
@@ -39,13 +40,14 @@ def _source_binding(source: ExposureLinearCalibratedRun, *, allow_sensitivity_ba
     option_maturities = {}
     if "FxOption" in assembly.product_types:
         files = assembly.source_files
+        paths = assembly_run_paths(assembly)
         option_request = RunRequest(
             ValuationContext(assembly.asof, market.measure_currency), (),
-            assembly.entrypoint.parent, assembly.entrypoint.parent.parent / "Output",
+            paths.input_dir, paths.output_dir,
             files["marketDataFile"], files["fixingDataFile"], files["curveConfigFile"],
             files["conventionsFile"], files["marketConfigFile"],
             assembly.roles["pricing"].selector.selected_configuration, {},
-            source_files={"portfolioFile": files["portfolioFile"]},
+            ore_file=assembly.entrypoint, source_files=files,
         )
         try:
             options, _ = _source_fx_options(option_request)

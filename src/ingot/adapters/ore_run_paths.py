@@ -69,3 +69,13 @@ class OreRunPaths:
                 or self.entrypoint.is_relative_to(self.output_dir)):
             raise ValueError("outputPath must be separate from raw Input and the ORE entrypoint")
         return self.output_dir
+
+
+def assembly_run_paths(assembly) -> OreRunPaths:
+    """Return the bound paths (or bind an older path-only assembly explicitly)."""
+    paths = getattr(assembly, "run_paths", None)
+    if paths is None:
+        root = ET.parse(assembly.entrypoint).getroot()
+        paths = OreRunPaths.bind(assembly.entrypoint, root)
+    paths.assert_entrypoint(assembly.entrypoint)
+    return paths

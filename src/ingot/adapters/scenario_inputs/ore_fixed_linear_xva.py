@@ -16,6 +16,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from ingot.adapters.ore_exposure_source import resolve_exposure_source_files
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 from ingot.adapters.ore_input import read_request
 from ingot.adapters.ore_market_build import build_source_bound_market
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
@@ -136,15 +137,10 @@ def run_fixed_linear_ore_xva(entrypoint: str | Path, *, quantile: float = .95) -
     if any(a.parameter("baseCurrency") not in {None, "", request.context.base_currency}
            for a in (active["simulation"], xva)):
         raise UnsupportedInputError("fixed-linear XVA source reporting currencies differ")
-    csa_name = xva.parameter("csaFile")
-    if not csa_name or Path(csa_name).name != csa_name:
-        raise UnsupportedInputError("fixed-linear XVA requires one explicit local CSA file")
-    csa = request.input_dir / csa_name
-    if csa.is_symlink() or not csa.is_file():
-        raise UnsupportedInputError("fixed-linear XVA requires a regular CSA file")
-    csa_bytes = csa.read_bytes()
-    files["csaFile"] = csa
-    hashes["csaFile"] = sha256(csa_bytes).hexdigest()
+    bound = bind_ore_csa_source(path, root, xva.parameter("csaFile"), label="fixed-linear XVA CSA")
+    csa_bytes = bound.contents
+    files["csaFile"] = bound.path
+    hashes["csaFile"] = bound.sha256
     counterparts = _inactive_netting_sets(csa_bytes, request.portfolio)
     model = load_ore_exposure_model(path)
     snapshot = load_market_snapshot(request)

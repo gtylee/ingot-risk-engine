@@ -23,7 +23,7 @@ from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.exposure.closeout import DefaultProbabilityIncrements
 from ingot.reports.ore_request import (OreReportRequestError, parse_ore_boolean,
                                        xva_exposure_profile_flags)
-from ingot.adapters.ore_exposure_source import resolve_exposure_input_directory
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 
 
 def _one(root: ET.Element, path: str, label: str) -> ET.Element:
@@ -104,18 +104,10 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
         borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
         if bool(borrow) != bool(lend) or (params.get("fva") == "Y" and not (borrow and lend)):
             raise UnsupportedInputError("CCS FVA requires both configured lending and borrowing curves")
-        filename = params.get("csaFile")
-        if not filename or Path(filename).name != filename:
-            raise UnsupportedInputError("CCS xva csaFile must be a local input filename")
-        input_dir = resolve_exposure_input_directory(
-            assembly.entrypoint, root, paths=getattr(assembly, "run_paths", None))
-        candidate = input_dir / filename
-        if candidate.is_symlink() or not candidate.is_file():
-            raise UnsupportedInputError("CCS netting source must be a regular file under configured Setup inputPath")
-        path = candidate.resolve()
-        if path.parent != input_dir:
-            raise UnsupportedInputError("CCS netting source must resolve under configured Setup inputPath")
-        raw_netting = path.read_bytes()
+        bound = bind_ore_csa_source(assembly.entrypoint, root, params.get("csaFile"),
+                                    paths=getattr(assembly, "run_paths", None),
+                                    label="CCS netting source")
+        path, raw_netting = bound.path, bound.contents
         netting_root = ET.fromstring(raw_netting)
         book = (compile_paired_option_book(assembly)
                 if saved_cube_consumer and params.get("calculationType") == "NoLag"
@@ -174,9 +166,9 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                                       or assembly.report_request.active_by_name["simulation"].parameter(
                                           "storeFlows", "N") != "Y"))):
             raise UnsupportedInputError("unsupported active CSA opening collateral, sensitivity, or MPOR mode")
-        if path.read_bytes() != raw_netting:
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")
-        return SourceCCSNettingContract(path, sha256(raw_netting).hexdigest(), params, book, counterparties, active_terms)
+        return SourceCCSNettingContract(path, bound.sha256, params, book, counterparties, active_terms)
     except (OSError, ET.ParseError, OreReportRequestError) as exc:
         raise UnsupportedInputError(f"cannot resolve original CCS XVA source: {exc}") from exc
 

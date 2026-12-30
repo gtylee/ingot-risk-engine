@@ -7,6 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.adapters.market_inputs.credit_quote_index import CreditQuoteIndex, selected_curve_quote_keys
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 
 from ingot.adapters.scenario_inputs.ore_mpor_credit import _source_hazard_curve
 
@@ -33,14 +34,11 @@ def bind_exercise_csa_source(assembly) -> ExerciseCsaSource:
         raise ValueError("source exercise path diagnostic requires active CVA")
     if analytic.parameter("dva", "N") != "N" or analytic.parameter("dvaName"):
         raise ValueError("exercise source slice supports only configured unilateral CVA")
-    csa_file = analytic.parameter("csaFile")
-    if not csa_file or Path(csa_file).name != csa_file or csa_file in {".", ".."}:
-        raise ValueError("source exercise CVA requires an explicit local CSA file")
-    path = assembly.entrypoint.parent / csa_file
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("selected exercise CSA source must be a regular file")
-    csa_raw = path.read_bytes()
-    definitions = ore_netting_definitions(ET.fromstring(csa_raw))
+    root = ET.fromstring(assembly.entrypoint.read_bytes())
+    bound = bind_ore_csa_source(assembly.entrypoint, root, analytic.parameter("csaFile"),
+                                paths=getattr(assembly, "run_paths", None),
+                                label="selected exercise CSA source")
+    definitions = ore_netting_definitions(ET.fromstring(bound.contents))
     inactive = set()
     for name, node in definitions.items():
         flags = node.findall("ActiveCSAFlag")
@@ -51,7 +49,7 @@ def bind_exercise_csa_source(assembly) -> ExerciseCsaSource:
             raise ValueError("malformed exercise CSA active flag")
         if flag == "false":
             inactive.add(name)
-    return ExerciseCsaSource(path, sha256(csa_raw).hexdigest(), frozenset(inactive),
+    return ExerciseCsaSource(bound.path, bound.sha256, frozenset(inactive),
                              frozenset(definitions.keys() - inactive))
 
 

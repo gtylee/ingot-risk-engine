@@ -15,7 +15,9 @@ from ingot.errors import UnsupportedInputError
 def _source(tmp_path, *, params=None, margin=False, initial_margin=False):
     values={"active":"Y","baseCurrency":"GBP","cva":"Y","csaFile":"netting.xml"}
     values.update(params or {})
-    root=ET.Element("ORE");analytics=ET.SubElement(root,"Analytics")
+    root=ET.Element("ORE");setup=ET.SubElement(root,"Setup")
+    ET.SubElement(setup,"Parameter",name="inputPath").text="."
+    analytics=ET.SubElement(root,"Analytics")
     xva=ET.SubElement(analytics,"Analytic",type="xva")
     for name,value in values.items():
         ET.SubElement(xva,"Parameter",name=name).text=value
@@ -340,7 +342,7 @@ def test_double_cube_rejects_extra_simulation_modes_before_model(tmp_path, monke
 def test_double_cube_requires_a_coherent_native_base(tmp_path, explicit, setup, npv, incompatible):
     source = _source(tmp_path, params={"useDoublePrecisionCubes": "Y"})
     tree = ET.parse(source)
-    setup_node = ET.SubElement(tree.getroot(), "Setup")
+    setup_node = tree.getroot().find("Setup")
     ET.SubElement(setup_node, "Parameter", name="baseCurrency").text = setup
     analytics = tree.find("Analytics")
     npv_node = ET.SubElement(analytics, "Analytic", type="npv")

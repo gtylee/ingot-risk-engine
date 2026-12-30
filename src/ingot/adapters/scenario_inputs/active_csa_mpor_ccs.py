@@ -25,6 +25,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_symmetric import (
 )
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
 from ingot.adapters.ore_netting_identity import ore_netting_definitions
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
     build_selected_ccs_credit, reject_unsupported_ccs_margin_credit,
@@ -133,18 +134,11 @@ def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:
     return root, params
 
 
-def _selected_terms(ore_xml: Path, params: dict[str, str], netting_set_id: str) -> tuple[NettingSetTerms, str]:
-    selected_path = ore_xml.parent / params["csaFile"]
-    if selected_path.is_symlink() or not selected_path.is_file():
-        raise UnsupportedInputError("active CSA file must be a regular file beside the selected ORE XML")
-    csa_path = selected_path.resolve()
-    if csa_path.parent != ore_xml.parent.resolve():
-        raise UnsupportedInputError("active CSA file must be a regular file beside the selected ORE XML")
-    try:
-        raw = csa_path.read_bytes()
-    except OSError as exc:
-        raise UnsupportedInputError("selected active CSA XML is unreadable") from exc
-    return active_terms_from_source(raw, netting_set_id), sha256(raw).hexdigest()
+def _selected_terms(ore_xml: Path, root, params: dict[str, str], netting_set_id: str,
+                    *, paths=None) -> tuple[NettingSetTerms, str]:
+    bound = bind_ore_csa_source(ore_xml, root, params["csaFile"], paths=paths,
+                                label="selected active CSA source")
+    return active_terms_from_source(bound.contents, netting_set_id), bound.sha256
 
 
 def active_terms_from_source(raw: bytes, netting_set_id: str) -> NettingSetTerms:
@@ -256,7 +250,8 @@ def build_active_csa_mpor_source_run(
             raise UnsupportedInputError("requested DVA requires explicitly named own obligor")
     else:
         own_obligor = None
-    terms, csa_digest = _selected_terms(ore_xml, params, netting_set_id)
+    terms, csa_digest = _selected_terms(ore_xml, _root, params, netting_set_id,
+                                        paths=getattr(assembly, "run_paths", None))
     assignments = NettingAssignments(
         stored.trade_ids, tuple(book.bindings[trade][1] for trade in stored.trade_ids))
     counterparties = {book.bindings[trade][0] for trade, net in zip(

@@ -88,11 +88,13 @@ def _configured_file(input_dir: Path, value: str, label: str) -> Path:
 
 def resolve_exposure_input_directory(entrypoint: Path, run_root: ET.Element, *,
                                      paths: OreRunPaths | None = None) -> Path:
-    """Resolve the shared exposure input directory."""
+    """Resolve inputs."""
     setup = run_root.find("./Setup")
     if setup is None:
         raise ExposureSourceError("ORE Setup is required")
-    return (paths or OreRunPaths.bind(entrypoint, run_root)).input_dir
+    selected = paths or OreRunPaths.bind(entrypoint, run_root)
+    selected.assert_entrypoint(entrypoint)
+    return selected.input_dir
 
 
 def resolve_common_source_files(

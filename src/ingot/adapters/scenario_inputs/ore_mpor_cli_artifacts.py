@@ -23,6 +23,7 @@ from ingot.adapters.scenario_inputs.ore_mpor_ordinary import render_mpor_ordinar
 from ingot.adapters.scenario_inputs.ore_mpor_native_xva import render_mpor_native_xva
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_netting_identity import ore_netting_definitions
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 from ingot.exposure.kernels import NettingAssignments
 from ingot.reports.minimal_setup_simulation import render_aggregation_scenario_data_report
 from ingot.reports.ore_cube_flows import render_ore_cube_with_flows, render_ore_cube_flow_reports
@@ -41,13 +42,10 @@ def _filename(value,default):
     return selected
 
 
-def _selected_csa(source: Path, params, netting_sets):
+def _selected_csa(source: Path, root, params, netting_sets):
     filename=_filename(params.get('csaFile'),'')
-    path=source.parent/filename
-    if path.is_symlink() or not path.is_file():
-        raise UnsupportedInputError('MPOR selected CSA source must be a regular file')
-    raw=path.read_bytes()
-    definitions=ore_netting_definitions(ET.fromstring(raw))
+    bound=bind_ore_csa_source(source,root,filename,label='MPOR selected CSA source')
+    definitions=ore_netting_definitions(ET.fromstring(bound.contents))
     active={}
     for net in netting_sets:
         node=definitions.get(net)
@@ -55,7 +53,7 @@ def _selected_csa(source: Path, params, netting_sets):
         flag=(node.findtext('ActiveCSAFlag') or '').strip().casefold()
         if flag not in ('true','false'):raise UnsupportedInputError('unresolved selected CSA flag')
         active[net]=flag=='true'
-    return path,sha256(raw).hexdigest(),active
+    return bound.path,bound.sha256,active
 
 
 def build_mpor_cli_artifacts(source: Path, *, manifest_name: str):
@@ -135,7 +133,7 @@ def build_mpor_cli_artifacts(source: Path, *, manifest_name: str):
     artifacts.append(_artifact('curves','curves',(),status='UNSUPPORTED',
        blockers=('full configured curve and market calibration companions remain outside the supported report scope',)))
     params=_params(root,'xva')
-    csa_path,csa_digest,flags=_selected_csa(source,params,set(assignments.netting_sets))
+    csa_path,csa_digest,flags=_selected_csa(source,root,params,set(assignments.netting_sets))
     if pair.is_producer and any(flags.values()):
         raise UnsupportedInputError('scoped MPOR predecessor producer requires inactive CSA')
     if not pair.is_producer and not all(flags.values()):
@@ -149,7 +147,7 @@ def build_mpor_cli_artifacts(source: Path, *, manifest_name: str):
     if len({name.casefold() for name in report_names}) != len(report_names):
         raise UnsupportedInputError('source XVA output filenames collide')
     xva.update({raw_name:raw_cube,net_name:net_cube})
-    if sha256(csa_path.read_bytes()).hexdigest()!=csa_digest:
+    if csa_path.is_symlink() or not csa_path.is_file() or sha256(csa_path.read_bytes()).hexdigest()!=csa_digest:
         raise UnsupportedInputError('selected MPOR CSA changed during report calculation')
     publish('source_symmetric_collateral_static_credit','xva',xva,selected_csa_sha256=csa_digest,
             computed_adjustments=('CVA','DVA','FBA','FCA','FBAexOwnSP','FCAexOwnSP','FBAexAllSP',

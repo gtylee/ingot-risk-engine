@@ -156,7 +156,8 @@ def build_original_exposure_linear_lgm_xva(
     """
     initial_controls = read_linear_xva_source_controls(
         ore_xml, allow_sensitivity_base=allow_sensitivity_base,
-        allow_one_sided_funding=True)
+        allow_one_sided_funding=True,
+        paths=getattr(getattr(calibrated_source, "assembly", None), "run_paths", None))
     if calibrated_source is None:
         source = build_exposure_linear_calibrated_run(
             ore_xml, path_count=path_count,
@@ -179,6 +180,8 @@ def build_original_exposure_linear_lgm_xva(
     params, bindings, expired, counterparties, csa_path, csa_digest, active_terms = _source_binding(
         source, allow_sensitivity_base=allow_sensitivity_base,
         allow_one_sided_funding=True)
+    if (csa_path != initial_controls.csa_path or csa_digest != initial_controls.csa_digest):
+        raise UnsupportedInputError("linear XVA CSA source changed between preflight and binding")
     double_precision = use_double_precision_cubes(params)
     if double_precision and (credit_curve_overrides is not None or credit_survival_overrides is not None):
         raise UnsupportedInputError("useDoublePrecisionCubes does not support sensitivity credit overrides")
@@ -314,7 +317,8 @@ def build_original_exposure_linear_lgm_xva(
         computed += FUNDING_FIELDS
     require_requested_adjustments_computed(requested,computed)
     factors = tuple(float(curve.discount(ql.Date.from_date(day))) for day in dates)
-    if sha256(csa_path.read_bytes()).hexdigest() != csa_digest:
+    if (csa_path.is_symlink() or not csa_path.is_file()
+            or sha256(csa_path.read_bytes()).hexdigest() != csa_digest):
         raise UnsupportedInputError("source CSA file changed during XVA")
     assembly.assert_sources_unchanged()
     hashes = dict(assembly.source_sha256)

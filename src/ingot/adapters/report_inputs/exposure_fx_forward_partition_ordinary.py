@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ingot.adapters.product_inputs.exposure_fx_forward_partition import ExposureFxForwardPartition
+from ingot.adapters.ore_run_paths import assembly_run_paths
 from ingot.adapters.report_inputs.exposure_ordinary_rows import ExposureOrdinaryRows
 from ingot.domain import RunRequest, ValuationContext
 from ingot.errors import UnsupportedInputError
@@ -21,10 +22,11 @@ def price_exposure_fx_forward_ordinary(assembly, book: ExposureFxForwardPartitio
     role=assembly.roles["pricing"]
     files=assembly.source_files
     context=ValuationContext(assembly.asof,assembly.report_request.base_currency)
-    request=RunRequest(context,book.trades,assembly.entrypoint.parent,assembly.entrypoint.parent/"Output",
+    paths=assembly_run_paths(assembly)
+    request=RunRequest(context,book.trades,paths.input_dir,paths.output_dir,
         files["marketDataFile"],files["fixingDataFile"],files["curveConfigFile"],
         files["conventionsFile"],files["marketConfigFile"],role.selector.selected_configuration,{},
-        fx_settlement_dates=dict(book.settlement_dates))
+        fx_settlement_dates=dict(book.settlement_dates), ore_file=assembly.entrypoint, source_files=files)
     discounts=role.selector.objects["DiscountingCurves"].values
     market=BuiltMarket(context.asof,context.base_currency,role.discount_curves,role.index_curves,
         {(name[:3],name[3:]):spot for name,spot in role.fx_spots.items()},{},
@@ -59,8 +61,7 @@ def price_exposure_fx_forward_ordinary(assembly, book: ExposureFxForwardPartitio
         except (OSError, ET.ParseError) as exc:
             raise UnsupportedInputError("cannot read source FX report request") from exc
         fx_request = RunRequest(
-            context, book.trades, assembly.entrypoint.parent,
-            assembly.entrypoint.parent / "__reports_not_written__",
+            context, book.trades, paths.input_dir, paths.output_dir,
             files["marketDataFile"], files["fixingDataFile"], files["curveConfigFile"],
             files["conventionsFile"], files["marketConfigFile"],
             role.selector.requested_configuration, {},

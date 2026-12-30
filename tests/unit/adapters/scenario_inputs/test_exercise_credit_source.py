@@ -15,7 +15,7 @@ from ingot.adapters.scenario_inputs.exposure_exercise_credit import (
 
 def _assembly(tmp_path, csa_name="netting.xml"):
     entrypoint = tmp_path / "run.xml"
-    entrypoint.write_text(f'''<ORE><Analytics><Analytic type="xva">
+    entrypoint.write_text(f'''<ORE><Setup><Parameter name="inputPath">.</Parameter></Setup><Analytics><Analytic type="xva">
         <Parameter name="active">Y</Parameter><Parameter name="cva">Y</Parameter>
         <Parameter name="csaFile">{csa_name}</Parameter>
         </Analytic></Analytics></ORE>''')

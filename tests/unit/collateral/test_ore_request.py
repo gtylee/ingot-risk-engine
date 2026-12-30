@@ -357,7 +357,7 @@ def test_generated_artifacts_require_nonempty_bytes_and_safe_relative_paths():
 
 
 def test_synthetic_alternate_netting_xml_preserves_directional_terms_and_fails_kernel_adaptation(tmp_path):
-    alternate = tmp_path / "alternate"
+    alternate = tmp_path / "alternate" / "Input"
     shutil.copytree(FIXTURE_ROOT, alternate)
     netting_path = alternate / "netting_mpor.xml"
     root = ET.parse(netting_path).getroot()
@@ -394,7 +394,7 @@ def test_synthetic_alternate_netting_xml_preserves_directional_terms_and_fails_k
 
 
 def test_source_receive_and_pay_spreads_reach_sign_aware_kernel_terms(tmp_path):
-    alternate = tmp_path / "spread_terms"
+    alternate = tmp_path / "spread_terms" / "Input"
     shutil.copytree(FIXTURE_ROOT, alternate)
     netting_path = alternate / "netting_mpor.xml"
     root = ET.parse(netting_path).getroot()
@@ -417,7 +417,7 @@ def test_source_receive_and_pay_spreads_reach_sign_aware_kernel_terms(tmp_path):
 
 
 def test_lineage_mismatch_and_non_bothpay_override_fail_closed(tmp_path):
-    alternate = tmp_path / "bad_consumer"
+    alternate = tmp_path / "bad_consumer" / "Input"
     shutil.copytree(FIXTURE_ROOT, alternate)
     ore_path = alternate / "ore_mpor.xml"
     root = ET.parse(ore_path).getroot()
@@ -430,8 +430,17 @@ def test_lineage_mismatch_and_non_bothpay_override_fail_closed(tmp_path):
     root = ET.parse(FIXTURE_ROOT / "ore_mpor.xml").getroot()
     xva = root.find("./Analytics/Analytic[@type='xva']")
     ET.SubElement(xva, "Parameter", name="MporCashFlowMode").text = "Gap"
-    bad_mode = tmp_path / "bad_mode"
+    bad_mode = tmp_path / "bad_mode" / "Input"
     shutil.copytree(FIXTURE_ROOT, bad_mode)
     ET.ElementTree(root).write(bad_mode / "ore_mpor.xml", encoding="utf-8", xml_declaration=True)
     with pytest.raises(UnsupportedOreCollateralRequest, match="BothPay"):
         resolve(bad_mode)
+
+
+def test_legacy_mpor_does_not_read_valid_csa_decoys_beside_misplaced_entrypoints(tmp_path):
+    config = tmp_path / "Config"
+    shutil.copytree(FIXTURE_ROOT, config)
+    # Old source-relative sibling lookup would accept the valid complete
+    # source in Config. Actual Setup.inputPath=Input resolves elsewhere.
+    with pytest.raises(UnsupportedOreCollateralRequest, match="source case layout"):
+        resolve(config)
