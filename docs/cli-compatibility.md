@@ -99,7 +99,9 @@ persisted simulation cube and aggregation scenario publication. With a cube
 requested, a missing aggregation filename defaults to `scenariodata.csv.gz`.
 Raw/net CSV publication is independently controlled. When supplied, XVA
 cube/scenario references must match the selected simulation outputs in this
-bounded route. This is not an XVA-only loader for arbitrary external cubes.
+bounded route. This is not an XVA-only loader for arbitrary external cubes. A separate
+[scoped saved CCS replay route](ccs-paired-nolag-saved.md) accepts matching
+source-selected transports and reports incomplete supplemental re-export.
 
 The calibrated simulation, native mark storage, complete legal-net exposure
 and XVA still execute. The manifest records in-memory scenario completion
@@ -222,7 +224,7 @@ valuation and before any existing destination can be replaced. MinimalSetup
 dispatch resolves its relative input files from the same XML case root, even
 when the command is launched from another working directory.
 
-On main after v0.2.1, the generic CSV writer restores the previous files on
+The generic CSV writer restores the previous files on
 a recoverable replacement failure. Each file is replaced separately. A
 concurrent reader can see intermediate filenames or a mixture of generations.
 Serialize readers and writers if a consumer needs a consistent set. The

@@ -66,10 +66,16 @@ raw native transports remains responsible for keeping them together.
 The ordinary `python -m ingot Input/pilot.xml` command now prices the bounded
 paired case and publishes the supported XVA reports in one run, without
 writing and reloading transport files. It requires active NPV, simulation and
-XVA analytics, NumPy, a uniform supported weekly NoLag grid, and one bilateral
-cash CSA. ActualDate admits nonzero directional thresholds and MTAs at the original daily 2W timing
-with EUR reporting and EUR or USD cash collateral. Other reporting currencies
-and StickyDate retain the same-currency, zero-threshold and zero-MTA scope.
+XVA analytics, NumPy, a uniform grid with a supported weekly NoLag lag,
+and a source-bound cash CSA configuration. The original release witness used
+one bilateral agreement; [extended independent goldens](paired-mpor-extended-golden.md)
+cover selected multiple active/inactive legal sets, including shared obligors.
+ActualDate admits nonzero directional thresholds and MTAs at the original daily
+2W timing with EUR reporting and EUR or USD cash collateral. The CCS/swap
+StickyDate witness retains same-currency zero threshold and MTA terms;
+the separately scoped [term cap/floor and IRS](mixed-capfloor-ordinary.md)
+StickyDate case admits its witnessed directional EUR terms. Multiple legal sets
+or option books cannot be combined with extended timing or nonzero IA/spreads.
 BothPay can omit stored
 flows under ActualDate; with `storeFlows=Y`, all four native ActualDate
 payment modes use signed depths. StickyDate accepts NonePay without stored

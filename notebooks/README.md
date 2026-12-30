@@ -8,6 +8,10 @@ and credit adjustments. The sample data are included.
 For the XML workflow, start with [01 · Pricing from raw ORE files](01_raw_ore_pricing.ipynb)
 and continue to [02 · Market curves and optionlets](02_market_curves_and_optionlets.ipynb).
 Use the table to choose a topic and check the evidence behind its outputs.
+For current paired source XML/MPOR and replay, read the [CLI contract](../docs/ccs-paired-nolag-saved.md)
+and [native golden evidence](../docs/paired-mpor-extended-golden.md); lesson 11
+is a synthetic mechanics exercise, not that source route. Saved cell outputs
+are historical teaching results, not a fresh release-wide notebook run.
 [Kernel setup and execution](#run-in-fresh-kernels)
 
 | Notebook | Business question and output | Measure and horizon | Evidence status |
