@@ -55,7 +55,7 @@ def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None,
     prefixes = tuple(_quoted_prefix(identifier, label)
                      for identifier, label in zip(ids, labels, strict=True))
     for i, prefix in enumerate(prefixes):
-        value = matrix[i, 0, 0]
+        value = matrix[i][0, 0]
         yield f"{prefix}0,{dates[0]},0,0,{format_mark(value) if format_mark else f'{value:.4f}'}\n"
     # The sample axis is already validated contiguous. Preformat invariant
     # suffixes once per path, not once per trade/date. Each row conversion
@@ -67,7 +67,7 @@ def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None,
             depth=(future_depth_by_id or {}).get(ids[i],0)
             for start in range(0, len(paths), _PATH_ROW_BLOCK):
                 stop = min(start + _PATH_ROW_BLOCK, len(paths))
-                block = matrix[i, start:stop, d].tolist()
+                block = matrix[i][start:stop, d].tolist()
                 for path, (suffix, value) in enumerate(
                     zip(suffixes[start:stop], block, strict=True), start,
                 ):
@@ -202,28 +202,37 @@ def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
     net_values = []
     for net in nets:
         members = [i for i, label in enumerate(assignments.netting_sets) if label == net]
-        raw = np.sum(values[members], axis=0, dtype=float).astype(np.float32)
         active = active_exposures.get(net)
         future = active.stored_exposure if active is not None else inactive.get(net)
-        if future is not None:
+        if future is None:
+            raw = np.sum(values[members], axis=0, dtype=float).astype(np.float32)
+        else:
             path_values = np.asarray(future, dtype=np.float32).T
             if path_values.shape != (len(cube.path_ids), len(cube.dates) - 1):
                 raise ValueError("net exposure does not match the source cube axes")
+            # Only the uncollateralised t0 is needed. A two-date slice keeps
+            # NumPy's original non-contiguous trade reduction order even
+            # for a single path (a contiguous vector may sum pairwise).
+            opening = np.sum(values[members, :, :2], axis=0, dtype=float)[:, 0]
+            raw = np.empty(values.shape[1:], dtype=np.float32)
+            raw[:, 0] = opening
             raw[:, 1:] = path_values
-        net_values.append(raw)
-    net_values = np.frombuffer(np.stack(net_values).tobytes(), dtype=np.float32).reshape(
-        len(nets), len(cube.path_ids), len(cube.dates))
-    net_cube = DiscountedMarkCube(
-        nets, cube.dates, net_values, cube.currency, cube.clock_id,
-        cube.path_ids, cube.identity,
-    )
-    _raw, net = stream_ore_cube_reports(
-        net_cube, NettingAssignments(nets, nets), native_ties=native_ties,
-        raw_requested=False,
-        future_depth_by_id=({key:(1 if key in active_exposures else 0) for key in nets}
-                            if closeout_depth else None))
-    assert net is not None
-    return net
+        # The old generic net writer re-summed one float32 net through a
+        # float64 sum seeded by +0. Preserve its exact zero-sign semantics.
+        np.add(raw, np.float32(0.0), out=raw)
+        if not np.isfinite(raw).all():
+            raise ValueError("net exposure must contain finite float32 marks")
+        # Capture only one immutable legal-net row; no stacked temporary
+        # cube, validation pass over a synthetic trade cube, or second sum.
+        net_values.append(np.frombuffer(raw.tobytes(), dtype=np.float32).reshape(raw.shape))
+    rows = tuple(net_values)
+    dates, paths = tuple(day.isoformat() for day in cube.dates), cube.path_ids
+    depth = ({key: (1 if key in active_exposures else 0) for key in nets}
+             if closeout_depth else None)
+    format_mark = native_fixed_four if native_ties else None
+    return ReportChunks(lambda: text_chunks(_report_lines(
+        nets, ("",) * len(nets), rows, dates, paths,
+        future_depth_by_id=depth, format_mark=format_mark)))
 
 
 def render_ore_cube_reports(cube: DiscountedMarkCube,
