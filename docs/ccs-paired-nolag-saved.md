@@ -209,5 +209,10 @@ equivalence is tested within each engine's replay. The independent, existing
 replay caveat is the collateral floor: on the four-path EUR BothPay witness,
 pinned ORE ordinary and Ingot ordinary/replay report 42,820.93, while native
 ORE replay reports 42,784.87. The published exposure cubes and all other
-reported XVA fields, including CVA 1,540.54 and DVA 2,036.91, match. The XML
-change does not alter that floor calculation or claim its cross-mode parity.
+reported XVA fields, including CVA 1,540.54 and DVA 2,036.91, match. In pinned
+ORE `bf423b2`, `loadAggregationScenarioData` reads two header lines where its
+writer emits one (`cube_io.cpp:277,282`), discarding the first market datum.
+The first EUR-EONIA fixing re-exports as zero instead of −0.00270964135;
+the first floor increment falls by 36.0554, fully explaining the total.
+The XML change neither emulates that native loader behaviour nor changes
+any collateral calculation.

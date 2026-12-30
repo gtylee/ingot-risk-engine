@@ -6,12 +6,16 @@ from xml.etree import ElementTree as ET
 from ingot.errors import UnsupportedInputError
 
 
+class UnsupportedNettingIdentityError(UnsupportedInputError):
+    """A structured identity cannot be safely represented on a flat report axis."""
+
+
 _FIELDS = {"NettingSetId", "AgreementType", "CallType", "InitialMarginType", "LegalEntityId"}
 
 
 def ore_netting_id(
     node: ET.Element, *, required: bool = True,
-    error: type[ValueError] = UnsupportedInputError,
+    error: type[ValueError] = UnsupportedNettingIdentityError,
 ) -> str:
     """Select the nested identity when present, as ORE does.
 

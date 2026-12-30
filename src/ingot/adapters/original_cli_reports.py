@@ -5,6 +5,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_run_paths import OreRunPaths
+from ingot.adapters.ore_netting_identity import UnsupportedNettingIdentityError
 from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio, _all_cross_currency_swaps,
     _active_analytics, configured_curvebuilding_scope, equity_mixed_xva_candidate,
@@ -35,6 +36,10 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         analytics = set(_active_analytics(root))
         trade_types = _portfolio_types(source, root, paths=paths)
         product_kinds = set(trade_types)
+    except UnsupportedNettingIdentityError:
+        # A detected unrepresentable legal key must not fall through to
+        # another route that could silently use the legacy flat ID.
+        raise
     except (OSError, ET.ParseError, ValueError):
         return None
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
