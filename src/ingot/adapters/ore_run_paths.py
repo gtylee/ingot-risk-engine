@@ -53,6 +53,11 @@ class OreRunPaths:
         return cls(source, launch_dir, input_dir, output_dir, source_layout_differs,
                    output_ref.is_absolute())
 
+    def assert_entrypoint(self, ore_xml: Path) -> None:
+        """A bound directory identity cannot be reused for a different entrypoint."""
+        if self.entrypoint != Path(ore_xml).resolve():
+            raise ValueError("ORE run paths belong to a different entrypoint")
+
     def publication_directory(self) -> Path:
         """Keep publication within the launch or explicit absolute case tree."""
         if not (self.output_dir.is_relative_to(self.launch_dir)

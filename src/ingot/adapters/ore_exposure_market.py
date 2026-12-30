@@ -101,6 +101,7 @@ def assemble_exposure_market(
             "indexed-coupon mode is supported by the standard term helper curve API only"
         )
     run_paths = paths or OreRunPaths.bind(entrypoint, root)
+    run_paths.assert_entrypoint(entrypoint)
     try:
         report_request = read_ore_report_request(root)
         asof, source_files, simulation_source = resolve_exposure_source_files(

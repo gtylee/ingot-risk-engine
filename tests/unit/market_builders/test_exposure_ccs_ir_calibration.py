@@ -37,6 +37,7 @@ from ingot.adapters.market_inputs.exposure_ccs_market_types import ExposureCcsMa
 from ingot.market_builders.helper_ql_state import source_curve_ql_state
 from ingot.conventions.indices import make_index
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import source_netting_contract
 from ingot.adapters.scenario_inputs.ore_exposure_paths import generate_ore_exposure_paths
 from ingot.adapters.scenario_inputs.ore_exposure_paths import _GridCurveView
@@ -507,7 +508,12 @@ def test_original_ccs_netting_contract_rejects_duplicate_policy_fields(
     local_entrypoint = local_input / "ore_ccs.xml"
     local_csa = local_input / csa_filename
     local_entrypoint.write_bytes(ore_bytes)
-    local_assembly = replace(assembly, entrypoint=local_entrypoint)
+    with pytest.raises(ValueError, match="run paths belong to a different entrypoint"):
+        replace(assembly, entrypoint=local_entrypoint)
+    with pytest.raises(ValueError, match="run paths belong to a different entrypoint"):
+        assemble_exposure_market(local_entrypoint, paths=assembly.run_paths)
+    local_assembly = replace(assembly, entrypoint=local_entrypoint,
+                             run_paths=OreRunPaths.bind(local_entrypoint, ore_root))
 
     local_csa.write_bytes(original_csa)
     selected_netting = source_netting_contract(local_assembly)

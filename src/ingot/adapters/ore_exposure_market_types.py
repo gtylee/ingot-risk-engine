@@ -85,6 +85,8 @@ class ExposureMarketAssembly:
     run_paths: OreRunPaths | None = None
 
     def __post_init__(self) -> None:
+        if self.run_paths is not None:
+            self.run_paths.assert_entrypoint(self.entrypoint)
         required_files = {
             "curveConfigFile", "conventionsFile", "marketDataFile", "marketConfigFile",
             "portfolioFile", "fixingDataFile", "pricingEnginesFile", "simulationFile",

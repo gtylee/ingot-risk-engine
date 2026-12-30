@@ -3,11 +3,13 @@
 from tests.fixtures.test_source_roots import NATIVE_ROOT, RECORDED_EXAMPLES
 from csv import DictReader
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 import QuantLib as ql
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_exposure_simulation_market import (
     ExposureSimulationMarketError, build_exposure_fra_simulation_market)
 from ingot.adapters.scenario_inputs.exposure_fra_diagnostic import price_exposure_fra_overnight_portfolio
@@ -70,8 +72,11 @@ def test_raw_resampling_reproduces_four_recorded_cube_t0_values_to_euro():
 def test_simulation_adapter_rejects_other_source_and_unchanged_pricing_is_default(monkeypatch):
     market = assemble_exposure_market(SOURCE)
     from dataclasses import replace
+    other_entrypoint = SOURCE.with_name("ore_fx.xml")
+    other_paths = OreRunPaths.bind(other_entrypoint, ET.fromstring(other_entrypoint.read_bytes()))
     with pytest.raises(ExposureSimulationMarketError, match="unchanged Exposure FRA"):
-        build_exposure_fra_simulation_market(replace(market, entrypoint=SOURCE.with_name("ore_fx.xml")))
+        build_exposure_fra_simulation_market(
+            replace(market, entrypoint=other_entrypoint, run_paths=other_paths))
     original_read = Path.read_bytes
     simulation = SOURCE.parent / "simulation.xml"
     def changed_simulation(path):
