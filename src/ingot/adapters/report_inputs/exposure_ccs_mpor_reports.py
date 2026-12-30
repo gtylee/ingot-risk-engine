@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import QuantLib as ql
 
-from ingot.adapters.report_inputs.exposure_ccs_mpor_collateral import bind_ccs_mpor_collateral_inputs
+from ingot.adapters.report_inputs.exposure_ccs_mpor_collateral import iter_ccs_mpor_collateral_inputs
 from ingot.adapters.report_inputs.exposure_ccs_saved_policy import SavedCcsReplayPolicy
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import build_active_csa_mpor_netting_result
@@ -143,9 +143,9 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         maturity = maturities[trade_id]
         net_maturities[label] = max(net_maturities.get(label, maturity), maturity)
     active, collateral, side_reports, native_credit = {}, {}, {}, {}
-    for label, terms in contract.active_terms.items():
+    for label, terms, ledger, numeraires in iter_ccs_mpor_collateral_inputs(
+            assembly, cube, scenarios, contract.active_terms, inputs.scenario_sha256):
         assert policy.calculation_type is not None
-        ledger, numeraires = bind_ccs_mpor_collateral_inputs(assembly, cube, scenarios, terms, inputs.scenario_sha256)
         gap = _netting_gap_cashflows(flows, assignments, label, policy)
         result = build_active_csa_mpor_netting_result(
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],

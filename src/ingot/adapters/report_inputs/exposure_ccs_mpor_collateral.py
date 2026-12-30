@@ -1,6 +1,8 @@
 """Bind scenario CSA fixing coordinates to the paired or replay margin ledger."""
 from __future__ import annotations
 
+from collections import Counter
+
 import numpy as np
 import QuantLib as ql
 
@@ -61,4 +63,39 @@ def bind_ccs_mpor_collateral_inputs(assembly, cube, scenarios, terms, scenario_s
     )
     # The native aggregation coordinates contain future numeraires only.
     numeraires = scenarios.values[:, :, scenarios.keys.index((2, ""))].T
-    return ledger, np.column_stack((np.ones(len(cube.path_ids)), numeraires))
+    bound_numeraires = np.column_stack((np.ones(len(cube.path_ids)), numeraires))
+    bound_numeraires.setflags(write=False)
+    return ledger, bound_numeraires
+
+
+def iter_ccs_mpor_collateral_inputs(assembly, cube, scenarios, active_terms, scenario_sha256):
+    """Share immutable source bindings only within this exact XVA run.
+
+    The account terms remain separate per legal agreement. The fixing ledger
+    and numeraires depend on the bound source/index/currency, not thresholds,
+    spreads, IA or MTA. Keep only bindings that will actually be reused.
+    """
+    if not active_terms:
+        return
+    source = (tuple(sorted(assembly.source_sha256.items())), scenario_sha256)
+
+    def key(terms):
+        return source, terms.remuneration_index, terms.currency
+
+    remaining = Counter(key(terms) for terms in active_terms.values())
+    cache = {}
+    for label, terms in active_terms.items():
+        identity = key(terms)
+        if identity in cache:
+            # Retain the source-change guard even on a hit; never rebind from
+            # live source bytes or share with a later assembly/run.
+            assembly.assert_sources_unchanged()
+            binding = cache[identity]
+        else:
+            binding = bind_ccs_mpor_collateral_inputs(assembly, cube, scenarios, terms, scenario_sha256)
+        remaining[identity] -= 1
+        if remaining[identity]:
+            cache[identity] = binding
+        else:
+            cache.pop(identity, None)
+        yield label, terms, *binding
