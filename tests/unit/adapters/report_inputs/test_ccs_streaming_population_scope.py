@@ -103,3 +103,52 @@ def test_aggregation_only_limit_selects_compact_and_smaller_route_stays_legacy()
     assert require_streamed_scope(c, p, g, ET.tostring(xml), 256)
     c, p, g, xml = _scope(dates=75)
     assert not needs_compact_population(c, p, g, ET.tostring(xml))
+
+
+@pytest.mark.parametrize("family, name", [("Equities", "TestEquity"), ("Commodities", "TestCommodity"),
+                                          ("CreditNames", "TestCredit"), ("InflationIndices", "TestInflation")])
+def test_compact_model_refuses_uncorrelated_trailing_families_before_cube_read(family, name):
+    from pathlib import Path
+    from ingot.adapters.report_inputs.exposure_ccs_streaming_population import validate_compact_model
+    source = Path(__file__).resolve().parents[3] / "fixtures/ore_exposure_model/Exposure/Input/simulation_lgm_fixed.xml"
+    root = ET.parse(source).getroot()
+    model = root.find("./CrossAssetModel")
+    group = model.find(f"./{family}")
+    if group is None:
+        group = ET.SubElement(model, family)
+    ET.SubElement(group, "Name").text = name
+    with pytest.raises(UnsupportedInputError, match="unsupported factor families"):
+        validate_compact_model(ET.tostring(root), None)
+
+
+def test_compact_model_requires_simple_scenario():
+    from pathlib import Path
+    from ingot.adapters.report_inputs.exposure_ccs_streaming_population import validate_compact_model
+    from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+    source = Path(__file__).resolve().parents[3] / "fixtures/ore_exposure_model/Exposure/Input/simulation_lgm_fixed.xml"
+    raw = source.read_bytes()
+    parsed = parse_ore_simulation_model(raw)
+    policy = SimpleNamespace(currency=parsed.cross_asset.domestic_currency,
+                             simulation=SimpleNamespace(samples=parsed.process.samples, seed=parsed.process.seed))
+    validate_compact_model(raw, policy)
+    root = ET.fromstring(raw)
+    scenario = root.find("./Parameters/Scenario")
+    if scenario is None:
+        scenario = ET.SubElement(root.find("./Parameters"), "Scenario")
+    scenario.text = "UnsupportedScenario"
+    with pytest.raises(UnsupportedInputError, match="resolved IR/FX source identity"):
+        validate_compact_model(ET.tostring(root), policy)
+
+
+def test_compact_model_refuses_seed_outside_native_uint32_range():
+    from pathlib import Path
+    from ingot.adapters.report_inputs.exposure_ccs_streaming_population import validate_compact_model
+    from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+    source = Path(__file__).resolve().parents[3] / "fixtures/ore_exposure_model/Exposure/Input/simulation_lgm_fixed.xml"
+    root = ET.parse(source).getroot()
+    root.find("./Parameters/Seed").text = str(2**32)
+    parsed = parse_ore_simulation_model(ET.tostring(root))
+    policy = SimpleNamespace(currency=parsed.cross_asset.domestic_currency,
+                             simulation=SimpleNamespace(samples=parsed.process.samples, seed=parsed.process.seed))
+    with pytest.raises(UnsupportedInputError, match="resolved IR/FX source identity"):
+        validate_compact_model(ET.tostring(root), policy)

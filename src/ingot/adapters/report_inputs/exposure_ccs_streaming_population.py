@@ -96,13 +96,19 @@ def require_streamed_scope(contract, policy, paired, raw, slab):
 def validate_compact_model(raw, policy):
     """Resolve the full model before extending producer or replay resources.
 
-    The ordinary strict source parser rejects active trailing asset families;
-    a saved large cube cannot obtain the extension from header shape alone.
+    Match the producer source-family and process controls explicitly. The
+    low-level IR/FX parser alone does not classify uncorrelated extra factors.
     """
     from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+    from ingot.adapters.ore_exposure_source import classify_unsupported_factor_families
+    unsupported = classify_unsupported_factor_families(raw)
+    if unsupported:
+        raise UnsupportedInputError("paired compact model declares unsupported factor families: " + ", ".join(unsupported))
     parsed = parse_ore_simulation_model(raw)
     model = parsed.cross_asset
     if (model.domestic_currency != policy.currency or model.measure != "LGM"
+            or model.discretization != "Exact" or parsed.process.scenario != "Simple"
+            or not 0 <= parsed.process.seed <= 2**32 - 1
             or len(model.currencies) > MAX_CURRENCIES or len(model.factor_order) > 2 * MAX_CURRENCIES - 1
             or parsed.process.samples != policy.simulation.samples
             or parsed.process.seed != policy.simulation.seed):
