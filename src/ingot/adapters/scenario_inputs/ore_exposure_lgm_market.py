@@ -16,6 +16,7 @@ def build_ore_lgm_scenario_market(
     source: OreExposureModelSource,
     selected_market: OreExposureScenarioMarket,
     generated: OreExposureGeneratedPaths,
+    *, fixing_update_dates=None,
 ) -> LgmScenarioMarket:
     """Build conditional pricing views from the same role objects as path generation."""
     if selected_market.asof != source.asof:
@@ -131,12 +132,35 @@ def build_ore_lgm_scenario_market(
     return LgmScenarioMarket(
         generated.scenarios, spec, discounts, projections,
         conditional_discounts, conditional_projections, selected_market.scenario_curve_grid,
-        fixing_update_dates=(
+        fixing_update_dates=(fixing_update_dates if fixing_update_dates is not None else
             (generated.scenarios.identity.clock_reference_date,
              *generated.closeout_grid.valuation_dates)
             if generated.closeout_grid is not None
             else generated.scenarios.grid.calendar_dates),
     )
+
+
+def iter_ore_lgm_scenario_markets(source, selected, generated_slabs):
+    """Bind forward ActualDate path children to one detached exact source geometry."""
+    geometry = None
+    source_hashes = None
+    for generated in generated_slabs:
+        paths = generated.scenarios
+        if geometry is None:
+            pricing = build_ore_lgm_scenario_market(
+                source, selected, generated, fixing_update_dates=paths.grid.calendar_dates)
+            geometry = pricing._moving_curve.source_geometry()
+            source_hashes = generated.source_sha256
+        else:
+            if generated.source_sha256 != source_hashes:
+                raise UnsupportedInputError("forward pricing slab source hashes differ")
+            pricing = LgmScenarioMarket(paths, geometry.spec, geometry.discount_curves,
+                geometry.projection_curves, geometry.conditional_discount_curves,
+                geometry.conditional_projection_curves, geometry.grid,
+                fixing_update_dates=paths.grid.calendar_dates)
+            pricing._moving_curve.reuse_source_geometry(geometry)
+        yield generated, pricing
+        del generated, pricing, paths
 
 
 __all__ = ["build_ore_lgm_scenario_market"]

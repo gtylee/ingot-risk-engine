@@ -174,8 +174,9 @@ def iter_calibrated_actual_date_runs(assembly, *, path_batch_size):
                 or generated.stream_seed != source_model.process.seed
                 or paths.grid.calendar_dates[0] != assembly.asof or paths.measure != "LGM"):
             raise UnsupportedInputError("generated CCS slab differs from configured ActualDate source")
-        yield replace(run, pricing_market=replace(run.pricing_market,
-                      fixing_update_dates=paths.grid.calendar_dates))
+        if run.pricing_market.fixing_update_dates != paths.grid.calendar_dates:
+            raise UnsupportedInputError("forward ActualDate pricing market lost union fixing dates")
+        yield run
         offset = stop
         del run, generated, paths
     if offset != len(expected):

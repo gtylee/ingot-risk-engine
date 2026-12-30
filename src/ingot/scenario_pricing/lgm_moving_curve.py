@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import date
+from dataclasses import dataclass
 from math import isfinite
 from typing import Mapping, Protocol
 
@@ -15,6 +16,7 @@ from ingot.market_builders.scenario_curve_grid import (
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.lgm import LGM1F
 from ingot.simulation.paths import ScenarioPaths
+from ingot.simulation.grid import SimulationGrid
 
 
 # Bound the path-dependent arrays by actual storage, not a fixed row count.
@@ -28,6 +30,22 @@ class _CurveBinding(Protocol):
     currency: str
     reference: str
     curve: object
+
+
+@dataclass(frozen=True, slots=True)
+class MovingLgmSourceGeometry:
+    """Path-free binding/cache handle; never retains another slab's nodes."""
+    spec: CrossAssetLgmSpec
+    grid: ScenarioCurveGrid | None
+    path_grid: SimulationGrid
+    model_spec_fingerprint: str
+    discount_curves: Mapping[str, _CurveBinding]
+    projection_curves: Mapping[str, _CurveBinding]
+    conditional_discount_curves: Mapping[str, object]
+    conditional_projection_curves: Mapping[str, object]
+    tenor_dates: dict
+    interpolation_geometry: dict
+    recipes: OrderedDict
 
 
 class MovingLgmCurveGrid:
@@ -66,26 +84,35 @@ class MovingLgmCurveGrid:
         # Keep them even if a larger path vector must be evicted.
         self._recipes: OrderedDict[tuple[str, int, int, bool], tuple[tuple[float, float, float], ...]] = OrderedDict()
 
-    def reuse_source_geometry(self, parent: MovingLgmCurveGrid) -> None:
-        """Share only path-independent recipe geometry with an exact parent market.
+    def source_geometry(self) -> MovingLgmSourceGeometry:
+        """Export only immutable binding identities and path-independent recipes."""
+        return MovingLgmSourceGeometry(
+            self.spec, self.grid, self.paths.grid, self.paths.model_spec_fingerprint,
+            self.discount_curves, self.projection_curves, self.conditional_discount_curves,
+            self.conditional_projection_curves, self._tenor_dates,
+            self._interpolation_geometry, self._recipes)
 
-        Used within a sequential pricing-slice run on identical market curves,
-        clocks and source model. Path-node arrays and row bond caches remain
-        independent, and never retain another slice's path count.
+    def reuse_source_geometry(self, parent: MovingLgmCurveGrid | MovingLgmSourceGeometry) -> None:
+        """Share only path-independent recipes bound to exact source identities.
+
+        Path-node arrays and row bond caches remain independent. A detached
+        handle allows a forward producer to release each slab before advancing.
         """
-        if (self.spec is not parent.spec or self.grid is not parent.grid
-                or self.paths.grid != parent.paths.grid
-                or self.paths.model_spec_fingerprint != parent.paths.model_spec_fingerprint
+        geometry = parent.source_geometry() if isinstance(parent, MovingLgmCurveGrid) else parent
+        if (not isinstance(geometry, MovingLgmSourceGeometry)
+                or self.spec is not geometry.spec or self.grid is not geometry.grid
+                or self.paths.grid != geometry.path_grid
+                or self.paths.model_spec_fingerprint != geometry.model_spec_fingerprint
                 or any(tuple(left) != tuple(right)
                        or any(left[key] is not right[key] for key in left)
-                       for left, right in ((self.discount_curves, parent.discount_curves),
-                                           (self.projection_curves, parent.projection_curves),
-                                           (self.conditional_discount_curves, parent.conditional_discount_curves),
-                                           (self.conditional_projection_curves, parent.conditional_projection_curves)))):
+                       for left, right in ((self.discount_curves, geometry.discount_curves),
+                                           (self.projection_curves, geometry.projection_curves),
+                                           (self.conditional_discount_curves, geometry.conditional_discount_curves),
+                                           (self.conditional_projection_curves, geometry.conditional_projection_curves)))):
             raise ValueError("moving-curve slice requires the exact source market geometry")
-        self._tenor_dates = parent._tenor_dates
-        self._interpolation_geometry = parent._interpolation_geometry
-        self._recipes = parent._recipes
+        self._tenor_dates = geometry.tenor_dates
+        self._interpolation_geometry = geometry.interpolation_geometry
+        self._recipes = geometry.recipes
 
     def _binding(self, currency: str, curve: object | None) -> _CurveBinding:
         code = currency.upper()
