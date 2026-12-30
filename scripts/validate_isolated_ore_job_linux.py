@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from ingot.isolated_job import run_isolated_job
+from ingot.isolated_job import JobLimits, IsolatedJobError, _publish_noreplace, run_isolated_job
 
 
 def _inside(root: Path, absolute: Path) -> Path:
@@ -23,7 +23,38 @@ def build_ci_runtime(root: Path) -> None:
         (root / d).mkdir(parents=True, exist_ok=True)
     shutil.copytree(prefix, _inside(root, prefix), symlinks=False)
     executable = Path(sys.executable).resolve()
-    (root / "usr/bin/python3").symlink_to(executable)
+    # A trusted CI-only entrypoint wrapper exercises real isolation controls
+    # and a deterministic timeout. Ordinary jobs exec the installed wheel.
+    wrapper = root / "usr/bin/python3"
+    wrapper.write_text(f"#!{executable}\n" + """import os, sys, time
+from pathlib import Path
+if Path('/job/Input/probe-mode').is_file():
+    mode = Path('/job/Input/probe-mode').read_text()
+    if mode == 'timeout':
+        time.sleep(60)
+        raise SystemExit(80)
+    assert mode == 'isolation'
+    assert os.geteuid() != 0
+    status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines() if ':' in line)
+    assert int(status['CapEff'].strip(), 16) == 0
+    assert status['NoNewPrivs'].strip() == '1'
+    assert not any(line.split()[1] == '00000000' for line in Path('/proc/net/route').read_text().splitlines()[1:])
+    assert {line.split(':', 1)[0].strip() for line in Path('/proc/net/dev').read_text().splitlines()[2:]} == {'lo'}
+    mounts = {fields[4]: fields[5].split(',') for line in Path('/proc/self/mountinfo').read_text().splitlines() if (fields := line.split())}
+    assert 'ro' in mounts['/'] and 'ro' in mounts['/job'] and 'rw' in mounts['/job/Output']
+    host_canary = Path('/job/Input/host-canary-path').read_text()
+    assert not Path(host_canary).exists()
+    for target in ('/job/Input/probe-write', '/probe-write'):
+        try:
+            Path(target).write_text('should not succeed')
+        except OSError:
+            pass
+        else:
+            raise AssertionError('unexpected writable mount')
+    Path('/job/Output/probe.txt').write_text('isolation controls observed')
+    raise SystemExit(0)
+""" + f"os.execv({str(executable)!r}, [{str(executable)!r}, *sys.argv[1:]])\n")
+    wrapper.chmod(0o755)
     libraries = set()
     binary_candidates = [executable]
     for candidate in prefix.rglob("*.so*"):
@@ -75,15 +106,57 @@ def main() -> None:
                        check=True, timeout=90)
         image = import_ci_image(runtime, work)
         try:
-            actual = run_isolated_job(runtime_image=image, job_root=staged, entrypoint="Input/ore.xml",
-                                      output_relative="Output", publish_to=pub / "eur-swap")
+            def containers():
+                return subprocess.check_output(["docker", "ps", "--all", "--quiet", "--no-trunc",
+                                                "--filter", "label=org.ingot.isolated-job"], text=True)
+            before = containers()
+            def run(name, limits=JobLimits()):
+                return run_isolated_job(runtime_image=image, job_root=staged, entrypoint="Input/ore.xml",
+                                        output_relative="Output", publish_to=pub / name, limits=limits)
+            def refused(name, limits=JobLimits(), expected="exited"):
+                try:
+                    run(name, limits)
+                except IsolatedJobError as exc:
+                    assert expected in str(exc), str(exc)
+                else:
+                    raise AssertionError("unexpected publication")
+                assert not (pub / name).exists()
+                assert not tuple(pub.glob(".ingot-job-*")), "unexpected cleanup quarantine"
+                assert containers() == before
+            actual = run("eur-swap")
             for report in ("npv.csv", "flows.csv"):
                 assert (actual / report).is_file()
                 assert (actual / report).read_bytes() == (oracle / "Output" / report).read_bytes(), report
             assert not list((staged / "Output").iterdir())
+            assert containers() == before
+            # Host canary is synthetic and outside the staged tree.
+            canary = work / "outside-host-canary"
+            canary.write_text("private synthetic fixture")
+            (staged / "Input/host-canary-path").write_text(str(canary))
+            marker = staged / "Input/probe-mode"
+            marker.write_text("isolation")
+            assert (run("controls") / "probe.txt").read_text() == "isolation controls observed"
+            assert not (staged / "Input/probe-write").exists()
+            assert canary.read_text() == "private synthetic fixture"
+            marker.write_text("timeout")
+            refused("timeout", JobLimits(wall_seconds=10), expected="wall-clock budget")
+            marker.unlink()
+            xml.write_text("<ORE/>")
+            refused("invalid-source")
+            # Exercise the actual host atomic no-replace primitive, not a mock.
+            a, b = work / "publish-new", work / "publish-existing"
+            a.mkdir()
+            b.mkdir()
+            try:
+                _publish_noreplace(a, b)
+            except IsolatedJobError:
+                pass
+            else:
+                raise AssertionError("publication overwrote an existing destination")
+            assert a.is_dir() and b.is_dir()
         finally:
             subprocess.run(["docker", "image", "rm", image], check=False)
-        print("Installed isolated ORE run matched both pricing reports byte-for-byte.")
+        print("Installed isolated ORE run matched both pricing reports; actual isolation, timeout, refusal and no-overwrite probes passed.")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,8 @@ jobs:
       - name: Build and install the wheel, without an editable source import
         run: |
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/ingot-wheel" .
-          python -m pip install "$RUNNER_TEMP"/ingot-wheel/ingot-*.whl
+          python -m pip install "$RUNNER_TEMP"/ingot-wheel/ingot-*.whl pytest
+      - name: Run portable lifecycle and snapshot tests against installed wheel
+        run: python -I -m pytest --import-mode=importlib -q tests/unit/test_isolated_job.py
       - name: Validate actual isolated run against a trusted run
         run: python -I scripts/validate_isolated_ore_job_linux.py

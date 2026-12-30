@@ -26,44 +26,169 @@ def staged(tmp_path, monkeypatch):
                 output_relative="Examples/Case/Output", publish_to=parent / "run-1")
 
 
-def test_mount_and_limit_contract_and_successful_publication(staged, monkeypatch):
-    def run(command, **opts):
-        expected = {"--network": "none", "--cap-drop": "ALL", "--pull": "never",
-                    "--memory": "2048m", "--memory-swap": "2048m", "--pids-limit": "64"}
-        assert all(command[command.index(k) + 1] == v for k, v in expected.items())
-        assert "--read-only" in command and "no-new-privileges=true" in command
-        assert opts["timeout"] == 120 and opts["env"] == {} and opts["close_fds"]
-        mounts = [command[i+1] for i, v in enumerate(command) if v == "--mount"]
-        assert len(mounts) == 2 and mounts[0].endswith("destination=/job,readonly")
-        fields = dict(x.split("=", 1) for x in mounts[1].split(","))
-        assert fields["destination"] == "/job/Examples/Case/Output"
-        assert command[-1] == "/job/Examples/Case/Input/ore.xml"
-        (Path(fields["source"]) / "npv.csv").write_text("trade,npv\npublic_fixture,0\n")
-        return CompletedProcess(command, 0)
+class FakeDaemon:
+    container_id = "b" * 64
 
-    monkeypatch.setattr(job.subprocess, "run", run)
+    def __init__(self, *, fail=None, cleanup=True, volumes="null"):
+        self.fail, self.cleanup, self.volumes = fail, cleanup, volumes
+        self.commands = []
+        self.stage = None
+
+    def __call__(self, command, **opts):
+        self.commands.append(command)
+        action = command[3]
+        if action == "image":
+            return CompletedProcess(command, 0, self.volumes)
+        if action == "create":
+            mounts = [command[i + 1] for i, v in enumerate(command) if v == "--mount"]
+            fields = dict(x.split("=", 1) for x in mounts[1].split(","))
+            self.stage = Path(fields["source"])
+            if self.fail == "create-timeout":
+                raise TimeoutExpired(command, opts["timeout"])
+            return CompletedProcess(command, 0, self.container_id + "\n")
+        if action == "start":
+            assert opts["stdout"] == job.subprocess.DEVNULL
+            (self.stage / "npv.csv").write_text("trade,npv\npublic_fixture,0\n")
+            if self.fail == "start-timeout":
+                raise TimeoutExpired(command, opts["timeout"])
+            if self.fail == "interrupt":
+                raise KeyboardInterrupt
+            return CompletedProcess(command, 255 if self.fail else 0)
+        if action == "container":
+            return CompletedProcess(command, 0, '{"Status":"exited","Running":false,"ExitCode":0}')
+        if action == "rm":
+            return CompletedProcess(command, 0 if self.cleanup else 1, "")
+        if action == "ps":
+            return CompletedProcess(command, 0, "" if self.cleanup else self.container_id)
+        raise AssertionError(action)
+
+
+@pytest.fixture
+def portable_publish(monkeypatch):
+    # Production specifically requires Linux renameat2. Unit tests verify the
+    # lifecycle with no actual runtime and a simulated atomic publication.
+    def no_replace(stage, dest):
+        if dest.exists() or dest.is_symlink():
+            raise job.IsolatedJobError("publication destination changed during the job")
+        stage.rename(dest)
+    monkeypatch.setattr(job, "_publish_noreplace", no_replace)
+
+
+def test_mount_and_limit_contract_and_successful_publication(staged, monkeypatch, portable_publish):
+    daemon = FakeDaemon()
+    monkeypatch.setattr(job.subprocess, "run", daemon)
     assert job.run_isolated_job(**staged) == staged["publish_to"]
+    command = next(c for c in daemon.commands if c[3] == "create")
+    expected = {"--network": "none", "--cap-drop": "ALL", "--pull": "never",
+                "--memory": "2048m", "--memory-swap": "2048m", "--pids-limit": "64"}
+    assert all(command[command.index(k) + 1] == v for k, v in expected.items())
+    assert "--read-only" in command and "no-new-privileges=true" in command
+    mounts = [command[i+1] for i, v in enumerate(command) if v == "--mount"]
+    assert len(mounts) == 2 and mounts[0].endswith("destination=/job,bind-recursive=disabled,readonly")
+    assert str(staged["job_root"]) not in mounts[0]
+    assert command[-1] == "/job/Examples/Case/Input/ore.xml"
+    assert [c[3] for c in daemon.commands] == ["image", "create", "start", "container", "rm", "ps", "ps"]
     assert (staged["publish_to"] / "npv.csv").is_file()
     assert not list((staged["job_root"] / staged["output_relative"]).iterdir())
 
 
-@pytest.mark.parametrize("timeout", [False, True])
-def test_worker_failure_never_publishes_partial_output(staged, monkeypatch, timeout):
-    def run(command, **opts):
-        if "rm" in command:
-            return CompletedProcess(command, 0)
-        mounts = [command[i+1] for i, v in enumerate(command) if v == "--mount"]
-        fields = dict(x.split("=", 1) for x in mounts[1].split(","))
-        (Path(fields["source"]) / "partial.csv").touch()
-        if timeout:
-            raise TimeoutExpired(command, opts["timeout"])
-        return CompletedProcess(command, 255)
-
-    monkeypatch.setattr(job.subprocess, "run", run)
-    with pytest.raises(job.IsolatedJobError, match="budget|nothing published"):
+@pytest.mark.parametrize("fail", ["failed", "start-timeout", "interrupt"])
+def test_worker_failure_never_publishes_partial_output(staged, monkeypatch, portable_publish, fail):
+    daemon = FakeDaemon(fail=fail)
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    with pytest.raises(KeyboardInterrupt if fail == "interrupt" else job.IsolatedJobError):
         job.run_isolated_job(**staged)
+    assert [c[3] for c in daemon.commands][-3:] == ["rm", "ps", "ps"]
     assert not staged["publish_to"].exists()
     assert not list(staged["publish_to"].parent.iterdir())
+
+
+@pytest.mark.parametrize("fail,cleanup", [("create-timeout", True), (None, False)])
+def test_uncertain_lifecycle_quarantines_even_if_create_not_visible(staged, monkeypatch, fail, cleanup):
+    daemon = FakeDaemon(fail=fail, cleanup=cleanup)
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    with pytest.raises(job.IsolatedJobError, match="cleanup uncertain; quarantined"):
+        job.run_isolated_job(**staged)
+    assert not staged["publish_to"].exists()
+    work, = staged["publish_to"].parent.iterdir()
+    assert (work / "input").is_dir() and (work / "results").is_dir()
+    assert (work / "quarantine.json").is_file()
+
+
+def test_exit_receipt_and_id_absence_are_both_required(staged, monkeypatch):
+    daemon = FakeDaemon()
+    def still_exists(command, **opts):
+        if command[3] == "container":
+            return CompletedProcess(command, 0, '{"Status":"running","Running":true,"ExitCode":0}')
+        if command[3] == "ps" and command[-1].startswith("id="):
+            return CompletedProcess(command, 0, daemon.container_id)
+        return daemon(command, **opts)
+    monkeypatch.setattr(job.subprocess, "run", still_exists)
+    with pytest.raises(job.IsolatedJobError, match="cleanup uncertain"):
+        job.run_isolated_job(**staged)
+    assert not staged["publish_to"].exists()
+
+
+def test_exit_receipt_required_even_when_cleanup_succeeds(staged, monkeypatch):
+    daemon = FakeDaemon()
+    def unconfirmed(command, **opts):
+        if command[3] == "container":
+            return CompletedProcess(command, 0, '{"Status":"running","Running":true,"ExitCode":0}')
+        return daemon(command, **opts)
+    monkeypatch.setattr(job.subprocess, "run", unconfirmed)
+    with pytest.raises(job.IsolatedJobError, match="exit state not confirmed"):
+        job.run_isolated_job(**staged)
+    assert not list(staged["publish_to"].parent.iterdir())
+
+
+def test_runtime_declared_volume_refuses_before_create(staged, monkeypatch):
+    daemon = FakeDaemon(volumes='{"/data":{}}')
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    with pytest.raises(job.IsolatedJobError, match="anonymous writable volumes"):
+        job.run_isolated_job(**staged)
+    assert [c[3] for c in daemon.commands] == ["image"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "shared-writable"])
+def test_snapshot_rejects_untrusted_entries(staged, kind):
+    source = staged["job_root"] / "Examples/Input/market.txt"
+    bad = source.with_name("bad.txt")
+    if kind == "symlink":
+        bad.symlink_to(source)
+    elif kind == "hardlink":
+        bad.hardlink_to(source)
+    else:
+        source.chmod(0o666)
+    with pytest.raises(job.IsolatedJobError, match="operator-owned|regular files"):
+        job.run_isolated_job(**staged)
+    assert not list(staged["publish_to"].parent.iterdir())
+
+
+def test_snapshot_uses_private_bytes_not_late_source_mutation(staged, monkeypatch, portable_publish):
+    daemon = FakeDaemon()
+    source = staged["job_root"] / "Examples/Input/market.txt"
+    def mutate(command, **opts):
+        if command[3] == "create":
+            source.write_text("late change")
+            mount = command[command.index("--mount") + 1]
+            path = Path(dict(x.split("=", 1) for x in mount.split(",") if "=" in x)["source"])
+            assert (path / "Examples/Input/market.txt").read_text() == "public test input\n"
+        return daemon(command, **opts)
+    monkeypatch.setattr(job.subprocess, "run", mutate)
+    job.run_isolated_job(**staged)
+
+
+def test_publish_collision_keeps_existing_destination(staged, monkeypatch, portable_publish):
+    daemon = FakeDaemon()
+    def collide(command, **opts):
+        if command[3] == "start":
+            staged["publish_to"].mkdir()
+            (staged["publish_to"] / "existing").touch()
+        return daemon(command, **opts)
+    monkeypatch.setattr(job.subprocess, "run", collide)
+    with pytest.raises(job.IsolatedJobError, match="destination changed"):
+        job.run_isolated_job(**staged)
+    assert [x.name for x in staged["publish_to"].iterdir()] == ["existing"]
 
 
 def test_unavailable_backend_never_falls_back(staged, monkeypatch):
