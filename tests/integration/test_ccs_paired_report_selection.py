@@ -18,6 +18,13 @@ from ingot.conventions.calendar_adjustments import _isolated_cli_calendar_worker
 def unexpected(*args, **kwargs):
     raise AssertionError("generic cube report is replaced or omitted")
 reports.stream_ore_cube_reports = unexpected
+aggregate = reports.aggregate_exposures
+aggregated = []
+def check_aggregate(cube, assignments, **kwargs):
+    assert assignments.netting_sets == cube.trade_ids, "active CSA does not use unsecured net profiles"
+    aggregated.append(assignments.netting_sets)
+    return aggregate(cube, assignments, **kwargs)
+reports.aggregate_exposures = check_aggregate
 called = []
 def wrap(name):
     fn = getattr(reports, name)
@@ -30,6 +37,7 @@ for name in ("stream_ore_paired_raw_cube", "stream_ore_net_cube_with_collateral"
 with _isolated_cli_calendar_worker():
     status = _ordinary_run_inline(Path("Input/pilot.xml"), isolated_calendar=True)
 assert called == sys.argv[1:], called
+assert len(aggregated) == 1, aggregated
 raise SystemExit(status)
 """
 

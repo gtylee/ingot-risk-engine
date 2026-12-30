@@ -69,7 +69,11 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
     book = contract.book
     assignments = NettingAssignments(cube.trade_ids, tuple(book.bindings[t][1] for t in cube.trade_ids))
     quantile = float(params.get("quantile", "0.95"))
-    net = aggregate_exposures(cube, assignments, quantile=quantile)
+    # Active CSA profiles come from collateralised closeout, not unsecured marks.
+    inactive = tuple(label for label in dict.fromkeys(assignments.netting_sets)
+                     if label not in contract.active_terms)
+    net = (aggregate_exposures(cube, assignments, quantile=quantile, netting_sets=inactive)
+           if inactive else {})
     trade = aggregate_exposures(cube, NettingAssignments(cube.trade_ids, cube.trade_ids), quantile=quantile)
     own = params.get("dvaName")
     names = set(contract.counterparty_by_netting_set.values())
@@ -93,10 +97,10 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
     dfs = tuple(float(curve.discount(ql.Date(d.day, d.month, d.year),
                                      bool(curve.allowsExtrapolation()))) for d in dates)
     maturities = book.maturities
-    net_maturities = {
-        label: max(maturities[t] for t, c in zip(assignments.trade_ids, assignments.netting_sets, strict=True)
-                   if c == label) for label in net
-    }
+    net_maturities = {}
+    for trade_id, label in zip(assignments.trade_ids, assignments.netting_sets, strict=True):
+        maturity = maturities[trade_id]
+        net_maturities[label] = max(net_maturities.get(label, maturity), maturity)
     active, collateral, side_reports = {}, {}, {}
     for label, terms in contract.active_terms.items():
         assert policy.calculation_type is not None
