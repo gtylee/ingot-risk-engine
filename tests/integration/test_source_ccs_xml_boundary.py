@@ -1,6 +1,8 @@
 """Native differential tests for paired CCS XVA XML boundary."""
 from pathlib import Path
 import os
+import json
+import shutil
 import subprocess
 import sys
 from xml.etree import ElementTree as ET
@@ -32,7 +34,7 @@ def _reports(actual, expected):
         _assert_report(actual, expected, name)
 
 
-def _split(source, examples, absolute):
+def _split(source, examples):
     run = _stage(source, examples, "directional-EUR")
     run_input = run / "inputs"
     (run / "Input").rename(run_input)
@@ -41,52 +43,80 @@ def _split(source, examples, absolute):
     xml = config / "ore.xml"
     (run_input / "pilot.xml").rename(xml)
     root = ET.parse(xml)
-    root.find("./Setup/Parameter[@name='inputPath']").text = str(run_input) if absolute else "inputs"
-    # Absolute output stays within config directory, satisfying Ingot's
-    # existing publication containment contract.
-    out = config / "Output"
-    root.find("./Setup/Parameter[@name='outputPath']").text = str(out)
+    setup = root.find("./Setup")
+    setup.find("./Parameter[@name='inputPath']").text = "inputs"
+    setup.find("./Parameter[@name='outputPath']").text = "published/reports"
+    setup.find("./Parameter[@name='calendarAdjustment']").text = "calendar.xml"
+    shutil.copyfile(examples / "Input/calendaradjustment.xml", run_input / "calendar.xml")
     root.write(xml)
+
+    # Same names, valid unrelated values. Calibrations can still use the
+    # shared Examples/Input corpus so a fallback would genuinely price.
+    shutil.copytree(run_input, config / "inputs")
     for directory, threshold in ((config, "0"), (config / "inputs", "500000")):
-        directory.mkdir(exist_ok=True)
         decoy = ET.parse(run_input / "netting.xml")
         decoy.find("./NettingSet/CSADetails/ThresholdPay").text = threshold
         decoy.write(directory / "netting.xml")
-    return run, xml, run_input / "netting.xml", out
+        book = ET.parse(run_input / "book.xml")
+        for node in book.findall(".//Notional"):
+            node.text = str(float(node.text) / 2)
+        book.write(directory / "book.xml")
+        (directory / "calendar.xml").write_text("<CalendarAdjustments/>")
+    decoy_output = config / "published/reports"
+    decoy_output.mkdir(parents=True)
+    (decoy_output / "xva.csv").write_text("decoy output must not change")
+    return run, xml, run_input, run / "published/reports", decoy_output
 
 
 def test_split_csa_binding(oracle, tmp_path):
     source, executable = oracle
-    # Prove native relative launch semantics first, not from the XML directory.
-    run, xml, intended, native_out = _split(source, tmp_path / "native/Examples", False)
+    run, xml, _, native_out, native_decoy = _split(source, tmp_path / "native/Examples")
     native = _run((executable, str(xml)), run)
     _success(native)
     assert "ORE done." in native.stdout
     assert b",CPTY_A,3196.64,3168.49," in (native_out / "xva.csv").read_bytes()
-    # Ingot supports the same configured source when the paths are explicit.
-    run_i, xml_i, intended_i, ingot_out = _split(source, tmp_path / "ingot/Examples", True)
-    _success(_run((sys.executable, "-m", "ingot", str(xml_i)), run_i))
+    run_i, xml_i, intended, ingot_out, decoy = _split(source, tmp_path / "ingot/Examples")
+    cli = (sys.executable, "-m", "ingot", str(xml_i))
+    _success(_run(cli, run_i))
     _reports(ingot_out, native_out)
+    assert (native_decoy / "xva.csv").read_text() == "decoy output must not change"
 
-    # A missing intended file must never fall back to either valid decoy.
-    before = (ingot_out / "xva.csv").read_bytes()
-    intended_i.unlink()
-    result = _run((sys.executable, "-m", "ingot", str(xml_i)), run_i)
-    assert result.returncode != 0
-    assert "configured Setup inputPath" in result.stdout
-    assert (ingot_out / "xva.csv").read_bytes() == before
-    intended.unlink()
-    native_missing = _run((executable, str(xml)), run)
-    assert native_missing.returncode != 0 or "ORE done." not in native_missing.stdout
+    # Saved replay must consume the cubes from the same launch-bound output
+    # directory, preserve their bytes and retain the producer generation.
+    receipt_name = "ingot_original_report_manifest.json"
+    producer = json.loads((ingot_out / receipt_name).read_text())
+    names = ("cube.csv.gz", "scenariodata.csv.gz")
+    previous = {name: (ingot_out / name).read_bytes() for name in names}
+    for name, data in previous.items():
+        (decoy / name).write_bytes(data)
+    tree = ET.parse(xml_i)
+    tree.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='active']").text = "N"
+    tree.find("Analytics").remove(tree.find("./Analytics/Analytic[@type='npv']"))
+    tree.write(xml_i)
+    replay = _run(cli, run_i)
+    assert replay.returncode == 255 and "published supported raw reports" in replay.stdout
+    receipt = json.loads((ingot_out / receipt_name).read_text())
+    artifact = next(row for row in receipt["artifacts"] if row["name"] == "xva")
+    assert artifact["producer_generation_id"] == producer["generation_id"]
+    for name in artifact["output_files"]:
+        _assert_report(ingot_out, native_out, name)
+    assert {name: (ingot_out / name).read_bytes() for name in names} == previous
+    assert {name: (decoy / name).read_bytes() for name in names} == previous
 
-    # Relative split paths are deliberately unsupported rather than silently
-    # using the XML-derived case root (the broader CLI still owns that policy).
-    root = ET.parse(xml_i)
-    root.find("./Setup/Parameter[@name='inputPath']").text = "inputs"
-    root.write(xml_i)
-    result = _run((sys.executable, "-m", "ingot", str(xml_i)), run_i)
-    assert result.returncode != 0
-    assert "relative Setup inputPath requires launching" in result.stdout
+    before = {p.name: p.read_bytes() for p in ingot_out.iterdir() if p.is_file()}
+    for name in ("netting.xml", "book.xml", "calendar.xml"):
+        path = intended / name
+        original = path.read_bytes()
+        path.unlink()
+        failure = _run(cli, run_i)
+        assert failure.returncode != 0 and "published supported raw reports" not in failure.stdout
+        assert {p.name: p.read_bytes() for p in ingot_out.iterdir() if p.is_file()} == before
+        path.write_bytes(original)
+    (ingot_out / names[0]).unlink()
+    missing_cube = _run(cli, run_i)
+    assert missing_cube.returncode != 0 and "published supported raw reports" not in missing_cube.stdout
+    assert (decoy / "xva.csv").read_text() == "decoy output must not change"
+    assert not (ingot_out / names[0]).exists()
 
 
 def test_minimal_inactive_csa_and_true_cva(oracle, tmp_path):

@@ -253,7 +253,7 @@ def test_effective_chf_uses_worker_only_for_supported_exposure(tmp_path, monkeyp
     from ingot.adapters import ore_swap_request
 
     source = _case(tmp_path, _adjust(name="CHF", holidays="<Date>2019-12-24</Date>"))
-    monkeypatch.setattr(ore_swap_request, "requires_fixing_aware_swap_contract", lambda _: False)
+    monkeypatch.setattr(ore_swap_request, "requires_fixing_aware_swap_contract", lambda *_, **__: False)
     capability = "market_risk_sensitivity"
 
     def select_capability(path, *, root):

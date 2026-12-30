@@ -38,10 +38,6 @@ def has_multiple_fixing_data_files(source: Path, root: ET.Element) -> bool:
         return False
     values = {node.get("name"): (node.text or "").strip()
               for node in setup.findall("./Parameter")}
-    input_dir = Path(values.get("inputPath") or "Input")
-    if not input_dir.is_absolute():
-        case_root = source.parent.parent if source.parent.name.casefold() == "input" else source.parent
-        input_dir = case_root / input_dir
     configured = values.get("fixingDataFile", "")
     # Dispatch selection must not read source bytes; the selected route owns
     # the later source-bound parse and its missing-file diagnostic.

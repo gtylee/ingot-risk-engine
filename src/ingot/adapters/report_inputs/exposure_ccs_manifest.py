@@ -6,6 +6,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 
 from ingot.adapters.ore_exposure_market import assemble_exposure_market
 from ingot.errors import UnsupportedCcsPaymentControlError
@@ -66,9 +67,10 @@ def _optional_filename(value: str | None) -> str | None:
 
 
 def build_original_exposure_ccs_cli_manifest(source: Path, *,
-                                             scenario_backend: str = "numpy") -> CcsCliManifest:
+                                             scenario_backend: str = "numpy",
+                                             paths: OreRunPaths | None = None) -> CcsCliManifest:
     """Compute supported raw outputs once; never read existing native reports."""
-    assembly = assemble_exposure_market(Path(source))
+    assembly = assemble_exposure_market(Path(source), paths=paths)
     payment_controls = read_ccs_payment_controls(assembly.report_request)
     active = assembly.report_request.active_by_name
     reports: dict[str, ReportContent] = {}

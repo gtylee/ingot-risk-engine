@@ -18,6 +18,17 @@ ORE MinimalSetup and requests only these analytics. To run your own supported
 case, keep its configured input layout and call `ingot Input/ore.xml` from
 the case directory. The Python equivalent is `python -m ingot Input/ore.xml`.
 
+Like ORE, the process CLI binds relative `Setup/inputPath` and
+`Setup/outputPath` to the **launch directory**, even when the entrypoint
+is an absolute path to another directory. No source lookup falls back to
+a conflicting file beside that XML. Split layouts are verified for
+generic ordinary pricing and for the ordinary CCS and saved CCS routes;
+specialty routes that still require a source case layout reject split
+relative paths explicitly. Relative publication must stay under the
+launch directory, separate from input data. Python path-only adapters
+(and an explicit `ingot.cli.main([...])` call) still default to the
+source case directory.
+
 ## Native command behavior
 
 The pinned ORE executable was built from `bf423b2bfe863914618ff8062a28c58038a0d0ab`

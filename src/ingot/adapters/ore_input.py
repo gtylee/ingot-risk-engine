@@ -19,6 +19,7 @@ from .ore_trade_input import (_parse_portfolio_document,
                               _use_at_par_coupons_trades, _use_at_par_coupons_curves)
 from .product_inputs.ore_fx_forward import is_eur_usd_deliverable
 from .ore_xml import _date_ore, _param, _resolve, _xml
+from .ore_run_paths import OreRunPaths
 from .portfolio_file_list import read_portfolio_file_list
 from .market_data_file_list import read_market_data_file_list
 from .fixing_data_file_list import (read_fixing_data_file_list,
@@ -46,7 +47,7 @@ def resolve_pricing_request(
     allow_external_pricing_engines: bool = False, allow_single_fixed: bool = False,
     allow_past_cashflows: bool = False,
     allow_mixed_fx_cashflows: bool = False,
-    root: ET.Element | None = None,
+    root: ET.Element | None = None, paths: OreRunPaths | None = None,
 ) -> tuple[RunRequest, Mapping[str, ResolvedMarketRole]]:
     """Parse raw ORE inputs and reject unsupported active features early.
 
@@ -64,11 +65,8 @@ def resolve_pricing_request(
     if setup is None:
         raise ValueError("ORE input is missing Setup")
 
-    # ORE examples are normally launched from a case root with ore.xml under
-    # Input. Supporting root-level ore.xml too keeps the adapter easy to use.
-    case_root = ore_xml.parent.parent if ore_xml.parent.name.lower() == "input" else ore_xml.parent
-    input_dir = _resolve(case_root, _param(setup, "inputPath", "Input"))
-    output_dir = _resolve(case_root, _param(setup, "outputPath", "Output"))
+    paths = paths or OreRunPaths.bind(ore_xml, root)
+    case_root, input_dir, output_dir = paths.launch_dir, paths.input_dir, paths.output_dir
     if analytic_scope is not None and (
             not isinstance(analytic_scope, frozenset) or not analytic_scope
             or any(not isinstance(name, str) or not name.strip() for name in analytic_scope)):

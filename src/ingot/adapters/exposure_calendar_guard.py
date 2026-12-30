@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Iterator
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_calendar_adjustments import parse_calendar_adjustments
 from ingot.adapters.ore_exposure_source import _parameter
 from ingot.adapters.source_binding import BoundSourceFile, bind_source_file
@@ -42,7 +43,7 @@ class ExposureCalendarPreflight:
                 raise UnsupportedInputError("Exposure calendarAdjustment changed after preflight")
 
 
-def _bind_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
+def _bind_exposure_calendars(source: Path, *, paths: OreRunPaths | None = None) -> ExposureCalendarPreflight:
     """Bind and validate the raw Exposure calendar input without mutating calendars."""
     entry = bind_source_file(source, "Exposure entrypoint")
     root = ET.fromstring(entry.contents)
@@ -58,9 +59,8 @@ def _bind_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
         return ExposureCalendarPreflight(entry)
     if source.parent.name.casefold() == "input" and source.parent.name != "Input":
         raise UnsupportedInputError("Exposure calendarAdjustment input directory must use exact Input spelling")
-    case_root = source.parent.parent if source.parent.name == "Input" else source.parent
-    selection = Path(_parameter(setup, "inputPath", default="Input"))
-    calendar_path = case_root / selection / value
+    input_dir = (paths or OreRunPaths.bind(source, root)).input_dir
+    calendar_path = input_dir / value
     try:
         calendar = bind_source_file(calendar_path, "Exposure calendarAdjustment")
         adjustments = parse_calendar_adjustments(
@@ -71,9 +71,9 @@ def _bind_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
     return ExposureCalendarPreflight(entry, calendar_path, calendar, adjustments)
 
 
-def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
+def preflight_exposure_calendars(source: Path, *, paths: OreRunPaths | None = None) -> ExposureCalendarPreflight:
     """Prove absent or strictly inert raw Exposure calendar setup before valuation."""
-    proof = _bind_exposure_calendars(source)
+    proof = _bind_exposure_calendars(source, paths=paths)
     try:
         require_inert_calendar_adjustments(
             proof.adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar,
@@ -83,9 +83,9 @@ def preflight_exposure_calendars(source: Path) -> ExposureCalendarPreflight:
     return proof
 
 
-def needs_exposure_calendar_worker(source: Path) -> bool:
+def needs_exposure_calendar_worker(source: Path, *, paths: OreRunPaths | None = None) -> bool:
     try:
-        preflight_exposure_calendars(source)
+        preflight_exposure_calendars(source, paths=paths)
     except UnsupportedInputError as exc:
         if isinstance(exc.__cause__, EffectiveCalendarAdjustment):
             return True
@@ -99,13 +99,14 @@ _BOUND: ContextVar[ExposureCalendarPreflight | None] = ContextVar(
 
 
 @contextmanager
-def exposure_calendar_preflight(source: Path, capability: str) -> Iterator[None]:
+def exposure_calendar_preflight(source: Path, capability: str, *, paths: OreRunPaths | None = None) -> Iterator[None]:
     """Bind calendar bytes before economic dispatch and verify them before return."""
     if not (capability.startswith("exposure_") or capability in {"equity_mixed_xva", "ordinary_ccs_pricing"}):
         yield
         return
     isolated = capability in ISOLATED_EXPOSURE_CAPABILITIES and _in_isolated_cli_calendar_worker()
-    proof = _bind_exposure_calendars(source) if isolated else preflight_exposure_calendars(source)
+    proof = (_bind_exposure_calendars(source, paths=paths) if isolated
+             else preflight_exposure_calendars(source, paths=paths))
     scope = applied_calendar_adjustments(
         proof.adjustments, calendar_resolver=resolve_exact_ore_primitive_calendar, require_pristine=True,
     ) if isolated else nullcontext()

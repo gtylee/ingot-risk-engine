@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.report_inputs.source_calibration_capture import (
     CalibrationCapture, CalibrationEvidence, CalibrationFamily, CalibrationObject,
 )
@@ -37,7 +38,7 @@ class SourceCalibrationReports:
     source_hashes: tuple[tuple[str, str], ...] = ()
 
 
-def _bound_sources(entrypoint: Path, raw: bytes):
+def _bound_sources(entrypoint: Path, raw: bytes, *, run_paths: OreRunPaths | None = None):
     root = ET.fromstring(raw)
     if root.tag != "ORE":
         raise ValueError("ORE root is required")
@@ -47,8 +48,7 @@ def _bound_sources(entrypoint: Path, raw: bytes):
         if not key or key in params:
             raise ValueError("duplicate or missing source Setup parameter")
         params[key] = (node.text or "").strip()
-    case_root = entrypoint.parent.parent if entrypoint.parent.name.casefold() == "input" else entrypoint.parent
-    input_path = case_root / (params.get("inputPath") or "Input")
+    input_path = (run_paths or OreRunPaths.bind(entrypoint, root)).input_dir
     paths = {}
     for name in _SOURCE_NAMES:
         value = params.get(name)
@@ -133,6 +133,7 @@ def build_requested_source_calibration_reports(
     pricing_configuration: str | None = None,
     required_references: frozenset[str] | None = None,
     include_inactive_curves_analytic: bool = False,
+    paths: OreRunPaths | None = None,
 ) -> SourceCalibrationReports | None:
     """Return a raw-only yield report subset plus explicit per-object coverage.
 
@@ -150,7 +151,7 @@ def build_requested_source_calibration_reports(
                  or any(not isinstance(reference, str) or not reference.strip()
                         for reference in required_references))):
         raise ValueError("selected calibration references must be a nonempty immutable set")
-    _, asof, paths = _bound_sources(entrypoint, raw)
+    _, asof, paths = _bound_sources(entrypoint, raw, run_paths=paths)
     hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
     configuration = (pricing_configuration or "default").strip()
     if not configuration:

@@ -165,14 +165,18 @@ CSA input fails before publication. Inactive agreements never consume
 active agreements still require their strict supported economic fields.
 `cva` and the CSA active flag use the finite pinned ORE boolean vocabulary.
 
-The bounded public NoLag CLI still uses the source-relative case root across
-its other adapters and output publication. Unlike native ORE, it does not
-yet accept relative input/output paths when the working directory differs
-from the inferred case directory. It refuses that combination rather than
-selecting the wrong source. Use explicit absolute Setup paths for separated
-launch and configuration directories, with output contained within the
-configuration's case directory. Other CLI routes and direct APIs retain
-their existing root contract.
+The process CLI resolves relative Setup paths from the launch directory,
+not the directory holding the XML. The same binding selects portfolio,
+calendars, market inputs, CSA and publication locations for the ordinary
+CCS and saved CCS routes. For example, from `run/`, invoke
+`ingot ../config/ore.xml` with `inputPath=inputs` and
+`outputPath=published/reports` to select `run/inputs` and
+`run/published/reports`. Saved CCS cubes are read from the bound output
+directory, not from a similarly named folder beside the XML. Keep
+publication separate from source inputs. The older single-currency MPOR
+sibling receipt and other unmigrated specialty routes explicitly reject
+split launch-relative layouts. Path-only Python APIs retain their original
+source-relative defaults.
 
 An independent regular-grid inactive witness uses the three-trade
 CPTY_A book with CVA and DVA. An inactive agreement's padded, absent and empty

@@ -104,7 +104,8 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
         filename = params.get("csaFile")
         if not filename or Path(filename).name != filename:
             raise UnsupportedInputError("CCS xva csaFile must be a local input filename")
-        input_dir = resolve_exposure_input_directory(assembly.entrypoint, root)
+        input_dir = resolve_exposure_input_directory(
+            assembly.entrypoint, root, paths=getattr(assembly, "run_paths", None))
         candidate = input_dir / filename
         if candidate.is_symlink() or not candidate.is_file():
             raise UnsupportedInputError("CCS netting source must be a regular file under configured Setup inputPath")

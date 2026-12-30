@@ -408,8 +408,8 @@ def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_pat
     source = str(REPOSITORY / "src")
     existing = environment.get("PYTHONPATH")
     environment["PYTHONPATH"] = source if not existing else f"{source}{os.pathsep}{existing}"
-    caller_directory = tmp_path / "unrelated-cwd"
-    caller_directory.mkdir()
+    caller_directory = case.with_name("unrelated-cwd")
+    shutil.copytree(ore.parent, caller_directory / "Input")
     result = subprocess.run(
         [sys.executable, "-m", "ingot", str(ore)],
         cwd=caller_directory,
@@ -421,18 +421,18 @@ def test_python_module_entrypoint_honors_cwd_and_configured_output_names(tmp_pat
     assert result.returncode == 0
     assert "INGOT Priced" in result.stdout
     assert result.stderr == ""
-    assert (case / "Published/price.csv").is_file()
-    assert (case / "Published/cashflows.csv").is_file()
-    log = (case / "Published/logs/ingot-run.log").read_text(encoding="utf-8")
+    assert not (case / "Published").exists()
+    assert (caller_directory / "Published/price.csv").is_file()
+    assert (caller_directory / "Published/cashflows.csv").is_file()
+    log = (caller_directory / "Published/logs/ingot-run.log").read_text(encoding="utf-8")
     assert "INGOT run log" in log
     assert "status: partial" in log
     assert "broader calibration families remain deferred" in log
     assert "price.csv, cashflows.csv" in log
-    coverage = (case / "Published/todaysmarketcalibration_coverage.json").read_text()
+    coverage = (caller_directory / "Published/todaysmarketcalibration_coverage.json").read_text()
     assert '"status": "DEFERRED"' in coverage
-    assert not (case / "Published/todaysmarketcalibration_rates_scoped.csv").exists()
-    assert not (case / "Published/todaysmarketcalibration_cashflows_rates_scoped.csv").exists()
-    assert not (caller_directory / "Published").exists()
+    assert not (caller_directory / "Published/todaysmarketcalibration_rates_scoped.csv").exists()
+    assert not (caller_directory / "Published/todaysmarketcalibration_cashflows_rates_scoped.csv").exists()
     assert not (caller_directory / "Output").exists()
 
 

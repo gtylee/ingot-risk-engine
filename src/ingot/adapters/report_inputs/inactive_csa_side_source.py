@@ -48,7 +48,8 @@ def build_source_inactive_csa_side_reports(
     csa_file = xva.parameter("csaFile")
     if not csa_file or Path(csa_file).name != csa_file or csa_file in {".",".."}:
         raise UnsupportedInputError("selected CSA source must be a local input filename")
-    path = resolve_exposure_input_directory(assembly.entrypoint, raw_root) / csa_file
+    path = resolve_exposure_input_directory(
+        assembly.entrypoint, raw_root, paths=getattr(assembly, "run_paths", None)) / csa_file
     if path.is_symlink() or not path.is_file():
         raise UnsupportedInputError("selected CSA source must be a regular file")
     text = path.read_bytes()

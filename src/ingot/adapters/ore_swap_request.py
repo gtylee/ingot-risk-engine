@@ -6,6 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_trade_input import (
     _use_at_par_coupons_curves, _use_at_par_coupons_trades,
 )
@@ -64,15 +65,15 @@ def _regular(path: Path) -> Path:
     return path.resolve()
 
 
-def requires_fixing_aware_swap_contract(ore_xml: Path, *, root: ET.Element | None = None) -> bool:
+def requires_fixing_aware_swap_contract(ore_xml: Path, *, root: ET.Element | None = None,
+                                         paths: OreRunPaths | None = None) -> bool:
     """Recognize fixing-sensitive EUR ORE swaps by product terms, never case name."""
     path = Path(ore_xml)
     try:
         if root is None:
             root = ET.parse(path).getroot()
         setup = _parameters(root.find("Setup"))
-        case_root = path.parent.parent if path.parent.name.lower() == "input" else path.parent
-        input_dir = (case_root / setup.get("inputPath", "Input")).resolve()
+        input_dir = (paths or OreRunPaths.bind(path, root)).input_dir
         portfolio = _regular(input_dir / setup["portfolioFile"])
         trades = ET.parse(portfolio).getroot()
     except (OSError, ET.ParseError, KeyError, AttributeError, ValueError):
@@ -82,7 +83,7 @@ def requires_fixing_aware_swap_contract(ore_xml: Path, *, root: ET.Element | Non
                     for node in trades.findall(".//FloatingLegData/Index")))
 
 
-def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
+def read_configured_eur_swap_request(ore_xml: Path, *, paths: OreRunPaths | None = None) -> ConfiguredEurSwapRequest:
     path = _regular(Path(ore_xml))
     root = ET.parse(path).getroot()
     if root.tag != "ORE":
@@ -100,9 +101,8 @@ def read_configured_eur_swap_request(ore_xml: Path) -> ConfiguredEurSwapRequest:
         raise ValueError("configured EUR swap route requires at-par curve coupons")
     if not use_at_par_trades:
         raise ValueError("fixing-aware EUR swap route requires at-par trade coupons")
-    case_root = path.parent.parent if path.parent.name.lower() == "input" else path.parent
-    input_dir = (case_root / setup.get("inputPath", "Input")).resolve()
-    output_dir = (case_root / setup.get("outputPath", "Output")).resolve()
+    paths = paths or OreRunPaths.bind(path, root)
+    input_dir, output_dir = paths.input_dir, paths.output_dir
     validate_run_configuration(root, input_dir, output_dir)
     market = _parameters(root.find("Markets"))
     pricing_selector = market.get("pricing", "")

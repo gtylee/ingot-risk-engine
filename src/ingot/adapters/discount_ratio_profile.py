@@ -4,26 +4,28 @@ from __future__ import annotations
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import _selected_columns
 
 
-def _configured_source(entrypoint: Path, setup: dict[str, str], key: str) -> tuple[Path, bytes]:
+def _configured_source(entrypoint: Path, setup: dict[str, str], key: str, *,
+                       paths: OreRunPaths | None = None) -> tuple[Path, bytes]:
     value = setup.get(key, "")
     if not value:
         raise ValueError(f"Setup/{key} is missing")
     ref = Path(value)
-    candidate = ref if ref.is_absolute() else entrypoint.parent / ref
+    input_root = entrypoint.parent.resolve() if paths is None else paths.input_dir
+    candidate = ref if ref.is_absolute() else input_root / ref
     if candidate.is_symlink() or not candidate.is_file():
         raise ValueError(f"Setup/{key} does not resolve to a regular source file")
     resolved = candidate.resolve()
-    input_root = entrypoint.parent.resolve()
     shared_root = entrypoint.parent.parent.parent / "Input"
     if not (resolved.is_relative_to(input_root) or resolved.is_relative_to(shared_root.resolve())):
         raise ValueError(f"Setup/{key} escapes configured ORE input roots")
     return resolved, resolved.read_bytes()
 
 
-def discount_ratio_profile_matches(ore_xml: Path) -> bool:
+def discount_ratio_profile_matches(ore_xml: Path, *, paths: OreRunPaths | None = None) -> bool:
     """Identify a curves request whose referenced ORE recipe contains a ratio.
 
     The probe uses active analytics and the configured curve definition. It
@@ -72,8 +74,8 @@ def discount_ratio_profile_matches(ore_xml: Path) -> bool:
             if not name or name in setup or list(parameter):
                 return False
             setup[name] = (parameter.text or "").strip()
-        _, curve_bytes = _configured_source(entrypoint, setup, "curveConfigFile")
-        market_path, market_bytes = _configured_source(entrypoint, setup, "marketConfigFile")
+        _, curve_bytes = _configured_source(entrypoint, setup, "curveConfigFile", paths=paths)
+        market_path, market_bytes = _configured_source(entrypoint, setup, "marketConfigFile", paths=paths)
         curve_config = ET.fromstring(curve_bytes)
         if curve_config.tag != "CurveConfiguration":
             return False

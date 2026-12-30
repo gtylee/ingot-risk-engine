@@ -14,6 +14,7 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 import QuantLib as ql
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.model_inputs.cross_asset import (
     OreSimulationModelInput, parse_ore_simulation_model,
 )
@@ -151,6 +152,7 @@ def load_ore_exposure_model(
     calibration_source_sha256: Mapping[str, str] | None = None,
     rates_fx_marginal: bool = False,
     fixed_equity: bool = False,
+    paths: OreRunPaths | None = None,
 ) -> OreExposureModelSource:
     """Resolve ORE model inputs, optionally binding validated active calibrations."""
     candidate = Path(ore_xml)
@@ -164,10 +166,7 @@ def load_ore_exposure_model(
     setup = root.find("./Setup")
     if setup is None:
         raise UnsupportedInputError("ORE Exposure entrypoint requires Setup")
-    case_root = entrypoint.parent.parent if entrypoint.parent.name.casefold() == "input" else entrypoint.parent
-    input_value = _parameter(setup, "inputPath", default="Input")
-    input_path = Path(input_value)
-    input_dir = (input_path if input_path.is_absolute() else case_root / input_path).resolve()
+    input_dir = (paths or OreRunPaths.bind(entrypoint, root)).input_dir
     simulation_path = _active_simulation_file(root, input_dir)
     market_path = _configured_path(input_dir, _parameter(setup, "marketConfigFile"))
     calendar_value = _parameter(setup, "calendarAdjustment", default="")

@@ -1,9 +1,4 @@
-"""Source-selected market assembly for supported Exposure products.
-
-This is a market stage, not an analytic/report route. It binds only curves
-whose source-built recipes have been independently checked; absent products
-and market objects remain explicit dependencies.
-"""
+"""Source-selected market assembly for supported Exposure products."""
 from __future__ import annotations
 
 from datetime import date
@@ -12,6 +7,7 @@ from pathlib import Path
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
@@ -86,13 +82,10 @@ def assemble_exposure_market(
     include_simulation_index_curves: bool = False,
     include_ccs_calibration_market: bool = True,
     saved_cube_consumer: bool = False,
+    paths: OreRunPaths | None = None,
     yield_selection: ExposureYieldSelection = ExposureYieldSelection.CONFIGURED,
 ) -> ExposureMarketAssembly:
-    """Build source curves and bind market roles.
-
-    The marginal scenario builder defers the full CCS calibration closure.
-    Ordinary FX/rates consumers may explicitly request portfolio yield scope.
-    """
+    """Bind source curves and market roles; defer unrequested CCS calibration."""
     entrypoint = Path(ore_xml).resolve()
     ore_bytes = entrypoint.read_bytes()
     ore_digest = sha256(ore_bytes).hexdigest()
@@ -107,10 +100,12 @@ def assemble_exposure_market(
             "composite Exposure calibration does not represent useAtParCouponsCurves=N; "
             "indexed-coupon mode is supported by the standard term helper curve API only"
         )
+    run_paths = paths or OreRunPaths.bind(entrypoint, root)
     try:
         report_request = read_ore_report_request(root)
         asof, source_files, simulation_source = resolve_exposure_source_files(
-            entrypoint, root, report_request, saved_cube_consumer=saved_cube_consumer)
+            entrypoint, root, report_request, saved_cube_consumer=saved_cube_consumer,
+            paths=run_paths)
     except ExposureMarketAssemblyError:
         raise
     except (ExposureSourceError, OreReportRequestError) as exc:
@@ -144,7 +139,7 @@ def assemble_exposure_market(
     requirements = portfolio_market_requirements(paths["portfolioFile"], base)
     required_currencies, required_indexes, required_pairs, kinds = (
         requirements.currencies, requirements.indexes, requirements.pairs, requirements.kinds)
-    currency_config_path = resolve_currency_configuration_path(entrypoint, root)
+    currency_config_path = resolve_currency_configuration_path(entrypoint, root, paths=run_paths)
     currency_configuration_evidence = None
     if kinds != {"CapFloor"} and capfloor_case is not None:
         raise ExposureMarketAssemblyError("a CapFloor contract was supplied for another portfolio")
@@ -291,7 +286,7 @@ def assemble_exposure_market(
     blockers = _curves_report_blockers(
         curves_request, curve_columns, curve_request_error, available)
     assembly = ExposureMarketAssembly(
-        entrypoint=entrypoint, asof=asof, source_files=source_files,
+        entrypoint=entrypoint, asof=asof, source_files=source_files, run_paths=run_paths,
         report_request=report_request, curves_request=curves_request,
         curve_columns=curve_columns, curve_request_error=curve_request_error,
         simulation_source=simulation_source, roles=role_markets,

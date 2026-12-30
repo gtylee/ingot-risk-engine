@@ -8,8 +8,10 @@ from pathlib import Path
 import tempfile
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.cli_publication_reservations import deferred_native_reserved_targets
 from ingot.adapters.ore_cli_output_path import report_output_directory
+from ingot.adapters.ore_run_paths import source_case_directory
 from ingot.adapters.ore_run_validation import npv_additional_results_disabled
 
 _VERSION = _distribution_version("ingot")
@@ -53,9 +55,7 @@ class CliPublicationPlan:
 
 
 def _case_root(ore_xml: Path) -> Path:
-    resolved = Path(ore_xml).resolve()
-    base = resolved.parent.parent if resolved.parent.name.lower() == "input" else resolved.parent
-    return base.resolve()
+    return source_case_directory(ore_xml)
 
 
 def _parameter_values(parent: ET.Element, label: str) -> dict[str, str]:
@@ -159,7 +159,7 @@ def _ordinary_report_names(root: ET.Element, *, allow_past_cashflows: bool = Fal
 
 def _plan_ordinary_publication(
     ore_xml: Path, dispatch, *, root: ET.Element | None = None,
-    extra_report_names: tuple[str, ...] = (),
+    extra_report_names: tuple[str, ...] = (), paths: OreRunPaths | None = None,
 ) -> CliPublicationPlan:
     """Resolve and validate ordinary report destinations before publication."""
     ore_xml = Path(ore_xml).resolve()
@@ -173,7 +173,7 @@ def _plan_ordinary_publication(
         raise ValueError("cannot safely plan ordinary outputs with multiple Logging blocks")
     setup = _parameter_values(setup_blocks[0], "Setup")
     logging = _parameter_values(logging_blocks[0], "Logging") if logging_blocks else {}
-    output_dir = report_output_directory(ore_xml, root=root)
+    output_dir = report_output_directory(ore_xml, root=root, paths=paths)
     request = dispatch.request
     if request is not None and output_dir != request.output_root:
         raise ValueError("CLI output plan differs from the resolved MinimalSetup outputPath")
@@ -192,7 +192,7 @@ def _plan_ordinary_publication(
         report_names = _minimal_setup_report_names(request)
     else:
         report_names = _ordinary_report_names(
-            root, allow_past_cashflows=_ordinary_swap_past_cashflow_scope(ore_xml, root))
+            root, allow_past_cashflows=_ordinary_swap_past_cashflow_scope(ore_xml, root, paths=paths))
     report_names = (*report_names, *extra_report_names)
 
     log_name = logging.get("logFile") or setup.get("logFile") or "log.txt"
@@ -233,13 +233,14 @@ def _plan_ordinary_publication(
     return CliPublicationPlan(output_dir, log_target, tuple(report_targets), report_names)
 
 
-def _ordinary_swap_past_cashflow_scope(ore_xml: Path, root: ET.Element) -> bool:
+def _ordinary_swap_past_cashflow_scope(ore_xml: Path, root: ET.Element, *,
+                                       paths: OreRunPaths | None = None) -> bool:
     """Recognize only an ordinary all-Swap NPV/cashflow request for preflight."""
     try:
         from ingot.adapters.original_cli_source import _active_analytics, _portfolio_types
 
         analytics = set(_active_analytics(root))
-        products = _portfolio_types(Path(ore_xml), root)
+        products = _portfolio_types(Path(ore_xml), root, paths=paths)
         return (bool(products) and set(products) == {"swap"}
                 and "cashflow" in analytics and analytics <= {"npv", "cashflow"})
     except (OSError, ET.ParseError, ValueError):

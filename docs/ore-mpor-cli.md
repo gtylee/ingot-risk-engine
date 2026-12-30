@@ -7,8 +7,8 @@ raw fixture (no native output files):
 ```sh
 tmp=$(mktemp -d)
 cp -R tests/fixtures/ore_mpor_predecessor/Examples "$tmp/"
-ingot "$tmp/Examples/ExposureWithCollateral/Input/ore.xml"
-ingot "$tmp/Examples/ExposureWithCollateral/Input/ore_mpor.xml"
+(cd "$tmp/Examples/ExposureWithCollateral" &&
+  ingot Input/ore.xml && ingot Input/ore_mpor.xml)
 ```
 
 Supported predecessor and consumer invocations return status 0 when their

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from xml.etree import ElementTree as ET
 
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.source_binding import BoundSourceFile, bind_source_file
 from ingot.conventions.calendar_adjustments import CalendarAdjustment, applied_calendar_adjustments
 from ingot.conventions.ore_calendar_aliases import resolve_exact_ore_primitive_calendar
@@ -34,7 +35,7 @@ class OrdinaryCalendarInput:
             raise UnsupportedInputError("ordinary calendarAdjustment source changed during valuation")
 
 
-def bind_ordinary_calendar(ore_xml: Path, root: ET.Element) -> OrdinaryCalendarInput | None:
+def bind_ordinary_calendar(ore_xml: Path, root: ET.Element, *, paths: OreRunPaths | None = None) -> OrdinaryCalendarInput | None:
     """Resolve a generic ordinary directive before any QuantLib object is built."""
     selectors = root.findall("./Setup/Parameter[@name='calendarAdjustment']")
     if not selectors:
@@ -49,9 +50,7 @@ def bind_ordinary_calendar(ore_xml: Path, root: ET.Element) -> OrdinaryCalendarI
     entrypoint = bind_source_file(ore_xml, "ordinary ORE entrypoint")
     if ET.tostring(ET.fromstring(entrypoint.contents)) != ET.tostring(root):
         raise UnsupportedInputError("ordinary ORE entrypoint changed before calendarAdjustment binding")
-    base = (entrypoint.path.parent.parent if entrypoint.path.parent.name.lower() == "input"
-            else entrypoint.path.parent)
-    input_dir = (base / (root.findtext("./Setup/Parameter[@name='inputPath']", "Input") or "Input").strip()).resolve()
+    input_dir = (paths or OreRunPaths.bind(entrypoint.path, root)).input_dir
     path = input_dir / name
     if Path(name).is_absolute() or not path.resolve().is_relative_to(input_dir):
         raise UnsupportedInputError("ordinary calendarAdjustment must stay inside configured inputPath")
@@ -62,26 +61,29 @@ def bind_ordinary_calendar(ore_xml: Path, root: ET.Element) -> OrdinaryCalendarI
     return OrdinaryCalendarInput(entrypoint, path, source, adjustments)
 
 
-def launch_if_needed(ore_xml: Path, scenario_backend: str) -> int | None:
+def launch_if_needed(ore_xml: Path, scenario_backend: str, *, root: ET.Element | None = None,
+                     paths: OreRunPaths | None = None) -> int | None:
     """Route supported calendar-adjusted requests to a fresh process."""
-    try:
-        root = ET.parse(ore_xml).getroot()
-    except (OSError, ET.ParseError):
-        return None
+    if root is None:
+        try:
+            root = ET.parse(ore_xml).getroot()
+        except (OSError, ET.ParseError):
+            return None
     if not any((node.text or "").strip() for node in
                root.findall("./Setup/Parameter[@name='calendarAdjustment']")):
         return None
     from ingot.adapters.ore_swap_request import requires_fixing_aware_swap_contract
 
-    if not requires_fixing_aware_swap_contract(ore_xml):
+    if not requires_fixing_aware_swap_contract(ore_xml, root=root, paths=paths):
         from ingot.adapters.exposure_calendar_guard import ISOLATED_EXPOSURE_CAPABILITIES, needs_exposure_calendar_worker
         from ingot.adapters.original_cli_reports import select_original_cli_capability
 
-        capability = select_original_cli_capability(ore_xml, root=root)
+        capability = select_original_cli_capability(ore_xml, root=root, **({"paths": paths} if paths else {}))
         if capability is not None and (
-                capability not in ISOLATED_EXPOSURE_CAPABILITIES or not needs_exposure_calendar_worker(ore_xml.resolve())):
+                capability not in ISOLATED_EXPOSURE_CAPABILITIES or not needs_exposure_calendar_worker(ore_xml.resolve(), paths=paths)):
             return None
     return subprocess.run([
         sys.executable, "-m", "ingot._calendar_worker", str(ore_xml),
         "--scenario-backend", scenario_backend,
+        *(("--working-directory", str(paths.launch_dir)) if paths else ()),
     ], check=False).returncode
