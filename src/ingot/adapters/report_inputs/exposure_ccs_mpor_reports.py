@@ -16,6 +16,7 @@ from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, NettingAssignments, TradeMarkCube, aggregate_exposures,
 )
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
+from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
@@ -40,11 +41,11 @@ class CcsMporCubeInputs:
     scenarios: OreAggregationScenarioData
     scenario_sha256: str
     flows: np.ndarray | None = None
-    raw_closeout: TradeMarkCube | None = None
+    raw_closeout: TradeMarkCube | NativeRawCloseoutCube | None = None
     closeout: DiscountedMarkCube | None = None
 
 
-def bind_paired_closeout(default: DiscountedMarkCube, raw: TradeMarkCube,
+def bind_paired_closeout(default: DiscountedMarkCube, raw: TradeMarkCube | NativeRawCloseoutCube,
                          scenarios: OreAggregationScenarioData) -> DiscountedMarkCube:
     """Deflate stored raw float32 closeouts with same-row default numeraires."""
     if (raw.dates != default.dates or raw.identity != default.identity

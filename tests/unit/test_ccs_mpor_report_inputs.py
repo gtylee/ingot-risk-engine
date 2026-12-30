@@ -6,7 +6,10 @@ import pytest
 
 from ingot.adapters.report_inputs.exposure_ccs_mpor_reports import bind_paired_closeout
 from ingot.errors import UnsupportedInputError
-from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube
+from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube, NettingAssignments
+from ingot.exposure.array_storage import NativeStoredFloat32Array
+from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
+from ingot.reports.ore_cube import stream_ore_paired_raw_cube, stream_ore_serialized_cube
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
 from ingot.scenario_identity import ScenarioIdentity
 
@@ -26,6 +29,16 @@ def test_paired_closeout_uses_same_row_default_numeraire_at_float64_precision():
                                   [[0.023, 1.618033], [0.029, 2.321321]]])
     scenario = OreAggregationScenarioData(2, 2, ((0, "GBP-SONIA"), (2, "")), scenario_values, 8)
     closeout = bind_paired_closeout(stored_default, raw, scenario)
+    compact = NativeRawCloseoutCube(("trade",), dates,
+        NativeStoredFloat32Array.from_values(stored_raw, stored_raw.shape, name="native raw closeout"), *axes)
+    compact_deflated = bind_paired_closeout(stored_default, compact, scenario)
+    np.testing.assert_array_equal(compact_deflated.values.array, closeout.values.array)
+    assignments = NettingAssignments(("trade",), ("net",))
+    for render in (
+            lambda mark: stream_ore_paired_raw_cube(stored_default, mark, assignments, native_ties=True),
+            lambda mark: stream_ore_serialized_cube(stored_default, scenario_generator_xml="<Simulation/>",
+                                                   closeout_raw_cube=mark)):
+        assert b"".join(render(compact).iter_bytes()) == b"".join(render(raw).iter_bytes())
     expected = stored_raw.astype(np.float64)
     expected[..., 1:] /= scenario_values[..., 1].T[None, ...]
     np.testing.assert_array_equal(closeout.values.array, expected)

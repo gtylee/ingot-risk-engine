@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, TradeMarkCube
+from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.reports.chunks import ReportChunks, text_chunks
 from ingot.reports.schema import native_fixed_four
 
@@ -123,14 +124,15 @@ def stream_ore_cube_reports(cube: DiscountedMarkCube,
 
 
 def _paired_raw_marks(cube, closeout_raw_cube):
-    if (not isinstance(closeout_raw_cube,TradeMarkCube)
+    if (not isinstance(closeout_raw_cube, (TradeMarkCube, NativeRawCloseoutCube))
             or closeout_raw_cube.trade_ids!=cube.trade_ids
             or closeout_raw_cube.dates!=cube.dates
             or closeout_raw_cube.path_ids!=cube.path_ids
             or closeout_raw_cube.identity!=cube.identity):
         raise ValueError("paired raw cube inputs must share exact source trade/date/path axes")
     closeout=closeout_raw_cube.marks.array
-    if not np.array_equal(closeout[:,:,1:],closeout[:,:,1:].astype(np.float32)):
+    if (closeout.dtype != np.float32
+            and not np.array_equal(closeout[:, :, 1:], closeout[:, :, 1:].astype(np.float32))):
         raise ValueError("paired closeout raw marks must retain native float32 storage values")
     return closeout
 
@@ -293,7 +295,7 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeou
 
 
 def stream_ore_serialized_cube(cube: DiscountedMarkCube, *,
-                               scenario_generator_xml: str, closeout_raw_cube: TradeMarkCube | None = None,
+                               scenario_generator_xml: str, closeout_raw_cube: TradeMarkCube | NativeRawCloseoutCube | None = None,
                                double_precision: bool = False,
                                paired_flow_depths: np.ndarray | None = None) -> ReportChunks:
     """Capture the native sparse default, optional raw closeout and signed flows."""

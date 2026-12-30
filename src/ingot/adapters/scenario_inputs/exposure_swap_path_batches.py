@@ -11,6 +11,7 @@ from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLi
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import TradeMarkCube, DiscountedMarkCube
 from ingot.exposure.array_storage import NativeStoredFloat32Array
+from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.simulation.path_slices import ParentBoundPathSlice
 
 
@@ -44,6 +45,38 @@ def _check_marks(marks: ExposureLinearPortfolioMarks, market_run: ExposureCCSLgm
         raise UnsupportedInputError("batched swap marks differ from selected source trade/path identities")
 
 
+def _batch_axes(parent, book, path_batch_size):
+    total, dates, ids = len(parent.path_ids), parent.grid.calendar_dates, book.trade_ids
+    if (type(path_batch_size) is not int or path_batch_size <= 0
+            or not ids or not dates):
+        raise ValueError("path batching requires a positive size and nonempty source axes")
+    if parent.path_ids != tuple(range(total)):
+        raise UnsupportedInputError("batched source swap paths must retain ordered global sample IDs")
+    return total, dates, ids
+
+
+def _swap_mark_slabs(assembly, market_run, book, path_batch_size, price):
+    parent = market_run.generated_paths.scenarios
+    total, _, ids = _batch_axes(parent, book, path_batch_size)
+    for start in range(0, total, path_batch_size):
+        stop = min(start + path_batch_size, total)
+        child = market_run if start == 0 and stop == total else _slice_market_run(market_run, start, stop)
+        marks = price(assembly, child, book)
+        _check_marks(marks, child, ids, book.maturities)
+        yield start, stop, marks
+        del marks, child
+
+
+def _native_deflation(values, nums):
+    deflated = np.divide(values, nums)
+    if not np.isfinite(deflated).all():
+        raise UnsupportedInputError("batched exposure deflation produced nonfinite values")
+    narrowed = deflated.T.astype(np.float32)
+    if not np.isfinite(narrowed).all():
+        raise UnsupportedInputError("native float32 stored marks overflowed")
+    return narrowed
+
+
 def price_batched_swap_marks(assembly, market_run: ExposureCCSLgmRun, book, *,
                              path_batch_size: int,
                              price: Callable) -> tuple[ExposureLinearPortfolioMarks, TradeMarkCube, DiscountedMarkCube]:
@@ -55,12 +88,7 @@ def price_batched_swap_marks(assembly, market_run: ExposureCCSLgmRun, book, *,
     aggregation consume the fully populated parent cube, not batch metrics.
     """
     parent = market_run.generated_paths.scenarios
-    total, dates, ids = len(parent.path_ids), parent.grid.calendar_dates, book.trade_ids
-    if (type(path_batch_size) is not int or path_batch_size <= 0
-            or not ids or not dates):
-        raise ValueError("path batching requires a positive size and nonempty source axes")
-    if parent.path_ids != tuple(range(total)):
-        raise UnsupportedInputError("batched source swap paths must retain ordered global sample IDs")
+    total, dates, ids = _batch_axes(parent, book, path_batch_size)
     shape = (len(ids), total, len(dates))
     # One final full array per public result, with only a bounded slice live
     # during trade pricing. Freeze each output separately and release its
@@ -68,25 +96,15 @@ def price_batched_swap_marks(assembly, market_run: ExposureCCSLgmRun, book, *,
     data = np.empty(shape, dtype=np.float64)
     stored = np.empty(shape, dtype=np.float32)
     source_numeraires = parent.numeraires[parent.measure_currency]
-    for start in range(0, total, path_batch_size):
-        stop = min(start + path_batch_size, total)
-        child = market_run if start == 0 and stop == total else _slice_market_run(market_run, start, stop)
-        marks = price(assembly, child, book)
-        _check_marks(marks, child, ids, book.maturities)
+    for start, stop, marks in _swap_mark_slabs(assembly, market_run, book, path_batch_size, price):
         nums = source_numeraires[:, start:stop]
         for index, trade in enumerate(ids):
             values = marks[trade]
             data[index, start:stop, :] = values.T
             # Perform the exact same double-precision division as the
             # canonical exposure cube, then round at native float32 storage.
-            deflated = np.divide(values, nums)
-            if not np.isfinite(deflated).all():
-                raise UnsupportedInputError("batched exposure deflation produced nonfinite values")
-            narrowed = deflated.T.astype(np.float32)
-            if not np.isfinite(narrowed).all():
-                raise UnsupportedInputError("native float32 stored marks overflowed")
-            stored[index, start:stop, :] = narrowed
-        del values, deflated, narrowed, marks, child, nums
+            stored[index, start:stop, :] = _native_deflation(values, nums)
+        del values, marks, nums
     # This checks all global paths, not merely t0 consistency inside a batch.
     for index, _trade in enumerate(ids):
         t0 = data[index, :, 0]
@@ -103,3 +121,53 @@ def price_batched_swap_marks(assembly, market_run: ExposureCCSLgmRun, book, *,
     raw_marks = ExposureLinearPortfolioMarks.from_raw_cube(
         raw_cube, book.maturities, parent.model_spec_fingerprint)
     return raw_marks, raw_cube, stored_cube
+
+
+def price_batched_paired_swap_marks(assembly, market_run: ExposureCCSLgmRun, book, *,
+                                    path_batch_size: int, price: Callable):
+    """Keep only the two native ActualDate depths across global path slabs.
+
+    Each slab still sees every union date (including fixing updates); it is
+    not an independently simulated path population. No full union raw or
+    stored result cubes survive the slab. Preserve intermediate finiteness
+    and time-zero checks before the native float32 boundary.
+    """
+    parent = market_run.generated_paths.scenarios
+    total, union_dates, ids = _batch_axes(parent, book, path_batch_size)
+    grid = market_run.generated_paths.closeout_grid
+    if (grid is None or grid.mode != "ActualDate"
+            or union_dates != (union_dates[0], *grid.dates)
+            or market_run.pricing_market.fixing_update_dates != union_dates
+            or tuple(day for day, _ in grid.valuation_to_close_out) != grid.valuation_dates):
+        raise UnsupportedInputError("paired mark sink requires the exact ActualDate union fixing grid")
+    dates = (union_dates[0], *grid.valuation_dates)
+    positions = {day: i for i, day in enumerate(union_dates)}
+    default_rows = [positions[day] for day in dates]
+    closeout_rows = [0, *(positions[day] for _, day in grid.valuation_to_close_out)]
+    shape = (len(ids), total, len(dates))
+    default = np.empty(shape, dtype=np.float32)
+    closeout = np.empty(shape, dtype=np.float32)
+    initial = np.empty(len(ids), dtype=np.float64)
+    source_numeraires = parent.numeraires[parent.measure_currency]
+    for start, stop, marks in _swap_mark_slabs(assembly, market_run, book, path_batch_size, price):
+        nums = source_numeraires[:, start:stop]
+        for index, trade in enumerate(ids):
+            values = marks[trade]
+            if start == 0:
+                initial[index] = values[0, 0]
+            if not np.allclose(values[0], initial[index], rtol=0.0, atol=1e-8):
+                raise UnsupportedInputError("CCS time-zero NPV must be path-independent")
+            # Check the complete union deflation for legacy admissibility.
+            # Retain only default-date rows after the native narrowing.
+            narrowed = _native_deflation(values, nums)
+            default[index, start:stop] = narrowed[:, default_rows]
+            closeout[index, start:stop] = values[closeout_rows].T.astype(np.float32)
+            closeout[index, start:stop, 0] = default[index, start:stop, 0]
+        del values, narrowed, marks, nums
+    axes = (parent.measure_currency, parent.grid.model_clock, parent.path_ids, parent.identity)
+    default_cube = DiscountedMarkCube(ids, dates, NativeStoredFloat32Array.from_values(
+        default, shape, name="stored paired default marks"), *axes)
+    del default
+    raw_closeout = NativeRawCloseoutCube(ids, dates, NativeStoredFloat32Array.from_values(
+        closeout, shape, name="stored paired raw closeout marks"), *axes)
+    return default_cube, raw_closeout
