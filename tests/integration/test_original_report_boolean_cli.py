@@ -73,6 +73,9 @@ def test_fra_ordinary_cli_flags_and_invalid_preserves_previous_output(tmp_path):
     assert _artifact(manifest, "additional_results")["status"] == "UNSUPPORTED"
     assert _artifact(manifest, "additional_results")["requested"]
     assert _financial_files(output) == baseline
+    log = (output / "log.txt").read_text()
+    assert "not produced: additional_results.csv" in log
+    assert "published: additional_results.csv" not in log
 
     previous = {p.name: p.read_bytes() for p in output.iterdir() if p.is_file()}
     _set(root, "npv", "additionalResults", "garbage")

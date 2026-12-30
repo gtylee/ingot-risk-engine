@@ -7,7 +7,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from ingot.adapters.original_cli_completion import _artifact_row, core_analytics_complete
+from ingot.adapters.original_cli_completion import (
+    _artifact_row, core_analytics_complete, original_cli_bundle_diagnostic,
+)
 from ingot.adapters.original_cli_publisher import MANIFEST_FILENAME
 from ingot.reports.chunks import ReportChunks, ReportContent
 from ingot.reports.publication import report_filename
@@ -72,11 +74,8 @@ class OriginalCliReportBundle:
 
     @property
     def diagnostic(self) -> str:
-        if self.error:
-            return self.error
-        return "" if self.complete else (
-            "one or more requested analytics are unsupported or partial; see "
-            f"{MANIFEST_FILENAME}")
+        return original_cli_bundle_diagnostic(
+            self.error, self.complete, self.artifacts, self.reports, MANIFEST_FILENAME)
 
 
 def build_original_report_bundle(capability: str, source: Path, requested: tuple[str, ...], reports,
