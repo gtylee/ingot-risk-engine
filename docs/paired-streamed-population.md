@@ -141,3 +141,79 @@ population against the legacy producer. Setting `INGOT_RUN_FULL_GRID_PAIRED=1`
 also runs the expensive one-trade ordinary CLI and rejects an oversized
 source without changing previous financial output. Native full-grid acceptance is an
 explicit local evidence run, not implied by portable CI alone.
+
+## Follow-up performance pass (same signed 242×2,048 source)
+
+The 256-path cap and admission policy remain unchanged. Reuse detached
+path-independent moving-curve geometry and source curve bindings across
+slabs, construct ActualDate fixing dates in the initial conditional market
+rather than running the same validation twice, and retain independent
+path-dependent caches in each child. For the paired raw CSV, convert bounded
+path blocks to Python floats and group the two/four output depths per path;
+for the sparse wire cube, select and convert only nonzero path rows before
+formatting. Native tie/negative-zero semantics and gzip bytes are unchanged.
+The global BLAS column width is deliberately retained: smaller GEMM shapes
+were previously shown to alter state bits. Padding is already reused within
+each slab and is not widened to a full union path cube.
+
+Instrumented stage observations (same actual source, all 12 hashes exact):
+
+| Phase | Baseline s | Candidate 256 s |
+|---|---:|---:|
+| Calibrated slab production (incl. calibration) | 8.48 | 5.77 |
+| Mark pricing | 2.27 | 1.88 |
+| Signed flow build | 0.36 | 0.35 |
+| Aggregation binding | 1.45 | 0.86 |
+| Total compact population build | 12.68 | 9.01 |
+| Report serialization, excluding publication overhead | 5.80 | 3.49 |
+| Full instrumented process | 22.93 | 17.27 |
+
+Stage measurements are not additive when nested. Instrumentation observes all
+364 MB of output; memory is process peak RSS, not a scratch-only estimate.
+
+| Experimental width | Elapsed s | Peak RSS MB | Byte parity |
+|---|---:|---:|---|
+| Baseline 256 | 22.93 | 516.3 | 12/12 |
+| Optimized 256 | 17.27 | 481.2 | 12/12 |
+| Optimized 384 (experiment only) | 16.04 | 560.7 | 12/12 |
+| Optimized 512 (experiment only) | 14.77 | 590.0 | 12/12 |
+
+The 384/512 experiments are **not** production admission. The 256-path
+configuration keeps the prior cap and avoids paying the observed extra
+80–109 MB merely for another 1.2–2.5 seconds. These are instrumented single
+observations; repeatability is assessed below using alternating ordinary
+installed-wheel processes, not only the best sample.
+
+### Uninstrumented alternating ordinary runs
+
+Two baseline/candidate pairs, separate fresh processes and fresh copies of
+identical source input, same thread settings, exact 12 output hashes at every
+run. The baseline is the preceding ordinary 256-path producer plus the
+source-admission correction; the candidate retains the exact same 256-path
+shape.
+
+| Run | Elapsed s | Peak child RSS MB |
+|---|---:|---:|
+| A1 baseline | 24.276 | 467.7 |
+| B1 optimized | 18.426 | 446.8 |
+| A2 baseline | 24.745 | 457.8 |
+| B2 optimized | 18.322 | 462.5 |
+| Median runtime | 24.511 → 18.374 | 25.0% lower |
+
+An additional ordinary final-wheel run after the static-volatility admission
+check produced all 12 exact hashes in 18.453 s, peak 451.4 MB. It is not
+included in the paired median.
+
+Peak RSS ranges overlap; observed means/maxima are slightly lower, not a
+claim of uniform memory reduction. The optimized 256 cap retains the major
+memory saving against the direct full-width reference (~742 MB). Native
+saved replay after the formatting and geometry changes took 13.870 s and
+322.7 MB peak RSS and reproduced all 11 native saved reports and cube files
+byte-for-byte. The final wheel with the tightened market-volatility guard
+independently reproduced all 11 files in 13.105 s / 319.3 MB. Its
+pre-existing supplemental-artifact incomplete status
+remains explicit. Independently, widened saved admission now rejects
+uncorrelated trailing factor families, non-Simple scenario, out-of-range
+native seed and stochastic FX/optionlet volatility before cube hashing or
+reading; these guards match the producer rather than allowing a low-level
+IR/FX parser to ignore extra source controls.
