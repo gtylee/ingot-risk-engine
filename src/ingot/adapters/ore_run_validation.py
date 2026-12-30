@@ -6,6 +6,7 @@ import re
 from typing import Mapping
 import xml.etree.ElementTree as ET
 
+from ingot.adapters.ore_xml import bind_sensitivity_switches
 from ingot.errors import MarketSelectionError
 from ingot.market_types import ResolvedMarketRole
 from .ore_market_selection import resolve_market_roles
@@ -30,7 +31,7 @@ def _parameters(parent: ET.Element, label: str) -> dict[str, str]:
                 or list(node)):
             raise UnsupportedRunConfiguration(f"{label} has an empty or duplicate parameter {name!r}")
         result[name] = (node.text or "").strip()
-    return result
+    return bind_sensitivity_switches(parent, result)
 
 
 def validate_run_configuration(root: ET.Element, input_dir: Path, output_dir: Path,

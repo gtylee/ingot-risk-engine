@@ -247,6 +247,17 @@ def build_original_exposure_fra_deterministic_manifest(
     )
 
 
+def build_fra_cli_bundle(source: Path, bundle_factory):
+    """Use the existing deterministic FRA manifest to own CLI assembly."""
+    report_bundle = render_original_exposure_fra_reports(source)
+    manifest = build_original_exposure_fra_deterministic_manifest(
+        source, report_bundle=report_bundle)
+    return bundle_factory("exposure_fra_deterministic", source,
+                          manifest.requested_analytics, manifest.reports,
+                          manifest.requested_artifacts_complete, manifest.scope,
+                          manifest.artifacts)
+
+
 __all__ = [
     "ExposureFraArtifactStatus", "ExposureFraDeterministicArtifactManifest",
     "build_original_exposure_fra_deterministic_manifest",

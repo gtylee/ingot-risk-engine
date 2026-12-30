@@ -488,3 +488,35 @@ measurements do not establish behavior or performance for the original XML.
 The local baseline is the same-tree mirror titled “Mirror upstream main
 through #77 (02e3b7e0)”; no claim is made that the upstream Git object was
 available locally. The native ORE executable was not run.
+
+## Late-December scoped performance
+
+The credit source and paired transport improvements address different costs;
+none should be multiplied together into a full-engine speed claim.
+
+- [Selected credit quote indexing](selected-credit-index.md): 1/10/100 synthetic
+  distinct credit references, 3.734/36.966/396.325 ms to
+  2.390/4.521/28.905 ms median on the identical local fixture (1.56×/8.18×/13.71×).
+  One quote scan; matching financial/provenance digests. This isolates the
+  credit-source phase, not complete XVA.
+- [Forward Sobol cursor](simulation-kernels.md#forward-source-sobol-cursor):
+  exact double-precision draws at 127/257 window widths; isolated sequence
+  transport 1.24×/1.09×. The public source simulation remains full-width.
+- [Paired mark-depth sink](paired-depth-sink.md): removes retained full-union
+  result cubes for supported ActualDate swap books. The 75-default-date,
+  2,048-path case retained identical report bytes. Single-run wall times
+  (report on/off) 10.245/8.688 s baseline and 10.993/8.178 s candidate; no
+  comparable old worker RSS measurement. Neither a durable timing improvement
+  nor a measured peak-RSS reduction is asserted. StickyDate and paired mixed
+  options use their separately verified existing full-mark producer.
+
+The separate exact-path slab proof uses 151 union points (75 monthly default
+observations, their closeouts and as-of), 9 factors and 2,048 paths; slab widths
+127, 256 and 257 preserve factor and derived coordinates in the proof. The
+256/257 public-source comparison preserves all 12 financial/transport files.
+Traced sequence/derived-state workspace fell from about 67.18 MB to 4.82–9.23 MB
+while measured computation became slower (4.01–4.14 s to 5.04–6.39 s). These
+are proof-level traced bytes, not process RSS. This is not a replacement of
+full-width generation or permission to exceed supported grids. Both paired
+union-mark and aggregation-cell limits remain one million; the full 242
+monthly default-date × 2,048-path three-trade case is refused.

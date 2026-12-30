@@ -1,7 +1,7 @@
 # INGOT
 
-INGOT is an independent Python engine for pricing rates and FX trades and
-calculating exposure and risk. You can supply a typed portfolio in Python or
+INGOT is an independent Python pricing, exposure and risk engine, centred on
+rates and FX with separately scoped credit, inflation, bond and equity capabilities. You can supply a typed portfolio in Python or
 run a supported ORE XML case through the command line. INGOT uses QuantLib for
 financial conventions and numerical routines. The native ORE executable is
 only needed for independent comparisons.
@@ -27,7 +27,7 @@ Priced 5 contractual cashflows
 
 **Next example.** Run `python examples/native_python_xva.py` to build curves
 from GBP quotes and inspect CVA, DVA and the effect of a one-basis-point bump.
-[Pricing example](examples/native_python_pricing.py) · [Native API guide](docs/native-python-api.md) · [Worked notebooks](notebooks/README.md)
+[Pricing example](examples/native_python_pricing.py) · [All examples](examples/README.md) · [Native API guide](docs/native-python-api.md) · [Worked notebooks](notebooks/README.md)
 
 **Already have ORE XML?** Try the [included EUR swap case](docs/cli-compatibility.md#try-the-included-eur-swap)
 to produce `npv.csv` and `flows.csv`. For original-report cases, an exit code of
@@ -36,15 +36,19 @@ using the results. [CLI completion rules](docs/cli-compatibility.md#interpreting
 
 ## Scope and evidence
 
-INGOT is developer-stage software. Reading ORE XML establishes input compatibility.
+INGOT is developer-stage software. Parsing ORE XML does not establish that
+every setting or product combination is implemented. Check the source-bound
+manifest and [scoped XML contract evidence](docs/ore-xml-contract-inventory.md).
 Independent comparisons cover specific portfolios, market conventions, analytics
 and reports. Validate the combinations you intend to use in production.
-[Capabilities, limitations and native comparisons](docs/current-status.md)
+[Capabilities, limitations and native comparisons](docs/current-status.md) ·
+[Paired collateral/MPOR and saved-cube replay](docs/ccs-paired-nolag-saved.md)
 
 This README follows its checkout. A release wheel and a later commit on
 `main` can print the same version. For release behaviour, use the docs at
 the matching tag. Install this project from its checkout or an explicit
-release artifact. [Tagged releases](https://github.com/gtylee/ingot-risk-engine/releases) · [Installation and package checks](docs/packaging.md)
+release artifact. [Tagged releases](https://github.com/gtylee/ingot-risk-engine/releases) ·
+[0.3.0 release notes](docs/release-0.3.0.md) · [Installation and package checks](docs/packaging.md)
 
 ## Explore further
 

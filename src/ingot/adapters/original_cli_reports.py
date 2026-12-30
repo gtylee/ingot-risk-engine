@@ -51,6 +51,11 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         return "curvebuilding_fixed_float_ccs"
     if configured_curvebuilding_scope(source, root, analytics, product_kinds, paths=paths):
         return "curvebuilding_scoped_reports"
+    if analytics == {"npv", "cashflow"} and product_kinds == {"swap"}:
+        from ingot.adapters.zero_coupon_cpi_cli import is_zero_coupon_cpi_portfolio
+
+        if is_zero_coupon_cpi_portfolio(source, root, paths=paths):
+            return "zero_coupon_cpi_deterministic"
     equity = {"equityoption", "equityforward"}
     if product_kinds & equity and equity_mixed_xva_candidate(source, root, analytics, paths=paths):
         return "equity_mixed_xva"
@@ -192,20 +197,9 @@ def _build_fx(source: Path, *, native_live: bool = False) -> OriginalCliReportBu
 
 
 def _build_fra(source: Path) -> OriginalCliReportBundle:
-    from ingot.adapters.report_inputs.exposure_fra_manifest import (
-        build_original_exposure_fra_deterministic_manifest,
-    )
-    from ingot.adapters.report_inputs.exposure_fra_reports import (
-        render_original_exposure_fra_reports,
-    )
+    from ingot.adapters.report_inputs.exposure_fra_manifest import build_fra_cli_bundle
 
-    report_bundle = render_original_exposure_fra_reports(source)
-    manifest = build_original_exposure_fra_deterministic_manifest(
-        source, report_bundle=report_bundle)
-    return _bundle("exposure_fra_deterministic", source,
-                   manifest.requested_analytics, manifest.reports,
-                   manifest.requested_artifacts_complete, manifest.scope,
-                   manifest.artifacts)
+    return build_fra_cli_bundle(source, _bundle)
 
 
 def _build_capfloor(source: Path) -> OriginalCliReportBundle:
@@ -312,8 +306,10 @@ def build_original_cli_reports(
 
     from ingot.adapters.report_inputs.exposure_ccs_ordinary_cli import build_ordinary_ccs_pricing_bundle
     from ingot.adapters.report_inputs.exposure_ccs_saved_cli import build_saved_ccs_xva_bundle
+    from ingot.adapters.zero_coupon_cpi_cli import build_zero_coupon_cpi_bundle
 
     builders = {
+        "zero_coupon_cpi_deterministic": lambda path: build_zero_coupon_cpi_bundle(path, _bundle),
         "equity_mixed_xva": lambda path: build_equity_xva_bundle(path, _bundle),
         "equity_linear_deterministic": lambda path: build_equity_linear_bundle(path, _bundle),
         "exposure_fx_deterministic": _build_fx,

@@ -37,8 +37,8 @@ QuantLib settings and do not read arbitrary global fixing history.
 
 ### Full or selected market
 
-By default, `run(request)` builds and returns every supplied curve. On main
-after v0.2.1, deterministic swap pricing and sensitivity can opt in with
+By default, `run(request)` builds and returns every supplied curve. Deterministic
+swap pricing and sensitivity can opt in with
 `run(request, demand_scoped_market=True)`. The base and each bump build the
 swaps' discount and projection curves plus their transitive bootstrap
 dependencies. The result contains only those curves, their calibration

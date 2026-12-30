@@ -1,6 +1,6 @@
 # Current capability and verification status
 
-**11 December 2026 · focused integration updates after the 10 December source compatibility wave**
+**30 December 2026 · release preparation, source checkpoint `c3ee9e31`**
 
 INGOT is a developer-stage Python pricing and risk engine. Choose the
 interface to match the calculation:
@@ -12,17 +12,17 @@ interface to match the calculation:
 | Compute derivatives on explicit resolved inputs, with optional CPU Torch | [AAD APIs](aad-architecture.md) |
 | Run net-only XVA on a large eligible linear portfolio without constructing each trade's full cube | [`ingot.run(CompressedAnalyticsRequest)`](super-swap-compression.md) |
 | Compute native same-as-of physical P-scenario VaR and ES | [Exact and adaptive market risk](market-risk-tail.md) and [optional Gaussian importance sampling](market-risk-importance-sampling.md): later risk-wave source and statistical benchmark scopes, separate from the ORE acceptance matrix below. |
+| Produce paired collateralised XVA from source XML or replay saved native cubes | [Paired MPOR scope](ccs-paired-nolag-saved.md), [independent native goldens](paired-mpor-extended-golden.md) and [CLI completion rules](cli-compatibility.md). |
+| Explore calibrated two-factor rates | [Explicit Gaussian LGM2 research route](gaussian-lgm2.md): local term swaps and static uncollateralised CVA/DVA/PFE, not an ORE XML engine substitution. |
 | Estimate a PFE quantile with a nominal pool and selected exact paths | [Proxy-stratified PFE](proxy-stratified-pfe.md): optional one-event, equal-mass statistical estimator using exact net/closeout marks; not default full-path nearest-rank PFE or a new XVA acceptance gate. |
 
 These share financial components but have different validated capability
 boundaries. The optional tensor and compressed paths do not silently replace
-the ordinary dispatcher. The eleven original ORE acceptance results below
-remain historical, economically scoped comparisons, not fresh complete
-reruns at this candidate. The previous full-suite receipt is retained at the
-end of this page. This candidate adds focused native raw-state evidence and
-affected-area unit coverage; the full local suite still needs the staged
-Native/PythonORE source corpus for its source-dependent cases, so this is not
-an eleven-example rerun.
+the ordinary dispatcher. The eleven original ORE acceptance results and December 10 wave below
+remain historical, economically scoped comparisons, not a fresh complete
+rerun. Earlier full-suite receipts retain their own revisions and scope.
+Release preparation adds focused native evidence and regression coverage, not
+a claim of complete ORE compatibility or a release-wide test receipt.
 
 ## How to read evidence
 
@@ -45,12 +45,12 @@ pricing input. See [validation infrastructure](validation-infrastructure.md).
 | Capability | ORE source-file route | Native Python request (`run`) |
 | --- | --- | --- |
 | Curve construction | Configured direct zero, discount/projection OIS/IBOR helpers, selected FRA, tenor-basis, FX-forward/basis and ratio recipes, credit and inflation curves for bounded sources. | Dated log-linear discount curves and typed deposit/swap quote recipes with named dependencies. |
-| Ordinary pricing | Selected fixed/term and overnight IRS, FRA, deliverable and scoped cash-settled FX forwards, FX swaps, selected FX options, CCS including reset notionals and fixed/float curve recipes, caps/floors/collars, swaption/callable and other named source slices; not all combinations. | Same reporting-currency fixed/term and overnight swaps; cash bonds including amortisation, stepped/multi-index coupons and selected ex-coupon terms; CPI-linked bullets, deterministic mortgage pools, bond forwards and established bond repos, Hull–White/G2 callable and convertible bonds and European equity options for selected contracts. |
+| Ordinary pricing | Selected fixed/term and overnight IRS, FRA, deliverable and scoped cash-settled FX forwards, FX swaps, selected FX options, CCS including reset notionals and fixed/float curve recipes, caps/floors/collars, swaption/callable, and [fixed/CPI zero-coupon redemptions](zero-coupon-cpi-redemption.md) for ordinary NPV/future cashflows; not all combinations. | Same reporting-currency fixed/term and overnight swaps; cash bonds including amortisation, stepped/multi-index coupons and selected ex-coupon terms; CPI-linked bullets, deterministic mortgage pools, bond forwards and established bond repos, Hull–White/G2 callable and convertible bonds and European equity options for selected contracts. |
 | Simulation | Source-fitted multi-currency LGM/FX, calibrated market roles, exact/moving implied curves and selected Sobol coordinates; scoped trailing-factor projections are identified. | Explicit caller-supplied single-currency LGM parameters and event-date grid for local fixed, term and scoped simple compounded overnight swaps; distinct discount/projection curves and clocks. |
 | Conditional product marks | Named term IRS, averaged/compounded overnight, FRA, FX products, CCS, normal and selected Black optionlets, and exercise lanes; see actual composable subset below. | Fixed/term-IBOR and scoped simple compounded overnight swap path marks in the ordinary request; the explicit multicurrency, AAD and compressed lanes below have separate scopes. |
 | Static credit / XVA | Source-bound survival/recovery, netting, once-deflated exposure, unilateral/bilateral CVA/DVA, and explicitly selected funding fields on represented routes. | Static bilateral uncollateralized CVA/DVA over exact netting-set credit configurations. |
 | Exercise | Original physical/cash European, Bermudan and supported American observation conventions, callable swap, source physical Bermudan broken coupons and penalties. | Deterministic selected Hull–White/G2 callable and convertible bonds, not native swaption/XVA integration. |
-| Collateral / MPOR | Source-bounded ordinary ORE XML CLI publishes active cash-CSA reports with native net cubes, profiles, static credit, named funding and Symmetric Marginal trade allocations where configured. Recorded homogeneous cash or physical Bermudan nets, plus one bounded same-net cash/physical Bermudan fixture, additionally cover scoped ActualDate/NoLag/BothPay closeout; see the evidence below. | Opening balances/IM, alternate gap-flow modes, first-MPOR adjustment, future exercise and mixed nets containing other products remain scoped out; this is not a generic typed `run` CSA/MPOR workflow. |
+| Collateral / MPOR | Source-bounded ordinary ORE XML CLI publishes active cash-CSA reports with native net cubes, profiles, static credit, named funding and Symmetric Marginal allocations where separately verified. Selected CCS/IRS and term cap/floor–IRS books support paired NoLag source generation and saved replay, including bounded multi-netting, directional terms, signed flows and timing variants described below. Recorded cash/physical Bermudan nets have their own narrow ActualDate/NoLag/BothPay witness. | There is no general typed `run` CSA/MPOR workflow. Opening balances/IM, first-MPOR adjustment, general future exercise, and arbitrary mixed-product/collateral combinations remain unsupported; signed gap-flow support is scoped to named XML routes. |
 | Sensitivity and stress | Selected configured raw and built-node risk, par conversion/Jacobian, delta/gamma/cross-gamma, stress on represented raw factors; mixed MarketRisk source results are partial. | Quote and zero-node NPV bump/rebuild risk on swaps, not XVA Greeks or model calibration. |
 
 These are **source capabilities**, not a Cartesian product of all rows in
@@ -58,6 +58,28 @@ the table. A contract and configured market must resolve their actual
 historical fixings, index/calendar/day-count, currency/FX roles, model and
 credit dependencies. An unsupported analytic can make an otherwise valid
 pricing request incomplete.
+
+## Late-December source and transport extensions
+
+These are **bounded** capabilities at the release-preparation checkpoint.
+Keep their independent input identities and report tolerances, rather than
+extrapolating the individual controls to arbitrary combinations.
+
+| Capability | Current evidence and limit |
+| --- | --- |
+| Source selection and XML controls | Configured `Setup.inputPath` is authoritative for scoped CSA binding; conflicting sibling files are not substitutes. Legacy predecessor layouts retain explicit restrictions. Native boolean aliases and effective defaults are parsed before the covered reports are selected. See [CLI scope](cli-compatibility.md) and the [route-specific XML inventory](ore-xml-contract-inventory.md). |
+| Fixed/CPI zero-coupon redemption | [Scoped deterministic original XML](zero-coupon-cpi-redemption.md) supports the fixed-first compounded full redemption and CPI final indexed redemption pair. Fresh pinned ORE present/altered and missing-base-fixing controls matched or refused as appropriate; altered NPV €121,269.508348 (£110,134.872716). Source-path/drift guards and the separate existing CPI/YoY native pricing/direct-risk regression passed. No redemption sensitivity, simulation or XVA parity is claimed. |
+| Paired ActualDate and StickyDate | [Ordinary and saved CCS NoLag](ccs-paired-nolag-saved.md) supports daily 2W agreements, selected multi-active/inactive legal sets, directional EUR thresholds/MTAs and bounded foreign USD cash collateral on EUR books. ActualDate supports four signed payment modes when their required depths are supplied; StickyDate uses frozen-clock NonePay without stored flows. |
+| Variable MPOR and fixed IA/spreads | Selected 1W/2W/3W paired ActualDate, same-currency zero-term weekly schedules. Separately, single EUR daily 2W agreements admit signed fixed IA and directional remuneration spreads. Crossed extended timing, IA/spreads and multiple agreements or options are not implied; nonpaired replay retains daily 2W timing. |
+| Paired term cap/floor and IRS | [Mixed option source](mixed-capfloor-ordinary.md) covers one EUR cash agreement, EUR term cap/floor plus USD IRS, ActualDate BothPay and StickyDate NonePay without signed flows, and scoped long single-strike signed ActualDate. Native short/collar signed-flow defects are refused rather than reproduced. |
+| Ordinary CI native receipts | [Original paired goldens](paired-mpor-native-golden.md) and [extended native goldens](paired-mpor-extended-golden.md): eleven added bounded witnesses, 677 recorded native rows, selected VM/depth/profile coordinates and full summary rows; separate opt-in all-path native comparisons. Known exact-coordinate display differences and the pinned native loader's dropped first aggregation datum remain documented. Ingot saved-cube replay reproduces its financial output without pretending the native loader defect is economic truth; auxiliary re-export remains incomplete. |
+| Resource and performance changes | [Selected credit index](selected-credit-index.md), [paired depth sink](paired-depth-sink.md), [forward Sobol cursor](simulation-kernels.md#forward-source-sobol-cursor). Exact native rank PFE, streamed legal-net output and bounded saved-cube decoding retain full-population semantics. The production source simulation still uses the full parent paths; the opt-in mark-slab proof does not lift either paired million-cell guard. See [performance evidence](performance.md#late-december-scoped-performance). |
+
+Named funding and marginal allocation, arbitrary MPOR calendars, compound
+legal identities, opening balances, dynamic initial margin and future exercise
+are **not** newly supported on paired routes. The original and extended
+goldens are independent evidence for the stated combinations, not all
+possible XML inputs.
 
 ## 10 December source compatibility wave
 

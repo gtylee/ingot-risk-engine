@@ -167,7 +167,7 @@ def build_single_currency_rates_reports(source: Path, root: ET.Element, report: 
     if report.setup_parameters.get("calendarAdjustment"):
         raise ValueError("rates-only MarketRisk does not support calendar overrides")
 
-    par_requested = risk.parameter("parSensitivity", "N").casefold() in {"y", "yes", "1", "true"}
+    par_requested = risk.parameter("parSensitivity", "N") == "Y"
     names = dict(ordinary.reports)
     names.update(raw=risk.parameter("sensitivityOutputFile", "sensitivity.csv"),
                  scenario=risk.parameter("scenarioOutputFile", "scenario.csv"))

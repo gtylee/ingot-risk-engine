@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<TodaysMarket>
+  <Configuration id="default">
+    <DiscountingCurvesId>xois_eur</DiscountingCurvesId>
+    <YieldCurvesId>xois_eur</YieldCurvesId>
+  </Configuration>
+  <Configuration id="xois_eur">
+    <DiscountingCurvesId>xois_eur</DiscountingCurvesId>
+  </Configuration>
+  <DiscountingCurves id="xois_eur">
+    <DiscountingCurve currency="EUR">Yield/EUR/EUR-EONIA</DiscountingCurve>
+  </DiscountingCurves>
+  <ZeroInflationIndexCurves id="default">
+    <ZeroInflationIndexCurve name="EUHICPXT">Inflation/EUHICPXT/EUHICPXT_ZC_Swaps</ZeroInflationIndexCurve>
+  </ZeroInflationIndexCurves>
+  <FxSpots id="default">
+    <FxSpot pair="EURGBP">FX/EUR/GBP</FxSpot>
+  </FxSpots>
+</TodaysMarket>

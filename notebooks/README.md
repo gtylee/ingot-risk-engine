@@ -8,6 +8,10 @@ and credit adjustments. The sample data are included.
 For the XML workflow, start with [01 · Pricing from raw ORE files](01_raw_ore_pricing.ipynb)
 and continue to [02 · Market curves and optionlets](02_market_curves_and_optionlets.ipynb).
 Use the table to choose a topic and check the evidence behind its outputs.
+For current paired source XML/MPOR and replay, read the [CLI contract](../docs/ccs-paired-nolag-saved.md)
+and [native golden evidence](../docs/paired-mpor-extended-golden.md); lesson 11
+is a synthetic mechanics exercise, not that source route. Saved cell outputs
+are historical teaching results, not a fresh release-wide notebook run.
 [Kernel setup and execution](#run-in-fresh-kernels)
 
 | Notebook | Business question and output | Measure and horizon | Evidence status |
@@ -162,6 +166,39 @@ The expanded lesson 19 also runs a 41-trade source-calibrated active collateral/
 ## Evidence labels
 
 **Bounded native acceptance** means a dated native comparison for a specific source and analytic. **Implemented diagnostic** means the mechanics have focused tests or internal repricing checks, without implying ORE parity. **Open acceptance gate** means full source analytics, pathwise simulation, or report parity remains unestablished. MinimalSetup and the other selected originals have since been economically accepted in documented scopes; strict full-source report and stochastic parity is not implied. Outputs saved in an older checkout are historical illustrations, not fresh validation evidence. Keyword-only display edits do not refresh saved output or benchmark timings.
+
+
+## Release 0.3.0 notebook execution (30 December 2026)
+
+All **22 lessons / 226 code cells** executed successfully in separate fresh
+Jupyter kernels against the exact detached source checkpoint
+`a86bc95a0ac22bc4312657e555daa6a14ffcf748` (installed 0.3.0 wheel SHA-256
+`3ea5c12c0c504bea3357bb9032f6dbbc9390d79382c533c98baad024226d9027`). The
+sequential sum of measured kernel execution times was 238.048 s, not a
+performance guarantee. Python 3.12.13 / QuantLib 1.44 / NumPy 2.5.5,
+pandas 3.1.2 / matplotlib 3.11.2 / nbformat 5.11.1 / nbclient 0.11.0 /
+ipykernel 7.4.0 / SciPy 1.18.1 / CPU Torch 2.15.0. Optional raw-input
+lessons 08, 09 and 10 passed using committed input-only archives at ORE
+`bf423b2bfe863914618ff8062a28c58038a0d0ab` and PythonORE
+`e0a484590341c826da75c598647f74d0dd9004b2`; optional AAD lesson 14 and
+SciPy two-factor lesson 22 also passed. No native oracle output was supplied.
+
+That run exposed an output-hygiene issue: lesson 18 rewrote a tracked
+historical benchmark JSON in the isolated checkout despite passing its
+numerical assertions. The correction `cbea6f87d2cfb14930e55f84a39c9dcc0af5d23e`
+changes only the notebook's export handling and a regression test, not the
+engine. Lesson 18 alone was rerun at that exact checkpoint with a fresh kernel
+(19/19 cells, 25.297 s; 0.3.0 wheel SHA-256
+`9371aeca4fd0afe221aa1dc8ced60e88d82ac394af4ef03efa4febb6e9626b39`). Its
+explicit scratch export contained 600 proxy and 960 native LGM replicate rows;
+the historical JSON remained byte-identical (SHA-256
+`62c77b28287739140a97f46de61aeb4eaccf40d4b6e655b035f79ba507f7ee6f`)
+and the checkout remained clean. By default the live receipt now stays in
+`tail_evidence`; set `INGOT_NOTEBOOK_ARTIFACT_DIR` to an explicit external
+folder to export `pfe-tail-means-live.json`. The regression test checks default,
+external, in-checkout and symlink destinations. Saved notebook display outputs
+remain historical; this receipt is fresh execution evidence, not a new
+end-to-end native ORE parity claim.
 
 
 ## Recorded execution evidence (historical clean kernels)

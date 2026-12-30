@@ -17,7 +17,9 @@ from ingot.adapters.original_cli_reports import (
 )
 from ingot.cli import main
 from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
-from ingot.adapters.original_cli_completion import core_analytics_complete
+from ingot.adapters.original_cli_completion import (
+    core_analytics_complete, incomplete_artifact_diagnostic,
+)
 
 
 EXAMPLES = PYTHONORE_ROOT / 'Examples'
@@ -35,6 +37,47 @@ def test_supplemental_only_missing_artifact_does_not_block_core_completion():
                  {"name": "curves", "analytic": "curves", "status": "PARTIAL"},)
     assert core_analytics_complete(("npv", "curves"), artifacts)
     assert not core_analytics_complete(("curves",), artifacts)
+
+
+def test_incomplete_artifact_diagnostic_uses_authoritative_produced_and_deferred_rows():
+    diagnostic = incomplete_artifact_diagnostic((
+        {"name": "baseline", "status": "COMPLETE"},
+        {"name": "computed", "status": "COMPUTED"},
+        {"name": "verified", "status": "VERIFIED"},
+        {"name": "market_calibration", "analytic": "curves", "status": "PARTIAL",
+         "output_files": ("coverage.json", "calibration.csv"),
+         "unavailable_native_outputs": ("calibration.csv",), "blockers": ("missing source objects",)},
+        {"name": "analytic_output:sensitivity/paths.csv", "status": "DEFERRED",
+         "blockers": ("unsupported configuration",)},
+        {"name": "unavailable_additional_results", "status": "UNSUPPORTED",
+         "output_files": ("additional_results.csv",), "blockers": ("not implemented",)},
+        {"name": "unused", "status": "UNSUPPORTED", "requested": False},
+    ), published_report_names=("coverage.json",))
+    assert "market_calibration (curves) (PARTIAL; published: coverage.json; " in diagnostic
+    assert "not produced: calibration.csv; reason: missing source objects" in diagnostic
+    assert "paths.csv (DEFERRED; deferred: paths.csv; reason: unsupported configuration)" in diagnostic
+    assert "unavailable_additional_results (UNSUPPORTED; not produced: additional_results.csv" in diagnostic
+    assert "published: calibration.csv" not in diagnostic
+    assert "published: additional_results.csv" not in diagnostic
+    assert all(name not in diagnostic for name in ("baseline", "computed", "verified", "unused"))
+    published = incomplete_artifact_diagnostic((
+        {"name": "analytic_output:sensitivity/parsensitivity.csv", "status": "PARTIAL"},
+    ), published_report_names=("parsensitivity.csv",))
+    assert "published: parsensitivity.csv" in published
+
+
+def test_incomplete_diagnostic_does_not_use_stale_reports_or_hide_contradictory_computed_rows():
+    diagnostic = incomplete_artifact_diagnostic((
+        {"name": "expected_only", "status": "UNSUPPORTED", "output_files": "stale.csv"},
+        {"name": "computed_without_file", "status": "COMPUTED", "output_files": "missing.csv"},
+        {"name": "deferred_with_published_coverage", "status": "DEFERRED",
+         "output_files": ("coverage.csv", "not_yet.csv"),
+         "deferred_files": "not_yet.csv", "unavailable_native_outputs": "not_yet.csv"},
+    ), published_report_names=("coverage.csv",))
+    assert "expected_only (UNSUPPORTED; not produced: stale.csv)" in diagnostic
+    assert "computed_without_file (COMPUTED; not produced: missing.csv)" in diagnostic
+    assert "published: coverage.csv; deferred: not_yet.csv" in diagnostic
+    assert "not produced: not_yet.csv" not in diagnostic
 
 
 def test_missing_required_analytic_artifact_fails_closed():
@@ -141,7 +184,9 @@ def test_cli_dispatches_and_publishes_prepared_report_generation_once(
     assert len(dispatch_calls) == len(publish_calls) == 1
     manifest = json.loads((tmp_path / "Output/ingot_original_report_manifest.json").read_text())
     assert manifest["core_analytics_complete"] is False
-    assert "Original request remains incomplete" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Original request remains incomplete" in out
+    assert "sensitivity (UNSUPPORTED)" in out
 
 
 def test_cli_reports_incomplete_supplemental_request_without_failing_core(
@@ -168,6 +213,7 @@ def test_cli_reports_incomplete_supplemental_request_without_failing_core(
     assert manifest["complete"] is False
     assert manifest["core_analytics_complete"] is True
     assert "supplemental reports incomplete" in out
+    assert "curves (PARTIAL; reason: curve coverage gap)" in out
 
 
 def test_engine_publishes_prepared_route_once_without_redispatch(tmp_path, monkeypatch):
@@ -187,6 +233,7 @@ def test_engine_publishes_prepared_route_once_without_redispatch(tmp_path, monke
     assert len(dispatch_calls) == 1
     assert manifest["core_analytics_complete"] is False
     assert manifest["published_report_names"] == ("npv.csv", "ingot_original_report_manifest.json")
+    assert "sensitivity (UNSUPPORTED)" in manifest["diagnostic"]
 
 
 def _stage(tmp_path: Path, relative: str) -> Path:
@@ -455,7 +502,18 @@ def test_cli_same_output_path_complete_partial_complete(tmp_path, monkeypatch, c
     assert (output / "xva.csv").read_text() == "CVA\n3\n"
     assert (output / "keep.txt").read_text() == "not owned by INGOT"
     assert "status: complete" in (output / "log.txt").read_text()
-    assert capsys.readouterr().err == ""
+    before_failed_rerun = {path.name: path.read_bytes() for path in output.iterdir()}
+    monkeypatch.setattr(
+        cli_module, "dispatch_ore_capability",
+        lambda *_args, **_kwargs: EngineCapabilityDispatch(
+            "test_capability", EngineCapabilityStatus.INVALID_SUPPORTED,
+            error="rejected before publication"),
+    )
+    assert main([str(source)]) == 255
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == before_failed_rerun
+    captured = capsys.readouterr()
+    assert "rejected before publication" in captured.out
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize(("index", "expected"), (

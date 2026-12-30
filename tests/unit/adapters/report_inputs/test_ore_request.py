@@ -153,3 +153,97 @@ def test_native_boolean_contract_does_not_accept_unproven_case_variants():
     """)
     with pytest.raises(OreReportRequestError, match="pinned ORE boolean token"):
         read_ore_report_request(root).option_contract("sensitivity", "outputJacobi")
+
+
+def _risk_request(active, par):
+    root = ET.fromstring("<ORE><Analytics><Analytic type='sensitivity'/></Analytics></ORE>")
+    node = root.find("./Analytics/Analytic")
+    for name, value in (("active", active), ("parSensitivity", par)):
+        if value is not None:
+            ET.SubElement(node, "Parameter", name=name).text = value
+    return read_ore_report_request(root).by_name["sensitivity"]
+
+
+@pytest.mark.parametrize(("tokens", "enabled"), [
+    (("Y", "YES", "TRUE", "True", "true", "1"), True),
+    (("N", "NO", "FALSE", "False", "false", "0"), False),
+])
+def test_market_risk_switches_share_the_pinned_vocabulary(tokens, enabled):
+    for token in tokens:
+        assert _risk_request(token, None).active is enabled
+        assert _risk_request("Y", token).parameter("parSensitivity") == ("Y" if enabled else "N")
+
+
+@pytest.mark.parametrize("value", ["yes", "y", "no", "n", "tRuE", " Y", "Y ", " \t", "2"])
+def test_market_risk_refuses_invalid_selected_switches(value):
+    for active, par in ((value, "Y"), ("Y", value)):
+        with pytest.raises(OreReportRequestError, match="pinned ORE boolean"):
+            _risk_request(active, par)
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_market_risk_empty_defaults_and_inactive_par(empty):
+    assert not _risk_request(empty, "invalid dormant par").active
+    assert not _risk_request("N", "invalid dormant par").active
+    assert _risk_request("Y", empty).parameter("parSensitivity", "N") == "N"
+
+
+def test_mixed_market_risk_selects_repricer_from_bound_controls(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ingot.adapters.report_inputs import market_risk_cli
+
+    source = tmp_path / "ore.xml"
+    monkeypatch.setattr(market_risk_cli, "audit_market_risk_entrypoint",
+                        lambda source: SimpleNamespace(portfolio_trade_types=(("fx", "FxForward"),)))
+
+    class Selected(Exception):
+        pass
+
+    def combined(source):
+        raise Selected("combined")
+
+    def raw(source):
+        raise Selected("raw")
+
+    monkeypatch.setattr(market_risk_cli, "reprice_combined_market_risk_scope", combined)
+    monkeypatch.setattr(market_risk_cli, "reprice_market_risk_node_scope", raw)
+    for token, route in [(v, "combined") for v in ("Y", "YES", "TRUE", "True", "true", "1")] + [
+            (v, "raw") for v in ("N", "NO", "FALSE", "False", "false", "0")]:
+        source.write_text(f"""<ORE><Analytics><Analytic type="sensitivity">
+            <Parameter name="active">YES</Parameter>
+            <Parameter name="parSensitivity">{token}</Parameter>
+            </Analytic></Analytics></ORE>""")
+        with pytest.raises(Selected, match=route):
+            market_risk_cli.build_market_risk_cli_reports(source)
+
+
+@pytest.mark.parametrize(("active", "par"), [("y", "Y"), ("YES", "yes"), (" Y", "N"), ("Y", "  ")])
+def test_invalid_selected_sensitivity_fails_before_cli_or_python_publication(tmp_path, active, par, capsys):
+    from pathlib import Path
+    import shutil
+
+    from ingot.cli import main
+    from ingot.engine import run
+
+    fixture = Path(__file__).resolve().parents[3] / "fixtures/minimal_eur_swap/Input"
+    source = tmp_path / "Input/ore.xml"
+    shutil.copytree(fixture, source.parent)
+    tree = ET.parse(source)
+    node = ET.SubElement(tree.find("./Analytics"), "Analytic", type="sensitivity")
+    ET.SubElement(node, "Parameter", name="active").text = active
+    ET.SubElement(node, "Parameter", name="parSensitivity").text = par
+    tree.find("./Setup/Parameter[@name='outputPath']").text = "Output"
+    tree.write(source)
+    output = tmp_path / "Output"
+    output.mkdir()
+    previous = {"npv.csv": b"previous price\n",
+                "ingot_original_report_manifest.json": b"previous receipt\n"}
+    for name, payload in previous.items():
+        (output / name).write_bytes(payload)
+
+    assert main([str(source)]) == 255
+    assert "pinned ORE boolean token" in capsys.readouterr().out
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == previous
+    with pytest.raises(ValueError, match="pinned ORE boolean token"):
+        run(source)
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == previous

@@ -2,11 +2,13 @@
 
 ## Start here
 
+[0.3.0 release notes and scope](release-0.3.0.md) · [Historical evidence by revision](current-status.md)
+
 | Goal | Guide |
 | --- | --- |
 | Install INGOT and price a first swap | [First run](../README.md#get-started) · [Release artifacts and optional dependencies](packaging.md) |
 | Price a portfolio or run an XML case | [Native Python API](native-python-api.md) · [XML CLI and report completion](cli-compatibility.md) |
-| Work through an example | [Notebook guide](../notebooks/README.md) |
+| Work through an example | [Standalone example inventory and installed-wheel runner](../examples/README.md) · [Notebook guide](../notebooks/README.md) |
 | Check what has matched native ORE | [Capability matrix, evidence labels and limitations](current-status.md) |
 | Understand or change the engine | [Developer walkthrough](developer-walkthrough.md) · [Architecture](architecture.md) · [Folder ownership](../AGENTS.md) |
 | Check correctness or speed | [Independent validation](validation-infrastructure.md) · [Tests](parallel-unit-tests.md) · [Architecture gate](architecture-gates.md) · [Performance measurements](performance.md) |
@@ -45,6 +47,7 @@ Curve components and source configuration; use the precise named source recipes,
 - [Schedule, payment, and day count conventions](schedule-payment-conventions.md)
 - [Synthetic credit inputs for closeout](credit-curves.md)
 - [Raw SpreadCDS calibration](raw-credit-bootstrap.md)
+- [Run-local selected credit quote index](selected-credit-index.md)
 - [Bounded dual-curve IBOR bootstrap](dual-curve-bootstrap.md)
 - [Bounded futures and basis builders](futures-basis-builders.md)
 - [Fixed/float cross-currency source curve and public report comparison](fixedfloatccs-native-evidence.md)
@@ -102,6 +105,7 @@ Mathematical kernels, clocks, measures and path/curve contracts; some documents 
 - [Scenario-market interface (broader design)](scenario-market-interface.md)
 - [First EUR swap path valuation](scenario-pricing.md)
 - [Domestic measure multicurrency Gaussian kernel](stochastic-multicurrency.md)
+- [Calibrated two-factor Gaussian LGM research](gaussian-lgm2.md)
 - [Stochastic domestic-measure paths](domestic-simulation.md)
 - [CCS revaluation on ORE LGM scenarios](ccs-lgm-conditional-pricing.md)
 - [Original CCS LGM marks checkpoint](ccs-lgm-mark-checkpoint.md)
@@ -121,6 +125,11 @@ Netting, once-only deflation, credit/funding, lifecycle and source-specific XVA 
 - [Discrete cash variation margin and closeout](collateral-mechanics.md)
 - [Trade lifecycle replay](trade-lifecycle.md)
 - [Synthetic lifecycle to MPOR bridge](lifecycle-mpor-adapter.md)
+- [Paired CCS/IRS and mixed option NoLag ordinary and saved replay](ccs-paired-nolag-saved.md)
+- [Original pinned paired MPOR native goldens](paired-mpor-native-golden.md)
+- [Extended MPOR goldens: multiple legal nets, IA/spreads, options](paired-mpor-extended-golden.md)
+- [Native paired mark-depth sink and bounded performance](paired-depth-sink.md)
+- [Signed MPOR flow generation](ccs-mpor-flow-generation-diagnostic.md)
 - [Original Symmetric MPOR CLI report scope](ore-mpor-cli.md)
 - [ORE symmetric MPOR: source-bound predecessor and CVA](ore-mpor-cva-diagnostic.md)
 - [Original ORE MPOR predecessor swap marks](ore-mpor-predecessor.md)
@@ -132,6 +141,9 @@ Netting, once-only deflation, credit/funding, lifecycle and source-specific XVA 
 - [Original Exposure CCS XVA diagnostic](ccs-xva-zero-mpor-diagnostic.md)
 - [Original Exposure CCS CLI publication](ccs-cli-original-publication.md)
 - [Mixed cap/floor and term IRS: common calibrated paths](mixed-capfloor-xva.md)
+- [Equity mixed XVA](equity-mixed-xva.md)
+- [Native mixed bond exposure](native-mixed-bond-exposure.md)
+- [Native CCS composition](native-ccs-composition.md)
 - [Mixed cross-currency and ordinary IRS exposure](mixed-swap-exposure-validation.md)
 - [Exposure source identity and remaining recipe boundaries](exposure-source-generalization.md)
 - [ORE exposure reporting clock and Basel horizon](exposure-report-basel.md)
@@ -141,6 +153,7 @@ Netting, once-only deflation, credit/funding, lifecycle and source-specific XVA 
 ## Market risk and reporting
 
 Risk-factor identities and transformation, scenario revaluation, report coverage and source digests.
+Start with the [route-scoped ORE XML contract inventory](ore-xml-contract-inventory.md).
 Physical P-measure loss-tail risk is a separate native workflow from Q-measure XVA and the ORE XML MarketRisk sensitivity reports.
 
 - [Exact physical-market VaR/ES, including flat normal optionlets, and adaptive tail repricing](market-risk-tail.md)

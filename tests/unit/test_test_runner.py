@@ -133,4 +133,5 @@ def test_module_warning_summary_keeps_outcome_counts_and_exit_status(
     assert result["outcome_tests"] == sum(outcomes.values())
     assert result["warning_count"] == warnings
     assert result["returncode"] == status
+    assert result["pytest_returncode"] == returncode
     assert summary in Path(result["log"]).read_text()
