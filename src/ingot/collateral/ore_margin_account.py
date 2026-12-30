@@ -77,12 +77,10 @@ def replay_margin_account(
             if not np.any(amount):
                 continue
             pay = offset if calculation_type in {"NoLag", immediate_mode} else offset + lag
-            if pay == offset:
-                pending += amount
-                vm += amount
-                pending -= amount
-                record(offset, amount != 0.)
-                continue
+            # Native updateMarginCall only queues the transfer, even with
+            # zero lag. The next event processes it on its original pay date
+            # and updates that history row. If this is the final event the
+            # transfer instead remains pending and closeAccount discards it.
             amounts, present = queue.get(pay, (np.zeros(paths), np.zeros(paths, dtype=bool)))
             amounts += amount
             present |= amount != 0.

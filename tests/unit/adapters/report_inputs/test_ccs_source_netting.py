@@ -32,7 +32,8 @@ def source(tmp_path, monkeypatch):
         "c": ("counterparty-y", "third"), "d": ("counterparty-x", "first"),
     })
     monkeypatch.setattr(adapter, "compile_exposure_swap_portfolio", lambda assembly: book)
-    assembly = SimpleNamespace(entrypoint=entrypoint, report_request=SimpleNamespace(base_currency="GBP"))
+    assembly = SimpleNamespace(entrypoint=entrypoint, product_types=("Swap",),
+                               report_request=SimpleNamespace(base_currency="GBP"))
     return assembly, book, definitions
 
 

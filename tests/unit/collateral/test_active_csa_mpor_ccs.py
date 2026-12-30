@@ -332,3 +332,18 @@ def test_foreign_csa_opening_balance_can_survive_a_below_mta_fx_topup():
         result = replay_margin_account(terms, marks, fx, np.zeros_like(marks),
                                        np.array([0, 1]), 1, calculation_type="NoLag")
         assert result[1, 0] == future
+
+
+def test_immediate_weekly_vm_is_not_settled_after_the_last_margin_event():
+    from ingot.collateral.ore_margin_account import replay_margin_account
+
+    terms = NettingSetTerms("A", "EUR", "EUR-EONIA", 0., 0., 0., 0.,
+                           0., "FIXED", "1W", "1W", "1W", 7, 0., 0., ("EUR",))
+    marks = np.array([[100.], [200.], [0.], [0.]])
+    settled = replay_margin_account(
+        terms, marks, np.ones_like(marks), np.zeros_like(marks),
+        np.array([0, 7, 14, 15]), 14, calculation_type="NoLag")
+    # Day 7's call settles retroactively at the next event, on day 14.
+    # Day 14's return call never sees another margin update, so the account
+    # retains the balance until closeAccount writes zero on day 15.
+    np.testing.assert_array_equal(settled[:, 0], [100., 200., 200., 0.])

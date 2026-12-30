@@ -11,6 +11,7 @@ import numpy as np
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import ExposureCCSLgmRun
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio
+from ingot.adapters.scenario_inputs.exposure_paired_option_book import ExposurePairedOptionBook
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.array_storage import NativeStoredFloat32Array
 from ingot.exposure.kernels import DiscountedMarkCube
@@ -79,7 +80,7 @@ class NativeMporFlowDepths:
 
 def build_ccs_mpor_flow_depths(
     assembly: ExposureMarketAssembly, run: ExposureCCSLgmRun,
-    book: ExposureSwapPortfolio, cube: DiscountedMarkCube,
+    book: ExposureSwapPortfolio | ExposurePairedOptionBook, cube: DiscountedMarkCube,
 ) -> NativeMporFlowDepths:
     """Compute the native signed future depths on existing source paths."""
     market = run.pricing_market
@@ -106,18 +107,23 @@ def build_ccs_mpor_flow_depths(
 
     samples = len(market.paths.path_ids)
     grouped = defaultdict(lambda: np.zeros(samples))
-    bindings = source_bound_ccs_path_bindings(assembly, run, book.cross_currency)
-    evaluator = CcsPathCashflows(bindings)
-    rates, fx = evaluator.backfilled_rates(), evaluator.backfilled_fx()
-    for contract in bindings.book.contracts:
-        for payment, kind, flow in _flows(contract):
-            row = payment_row(payment)
-            if row is not None:
-                # Swap::build appends principal-exchange legs separately.
-                # Combine opposite reset exchanges within that actual leg
-                # before splitting signs; never net with its coupon leg.
-                key = contract.trade_id, row, flow.leg_no, flow.currency, kind
-                grouped[key] += evaluator.flow_amount(flow, kind, dates[row], rates, fx)
+    if isinstance(book, ExposurePairedOptionBook):
+        from ingot.adapters.scenario_inputs.exposure_paired_option_flows import option_flow_groups
+        for key, amount in option_flow_groups(assembly, market, book.capfloor, dates, payment_row):
+            grouped[key] += amount
+    else:
+        bindings = source_bound_ccs_path_bindings(assembly, run, book.cross_currency)
+        evaluator = CcsPathCashflows(bindings)
+        rates, fx = evaluator.backfilled_rates(), evaluator.backfilled_fx()
+        for contract in bindings.book.contracts:
+            for payment, kind, flow in _flows(contract):
+                row = payment_row(payment)
+                if row is not None:
+                    # Swap::build appends principal-exchange legs separately.
+                    # Combine opposite reset exchanges within that actual leg
+                    # before splitting signs; never net with its coupon leg.
+                    key = contract.trade_id, row, flow.leg_no, flow.currency, kind
+                    grouped[key] += evaluator.flow_amount(flow, kind, dates[row], rates, fx)
     if book.ordinary is not None:
         src = book.ordinary
         active = tuple(f for f in src.cashflows if f.index is not None and f.pay_date > assembly.asof)

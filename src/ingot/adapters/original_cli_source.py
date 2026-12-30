@@ -143,3 +143,24 @@ def _active_analytics(root: ET.Element) -> tuple[str, ...]:
     from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 
     return tuple(read_ore_report_request(root).active_by_name)
+
+
+def paired_option_capability(products, analytics, source, root, *, paths=None):
+    """Select the common paired MPOR transport only for term option/IRS."""
+    if (products != {"capfloor", "swap"} or root.findtext(
+            "./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']") != "NoLag"):
+        return None
+    from ingot.adapters.product_inputs.exposure_trade_partition import (
+        ExposureTradeKind, classify_exposure_trade_kind,
+    )
+    from ingot.adapters.product_inputs.exposure_capfloor_terms import contains_overnight_capfloor
+    portfolio = _portfolio_root(source, root, paths=paths)
+    if (portfolio is None or contains_overnight_capfloor(portfolio)
+            or {classify_exposure_trade_kind(t) for t in portfolio.findall("./Trade")}
+               != {ExposureTradeKind.CAPFLOOR, ExposureTradeKind.TERM_SWAP}):
+        return None
+    if analytics == {"xva"} and root.find("./Analytics/Analytic[@type='simulation']") is not None:
+        return "exposure_ccs_saved_xva"
+    if analytics in ({"npv", "simulation", "xva"}, {"npv", "cashflow", "simulation", "xva"}):
+        return "exposure_ccs_original"
+    return None

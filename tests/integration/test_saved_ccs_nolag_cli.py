@@ -73,7 +73,7 @@ def test_saved_ccs_paired_closeout_and_gap_reports(tmp_path, root, variant, expe
             config = ET.parse(simulation)
             config.find("./Parameters/CloseOutLag").text = "1W"
             config.write(simulation)
-            diagnostic = "bound paired two-week closeout grid"
+            diagnostic = "bound paired closeout grid"
         refused = subprocess.run(cli, cwd=case, capture_output=True, text=True, timeout=90)
         assert refused.returncode == 255 and diagnostic in refused.stdout
         assert snapshots == {name: (output / name).read_bytes() for name in snapshots}

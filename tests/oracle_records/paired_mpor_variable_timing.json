@@ -1,0 +1,533 @@
+{
+  "native_revision": "bf423b2bfe863914618ff8062a28c58038a0d0ab",
+  "native_binary_sha256": "4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4",
+  "case_notes": "BothPay pinned source with only CSA period/frequencies, simulation CloseOutLag, XVA mporCashFlowMode and logMask=127 changed. Values recorded from native ordinary run, not native replay.",
+  "cases": {
+    "1W": {
+      "input_sha256": {
+        "book.xml": "909a5853be0a8159b0f1653bb7bc1d7a667a5e334f2738ded332c91d3ad4a2fa",
+        "netting.xml": "a3aac725d182159fb695463eaf840e4c26c3464b3e3a81fd0dbc1b58fc207c2d",
+        "pilot.xml": "410135750384416f30008997950902843cd1d1ac755e077f35b2f05cada4e6ae",
+        "simulation_ccs.xml": "d7387747d025bba6847d532c22551ef66b6b6748aa14037d89a8277fb2e28986"
+      },
+      "xva": [
+        {
+          "#TradeId": "",
+          "NettingSetId": "CPTY_A",
+          "CVA": "9558.46",
+          "DVA": "2902.52",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "0.00",
+          "MVA": "0.00",
+          "OurKVACCR": "0.00",
+          "TheirKVACCR": "0.00",
+          "OurKVACVA": "0.00",
+          "TheirKVACVA": "0.00",
+          "CollateralFloor": "8550.80",
+          "AllocatedCVA": "9558.46",
+          "AllocatedDVA": "2902.52",
+          "AllocationMethod": "None",
+          "BaselEPE": "1323331.92",
+          "BaselEEPE": "14975655.62"
+        },
+        {
+          "#TradeId": "Funding-EUR-Hedge",
+          "NettingSetId": "CPTY_A",
+          "CVA": "3904.76",
+          "DVA": "8018.10",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "#N/A",
+          "MVA": "#N/A",
+          "OurKVACCR": "#N/A",
+          "TheirKVACCR": "#N/A",
+          "OurKVACVA": "#N/A",
+          "TheirKVACVA": "#N/A",
+          "CollateralFloor": "#N/A",
+          "AllocatedCVA": "0.00",
+          "AllocatedDVA": "0.00",
+          "AllocationMethod": "None",
+          "BaselEPE": "24862.04",
+          "BaselEEPE": "28843.38"
+        },
+        {
+          "#TradeId": "Funding-NonReset",
+          "NettingSetId": "CPTY_A",
+          "CVA": "6.67",
+          "DVA": "147.79",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "#N/A",
+          "MVA": "#N/A",
+          "OurKVACCR": "#N/A",
+          "TheirKVACCR": "#N/A",
+          "OurKVACVA": "#N/A",
+          "TheirKVACVA": "#N/A",
+          "CollateralFloor": "#N/A",
+          "AllocatedCVA": "0.00",
+          "AllocatedDVA": "0.00",
+          "AllocationMethod": "None",
+          "BaselEPE": "13088.87",
+          "BaselEEPE": "13088.87"
+        },
+        {
+          "#TradeId": "Funding-Reset",
+          "NettingSetId": "CPTY_A",
+          "CVA": "7847.63",
+          "DVA": "1417.46",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "#N/A",
+          "MVA": "#N/A",
+          "OurKVACCR": "#N/A",
+          "TheirKVACCR": "#N/A",
+          "OurKVACVA": "#N/A",
+          "TheirKVACVA": "#N/A",
+          "CollateralFloor": "#N/A",
+          "AllocatedCVA": "0.00",
+          "AllocatedDVA": "0.00",
+          "AllocationMethod": "None",
+          "BaselEPE": "418341.24",
+          "BaselEEPE": "463578.98"
+        }
+      ],
+      "vm": {
+        "0": [
+          104730.02,
+          206930.69,
+          473.05,
+          272411.39
+        ],
+        "1": [
+          110820.84,
+          181887.64,
+          37978.84,
+          644096.11
+        ],
+        "36": [
+          121087.25,
+          471191.4,
+          -313910.61,
+          360355.47
+        ],
+        "58": [
+          -12933.83,
+          257986.19,
+          -372176.5,
+          162571.97
+        ],
+        "70": [
+          -17666.7,
+          76255.02,
+          -153923.28,
+          -4062.12
+        ],
+        "71": [
+          -17670.49,
+          76315.21,
+          -153867.76,
+          -4063.19
+        ],
+        "72": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "73": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "profile": {
+        "1": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2016-03-07",
+          "Time": "0.084699",
+          "EPE": "14977828.00",
+          "ENE": "0.00",
+          "PFE": "15027042.32",
+          "ExpectedCollateral": "146136.29",
+          "BaselEE": "14975655.62",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "14975655.62",
+          "TimeWeightedBaselEEPE": "14975655.62"
+        },
+        "2": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2016-04-05",
+          "Time": "0.163934",
+          "EPE": "19369.11",
+          "ENE": "94167.39",
+          "PFE": "77476.43",
+          "ExpectedCollateral": "243695.86",
+          "BaselEE": "19362.65",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "7746780.69",
+          "TimeWeightedBaselEEPE": "14975655.62"
+        },
+        "37": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2019-03-05",
+          "Time": "3.076974",
+          "EPE": "70740.20",
+          "ENE": "16986.28",
+          "PFE": "225836.87",
+          "ExpectedCollateral": "159680.88",
+          "BaselEE": "70070.42",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "466458.61",
+          "TimeWeightedBaselEEPE": "14975655.62"
+        },
+        "59": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2021-01-05",
+          "Time": "4.915330",
+          "EPE": "473974.81",
+          "ENE": "71865.33",
+          "PFE": "1459245.53",
+          "ExpectedCollateral": "8861.96",
+          "BaselEE": "469721.16",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "322881.19",
+          "TimeWeightedBaselEEPE": "14975655.62"
+        },
+        "71": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-01-05",
+          "Time": "5.915330",
+          "EPE": "1119.87",
+          "ENE": "0.86",
+          "PFE": "2938.86",
+          "ExpectedCollateral": "-24849.27",
+          "BaselEE": "1114.80",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "269232.16",
+          "TimeWeightedBaselEEPE": "14975655.62"
+        },
+        "72": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-02-07",
+          "Time": "6.005741",
+          "EPE": "43900.36",
+          "ENE": "19078.80",
+          "PFE": "153867.76",
+          "ExpectedCollateral": "-24821.56",
+          "BaselEE": "43720.89",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "265837.29",
+          "TimeWeightedBaselEEPE": "14975655.62"
+        },
+        "73": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-03-07",
+          "Time": "6.082454",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00",
+          "BaselEE": "0.00",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "0.00",
+          "TimeWeightedBaselEEPE": "0.00"
+        },
+        "74": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-04-05",
+          "Time": "6.161906",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00",
+          "BaselEE": "0.00",
+          "BaselEEE": "14975655.62",
+          "TimeWeightedBaselEPE": "0.00",
+          "TimeWeightedBaselEEPE": "0.00"
+        }
+      },
+      "profile_length": 243
+    },
+    "3W": {
+      "input_sha256": {
+        "book.xml": "909a5853be0a8159b0f1653bb7bc1d7a667a5e334f2738ded332c91d3ad4a2fa",
+        "netting.xml": "d7b417610a05c91cba7f45e31bf94d6cac9625feaa319875647a554be6e61852",
+        "pilot.xml": "7e85512bc1026e10303494c1a3af41f6732431c09270cd61271c4a92de64660d",
+        "simulation_ccs.xml": "d27d52c29b454bcd99f8a87954cc90322c8356ed65c62b81a145eafd7cb6760c"
+      },
+      "xva": [
+        {
+          "#TradeId": "",
+          "NettingSetId": "CPTY_A",
+          "CVA": "1050.49",
+          "DVA": "3017.97",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "0.00",
+          "MVA": "0.00",
+          "OurKVACCR": "0.00",
+          "TheirKVACCR": "0.00",
+          "OurKVACVA": "0.00",
+          "TheirKVACVA": "0.00",
+          "CollateralFloor": "4255.88",
+          "AllocatedCVA": "1050.49",
+          "AllocatedDVA": "3017.97",
+          "AllocationMethod": "None",
+          "BaselEPE": "45314.45",
+          "BaselEEPE": "80605.31"
+        },
+        {
+          "#TradeId": "Funding-EUR-Hedge",
+          "NettingSetId": "CPTY_A",
+          "CVA": "4241.89",
+          "DVA": "6941.74",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "#N/A",
+          "MVA": "#N/A",
+          "OurKVACCR": "#N/A",
+          "TheirKVACCR": "#N/A",
+          "OurKVACVA": "#N/A",
+          "TheirKVACVA": "#N/A",
+          "CollateralFloor": "#N/A",
+          "AllocatedCVA": "0.00",
+          "AllocatedDVA": "0.00",
+          "AllocationMethod": "None",
+          "BaselEPE": "19283.09",
+          "BaselEEPE": "25623.12"
+        },
+        {
+          "#TradeId": "Funding-NonReset",
+          "NettingSetId": "CPTY_A",
+          "CVA": "6.67",
+          "DVA": "147.79",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "#N/A",
+          "MVA": "#N/A",
+          "OurKVACCR": "#N/A",
+          "TheirKVACCR": "#N/A",
+          "OurKVACVA": "#N/A",
+          "TheirKVACVA": "#N/A",
+          "CollateralFloor": "#N/A",
+          "AllocatedCVA": "0.00",
+          "AllocatedDVA": "0.00",
+          "AllocationMethod": "None",
+          "BaselEPE": "13088.87",
+          "BaselEEPE": "13088.87"
+        },
+        {
+          "#TradeId": "Funding-Reset",
+          "NettingSetId": "CPTY_A",
+          "CVA": "7654.87",
+          "DVA": "1016.24",
+          "FBA": "0.00",
+          "FCA": "0.00",
+          "FBAexOwnSP": "0.00",
+          "FCAexOwnSP": "0.00",
+          "FBAexAllSP": "0.00",
+          "FCAexAllSP": "0.00",
+          "COLVA": "#N/A",
+          "MVA": "#N/A",
+          "OurKVACCR": "#N/A",
+          "TheirKVACCR": "#N/A",
+          "OurKVACVA": "#N/A",
+          "TheirKVACVA": "#N/A",
+          "CollateralFloor": "#N/A",
+          "AllocatedCVA": "0.00",
+          "AllocatedDVA": "0.00",
+          "AllocationMethod": "None",
+          "BaselEPE": "401730.75",
+          "BaselEEPE": "446572.20"
+        }
+      ],
+      "vm": {
+        "0": [
+          104730.02,
+          115067.49,
+          120868.06,
+          325519.78
+        ],
+        "1": [
+          110820.84,
+          87859.74,
+          266861.19,
+          655413.59
+        ],
+        "36": [
+          121186.06,
+          365009.3,
+          -49497.82,
+          819731.29
+        ],
+        "58": [
+          40778.62,
+          203477.44,
+          -42333.24,
+          1421980.31
+        ],
+        "70": [
+          -17524.67,
+          57767.61,
+          -112229.67,
+          32936.35
+        ],
+        "71": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "72": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "73": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "profile": {
+        "1": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2016-03-07",
+          "Time": "0.084699",
+          "EPE": "0.00",
+          "ENE": "151236.80",
+          "PFE": "0.00",
+          "ExpectedCollateral": "166546.34",
+          "BaselEE": "0.00",
+          "BaselEEE": "0.00",
+          "TimeWeightedBaselEPE": "0.00",
+          "TimeWeightedBaselEEPE": "0.00"
+        },
+        "2": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2016-04-05",
+          "Time": "0.163934",
+          "EPE": "12772.95",
+          "ENE": "94442.48",
+          "PFE": "51091.80",
+          "ExpectedCollateral": "280238.84",
+          "BaselEE": "12768.69",
+          "BaselEEE": "12768.69",
+          "TimeWeightedBaselEPE": "6171.54",
+          "TimeWeightedBaselEEPE": "6171.54"
+        },
+        "37": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2019-03-05",
+          "Time": "3.076974",
+          "EPE": "39396.96",
+          "ENE": "40407.21",
+          "PFE": "119896.87",
+          "ExpectedCollateral": "314107.21",
+          "BaselEE": "39023.94",
+          "BaselEEE": "189746.58",
+          "TimeWeightedBaselEPE": "38387.25",
+          "TimeWeightedBaselEEPE": "141916.22"
+        },
+        "59": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2021-01-05",
+          "Time": "4.915330",
+          "EPE": "65000.29",
+          "ENE": "26651.63",
+          "PFE": "256062.10",
+          "ExpectedCollateral": "405975.78",
+          "BaselEE": "64416.94",
+          "BaselEEE": "189746.58",
+          "TimeWeightedBaselEPE": "35392.91",
+          "TimeWeightedBaselEEPE": "159804.99"
+        },
+        "71": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-01-05",
+          "Time": "5.915330",
+          "EPE": "18.00",
+          "ENE": "69.47",
+          "PFE": "49.39",
+          "ExpectedCollateral": "-9762.59",
+          "BaselEE": "17.92",
+          "BaselEEE": "189746.58",
+          "TimeWeightedBaselEPE": "30080.42",
+          "TimeWeightedBaselEEPE": "164866.69"
+        },
+        "72": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-02-07",
+          "Time": "6.005741",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00",
+          "BaselEE": "0.00",
+          "BaselEEE": "189746.58",
+          "TimeWeightedBaselEPE": "29627.59",
+          "TimeWeightedBaselEEPE": "165241.23"
+        },
+        "73": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-03-07",
+          "Time": "6.082454",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00",
+          "BaselEE": "0.00",
+          "BaselEEE": "189746.58",
+          "TimeWeightedBaselEPE": "0.00",
+          "TimeWeightedBaselEEPE": "0.00"
+        },
+        "74": {
+          "#NettingSet": "CPTY_A",
+          "Date": "2022-04-05",
+          "Time": "6.161906",
+          "EPE": "0.00",
+          "ENE": "0.00",
+          "PFE": "0.00",
+          "ExpectedCollateral": "0.00",
+          "BaselEE": "0.00",
+          "BaselEEE": "189746.58",
+          "TimeWeightedBaselEPE": "0.00",
+          "TimeWeightedBaselEEPE": "0.00"
+        }
+      },
+      "profile_length": 243
+    }
+  }
+}

@@ -24,11 +24,18 @@ still use default-date marks.
   The native post-collateral net cube is depth one in all scoped variants.
 
 The adapter verifies the source/transport regular-grid dates, samples, calendar, day counter, mode,
-positive two-week lag and depth layout. The scope is one active daily bilateral
-cash agreement with two-week MPOR, zero IA and remuneration spreads, and no
+positive supported weekly lag and depth layout. The original scope is one active
+daily bilateral cash agreement with two-week MPOR, zero IA and remuneration spreads, and no
 funding or additional stored depths. ActualDate extends the zero-term
 same-currency scope to directional thresholds and MTAs for EUR reporting with
-EUR or USD collateral. StickyDate retains the original narrower scope. Malformed binding and unsupported requests fail before report
+EUR or USD collateral. Variable timing is separately bounded to paired ActualDate NoLag, same-currency,
+zero threshold, MTA, IA and spread agreements: 1W/2W/3W MPOR and 1D/1W/2W
+call and post periods no longer than the legal MPOR. The paired CloseOutLag must
+match the agreement MPOR and the stored generator metadata; this is an Ingot
+support boundary, not a claim that ORE forbids every alternative combination.
+Stored-default saved replay (Symmetric or either Asymmetric mode) retains its
+original daily 2W timing scope.
+StickyDate retains the original narrower scope. Malformed binding and unsupported requests fail before report
 publication; the input cube files are never overwritten. Native auxiliary
 reports and scenario cube re-export remain deferred and the manifest
 continues to report partial completion for saved-cube replay.
@@ -59,8 +66,8 @@ raw native transports remains responsible for keeping them together.
 The ordinary `python -m ingot Input/pilot.xml` command now prices the bounded
 paired case and publishes the supported XVA reports in one run, without
 writing and reloading transport files. It requires active NPV, simulation and
-XVA analytics, NumPy, a uniform two-week NoLag grid, and one daily
-bilateral cash CSA. ActualDate admits nonzero directional thresholds and MTAs
+XVA analytics, NumPy, a uniform supported weekly NoLag grid, and one bilateral
+cash CSA. ActualDate admits nonzero directional thresholds and MTAs at the original daily 2W timing
 with EUR reporting and EUR or USD cash collateral. Other reporting currencies
 and StickyDate retain the same-currency, zero-threshold and zero-MTA scope.
 BothPay can omit stored
@@ -200,7 +207,8 @@ An explicitly active CSA still needs a currency, a remuneration index and
 eligible collateral currencies. Missing or empty optional economic terms now
 take native defaults: bilateral; zero thresholds, minimum transfer amounts,
 and remuneration spreads; 2W MPOR; 1D calls and posts; zero fixed independent
-amount. This does not change support for other CSA schedules or currencies.
+amount. The separately documented variable timing scope requires explicit
+validated periods; no new collateral currency support follows from these defaults.
 Nonempty malformed, non-finite or disallowed negative amounts are rejected.
 
 The pinned native differential preserves NPV, exposure cubes and ordinary XVA
@@ -216,3 +224,66 @@ The first EUR-EONIA fixing re-exports as zero instead of −0.00270964135;
 the first floor increment falls by 36.0554, fully explaining the total.
 The XML change neither emulates that native loader behaviour nor changes
 any collateral calculation.
+
+### Nonzero fixed IA and directional remuneration spreads
+
+The bounded **EUR reporting / EUR daily cash CSA / ActualDate / 2W NoLag**
+route accepts signed fixed independent amounts and directional remuneration
+spreads. The existing ORE-coordinate account replay already applies the fixed
+IA before the directional threshold and MTA decision (pinned native
+`collatexposurehelper.cpp`, `creditSupportAmount`). The account accrues using
+the rate minus the corresponding spread by the collateral balance's sign
+(`collateralaccount.cpp`, `updateAccountBalance`). The independent COLVA and
+floor increments use the actual settled balance, the default-date index and
+numeraire, and the index day counter
+(`nettedexposurecalculator.cpp`, COLVA/floor loop).
+
+The native tests use directional EUR thresholds and MTAs and both collateral
+balance signs. Compared with the zero-IA BothPay control (€3,196.64 CVA,
+€3,168.49 DVA), +€175,000 IA under BothPay produces €1,471.04 CVA and
+€8,303.42 DVA. −€225,000 IA under NonePay (stored signed payments) produces
+€8,001.28 CVA and €124.00 DVA. Directional pay/receive spreads of 8%/3%
+under WePay produce €3,204.60 CVA, €3,235.36 DVA, €254,871.12 COLVA and
+€332,687.46 collateral floor. Combined +€175,000 IA and 1%/6%
+pay/receive spreads under TheyPay produce €1,507.98 CVA, €8,296.01 DVA,
+−€97,501.84 COLVA and −€16,722.22 collateral floor; the signed side
+amounts are preserved.
+
+Every pathwise VM cell is compared to the native trace at half-cent
+precision, and report identities and XVA/NPV and exposure amounts are exact.
+The directional-spread cumulative collateral-floor side report at
+2021-12-06 differs by one final display unit (332523.7651 vs native
+332523.7652). The test permits an absolute 0.0001 solely in that cumulative
+floor cell; interval amounts and all other columns remain exact.
+Ingot's saved-cube consumer must reproduce Ingot's ordinary report bytes
+exactly. The separate native saved-cube process was not rerun for this witness.
+Other currencies, StickyDate and stored-default-date (nonpaired) modes
+with IA/spreads remain outside this bounded extension.
+
+### Variable MPOR and weekly margin schedules
+
+Two independent ordinary CLI witnesses (pinned ORE `bf423b2`, 242 monthly
+valuation dates, four paths, seed 137, EUR cash, zero thresholds/MTA/IA/spreads):
+
+| CloseOutLag and CSA MPOR | Call / Post | Cashflows | CVA | DVA |
+|---|---|---|---:|---:|
+| 1W | 1W / 1W | WePay | 9,558.46 | 2,902.52 |
+| 3W | 1W / 2W | NonePay | 1,050.49 | 3,017.97 |
+
+All nine financial reports and NPV match native (raw cube compared by row,
+not trade ordering); 968 settled VM cells per case match to the native log
+cent, both ordinary and replay of Ingot's own transport. Replay using native
+producer cubes also matches the nine ordinary native reports. Changing the
+call/post schedule to daily on the same saved marks produces a materially
+different VM path; changing only the CSA MPOR is refused without replacing
+the previous reports or input transports.
+
+The weekly case exposes an event-ordering edge: a NoLag call at the last
+margin event is still pending until the next account update. If no update
+occurs before the account closes, ORE discards the pending call and retains
+the accrued account amount at the final eligible history date. Eagerly
+settling it zeroed the 2022-02-07 profile row and incorrectly reduced CVA by
+22.43 and DVA by 15.77. The account now uses the same queue for immediate and
+future transfers. The checked-in native timing record binds all modified XML
+hashes and selected path/date VM and profile coordinates; it runs without
+the native executable in ordinary CI. The live oracle checks every VM cell.

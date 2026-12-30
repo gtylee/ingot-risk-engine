@@ -21,7 +21,6 @@ from ingot.adapters.report_inputs.exposure_ccs_saved_policy import (
 )
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import source_netting_contract
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import gap_cashflows_from_signed_depths
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube
 from ingot.ore_definitions.simulation_artifacts import (
@@ -134,12 +133,15 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory, *, paths: OreRunPat
     contract = source_netting_contract(assembly, saved_cube_consumer=True)
     configured = ET.parse(assembly.simulation_source.path).getroot()
     policy = resolve_saved_ccs_replay_policy(configured, p, flow_flag, assembly.asof, contract)
+    from ingot.adapters.scenario_inputs.exposure_paired_option_book import ExposurePairedOptionBook
+    from ingot.adapters.scenario_inputs.exposure_paired_option_flows import require_paired_option_flow_scope
+    if isinstance(contract.book, ExposurePairedOptionBook) and policy.store_flows:
+        require_paired_option_flow_scope(contract.book)
     output = report_output_directory(source, root=root, paths=paths)
     saved = _bind_cubes(output, p, assembly, contract.book, policy)
     lineage = read_saved_ccs_lineage(output, dict(zip(
         (path.name for path in saved.paths), saved.digests, strict=True)))
-    gap = gap_cashflows_from_signed_depths(saved.inputs.flows, policy.payment) if policy.applies_gap_flows else None
-    reports = render_ccs_mpor_reports(assembly, contract, saved.inputs, policy, gap)
+    reports = render_ccs_mpor_reports(assembly, contract, saved.inputs, policy)
     input_paths, digests = saved.paths, saved.digests
     input_names = tuple(path.name for path in input_paths)
     if set(map(str.casefold, input_names)) & set(map(str.casefold, reports)):
@@ -151,7 +153,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory, *, paths: OreRunPat
         raise UnsupportedInputError("CCS XVA inputs changed during aggregation")
     return bundle_factory(
         CAPABILITY, source, ("xva",), reports, False,
-        ("active daily cash CSA; " if contract.active_terms else "inactive CSA; ")
+        ("active cash CSA; " if contract.active_terms else "inactive CSA; ")
         + (f"paired {policy.mpor_mode}/NoLag; " if policy.paired else "")
         + "CCS XVA from saved native cubes; no simulated paths",
         ({"name": "xva", "analytic": "xva", "requested": True, "status": "COMPLETE",

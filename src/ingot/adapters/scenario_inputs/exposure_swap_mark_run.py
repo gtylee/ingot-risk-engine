@@ -96,8 +96,8 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
         raise UnsupportedInputError("paired CCS marks require a StickyDate two-week grid")
     if paired_actual_date:
         if (closeout is None or closeout.mode != "ActualDate"
-                or (closeout.lag.amount, closeout.lag.unit) != (2, "W")):
-            raise UnsupportedInputError("paired CCS marks require an ActualDate two-week grid")
+                or closeout.lag.unit != "W" or closeout.lag.amount not in (1, 2, 3)):
+            raise UnsupportedInputError("paired CCS marks require a supported ActualDate weekly grid")
         # ActualDate advances market evaluation and fixes coupons at all
         # simulated union-grid dates, including closeouts. StickyDate uses
         # a separate frozen-clock pricer and cannot take this route.
