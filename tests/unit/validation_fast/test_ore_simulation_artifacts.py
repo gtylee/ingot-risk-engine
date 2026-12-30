@@ -345,3 +345,136 @@ def test_aggregation_stream_rejects_each_size_limit(tmp_path, monkeypatch):
     path.write_bytes(compressed)
     with pytest.raises(ValueError, match="decompressed size limit"):
         read_ore_aggregation_scenario_data(path)
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_npv_stream_preserves_unicode_crlf_and_signed_sparse_depths(tmp_path, monkeypatch, compress):
+    from ingot.ore_definitions import simulation_artifacts
+
+    # Split every multibyte character and CRLF across decoder chunks, and
+    # retain the old splitlines handling (including Unicode separators).
+    monkeypatch.setattr(simulation_artifacts, "_ARTIFACT_CHUNK_BYTES", 1)
+    lines = _npv_lines(["0,1,0,0,-2.5", "0,1,0,1,3.25", "0,1,0,2,11",
+                        "0,1,0,3,-7", "0,1,1,1,-1.5"])
+    lines[4] = "# depth      : 4"
+    lines[9] = "# Trade€"
+    lines[11] = "# storeFlows : true"
+    text = "\r\n".join(lines).replace("0,1,0,2,11\r\n", "0,1,0,2,11\u2028")
+    path = tmp_path / "cube.csv.gz"
+    encoded = text.encode("utf-8")
+    path.write_bytes(gzip.compress(encoded) if compress else encoded)
+    # Transport must stream, not slurp the compressed/native file.
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("eager wire read"))
+    cube = read_ore_npv_cube(path)
+    assert cube.ids == ("Trade€",)
+    assert cube.scenario_generator_xml == lines[10].removeprefix("# scenGenDta : ")
+    assert cube.store_flows is True and cube.depth == 4
+    assert cube.t0_values.tolist() == [1.25]
+    assert cube.values.tolist() == [[[[-2.5, 3.25, 11., -7.], [0., -1.5, 0., 0.]]]]
+    assert cube.data_rows == 6
+    assert not cube.values.flags.writeable and not cube.t0_values.flags.writeable
+
+
+@pytest.mark.parametrize("compress", [False, True])
+@pytest.mark.parametrize("ending", ["", "\n", "\n\n"])
+def test_npv_stream_keeps_eager_final_line_semantics(tmp_path, compress, ending):
+    # The original splitlines -> join -> StringIO accepts a single final blank
+    # logical line. Two blanks create an empty CSV row and still fail below.
+    path = tmp_path / "cube"
+    encoded = ("\n".join(_npv_lines()) + ending).encode("utf-8")
+    path.write_bytes(gzip.compress(encoded) if compress else encoded)
+    assert read_ore_npv_cube(path).data_rows == 2
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_npv_stream_rejects_blank_row_and_reports_csv_row_number(tmp_path, compress):
+    path = tmp_path / "cube"
+    encoded = ("\n".join(_npv_lines()) + "\n\n\n").encode()
+    path.write_bytes(gzip.compress(encoded) if compress else encoded)
+    with pytest.raises(ValueError, match="row 3 must have five fields"):
+        read_ore_npv_cube(path)
+
+
+@pytest.mark.parametrize("compress", [False, True])
+@pytest.mark.parametrize(("rows", "message"), [
+    (["0,1,0,1,2.5"], "row 2 id or depth is out of range"),
+    (["0,1,0,-1,2.5"], "row 2 index must be a non-negative integer"),
+    (["0,1,0,0,2.5", "0,1,0,0,3.5"], "strictly ordered"),
+    (["0,1,1,0,2.5", "0,1,0,0,3.5"], "strictly ordered"),
+    (["0,1,0,0,nan"], "row 2 value is nonfinite"),
+    (["0,1,0,0,not_a_number"], "row 2 value is invalid"),
+])
+def test_npv_stream_rejects_malformed_and_unordered_rows(tmp_path, compress, rows, message):
+    path = tmp_path / "cube"
+    (_write_gzip if compress else _write_plain)(path, _npv_lines(rows))
+    with pytest.raises(ValueError, match=message):
+        read_ore_npv_cube(path)
+
+
+def test_npv_stream_rejects_corrupt_gzip_trailer_and_invalid_utf8(tmp_path, monkeypatch):
+    from ingot.ore_definitions import simulation_artifacts
+    monkeypatch.setattr(simulation_artifacts, "_ARTIFACT_CHUNK_BYTES", 3)
+    path = tmp_path / "cube"
+    valid = gzip.compress(("\n".join(_npv_lines()) + "\n").encode())
+    for payload in (valid[:-2], valid[:-8] + bytes(8), valid + b"garbage"):
+        path.write_bytes(payload)
+        with pytest.raises(ValueError, match="gzip payload is invalid"):
+            read_ore_npv_cube(path)
+    invalid_text = ("\n".join(_npv_lines()) + "\n").encode() + b"\xff"
+    path.write_bytes(invalid_text)
+    with pytest.raises(ValueError, match="native ORE text is invalid"):
+        read_ore_npv_cube(path)
+
+
+def test_npv_stream_rejects_resource_bounds(tmp_path, monkeypatch):
+    from ingot.ore_definitions import simulation_artifacts
+
+    text = ("\n".join(_npv_lines()) + "\n").encode()
+    path = tmp_path / "cube"
+    compressed = gzip.compress(text)
+    assert len(compressed) < len(text)
+    monkeypatch.setattr(simulation_artifacts, "_MAX_DECOMPRESSED_BYTES", len(text) - 1)
+    path.write_bytes(text)
+    with pytest.raises(ValueError, match="file exceeds the size limit"):
+        read_ore_npv_cube(path)
+    path.write_bytes(compressed)
+    with pytest.raises(ValueError, match="decompressed size limit"):
+        read_ore_npv_cube(path)
+    monkeypatch.setattr(simulation_artifacts, "_MAX_DECOMPRESSED_BYTES", len(text))
+    assert read_ore_npv_cube(path).data_rows == 2
+    monkeypatch.setattr(simulation_artifacts, "_MAX_CELLS", 1)
+    with pytest.raises(ValueError, match="dimensions exceed"):
+        read_ore_npv_cube(path)
+
+
+def test_npv_stream_rejects_missing_t0_and_duplicate_metadata(tmp_path):
+    path = tmp_path / "cube"
+    lines = _npv_lines()
+    _write_gzip(path, [line for line in lines if not line.startswith("0,0,0,0,")])
+    with pytest.raises(ValueError, match="missing its per-id t0"):
+        read_ore_npv_cube(path)
+    lines.insert(11, lines[10])
+    _write_gzip(path, lines)
+    with pytest.raises(ValueError, match="duplicate scenario-generator metadata"):
+        read_ore_npv_cube(path)
+
+
+def test_saved_cube_digest_streams_exact_compressed_input_and_retains_cap(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from ingot.adapters.report_inputs import exposure_ccs_saved_cli
+    from ingot.errors import UnsupportedInputError
+
+    path = tmp_path / "cube"
+    payload = bytes(range(256)) * 10000  # more than one hash chunk
+    path.write_bytes(payload)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("eager source digest read"))
+    monkeypatch.setattr(exposure_ccs_saved_cli, "_SIZE_LIMIT", len(payload))
+    assert exposure_ccs_saved_cli._digest(path) == sha256(payload).hexdigest()
+    path_alias = tmp_path / "alias"
+    path_alias.symlink_to(path)
+    with pytest.raises(UnsupportedInputError, match="regular bounded"):
+        exposure_ccs_saved_cli._digest(path_alias)
+    monkeypatch.setattr(exposure_ccs_saved_cli, "_SIZE_LIMIT", len(payload) - 1)
+    with pytest.raises(UnsupportedInputError, match="regular bounded"):
+        exposure_ccs_saved_cli._digest(path)
