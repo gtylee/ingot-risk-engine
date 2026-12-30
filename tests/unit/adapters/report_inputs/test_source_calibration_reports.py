@@ -109,16 +109,22 @@ def test_source_coverage_report_uses_original_native_ledger_schema():
                 assert float(a) == pytest.approx(float(b), abs=1e-6, rel=0.0)
 
 
-def test_lowercase_active_calibration_not_silently_ignored(tmp_path):
+@pytest.mark.parametrize(("setup", "diagnostic"), [
+    ("<Setup/>", "missing curveConfigFile"),
+    ("", "one ORE Setup block is required"),
+])
+def test_lowercase_active_calibration_not_silently_ignored(tmp_path, setup, diagnostic):
     source = tmp_path / "ore.xml"
-    source.write_text("""
-    <ORE><Analytics><Analytic type="curves"><Parameter name="active"> y </Parameter>
+    source.write_text(f"""
+    <ORE>{setup}<Analytics><Analytic type="curves"><Parameter name="active"> y </Parameter>
     <Parameter name="outputTodaysMarketCalibration">y</Parameter>
     </Analytic></Analytics></ORE>
     """)
     # No raw market files were supplied; this is an active requested report,
     # not an unrequested route that can quietly return None.
-    with pytest.raises(ValueError, match="missing curveConfigFile"):
+    # An absent Setup cannot bind input and output directories; with a
+    # present Setup, absence of the market source remains the diagnostic.
+    with pytest.raises(ValueError, match=diagnostic):
         build_requested_source_calibration_reports(source)
 
 

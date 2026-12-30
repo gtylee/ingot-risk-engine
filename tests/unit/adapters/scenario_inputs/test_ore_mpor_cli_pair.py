@@ -109,8 +109,18 @@ def test_public_cli_rejects_consumer_at_par_trade_policy(tmp_path):
     folder = root / "ExposureWithCollateral/Input"
     producer, consumer = folder / "ore.xml", folder / "ore_mpor.xml"
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[4] / "src"))
-    producer_run = subprocess.run(
+    # ORE binds Setup.inputPath and Setup.outputPath relative to the
+    # launch directory, not to ore.xml. From Examples/ the specified
+    # Input/ does not contain this case's portfolio or simulation XML.
+    wrong_launch = subprocess.run(
         [sys.executable, "-m", "ingot", str(producer)], cwd=root,
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert wrong_launch.returncode != 0
+    assert not (root / "Output").exists()
+    assert not (folder.parent / "Output").exists()
+    producer_run = subprocess.run(
+        [sys.executable, "-m", "ingot", str(producer)], cwd=folder.parent,
         env=env, capture_output=True, text=True, check=False,
     )
     assert producer_run.returncode == 0, producer_run.stdout + producer_run.stderr
@@ -124,7 +134,7 @@ def test_public_cli_rejects_consumer_at_par_trade_policy(tmp_path):
     node.text = "N"
     ET.ElementTree(consumer_root).write(consumer, encoding="utf-8", xml_declaration=True)
     consumer_run = subprocess.run(
-        [sys.executable, "-m", "ingot", str(consumer)], cwd=root,
+        [sys.executable, "-m", "ingot", str(consumer)], cwd=folder.parent,
         env=env, capture_output=True, text=True, check=False,
     )
     manifest = json.loads((folder.parent / "Output/nocollateral/ingot_original_report_manifest.json").read_text())
