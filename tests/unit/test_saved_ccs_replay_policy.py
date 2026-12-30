@@ -68,14 +68,44 @@ def test_inactive_replay_keeps_default_layout_without_a_calculation_type():
                                         "N", date(2016, 2, 5), contract)
 
 
-def test_regular_allows_directional_terms_but_paired_requires_zero_threshold():
-    root, contract = _case(overrides={"threshold_receive": 12.0})
+def test_regular_and_paired_actual_date_allow_directional_eur_terms():
+    terms = {"threshold_pay": 100_000, "threshold_receive": 250_000,
+             "minimum_transfer_amount_pay": 15_000, "minimum_transfer_amount_receive": 30_000}
+    root, contract = _case(overrides=terms)
     params = {"baseCurrency": "EUR", "calculationType": "AsymmetricCVA", "mporCashFlowMode": "WePay"}
     policy = resolve_saved_ccs_replay_policy(root, params, "Y", date(2016, 2, 5), contract)
-    assert policy.payment is MporCashFlowMode.WE_PAY
-    with pytest.raises(UnsupportedInputError, match="zero thresholds"):
-        resolve_saved_ccs_replay_policy(root, params | {"calculationType": "NoLag"},
-                                        "Y", date(2016, 2, 5), contract)
+    assert policy.payment is MporCashFlowMode.WE_PAY and not policy.paired
+    root, contract = _case(lag="2W", overrides=terms)
+    paired = resolve_saved_ccs_replay_policy(
+        root, params | {"calculationType": "NoLag", "mporCashFlowMode": "BothPay"},
+        "Y", date(2016, 2, 5), contract)
+    assert paired.paired and paired.depth == 4 and paired.applies_gap_flows
+    assert paired.payment is MporCashFlowMode.BOTH_PAY
+
+
+@pytest.mark.parametrize("terms", [
+    {"threshold_pay": 100_000}, {"threshold_receive": 250_000},
+    {"minimum_transfer_amount_pay": 15_000}, {"minimum_transfer_amount_receive": 30_000},
+    {"currency": "USD"},
+])
+def test_paired_sticky_date_retains_same_currency_zero_term_guard(terms):
+    root, contract = _case(mode="StickyDate", lag="2W", overrides=terms)
+    with pytest.raises(UnsupportedInputError, match="requires ActualDate"):
+        resolve_saved_ccs_replay_policy(
+            root, {"baseCurrency": "EUR", "calculationType": "NoLag"},
+            "N", date(2016, 2, 5), contract)
+
+
+def test_paired_actual_date_allows_usd_cash_but_rejects_unverified_currency():
+    params = {"baseCurrency": "EUR", "calculationType": "NoLag"}
+    root, contract = _case(lag="2W", overrides={
+        "currency": "USD", "minimum_transfer_amount_pay": 250_000,
+        "minimum_transfer_amount_receive": 250_000})
+    policy = resolve_saved_ccs_replay_policy(root, params, "N", date(2016, 2, 5), contract)
+    assert policy.paired and policy.currency == "EUR" and policy.applies_gap_flows
+    root, contract = _case(lag="2W", overrides={"currency": "GBP"})
+    with pytest.raises(UnsupportedInputError, match="EUR or USD CSA"):
+        resolve_saved_ccs_replay_policy(root, params, "N", date(2016, 2, 5), contract)
 
 
 def test_stored_grid_must_match_typed_source_clock_dates_and_lag():

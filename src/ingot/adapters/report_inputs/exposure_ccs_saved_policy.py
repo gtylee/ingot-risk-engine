@@ -112,11 +112,16 @@ def resolve_saved_ccs_replay_policy(
                 or any((terms.independent_amount_held,
                         terms.remuneration_spread_pay, terms.remuneration_spread_receive))):
             raise UnsupportedInputError("active CSA is not supported outside single daily two-week cash settlement")
-        if calculation_type == "NoLag" and (terms.currency != currency or any((
-                terms.threshold_pay, terms.threshold_receive,
-                terms.minimum_transfer_amount_pay, terms.minimum_transfer_amount_receive))):
-            raise UnsupportedInputError(
-                "paired NoLag replay requires same-currency CSA and zero thresholds and minimum transfers")
+        if calculation_type == "NoLag":
+            nonzero_terms = any((terms.threshold_pay, terms.threshold_receive,
+                                 terms.minimum_transfer_amount_pay,
+                                 terms.minimum_transfer_amount_receive))
+            extended = terms.currency != currency or nonzero_terms
+            if extended and (mpor_mode != "ActualDate" or currency != "EUR"
+                             or terms.currency not in {"EUR", "USD"}):
+                raise UnsupportedInputError(
+                    "paired NoLag with foreign collateral or nonzero thresholds/MTAs "
+                    "requires ActualDate with EUR reporting and an EUR or USD CSA")
     elif flow_flag == "Y" or {"calculationType", "MporMode", "mporCashFlowMode"} & params.keys():
         raise UnsupportedInputError("saved CCS collateral controls require an active agreement")
 

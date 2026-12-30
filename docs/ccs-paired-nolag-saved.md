@@ -24,10 +24,11 @@ still use default-date marks.
   The native post-collateral net cube is depth one in all scoped variants.
 
 The adapter verifies the source/transport regular-grid dates, samples, calendar, day counter, mode,
-positive two-week lag and depth layout. Only one active daily bilateral
-same-currency EUR cash agreement with two-week MPOR, zero thresholds, MTA,
-IA or remuneration spreads, and no funding or additional stored depths is in
-scope. Malformed binding and unsupported requests fail before report
+positive two-week lag and depth layout. The scope is one active daily bilateral
+cash agreement with two-week MPOR, zero IA and remuneration spreads, and no
+funding or additional stored depths. ActualDate extends the zero-term
+same-currency scope to directional thresholds and MTAs for EUR reporting with
+EUR or USD collateral. StickyDate retains the original narrower scope. Malformed binding and unsupported requests fail before report
 publication; the input cube files are never overwritten. Native auxiliary
 reports and scenario cube re-export remain deferred and the manifest
 continues to report partial completion for saved-cube replay.
@@ -59,7 +60,10 @@ The ordinary `python -m ingot Input/pilot.xml` command now prices the bounded
 paired case and publishes the supported XVA reports in one run, without
 writing and reloading transport files. It requires active NPV, simulation and
 XVA analytics, NumPy, a uniform two-week NoLag grid, and one daily
-same-currency cash CSA with zero thresholds and MTA. BothPay can omit stored
+bilateral cash CSA. ActualDate admits nonzero directional thresholds and MTAs
+with EUR reporting and EUR or USD cash collateral. Other reporting currencies
+and StickyDate retain the same-currency, zero-threshold and zero-MTA scope.
+BothPay can omit stored
 flows under ActualDate; with `storeFlows=Y`, all four native ActualDate
 payment modes use signed depths. StickyDate accepts NonePay without stored
 flows and uses instrument-specific frozen-clock closeout pricing. The source
@@ -99,6 +103,19 @@ replay carries forward the producer receipt for the generated pair. It also comp
 BothPay, NonePay, WePay and TheyPay with nonzero signed principal flows.
 A 25-week-grid holdout leaves the original three trades intact and witnesses
 nonzero flows in all three trades, including coupons and FX resets.
+
+## Directional and foreign collateral witness
+
+The opt-in `test_source_ccs_paired_collateral.py` compares the ordinary CLI
+and pinned ORE on the same three-trade, four-path ActualDate/BothPay book.
+It checks every future settled VM cell against ORE's two-decimal account
+trace, then compares NPV and the nine XVA reports (raw cube grouped by trade).
+EUR thresholds/MTA and foreign USD/FedFunds are separate controlled changes
+against EUR and USD zero-term controls. The USD nonzero-MTA case makes the
+non-unit FX opening seed difference visible in the first future row; the
+opening `ExpectedCollateral` column is not a settled account balance.
+The directional EUR and high-MTA USD cases also exercise saved replay.
+These witnesses do not extend StickyDate, IA, spreads, or other FX pairs.
 
 ## Native differential
 
