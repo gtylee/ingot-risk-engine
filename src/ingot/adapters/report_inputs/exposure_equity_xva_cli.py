@@ -17,7 +17,7 @@ from ingot.reports.publication import report_filename
 
 
 def _controls(entrypoint, assembly):
-    controls = read_linear_xva_source_controls(entrypoint)
+    controls = read_linear_xva_source_controls(entrypoint, paths=getattr(assembly, "run_paths", None))
     params = controls.params
     active = assembly.report_request.active_by_name
     if (not equity_xva_analytics(active)

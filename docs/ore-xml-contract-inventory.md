@@ -18,8 +18,16 @@ present on disk. Negative evidence is never a blanket capability claim.
 **Ingot evidence.** See [scoped, machine-readable observations](evidence/ore-xml-contracts.json).
 Each has a route, selector and evidence: parse, consumption, numerical comparison
 or intentional refusal. Everything else is *unassessed*, not unsupported. The
-main inventory deliberately does not propagate a passing family-level example to
-every parameter combination, engine or report. Existing [original example
+generator now joins exact analytic/group and parameter keys to route-scoped
+evidence IDs. A key may have multiple contrasting selectors: applied on one
+value, inert in a controlled mutation, refused on another. A missing
+route/key association is unassessed; a reader accepting an XML token is not
+a pricing claim. Nested CSA and simulation-schema selectors remain in the
+catalogue even when absent from the top-level parameter census.
+The catalogue records its Ingot baseline, pinned upstream Git blob identities
+and distinct ordinary, saved replay, and typed-policy routes. The generator
+verifies those identities and attaches no catalogue evidence to a different
+ORE revision. Existing [original example
 coverage](ore-example-coverage.md) measures a different thing.
 
 **First repair.** The public definitions reader no longer rejects the obsolete

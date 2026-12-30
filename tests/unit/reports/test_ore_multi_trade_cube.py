@@ -258,3 +258,59 @@ def test_cube_output_selection_never_sums_unrequested_net(monkeypatch):
     monkeypatch.setattr(ore_cube, "_stored_matrix", unexpected)
     assert ore_cube.stream_ore_cube_reports(
         cube, assignments, raw_requested=False, net_requested=False) == (None, None)
+
+
+@pytest.mark.parametrize("native_ties", [False, True])
+@pytest.mark.parametrize("path_count", [1, 3])
+def test_direct_net_cube_preserves_old_singleton_reduction_and_snapshots(
+        native_ties, path_count, monkeypatch):
+    from types import SimpleNamespace
+    from ingot.reports import ore_cube
+
+    # Cancellation stresses the original trade-axis summation order. Include
+    # signed zeros, half ties, overridden active and inactive signed-gap rows,
+    # and one ordinary summed default net.
+    ids = tuple(f"trade-{i}" for i in range(34))
+    labels = ("active",)*32 + ("inactive", "ordinary")
+    paths = tuple(range(path_count))
+    dates = (date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1))
+    identity = ScenarioIdentity("net", "GBP", "GBP", "LGM", dates[0],
+                                "ACT/365F", paths)
+    values = np.arange(len(ids)*path_count*len(dates), dtype=np.float32).reshape(
+        len(ids), path_count, len(dates))
+    values[:, :, 0] = np.array([1e20, 1., -1e20, 3.]*8 + [2., 3.],
+                               dtype=np.float32)[:, None]
+    cube = DiscountedMarkCube(ids, dates, values, "GBP", "ACT/365F", paths, identity)
+    assignments = NettingAssignments(ids, labels)
+    active = np.resize(np.array([-0.0, .03125, -0.03125, -0.00001]), (2, path_count))
+    inactive = np.resize(np.array([100_000_031.25, -30.5, -0.0]), (2, path_count))
+    replacements = {"active": active, "inactive": inactive}
+    nets = tuple(sorted(set(labels)))
+    old_rows = []
+    for label in nets:
+        row = np.sum(values[[i for i, n in enumerate(labels) if n == label]],
+                     axis=0, dtype=float).astype(np.float32)
+        if label in replacements:
+            row[:, 1:] = replacements[label].T
+        old_rows.append(row)
+    old_cube = DiscountedMarkCube(nets, dates, np.stack(old_rows), "GBP", "ACT/365F",
+                                  paths, identity)
+    _, old = ore_cube.stream_ore_cube_reports(
+        old_cube, NettingAssignments(nets, nets), native_ties=native_ties,
+        raw_requested=False, future_depth_by_id={"active": 1, "inactive": 0, "ordinary": 0})
+    expected = b"".join(old.iter_bytes())
+
+    sums = []
+    original = ore_cube.np.sum
+    def track(array, *args, **kwargs):
+        sums.append(array.shape)
+        return original(array, *args, **kwargs)
+    monkeypatch.setattr(ore_cube.np, "sum", track)
+    candidate = ore_cube.stream_ore_net_cube_with_collateral(
+        cube, assignments, {"active": SimpleNamespace(stored_exposure=active)},
+        inactive_future={"inactive": inactive}, closeout_depth=True, native_ties=native_ties)
+    assert sums == [(32, path_count, 2), (1, path_count, 2), (1, path_count, 3)]
+    active[:] = -999
+    inactive[:] = 999
+    assert b"".join(candidate.iter_bytes()) == expected
+    assert b"".join(candidate.iter_bytes()) == expected

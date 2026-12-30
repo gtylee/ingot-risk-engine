@@ -50,6 +50,7 @@ from ingot.calibration.lgm.types import CalibrationResult
 from ingot.calibration.minimal_setup.fx_fit import GaussianFxCalibrationFit
 from ingot.collateral.ore_request_types import OreSymmetricMporRequest
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 from ingot.scenario_pricing.lgm_market import LgmCurveBinding, LgmScenarioMarket
 from ingot.simulation import LGMParams
 from ingot.simulation.cross_asset_lgm import FxLgmFactor
@@ -155,10 +156,11 @@ def _raw_source_files(producer: Path, consumer: Path, files: Mapping[str, Path],
         "./Analytics/Analytic[@type='xva']/Parameter[@name='csaFile']")
     if len(csa_refs) != 1 or not (csa_refs[0].text or "").strip():
         raise UnsupportedInputError("MPOR consumer must select exactly one CSA source file")
-    csa_path = (consumer.parent / (csa_refs[0].text or "").strip()).resolve()
-    if csa_path.is_symlink() or not csa_path.is_file():
-        raise UnsupportedInputError("MPOR consumer CSA source is not a regular file")
-    result["consumerNettingFile"] = csa_path
+    csa = bind_ore_csa_source(consumer, consumer_root, (csa_refs[0].text or "").strip(),
+                              label="MPOR consumer CSA source")
+    if csa.sha256 != dict(lineage.source_sha256)["consumer_netting_xml"]:
+        raise UnsupportedInputError("MPOR consumer CSA source changed after request binding")
+    result["consumerNettingFile"] = csa.path
     if not lineage.market_source_lineage_sha256:
         raise UnsupportedInputError("MPOR producer market source hashes are incomplete")
     return result

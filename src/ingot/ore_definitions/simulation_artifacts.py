@@ -8,10 +8,9 @@ import math
 import re
 import struct
 import zlib
-from io import BytesIO
 from dataclasses import dataclass
 from datetime import date
-from io import StringIO
+from itertools import chain, islice
 from pathlib import Path
 from typing import BinaryIO, Iterator
 from xml.etree import ElementTree as ET
@@ -50,30 +49,6 @@ class OreAggregationScenarioData:
     data_rows: int
 
 
-def _read_artifact_lines(path: Path, artifact: str, native_text_header: bytes) -> list[str]:
-    path = Path(path)
-    if path.stat().st_size > _MAX_DECOMPRESSED_BYTES:
-        raise ValueError(f"{artifact} file exceeds the size limit")
-    raw = path.read_bytes()
-    if raw.startswith(b"\x1f\x8b"):
-        try:
-            with gzip.GzipFile(fileobj=BytesIO(raw), mode="rb") as stream:
-                payload = stream.read(_MAX_DECOMPRESSED_BYTES + 1)
-            if len(payload) > _MAX_DECOMPRESSED_BYTES:
-                raise ValueError(f"{artifact} exceeds the decompressed size limit")
-            text = payload.decode("utf-8")
-        except (OSError, EOFError, UnicodeError, zlib.error) as exc:
-            raise ValueError(f"{artifact} gzip payload is invalid") from exc
-    else:
-        if not raw.startswith(native_text_header):
-            raise ValueError(f"{artifact} is neither gzip nor native ORE text")
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeError as exc:
-            raise ValueError(f"{artifact} native ORE text is invalid") from exc
-    return text.splitlines()
-
-
 def _metadata(line: str, prefix: str, artifact: str) -> str:
     if not line.startswith(prefix):
         raise ValueError(f"{artifact} metadata line does not start with {prefix!r}")
@@ -104,61 +79,79 @@ def _float32_from_serialized(value: str, parsed: float) -> float | None:
 
 
 def read_ore_npv_cube(path: Path) -> OreNpvCube:
-    """Read ORE's metadata-plus-sparse-value cube (gzip or native text)."""
-    lines = _read_artifact_lines(
-        path, "ORE NPVCube", b"# asof       : ")
-    if len(lines) < 13:
+    """Read ORE's sparse text cube without materializing its wire payload."""
+    stream = _stream_artifact_lines(Path(path), "ORE NPVCube", b"# asof       : ")
+    try:
+        return _read_npv_lines(stream)
+    finally:
+        stream.close()
+
+
+def _read_npv_lines(lines: Iterator[str]) -> OreNpvCube:
+    artifact = "ORE NPVCube"
+    # The predecessor checked a minimum of 13 logical lines before parsing
+    # any metadata. Retain that truncation diagnostic with a bounded prefix.
+    prefix = tuple(islice(lines, 13))
+    if len(prefix) < 13:
         raise ValueError("ORE NPVCube is truncated before its data section")
-    cursor = 0
-    asof_raw = _metadata(lines[cursor], "# asof       : ", "ORE NPVCube")
-    cursor += 1
-    num_ids = _positive_int(_metadata(lines[cursor], "# numIds     : ", "ORE NPVCube"), "numIds")
-    cursor += 1
-    num_dates = _positive_int(_metadata(lines[cursor], "# numDates   : ", "ORE NPVCube"), "numDates")
-    cursor += 1
-    samples = _positive_int(_metadata(lines[cursor], "# samples    : ", "ORE NPVCube"), "samples")
-    cursor += 1
-    depth = _positive_int(_metadata(lines[cursor], "# depth      : ", "ORE NPVCube"), "depth")
-    cursor += 1
-    precision = _metadata(lines[cursor], "# usesDblPrc : ", "ORE NPVCube")
+    lines = chain(prefix, lines)
+    asof_raw = _metadata(next(lines), "# asof       : ", artifact)
+    num_ids = _positive_int(_metadata(next(lines), "# numIds     : ", artifact), "numIds")
+    num_dates = _positive_int(_metadata(next(lines), "# numDates   : ", artifact), "numDates")
+    samples = _positive_int(_metadata(next(lines), "# samples    : ", artifact), "samples")
+    depth = _positive_int(_metadata(next(lines), "# depth      : ", artifact), "depth")
+    precision = _metadata(next(lines), "# usesDblPrc : ", artifact)
     if precision not in {"true", "false"}:
         raise ValueError("ORE NPVCube usesDblPrc must be true or false")
     uses_double = precision == "true"
-    cursor += 1
-    if lines[cursor] != "# dates      : ":
+    # Guard the declared dimensions before walking potentially huge metadata
+    # and before allocating arrays. This is the same bounded cell contract.
+    cells = num_ids * num_dates * samples * depth
+    if cells > _MAX_CELLS:
+        raise ValueError("ORE NPVCube dimensions exceed this validator's bounded memory contract")
+    if next(lines) != "# dates      : ":
         raise ValueError("ORE NPVCube dates metadata is missing")
-    cursor += 1
-    if cursor + num_dates > len(lines):
-        raise ValueError("ORE NPVCube date metadata is truncated")
+    dates_list: list[date] = []
     try:
         asof = date.fromisoformat(asof_raw)
-        dates = tuple(date.fromisoformat(lines[cursor + i][2:]) for i in range(num_dates)
-                      if lines[cursor + i].startswith("# "))
-    except (ValueError, IndexError) as exc:
+    except ValueError as exc:
         raise ValueError("ORE NPVCube asof or date list is invalid") from exc
+    for _ in range(num_dates):
+        line = next(lines, None)
+        if line is None:
+            raise ValueError("ORE NPVCube date metadata is truncated")
+        if line.startswith("# "):
+            try:
+                dates_list.append(date.fromisoformat(line[2:]))
+            except ValueError as exc:
+                raise ValueError("ORE NPVCube asof or date list is invalid") from exc
+    dates = tuple(dates_list)
     if len(dates) != num_dates or dates[0] <= asof or any(
             right <= left for left, right in zip(dates, dates[1:])):
         raise ValueError("ORE NPVCube dates must be unique, ordered, and after asof")
-    cursor += num_dates
-    if cursor >= len(lines):
+    ids_header = next(lines, None)
+    if ids_header is None:
         raise ValueError("ORE NPVCube id metadata is missing")
-    if lines[cursor] != "# ids        : ":
+    if ids_header != "# ids        : ":
         raise ValueError("ORE NPVCube ids metadata is missing")
-    cursor += 1
-    if cursor + num_ids > len(lines):
-        raise ValueError("ORE NPVCube id metadata is truncated")
-    ids = tuple(lines[cursor + i][2:] for i in range(num_ids)
-                if lines[cursor + i].startswith("# "))
+    ids_list: list[str] = []
+    for _ in range(num_ids):
+        line = next(lines, None)
+        if line is None:
+            raise ValueError("ORE NPVCube id metadata is truncated")
+        if line.startswith("# "):
+            ids_list.append(line[2:])
+    ids = tuple(ids_list)
     if (len(ids) != num_ids or any(not value for value in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError("ORE NPVCube ids are missing or duplicated")
-    cursor += num_ids
 
     scenario_generator_xml: str | None = None
     store_flows: bool | None = None
     store_credit_state_npvs: int | None = None
-    while cursor < len(lines) and lines[cursor] != _CUBE_HEADER:
-        line = lines[cursor]
+    for line in lines:
+        if line == _CUBE_HEADER:
+            break
         if line.startswith("# scenGenDta : "):
             if scenario_generator_xml is not None:
                 raise ValueError("ORE NPVCube has duplicate scenario-generator metadata")
@@ -183,21 +176,15 @@ def read_ore_npv_cube(path: Path) -> OreNpvCube:
                 line[len("# storeCrSt  : "):], "storeCrSt")
         else:
             raise ValueError("ORE NPVCube contains unsupported metadata")
-        cursor += 1
-    if cursor >= len(lines) or lines[cursor] != _CUBE_HEADER:
+    else:
         raise ValueError("ORE NPVCube data header is missing")
-    cursor += 1
 
-    cells = num_ids * num_dates * samples * depth
-    if cells > _MAX_CELLS:
-        raise ValueError("ORE NPVCube dimensions exceed this validator's bounded memory contract")
     values = np.zeros((num_ids, num_dates, samples, depth), dtype=np.float64)
-    seen = np.zeros((num_ids, num_dates, samples, depth), dtype=bool)
     t0_values = np.zeros(num_ids, dtype=np.float64)
     t0_seen = np.zeros(num_ids, dtype=bool)
     previous: tuple[int, int, int, int] | None = None
     rows = 0
-    reader = csv.reader(StringIO("\n".join(lines[cursor:]), newline=""))
+    reader = csv.reader(_normalize_csv_lines(lines, ignore_final_empty=True))
     for row_number, row in enumerate(reader, start=1):
         if len(row) != 5:
             raise ValueError(f"ORE NPVCube row {row_number} must have five fields")
@@ -232,10 +219,9 @@ def read_ore_npv_cube(path: Path) -> OreNpvCube:
         else:
             if d > num_dates or sample >= samples or value == 0.0:
                 raise ValueError(f"ORE NPVCube row {row_number} date, sample, or sparse value is invalid")
-            if seen[i, d - 1, sample, level]:
-                raise ValueError("ORE NPVCube contains duplicate future data keys")
+            # Strict increasing data keys already prove that no sparse
+            # future coordinate occurs twice; no dense seen mask is needed.
             values[i, d - 1, sample, level] = value
-            seen[i, d - 1, sample, level] = True
         rows += 1
     if rows < num_ids or not t0_seen.all():
         raise ValueError("ORE NPVCube is missing its per-id t0 rows")
@@ -302,13 +288,16 @@ def _stream_artifact_lines(path: Path, artifact: str, header: bytes) -> Iterator
                 raise ValueError(f"{artifact} native ORE text is invalid") from exc
 
 
-def _normalize_csv_lines(lines: Iterator[str]) -> Iterator[str]:
-    """Join logical lines lazily; preserve the original final-line semantics."""
+def _normalize_csv_lines(lines: Iterator[str], *, ignore_final_empty: bool = False) -> Iterator[str]:
+    """Join logical lines lazily without changing the aggregation reader."""
     previous = next(lines, None)
     for line in lines:
         yield previous + "\n"
         previous = line
-    if previous is not None:
+    # An empty final splitline contributes no data after joining with
+    # newlines. In particular a single trailing blank is not an extra CSV
+    # row in the historical StringIO("\n".join(...)) reader.
+    if previous is not None and (previous or not ignore_final_empty):
         yield previous
 
 

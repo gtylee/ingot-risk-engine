@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import _period
-from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
+from ingot.adapters.market_inputs.credit_quote_index import CreditQuoteIndex
 from ingot.conventions.daycounts import day_counter
 from ingot.credit.term_structures import build_loglinear_benchmark_curve
 from ingot.market_types import ResolvedMarketRole
@@ -43,7 +43,7 @@ def _enabled(node: ET.Element) -> bool:
 def build_benchmark_series(
     node: ET.Element, *, currency: str, curve_id: str, asof: date,
     grid: tuple[tuple[str, date], ...], yields: Mapping[str, ql.YieldTermStructure],
-    pricing_role: ResolvedMarketRole, market_data: bytes,
+    pricing_role: ResolvedMarketRole, market_quotes: CreditQuoteIndex,
 ) -> tuple[float, ...]:
     """Build the ORE Benchmark survival curve from selected yield curves."""
     allowed = {"CurveId", "CurveDescription", "Currency", "Type", "DayCounter", "RecoveryRate",
@@ -96,7 +96,7 @@ def build_benchmark_series(
     recovery = 0.0
     recovery_key = (node.findtext("RecoveryRate") or "").strip()
     if recovery_key:
-        recovery = read_credit_quotes(market_data, {recovery_key}, asof)[recovery_key]
+        recovery = market_quotes.read({recovery_key})[recovery_key]
         if not 0 <= recovery < 1:
             raise _BenchmarkSourceError("Benchmark recovery is outside [0, 1)")
     extrapolate = _enabled(node)

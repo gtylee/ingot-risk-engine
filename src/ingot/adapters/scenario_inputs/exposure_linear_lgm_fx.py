@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.ore_run_paths import assembly_run_paths
 from ingot.adapters.report_inputs.exposure_fx_forward import (
     populate_exposure_fx_forward_additional_results,
 )
@@ -30,12 +31,14 @@ def price_exposure_lgm_fx(run: ExposureLinearCalibratedRun):
     if set(assembly.product_types) != {"FxForward", "FxOption"}:
         raise UnsupportedInputError("FX market engine requires the selected FX product portfolio")
     files = assembly.source_files
+    paths = assembly_run_paths(assembly)
     request = RunRequest(
         ValuationContext(assembly.asof, market.measure_currency), (),
-        assembly.entrypoint.parent, assembly.entrypoint.parent.parent / "Output",
+        paths.input_dir, paths.output_dir,
         files["marketDataFile"], files["fixingDataFile"], files["curveConfigFile"],
         files["conventionsFile"], files["marketConfigFile"],
         assembly.roles["pricing"].selector.selected_configuration, {},
+        ore_file=assembly.entrypoint, source_files=files,
     )
     forwards, _ = _validate_source_portfolio(request)
     options, _ = _source_fx_options(request)

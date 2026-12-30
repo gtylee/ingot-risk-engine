@@ -11,7 +11,7 @@ import QuantLib as ql
 
 from ingot.adapters.market_inputs.curvebuilding_raw_contracts import _period
 from ingot.adapters.ore_credit_input import parse_spread_cds_inputs
-from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
+from ingot.adapters.market_inputs.credit_quote_index import CreditQuoteIndex, selected_curve_quote_keys
 from ingot.adapters.report_inputs.curvebuilding_credit_benchmark import build_benchmark_series
 from ingot.credit.bootstrap import (
     SpreadCdsHelperSemantics,
@@ -86,7 +86,7 @@ def _selected_names(role: ResolvedMarketRole, selected: tuple[tuple[str, str, st
 
 def _spread_series(
     node: ET.Element, *, currency: str, curve_id: str, curve_config: bytes,
-    conventions: bytes, market_data: bytes, asof: date,
+    conventions: bytes, market_quotes: CreditQuoteIndex, asof: date,
     pricing_role: ResolvedMarketRole, yields: Mapping[str, ql.YieldTermStructure],
     grid: tuple[tuple[str, date], ...],
 ) -> tuple[tuple[float, ...], tuple[int, float]]:
@@ -108,7 +108,8 @@ def _spread_series(
     parsed = parse_spread_cds_inputs(
         asof=asof, curve_id=curve_id, obligor=recovery[2],
         curveconfig_xml=curve_config.decode("utf-8"),
-        conventions_xml=conventions.decode("utf-8"), market_text=market_data.decode("utf-8"),
+        conventions_xml=conventions.decode("utf-8"), market_text=market_quotes.text,
+        market_index=market_quotes,
     )
     source_digest = sha256("\n".join(
         f"{name}:{digest}" for name, digest in parsed.source_digests
@@ -154,7 +155,7 @@ def _cds_calendar(conventions: bytes, convention_id: str) -> ql.Calendar:
 
 def _hazard_series(
     node: ET.Element, *, currency: str, curve_id: str, conventions: bytes,
-    market_data: bytes, asof: date, grid: tuple[tuple[str, date], ...],
+    market_quotes: CreditQuoteIndex, asof: date, grid: tuple[tuple[str, date], ...],
 ) -> tuple[tuple[float, ...], tuple[int, float]]:
     allowed = {"CurveId", "CurveDescription", "Currency", "Type", "DiscountCurve", "DayCounter",
                "RecoveryRate", "Quotes", "Conventions", "Extrapolation", "AllowNegativeRates"}
@@ -195,7 +196,7 @@ def _hazard_series(
     parsed_quotes.sort(key=lambda item: (item[0], item[1]))
     if len({item[0] for item in parsed_quotes}) != len(parsed_quotes):
         raise _CreditSourceError("HazardRate quotes resolve to duplicate dates")
-    values = read_credit_quotes(market_data, set(quote_keys) | {recovery_key}, asof)
+    values = market_quotes.read(set(quote_keys) | {recovery_key})
     recovery = values[recovery_key]
     if not 0 <= recovery < 1:
         raise _CreditSourceError("HazardRate recovery is outside [0, 1)")
@@ -218,12 +219,20 @@ def _hazard_series(
     return series, (len(residuals), max(abs(value) for value in residuals))
 
 
+def bind_selected_credit_quotes(selected, curve_config: bytes, market_data: bytes, asof: date):
+    nodes = _default_nodes(curve_config)
+    curve_ids = {item[2].split("/")[-1] for item in selected if item[0] == "credit"}
+    keys = selected_curve_quote_keys(nodes.values(), curve_ids)
+    return CreditQuoteIndex(market_data, keys, asof)
+
+
 def build_credit_series(
     selected: tuple[tuple[str, str, str], ...], *, curve_config: bytes,
     conventions: bytes, market_data: bytes, pricing_role: ResolvedMarketRole,
     yields: Mapping[str, ql.YieldTermStructure], asof: date,
     grid: tuple[tuple[str, date], ...], supported_types: frozenset[str] | None = None,
     supported_spread_cds_references: frozenset[str] | None = None,
+    market_quotes: CreditQuoteIndex | None = None,
 ) -> tuple[dict[str, tuple[float, ...]], dict[str, str], tuple[tuple[str, int, float], ...]]:
     """Build selected source default curves, retaining unsupported objects as blockers.
 
@@ -238,6 +247,11 @@ def build_credit_series(
         return {}, {}, ()
     _selected_names(pricing_role, credits)
     nodes = _default_nodes(curve_config)
+    if market_quotes is None:
+        curve_ids = {item[2].split("/")[-1] for item in credits}
+        market_quotes = CreditQuoteIndex(market_data, selected_curve_quote_keys(nodes.values(), curve_ids), asof)
+    elif market_quotes.raw != market_data or market_quotes.asof != asof or market_quotes.strip_comments:
+        raise _CreditSourceError("selected credit quote index differs from source snapshot")
     values: dict[str, tuple[float, ...]] = {}
     blockers: dict[str, str] = {}
     residuals: dict[str, tuple[int, float]] = {}
@@ -263,7 +277,7 @@ def build_credit_series(
                         "selected SpreadCDS reference is outside the verified slice")
                 series, residual = _spread_series(
                     node, currency=currency, curve_id=curve_id, curve_config=curve_config,
-                    conventions=conventions, market_data=market_data, asof=asof,
+                    conventions=conventions, market_quotes=market_quotes, asof=asof,
                     pricing_role=pricing_role, yields=yields,
                     grid=grid,
                 )
@@ -271,13 +285,13 @@ def build_credit_series(
             elif curve_type == "HazardRate":
                 series, residual = _hazard_series(
                     node, currency=currency, curve_id=curve_id, conventions=conventions,
-                    market_data=market_data, asof=asof, grid=grid,
+                    market_quotes=market_quotes, asof=asof, grid=grid,
                 )
                 residuals[reference] = residual
             elif curve_type == "Benchmark":
                 series = build_benchmark_series(
                     node, currency=currency, curve_id=curve_id, asof=asof, grid=grid,
-                    yields=yields, pricing_role=pricing_role, market_data=market_data,
+                    yields=yields, pricing_role=pricing_role, market_quotes=market_quotes,
                 )
             else:
                 raise _CreditSourceError(f"unsupported selected DefaultCurve type {curve_type!r}")
@@ -289,4 +303,4 @@ def build_credit_series(
     return values, blockers, tuple((ref, count, maximum) for ref, (count, maximum) in sorted(residuals.items()))
 
 
-__all__ = ["build_credit_series"]
+__all__ = ["build_credit_series", "bind_selected_credit_quotes"]

@@ -13,6 +13,7 @@ from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
 from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
 from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import NativeMporFlowDepths
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
+from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube
 from ingot.conventions.indices import make_index
 from ingot.ore_definitions._grid import _calendar, _calendar_name_from_ore_tokens, _day_counter
@@ -111,7 +112,7 @@ def stream_lgm_simulation_artifacts(
     market: LgmScenarioMarket,
     cube: DiscountedMarkCube,
     assembly: ExposureMarketAssembly,
-    *, process=None, closeout_raw_cube: TradeMarkCube | None = None,
+    *, process=None, closeout_raw_cube: TradeMarkCube | NativeRawCloseoutCube | None = None,
     double_precision: bool = False, flow_depths: NativeMporFlowDepths | None = None,
     aggregation_values: AggregationScenarioReportValues | None = None,
 ) -> tuple[ReportChunks, ReportChunks]:
@@ -172,7 +173,7 @@ def stream_lgm_simulation_artifacts(
 
 def render_lgm_simulation_artifacts(
     generated: OreExposureGeneratedPaths, market: LgmScenarioMarket,
-    cube: DiscountedMarkCube, assembly: ExposureMarketAssembly, *, process=None, closeout_raw_cube: TradeMarkCube | None = None,
+    cube: DiscountedMarkCube, assembly: ExposureMarketAssembly, *, process=None, closeout_raw_cube: TradeMarkCube | NativeRawCloseoutCube | None = None,
 ) -> tuple[bytes, bytes]:
     """Materialize source-bound reports for in-memory consumers."""
     stream, aggregation = stream_lgm_simulation_artifacts(

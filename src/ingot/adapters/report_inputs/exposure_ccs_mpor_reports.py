@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import QuantLib as ql
 
-from ingot.adapters.report_inputs.exposure_ccs_mpor_collateral import bind_ccs_mpor_collateral_inputs
+from ingot.adapters.report_inputs.exposure_ccs_mpor_collateral import iter_ccs_mpor_collateral_inputs
 from ingot.adapters.report_inputs.exposure_ccs_saved_policy import SavedCcsReplayPolicy
 from ingot.adapters.report_inputs.exposure_ccs_xva_source import build_selected_ccs_credit
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import build_active_csa_mpor_netting_result
@@ -16,6 +16,7 @@ from ingot.exposure.kernels import (
     CreditInputs, DiscountedMarkCube, NettingAssignments, TradeMarkCube, aggregate_exposures,
 )
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
+from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.reports.active_csa_side import render_active_csa_side_reports
 from ingot.exposure.ore_credit import calculate_ore_static_credit_book
 from ingot.reports.native_exposure_xva import (
@@ -40,11 +41,11 @@ class CcsMporCubeInputs:
     scenarios: OreAggregationScenarioData
     scenario_sha256: str
     flows: np.ndarray | None = None
-    raw_closeout: TradeMarkCube | None = None
+    raw_closeout: TradeMarkCube | NativeRawCloseoutCube | None = None
     closeout: DiscountedMarkCube | None = None
 
 
-def bind_paired_closeout(default: DiscountedMarkCube, raw: TradeMarkCube,
+def bind_paired_closeout(default: DiscountedMarkCube, raw: TradeMarkCube | NativeRawCloseoutCube,
                          scenarios: OreAggregationScenarioData) -> DiscountedMarkCube:
     """Deflate stored raw float32 closeouts with same-row default numeraires."""
     if (raw.dates != default.dates or raw.identity != default.identity
@@ -143,9 +144,9 @@ def render_ccs_mpor_reports(assembly, contract, inputs: CcsMporCubeInputs,
         maturity = maturities[trade_id]
         net_maturities[label] = max(net_maturities.get(label, maturity), maturity)
     active, collateral, side_reports, native_credit = {}, {}, {}, {}
-    for label, terms in contract.active_terms.items():
+    for label, terms, ledger, numeraires in iter_ccs_mpor_collateral_inputs(
+            assembly, cube, scenarios, contract.active_terms, inputs.scenario_sha256):
         assert policy.calculation_type is not None
-        ledger, numeraires = bind_ccs_mpor_collateral_inputs(assembly, cube, scenarios, terms, inputs.scenario_sha256)
         gap = _netting_gap_cashflows(flows, assignments, label, policy)
         result = build_active_csa_mpor_netting_result(
             cube, assignments, terms, ledger, credit[label], maturity=net_maturities[label],

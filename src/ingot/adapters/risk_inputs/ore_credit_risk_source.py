@@ -13,7 +13,7 @@ import QuantLib as ql
 
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.report_inputs.curvebuilding_credit import _default_nodes, _cds_calendar, _hazard_series
-from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
+from ingot.adapters.market_inputs.credit_quote_index import CreditQuoteIndex
 from ingot.credit.term_structures import build_hazard_rate_curve
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
@@ -210,13 +210,14 @@ def build_source_hazard(source: CreditRiskSource,name):
     dates=tuple(sorted({anchor,*[calendar.advance(anchor,ql.Period(q.rsplit("/",1)[-1]),ql.Following)
                                 for q in quote_keys]}))
     grid=tuple((d.ISO(),d.to_date()) for d in dates)
+    recovery_key=_required(config,"RecoveryRate")
+    quotes=CreditQuoteIndex(market,set(quote_keys)|{recovery_key},source.asof)
     survival,_=_hazard_series(config,currency=parts[1],curve_id=parts[-1],conventions=convention,
-                               market_data=market,asof=source.asof,grid=grid)
+                               market_quotes=quotes,asof=source.asof,grid=grid)
     if len(dates)<2 or any(s<=0. for s in survival):
         raise UnsupportedInputError("source HazardRate needs positive survival beyond asof")
     avg=[-log(s)/dc.yearFraction(anchor,d) for s,d in zip(survival[1:],dates[1:],strict=True)]
-    recovery_key=_required(config,"RecoveryRate")
-    recovery=read_credit_quotes(market,{recovery_key},source.asof)[recovery_key]
+    recovery=quotes.read({recovery_key})[recovery_key]
     curve=credit_curve_from_averages(source.asof,dates,dc,avg)
     if (config.findtext("Extrapolation") or "true").casefold()=="false":
         curve.disableExtrapolation()

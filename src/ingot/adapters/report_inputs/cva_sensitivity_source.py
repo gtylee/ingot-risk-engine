@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from math import exp, isfinite, log
-from pathlib import Path
+from hashlib import sha256
 from typing import Mapping
 from xml.etree import ElementTree as ET
 
@@ -16,6 +16,7 @@ from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.conventions.daycounts import day_counter
 from ingot.errors import UnsupportedInputError
 from ingot.adapters.ore_netting_identity import ore_netting_definitions, ore_netting_id
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 from ingot.exposure.cva_sensitivity import calculate_cva_spread_sensitivity
 from ingot.reports.cva_sensitivity import render_cva_spread_sensitivity
 
@@ -129,7 +130,8 @@ def build_source_cva_sensitivity_reports(
     values frozen while repricing each counterparty hazard bucket.
     """
     assembly.assert_sources_unchanged()
-    request = read_ore_report_request(ET.fromstring(assembly.entrypoint.read_bytes()))
+    root = ET.fromstring(assembly.entrypoint.read_bytes())
+    request = read_ore_report_request(root)
     if request != assembly.report_request:
         raise UnsupportedInputError("CVA sensitivity analytic differs from source XML")
     xva = request.active_by_name.get("xva")
@@ -154,15 +156,12 @@ def build_source_cva_sensitivity_reports(
     if (not nets or len(set(nets)) != len(nets)
             or set(nets) != set(profiles_by_netting_set) or set(nets) != set(credit_by_netting_set)):
         raise UnsupportedInputError("CVA sensitivity source profiles and credit curves differ by netting set")
-    netting_file = xva.parameter("csaFile", "")
-    path = assembly.entrypoint.parent / netting_file
-    if (not netting_file or Path(netting_file).name != netting_file or path.is_symlink()
-            or not path.is_file()):
-        raise UnsupportedInputError("selected CVA netting source must be a local regular file")
-    import hashlib
-    if hashlib.sha256(path.read_bytes()).hexdigest() != expected_netting_sha256:
+    bound = bind_ore_csa_source(assembly.entrypoint, root, xva.parameter("csaFile"),
+                                paths=getattr(assembly, "run_paths", None),
+                                label="selected CVA netting source")
+    if bound.sha256 != expected_netting_sha256:
         raise UnsupportedInputError("CVA sensitivity CSA differs from the computed exposure source")
-    netting_root = ET.fromstring(path.read_bytes())
+    netting_root = ET.fromstring(bound.contents)
     portfolio_root = ET.fromstring(assembly.source_files["portfolioFile"].read_bytes())
     counterparty_by_net = {}
     for trade in portfolio_root.findall("./Trade"):
@@ -218,7 +217,8 @@ def build_source_cva_sensitivity_reports(
             recovery=credit.counterparty_recovery, tenors=bucket_periods, hazard_shift=shift,
         )
         reports[f"cva_sensitivity_nettingset_{net}.csv"] = render_cva_spread_sensitivity(net, sensitivity)
-    if path.read_bytes() == b"" or hashlib.sha256(path.read_bytes()).hexdigest() != expected_netting_sha256:
+    if (bound.path.is_symlink() or not bound.path.is_file()
+            or sha256(bound.path.read_bytes()).hexdigest() != bound.sha256):
         raise UnsupportedInputError("CVA sensitivity CSA changed while reports were rendered")
     assembly.assert_sources_unchanged()
     return reports

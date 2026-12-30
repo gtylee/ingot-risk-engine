@@ -140,3 +140,131 @@ def test_whole_sequence_transport_exact_native_order_prefix_and_path_windows(
                                       expected[:, :, start:start+count].view(np.uint64))
     np.testing.assert_array_equal(stream.draws(paths - 2).view(np.uint64),
                                   expected[:, :, -2:].view(np.uint64))
+
+
+@pytest.mark.parametrize("width", [127, 257])
+def test_forward_cursor_exact_uneven_slabs_and_full_source_factor_dimension(width):
+    labels = tuple(f"factor:{i}" for i in range(9))
+    stream = SobolBridgeStream(2027, tuple(i*i/365 for i in range(14)),
+        labels[:5], tuple(range(1025)), "lgm", full_factor_order=labels)
+    expected = stream.draws()
+    cursor = stream.cursor()
+    for start in range(0, len(stream.path_ids), width):
+        stop = min(start+width, len(stream.path_ids))
+        assert cursor.next_path == start
+        slab = cursor.draws(path_count=stop-start)
+        assert slab.shape == (13, 5, stop-start)
+        assert not slab.flags.writeable and slab.flags.c_contiguous
+        np.testing.assert_array_equal(slab.view(np.uint64), expected[:, :, start:stop].view(np.uint64))
+        assert cursor.next_path == stop
+    with pytest.raises(ValueError, match="path chunk"):
+        cursor.draws()
+    with pytest.raises(ValueError, match="cannot rewind"):
+        cursor.draws(0, 1)
+    # The full source remains immutable and random access is unchanged.
+    np.testing.assert_array_equal(stream.draws(127, 257).view(np.uint64),
+                                  expected[:, :, 127:384].view(np.uint64))
+
+
+def test_cursor_forward_skips_independent_cursors_and_validation_does_not_consume_paths():
+    stream = replace(_stream(), path_ids=tuple(range(1001)))
+    cursor = stream.cursor()
+    other = stream.cursor()
+    for start, count in ((-1, 2), (True, 2), (0, True), (0, 0), (0, 1.5), (1000, 2)):
+        with pytest.raises(ValueError, match="path chunk"):
+            cursor.draws(start, count)
+        assert cursor.next_path == 0
+    expected = stream.draws(127, 257)
+    actual = cursor.draws(127, 257)
+    np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
+    assert cursor.next_path == 384 and other.next_path == 0
+    with pytest.raises(ValueError, match="cannot rewind"):
+        cursor.draws(383, 2)
+    assert cursor.next_path == 384
+    np.testing.assert_array_equal(cursor.draws(500).view(np.uint64), stream.draws(500).view(np.uint64))
+    np.testing.assert_array_equal(other.draws(127, 257).view(np.uint64), expected.view(np.uint64))
+    assert cursor.next_path == 1001
+    assert other.next_path == 384
+    with pytest.raises(ValueError, match="path chunk"):
+        stream.draws(None, 1)
+
+
+@pytest.mark.parametrize("width", [127, 257])
+def test_forward_cursor_actual_minimal_setup_source_grid_exact(width):
+    parameters = _minimal_parameters()
+    stream = sobol_bridge_from_ore_parameters(
+        parameters, factor_order=("IR:EUR", "IR:GBP", "FX:GBPEUR"),
+        process_role="domestic_cross_asset")
+    # Real configured path count is 1000 and therefore has a nonempty tail.
+    expected = stream.draws()
+    cursor = stream.cursor()
+    for start in range(0, len(stream.path_ids), width):
+        stop = min(start + width, len(stream.path_ids))
+        slab = cursor.draws(start, stop-start)
+        np.testing.assert_array_equal(slab.view(np.uint64), expected[:, :, start:stop].view(np.uint64))
+        assert cursor.next_path == stop
+
+
+def test_cursor_calls_native_sequence_once_per_consumed_global_sample(monkeypatch):
+    original_generator = ql.InvCumulativeSobolGaussianRsg
+    original_bridge = ql.BrownianBridge
+    calls = {"generator": 0, "bridge": 0, "sequence": 0}
+
+    class CountedGenerator:
+        def __init__(self, *args):
+            calls["generator"] += 1
+            self.native = original_generator(*args)
+
+        def nextSequence(self):
+            calls["sequence"] += 1
+            return self.native.nextSequence()
+
+    def counted_bridge(*args):
+        calls["bridge"] += 1
+        return original_bridge(*args)
+
+    monkeypatch.setattr(ql, "InvCumulativeSobolGaussianRsg", CountedGenerator)
+    monkeypatch.setattr(ql, "BrownianBridge", counted_bridge)
+    stream = replace(_stream(), path_ids=tuple(range(517)))
+    cursor = stream.cursor()
+    assert calls == {"generator": 0, "bridge": 0, "sequence": 0}
+    cursor.draws(11, 127)
+    cursor.draws(path_count=257)
+    cursor.draws()
+    assert cursor.next_path == 517
+    assert calls == {"generator": 1, "bridge": 1, "sequence": 517}
+    # Random access still deliberately replays from seed after cursor use.
+    stream.draws(512, 5)
+    assert calls == {"generator": 2, "bridge": 2, "sequence": 1034}
+
+
+def _actual_ccs_stream():
+    from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
+
+    raw = (NATIVE_ROOT / "Examples/Exposure/Input/simulation_ccs.xml").read_bytes()
+    parsed = parse_ore_simulation_model(raw)
+    params = ET.fromstring(raw).find("Parameters")
+    # Same pinned calendar aliases as the corresponding ORE process, not a
+    # simplified regular-time substitute for the 242 dated source steps.
+    params.find("Calendar").text = "TARGET,US,UK,CHF"
+    fragment = ET.Element("Simulation")
+    fragment.append(params)
+    parameters = parse_simulation_xml(fragment, valuation_date=date(2016, 2, 5)).parameters
+    stream = sobol_bridge_from_ore_parameters(parameters,
+        factor_order=parsed.cross_asset.factor_order, process_role="domestic_cross_asset")
+    assert len(stream.factor_order) == 9 and len(stream.model_times) == 243
+    assert len(stream.path_ids) == parsed.process.samples == 1000
+    assert stream.seed == parsed.process.seed == 42
+    return stream
+
+
+@pytest.mark.parametrize("width", [127, 257])
+def test_forward_cursor_real_ccs_nine_factor_monthly_grid_exact(width):
+    stream = _actual_ccs_stream()
+    expected = stream.draws()
+    cursor = stream.cursor()
+    for start in range(0, len(stream.path_ids), width):
+        stop = min(start+width, len(stream.path_ids))
+        actual = cursor.draws(start, stop-start)
+        np.testing.assert_array_equal(actual.view(np.uint64), expected[:, :, start:stop].view(np.uint64))
+    assert cursor.next_path == 1000

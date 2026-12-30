@@ -64,7 +64,7 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
             raise ValueError("single-currency MPOR predecessor requires the source case layout")
         from ingot.adapters.scenario_inputs.ore_mpor_cli_source import select_mpor_cli_capability
 
-        selected = select_mpor_cli_capability(source, root)
+        selected = select_mpor_cli_capability(source, root, paths=paths)
         if selected:
             return selected
     if paired := paired_option_capability(product_kinds, analytics, source, root, paths=paths):

@@ -1,8 +1,6 @@
 """Resolve the explicit inactive ORE side-report contract from raw inputs."""
 from __future__ import annotations
 
-from hashlib import sha256
-from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_exposure_market_types import ExposureMarketAssembly
@@ -10,7 +8,7 @@ from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.errors import UnsupportedInputError
 from ingot.reports.ore_request import parse_ore_boolean, xva_exposure_profile_flags
-from ingot.adapters.ore_exposure_source import resolve_exposure_input_directory
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 from ingot.reports.inactive_csa_side import (
     InactiveCsaSideReportInputs, render_inactive_csa_side_reports,
 )
@@ -46,16 +44,11 @@ def build_source_inactive_csa_side_reports(
         raise UnsupportedInputError("active CVA sensitivity or collateral analytics need actual calculations")
     if xva.parameter("writeIndividualExposureReports", "Y") != "Y":
         raise UnsupportedInputError("inactive side report adapter only supports individual reports")
-    csa_file = xva.parameter("csaFile")
-    if not csa_file or Path(csa_file).name != csa_file or csa_file in {".",".."}:
-        raise UnsupportedInputError("selected CSA source must be a local input filename")
-    path = resolve_exposure_input_directory(
-        assembly.entrypoint, raw_root, paths=getattr(assembly, "run_paths", None)) / csa_file
-    if path.is_symlink() or not path.is_file():
-        raise UnsupportedInputError("selected CSA source must be a regular file")
-    text = path.read_bytes()
-    if sha256(text).hexdigest() != expected_netting_sha256:
+    bound = bind_ore_csa_source(assembly.entrypoint, raw_root, xva.parameter("csaFile"),
+                                paths=getattr(assembly, "run_paths", None))
+    if bound.sha256 != expected_netting_sha256:
         raise UnsupportedInputError("side-report CSA source differs from the calculated exposure run")
+    text = bound.contents
     definitions = ore_netting_definitions(ET.fromstring(text))
     selected = {}
     for netting in netting_sets:

@@ -59,6 +59,12 @@ def source(tmp_path):
       <Trade id="callable"><Envelope><NettingSetId>complete</NettingSetId></Envelope><TradeType>CallableSwap</TradeType></Trade>
       <Trade id="unsupported"><Envelope><NettingSetId>incomplete</NettingSetId></Envelope><TradeType>Swaption</TradeType></Trade>
     </Portfolio>''')
+    # Active XVA selects an explicit, regular CSA source under Setup inputPath.
+    # Native ORE permits minimal inactive definitions without CSADetails.
+    (folder / "netting.xml").write_text('''<NettingSetDefinitions>
+      <NettingSet><NettingSetId>complete</NettingSetId><ActiveCSAFlag>false</ActiveCSAFlag></NettingSet>
+      <NettingSet><NettingSetId>incomplete</NettingSetId><ActiveCSAFlag>false</ActiveCSAFlag></NettingSet>
+    </NettingSetDefinitions>''')
     path = folder / "renamed.xml"
     path.write_text('''<ORE><Setup>
       <Parameter name="inputPath">Input</Parameter>
@@ -77,6 +83,7 @@ def source(tmp_path):
         <Parameter name="aggregationScenarioDataFileName">factors.csv.gz</Parameter>
       </Analytic>
       <Analytic type="xva"><Parameter name="active">Y</Parameter>
+        <Parameter name="csaFile">netting.xml</Parameter>
         <Parameter name="cubeFile">paths.csv.gz</Parameter>
         <Parameter name="scenarioFile">factors.csv.gz</Parameter>
         <Parameter name="rawCubeOutputFile">trade_marks.csv</Parameter>
@@ -142,6 +149,35 @@ def test_source_capability_and_cli_partial_publication_use_configured_names(sour
     assert artifact["omitted_incomplete_netting_sets"] == ["incomplete"]
     assert artifact["path_count"] == 2 and artifact["observation_count"] == 3
     assert "Original request remains incomplete" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", ["selector", "selected_file"])
+def test_cli_missing_selected_csa_preserves_previous_reports(source, monkeypatch, capsys, missing):
+    if missing == "selector":
+        tree = ET.parse(source)
+        xva = tree.find("./Analytics/Analytic[@type='xva']")
+        xva.remove(xva.find("Parameter[@name='csaFile']"))
+        tree.write(source)
+    else:
+        # A valid decoy outside configured Input cannot stand in for the missing file.
+        (source.parent / "netting.xml").rename(source.parent.parent / "netting.xml")
+
+    output = source.parent.parent / "Published"
+    output.mkdir()
+    prior = output / "ingot_original_report_manifest.json"
+    prior.write_bytes(b"previous generation")
+    existing = output / "trade_marks.csv"
+    existing.write_bytes(b"previous marks")
+
+    def reject(_):
+        pytest.fail("missing selected CSA must be rejected before valuation")
+
+    monkeypatch.setattr(report_cli, "build_observation_exercise_exposure", reject)
+    assert main([str(source)]) == 255
+    assert "selected CSA source" in capsys.readouterr().out
+    assert prior.read_bytes() == b"previous generation"
+    assert existing.read_bytes() == b"previous marks"
+    assert {p.name for p in output.iterdir()} == {prior.name, existing.name}
 
 
 def test_disabled_profiles_are_not_published(source, monkeypatch):

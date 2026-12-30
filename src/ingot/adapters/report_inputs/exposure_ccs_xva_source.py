@@ -10,8 +10,7 @@ from types import MappingProxyType
 from typing import Literal, Mapping
 import xml.etree.ElementTree as ET
 
-from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series
-from ingot.adapters.report_inputs.curvebuilding_credit_common import read_credit_quotes
+from ingot.adapters.report_inputs.curvebuilding_credit import build_credit_series, bind_selected_credit_quotes
 from ingot.adapters.report_inputs.exposure_linear_xva_controls import allocation_controls
 from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio, compile_exposure_swap_portfolio
 from ingot.adapters.scenario_inputs.exposure_paired_option_book import (
@@ -24,7 +23,7 @@ from ingot.adapters.ore_netting_identity import ore_netting_definitions
 from ingot.exposure.closeout import DefaultProbabilityIncrements
 from ingot.reports.ore_request import (OreReportRequestError, parse_ore_boolean,
                                        xva_exposure_profile_flags)
-from ingot.adapters.ore_exposure_source import resolve_exposure_input_directory
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
 
 
 def _one(root: ET.Element, path: str, label: str) -> ET.Element:
@@ -105,18 +104,10 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
         borrow, lend = params.get("fvaBorrowingCurve", ""), params.get("fvaLendingCurve", "")
         if bool(borrow) != bool(lend) or (params.get("fva") == "Y" and not (borrow and lend)):
             raise UnsupportedInputError("CCS FVA requires both configured lending and borrowing curves")
-        filename = params.get("csaFile")
-        if not filename or Path(filename).name != filename:
-            raise UnsupportedInputError("CCS xva csaFile must be a local input filename")
-        input_dir = resolve_exposure_input_directory(
-            assembly.entrypoint, root, paths=getattr(assembly, "run_paths", None))
-        candidate = input_dir / filename
-        if candidate.is_symlink() or not candidate.is_file():
-            raise UnsupportedInputError("CCS netting source must be a regular file under configured Setup inputPath")
-        path = candidate.resolve()
-        if path.parent != input_dir:
-            raise UnsupportedInputError("CCS netting source must resolve under configured Setup inputPath")
-        raw_netting = path.read_bytes()
+        bound = bind_ore_csa_source(assembly.entrypoint, root, params.get("csaFile"),
+                                    paths=getattr(assembly, "run_paths", None),
+                                    label="CCS netting source")
+        path, raw_netting = bound.path, bound.contents
         netting_root = ET.fromstring(raw_netting)
         book = (compile_paired_option_book(assembly)
                 if saved_cube_consumer and params.get("calculationType") == "NoLag"
@@ -175,9 +166,9 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                                       or assembly.report_request.active_by_name["simulation"].parameter(
                                           "storeFlows", "N") != "Y"))):
             raise UnsupportedInputError("unsupported active CSA opening collateral, sensitivity, or MPOR mode")
-        if path.read_bytes() != raw_netting:
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != raw_netting:
             raise UnsupportedInputError("CCS netting source changed during resolution")
-        return SourceCCSNettingContract(path, sha256(raw_netting).hexdigest(), params, book, counterparties, active_terms)
+        return SourceCCSNettingContract(path, bound.sha256, params, book, counterparties, active_terms)
     except (OSError, ET.ParseError, OreReportRequestError) as exc:
         raise UnsupportedInputError(f"cannot resolve original CCS XVA source: {exc}") from exc
 
@@ -195,31 +186,39 @@ def build_selected_ccs_credit(
     if any(not reference for _kind, _name, reference in selected):
         raise UnsupportedInputError(f"selected {market_role} role is missing a requested default curve")
     grid = tuple((day.isoformat(), day) for day in dates)
-    curve_config = assembly.source_files["curveConfigFile"].read_bytes()
-    conventions = assembly.source_files["conventionsFile"].read_bytes()
-    market_data = assembly.source_files["marketDataFile"].read_bytes()
+    source = {}
+    for name in ("curveConfigFile", "conventionsFile", "marketDataFile"):
+        raw = assembly.source_files[name].read_bytes()
+        if sha256(raw).hexdigest() != assembly.source_sha256[name]:
+            raise UnsupportedInputError(f"selected CCS credit source changed: {name}")
+        source[name] = raw
+    curve_config, conventions, market_data = (source[name] for name in
+        ("curveConfigFile", "conventionsFile", "marketDataFile"))
+    market_quotes = bind_selected_credit_quotes(selected, curve_config, market_data, assembly.asof)
     survival, blockers, residuals = build_credit_series(
         selected, curve_config=curve_config, conventions=conventions,
         market_data=market_data, pricing_role=role,
         yields=assembly.available_curves, asof=assembly.asof, grid=grid,
+        market_quotes=market_quotes,
     )
     if blockers or set(survival) != {item[2] for item in selected}:
         raise UnsupportedInputError(f"selected CCS default curves are unsupported: {blockers}")
 
     config = ET.fromstring(curve_config)
+    nodes_by_id = {(node.findtext("./CurveId") or "").strip(): node
+                   for node in config.findall("./DefaultCurves/DefaultCurve")}
     recovery_by_ref = {}
-    for _kind, _name, reference in selected:
+    for reference in dict.fromkeys(item[2] for item in selected):
         parts = reference.split("/")
         if len(parts) != 3 or parts[0] != "Default":
             raise UnsupportedInputError("selected CCS default curve reference is malformed")
-        nodes = [node for node in config.findall("./DefaultCurves/DefaultCurve")
-                 if (node.findtext("./CurveId") or "").strip() == parts[2]]
-        if (len(nodes) != 1 or (nodes[0].findtext("./Currency") or "").strip().upper() != parts[1]):
+        node = nodes_by_id.get(parts[2])
+        if (node is None or (node.findtext("./Currency") or "").strip().upper() != parts[1]):
             raise UnsupportedInputError("selected CCS default curve differs from raw configuration")
-        recovery_key = (nodes[0].findtext("./RecoveryRate") or "").strip()
+        recovery_key = (node.findtext("./RecoveryRate") or "").strip()
         if not recovery_key:
             raise UnsupportedInputError("selected CCS default curve has no recovery quote")
-        value = read_credit_quotes(market_data, {recovery_key}, assembly.asof)[recovery_key]
+        value = market_quotes.read({recovery_key})[recovery_key]
         if not 0 <= value < 1:
             raise UnsupportedInputError("CCS default curve recovery must be in [0, 1)")
         recovery_by_ref[reference] = value

@@ -135,3 +135,34 @@ def test_missing_closeout_or_unknown_mode_fails_closed(mode, message):
         ore_symmetric_default_exposure(
             cube, assignments, terms, ledger, maturity=maturity, quantile=.95,
             calculation_type=mode)
+
+
+def test_exposure_dense_views_snapshot_legacy_inputs_without_boxing_or_mutability():
+    import numpy as np
+    from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
+
+    cube, assignments, terms, ledger, maturity = _fixture(((100., 160., 200.), (100., 40., -50.)))
+    result = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+                                           maturity=maturity, quantile=.95)
+    marks = np.array(result.stored_exposure)
+    balances = np.array(result.settled_collateral)
+    copy = OreSymmetricDefaultExposure(
+        identity=result.identity, netting_set=result.netting_set,
+        default_dates=result.default_dates, stored_exposure=marks,
+        settled_collateral=balances, profiles=result.profiles,
+        expected_collateral=result.expected_collateral, maturity=result.maturity,
+        account_end=result.account_end, calculation_type=result.calculation_type,
+        convention=result.convention)
+    assert copy == result
+    marks[:] = 0.
+    balances[:] = 0.
+    assert copy.stored_exposure == result.stored_exposure
+    assert copy.settled_collateral == result.settled_collateral
+    for view in (copy.stored_exposure_array, copy.settled_collateral_array):
+        assert view.dtype == np.float64 and not view.flags.writeable
+        with pytest.raises(ValueError):
+            view.setflags(write=True)
+    # Metadata changes are local to this fresh view, not the storage owner.
+    view = copy.stored_exposure_array
+    assert view is not copy.stored_exposure_array
+    assert np.shares_memory(view, copy.stored_exposure_array)

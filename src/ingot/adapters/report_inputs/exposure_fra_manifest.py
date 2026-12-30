@@ -15,7 +15,7 @@ from ingot.adapters.report_inputs.exposure_fra_types import (
 )
 from ingot.adapters.report_inputs.ore_request import read_ore_report_request
 from ingot.reports.additional_result_serialization import ADDITIONAL_RESULTS_FILENAME
-from ingot.reports.ore_request import OreReportRequestError
+from ingot.reports.ore_request import OreReportRequestError, parse_ore_boolean
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +129,24 @@ def build_original_exposure_fra_deterministic_manifest(
         request = read_ore_report_request(root)
     except (OSError, ET.ParseError, OreReportRequestError) as exc:
         raise ExposureFraReportError("cannot read original FRA artifact request") from exc
-    active = request.active_by_name
+    try:
+        active = request.active_by_name
+        # Native oreapp.cpp sets optional flags only for nonempty tokens.
+        # inputparameters.hpp defaults: NPV additional=false; calibration and
+        # XVA exposure profiles/CVA=true.
+        flags = {
+            (name, parameter): parse_ore_boolean(
+                active[name].parameter(parameter) or default, f"{name}/{parameter}")
+            for name, parameter, default in (
+                ("npv", "additionalResults", "N"),
+                ("curves", "outputTodaysMarketCalibration", "Y"),
+                ("xva", "exposureProfiles", "Y"),
+                ("xva", "exposureProfilesByTrade", "Y"),
+                ("xva", "cva", "Y"),
+            ) if name in active
+        }
+    except OreReportRequestError as exc:
+        raise ExposureFraReportError(str(exc)) from exc
     bundle = report_bundle or render_original_exposure_fra_reports(source)
     if not isinstance(bundle, ExposureFraReportBundle):
         raise ExposureFraReportError("FRA artifact manifest requires a typed report bundle")
@@ -161,7 +178,7 @@ def build_original_exposure_fra_deterministic_manifest(
 
         blockers = tuple(report_status.blockers)
         if analytic_name == "curves":
-            calibration_requested = analytic.parameter("outputTodaysMarketCalibration", "Y") == "Y"
+            calibration_requested = flags[("curves", "outputTodaysMarketCalibration")]
             calibration_blockers = tuple(
                 item for item in blockers if "calibration" in item.lower()
             )
@@ -201,12 +218,7 @@ def build_original_exposure_fra_deterministic_manifest(
                 ("exposureProfilesByTrade", "xva_exposure_profiles_by_trade"),
                 ("cva", "xva_cva"),
             ):
-                flag = analytic.parameter(parameter, "N")
-                if flag not in {"Y", "N"}:
-                    raise ExposureFraReportError(
-                        f"xva request has unsupported {parameter} flag {flag!r}"
-                    )
-                if flag == "Y":
+                if flags[("xva", parameter)]:
                     artifacts.append(ExposureFraArtifactStatus(
                         artifact_name, "xva", True, UNSUPPORTED, (), None,
                         (f"the source requests {parameter}=Y, but this FRA report route does not generate that artifact",),
@@ -217,7 +229,7 @@ def build_original_exposure_fra_deterministic_manifest(
                     ))
 
         if analytic_name == "npv":
-            additional_requested = analytic.parameter("additionalResults", "N") == "Y"
+            additional_requested = flags[("npv", "additionalResults")]
             if additional_requested:
                 artifacts.append(ExposureFraArtifactStatus(
                     "additional_results", "npv", True, UNSUPPORTED,

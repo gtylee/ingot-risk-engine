@@ -62,7 +62,8 @@ def populate_exposure_fx_forward_additional_results(
                 or source_pair not in market.fx_spots_raw):
             raise ExposureFxAdditionalResultsError(
                 "reverse physical FX forward requires the verified ordinary FX forward/option source scope")
-        controls = read_linear_xva_source_controls(assembly.entrypoint, allow_one_sided_funding=True)
+        controls = read_linear_xva_source_controls(assembly.entrypoint, allow_one_sided_funding=True,
+                                                   paths=getattr(assembly, "run_paths", None))
         if any(flag != "false" for flag in controls.csa_active_flags.values()):
             raise ExposureFxAdditionalResultsError(
                 "reverse physical FX forward requires inactive source collateral agreements")

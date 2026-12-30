@@ -52,7 +52,15 @@ _SIZE_LIMIT = 32 * 1024 * 1024
 def _digest(path: Path) -> str:
     if path.is_symlink() or not path.is_file() or path.stat().st_size > _SIZE_LIMIT:
         raise UnsupportedInputError("CCS XVA input cubes must be regular bounded files")
-    return sha256(path.read_bytes()).hexdigest()
+    digest = sha256()
+    received = 0
+    with path.open("rb") as stream:
+        while block := stream.read(min(1024 * 1024, _SIZE_LIMIT + 1 - received)):
+            received += len(block)
+            if received > _SIZE_LIMIT:
+                raise UnsupportedInputError("CCS XVA input cubes must be regular bounded files")
+            digest.update(block)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

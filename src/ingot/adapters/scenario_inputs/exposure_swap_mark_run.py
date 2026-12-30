@@ -17,7 +17,7 @@ from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
 from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import generate_exposure_ccs_calibrated_run
 from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks
 from ingot.adapters.scenario_inputs.exposure_swap_path_batches import (
-    default_swap_path_batch_size, price_batched_swap_marks,
+    default_swap_path_batch_size, price_batched_swap_marks, price_batched_paired_swap_marks,
 )
 from ingot.errors import UnsupportedCcsPaymentControlError, UnsupportedInputError
 from ingot.exposure.array_storage import NativeStoredFloat32Array
@@ -34,6 +34,29 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
                                 scenario_backend: str = "numpy", include_payment_date: bool = False,
                                 paired_actual_date: bool = False, paired_sticky_date: bool = False):
     """Resolve one configured full LGM model for all source swaps; no netting or credit logic."""
+    market_run, price, batch_size = _calibrated_swap_pricing(
+        assembly, book, path_batch_size=path_batch_size, scenario_backend=scenario_backend,
+        include_payment_date=include_payment_date, paired_actual_date=paired_actual_date,
+        paired_sticky_date=paired_sticky_date)
+    raw_marks, raw_cube, stored = price_batched_swap_marks(
+        assembly, market_run, book, path_batch_size=batch_size, price=price)
+    assembly.assert_sources_unchanged()
+    return market_run, raw_marks, raw_cube, stored
+
+
+def build_calibrated_paired_swap_marks(assembly, book, *, path_batch_size: int | None = None):
+    """ActualDate source transport: never materialise public full union cubes."""
+    market_run, price, batch_size = _calibrated_swap_pricing(
+        assembly, book, path_batch_size=path_batch_size, paired_actual_date=True)
+    default, closeout = price_batched_paired_swap_marks(
+        assembly, market_run, book, path_batch_size=batch_size, price=price)
+    assembly.assert_sources_unchanged()
+    return market_run, default, closeout
+
+
+def _calibrated_swap_pricing(assembly, book, *, path_batch_size=None,
+                              scenario_backend="numpy", include_payment_date=False,
+                              paired_actual_date=False, paired_sticky_date=False):
     if path_batch_size is not None and (type(path_batch_size) is not int or path_batch_size <= 0):
         raise ValueError("path batch size must be a positive integer")
     if scenario_backend not in {"numpy", "torch-cpu"}:
@@ -122,7 +145,4 @@ def build_calibrated_swap_marks(assembly, book, *, path_batch_size: int | None =
                   if path_batch_size is None else path_batch_size)
     if type(batch_size) is not int or batch_size <= 0:
         raise ValueError("path batch size must be a positive integer")
-    raw_marks, raw_cube, stored = price_batched_swap_marks(
-        assembly, market_run, book, path_batch_size=batch_size, price=price)
-    assembly.assert_sources_unchanged()
-    return market_run, raw_marks, raw_cube, stored
+    return market_run, price, batch_size

@@ -763,3 +763,75 @@ def test_ccs_tensor_graph_retains_fixing_reset_and_contiguous_path_dependencies(
     bad=TensorMarket(base);bad.source_market=_market()
     with pytest.raises(ValueError,match="exact bound source"):
         evaluate_torch_ccs_lgm_marks(bound,bad)
+
+
+@pytest.mark.parametrize("width", (127, 257))
+def test_paired_swap_sink_keeps_only_native_depths_and_global_axis(width):
+    from types import SimpleNamespace
+    from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import ExposureCCSLgmRun
+    from ingot.adapters.scenario_inputs.exposure_linear_mark_types import ExposureLinearPortfolioMarks
+    from ingot.adapters.scenario_inputs.exposure_swap_path_batches import price_batched_paired_swap_marks
+    from ingot.adapters.scenario_inputs.ore_exposure_generated_paths import OreExposureGeneratedPaths
+    from ingot.adapters.scenario_inputs.ore_exposure_model import FxSpotBinding
+    from ingot.ore_definitions.types import CloseOutGrid, PeriodSpec
+    from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
+    from ingot.exposure.array_storage import NativeStoredFloat32Array
+
+    source = _market()
+    full_ids = tuple(range(263))
+    def tile(mapping):
+        return {key: np.tile(value, (1, 132))[:, :263] for key, value in mapping.items()}
+    paths = replace(source.paths, path_ids=full_ids,
+        identity=replace(source.paths.identity, path_ids=full_ids),
+        rate_states=tile(source.paths.rate_states), fx_spots=tile(source.paths.fx_spots),
+        numeraires=tile(source.paths.numeraires))
+    source = replace(source, paths=paths, fixing_update_dates=DATES)
+    grid = CloseOutGrid(PeriodSpec(1, "W", "1W"), "ActualDate", DATES[1:3], DATES[2:],
+        DATES[1:], (True, True, False), (False, True, True),
+        tuple(zip(DATES[1:3], DATES[2:])))
+    generated = OreExposureGeneratedPaths(paths, ('IR:EUR','IR:USD','FX:USDEUR'), 'synthetic', 17,
+        (('input','a'*64),), ('EUR','USD','Yield/USD/USD3M','FX/USD/EUR'),
+        (('EUR','EUR'),('USD','USD')), (('EUR','EUR'),('USD','USD')),
+        (('USD-LIBOR-3M','Yield/USD/USD3M'),), (FxSpotBinding('USDEUR','USDEUR','FX/USD/EUR',False),),
+        (('lgmcalibration','config'),('fxcalibration','config'),('simulation','config')), closeout_grid=grid)
+    run = ExposureCCSLgmRun(generated, source)
+    ids = ('long', 'offset')
+    book = SimpleNamespace(trade_ids=ids, maturities=dict.fromkeys(ids, DATES[-1]))
+    seen = []
+    def quote(_assembly, child, b):
+        ids_child = child.generated_paths.scenarios.path_ids
+        assert child.pricing_market.fixing_update_dates == DATES
+        seen.append(ids_child)
+        raw = np.array([np.arange(len(DATES)) * i + 1_000_001.1 for i in ids_child], dtype=float).T
+        return ExposureLinearPortfolioMarks({'long': raw, 'offset': -raw}, b.maturities,
+            DATES, child.generated_paths.scenarios.identity, paths.model_spec_fingerprint)
+    default, closeout = price_batched_paired_swap_marks(None, run, book,
+        path_batch_size=width, price=quote)
+    assert seen == [full_ids[start:start+width] for start in range(0, len(full_ids), width)]
+    assert default.identity == closeout.identity == paths.identity
+    assert default.path_ids == closeout.path_ids == full_ids
+    assert default.dates == closeout.dates == (DATES[0], *grid.valuation_dates)
+    assert isinstance(default.values, NativeStoredFloat32Array)
+    assert isinstance(closeout, NativeRawCloseoutCube)
+    assert default.values.nbytes == closeout.marks.nbytes == len(ids)*len(full_ids)*len(default.dates)*4
+    full = quote(None, run, book)
+    raw = np.stack([full[t].T for t in ids])
+    stored = (raw / paths.numeraires['EUR'].T).astype(np.float32)
+    want_closeout = raw[:, :, [0, 2, 3]].astype(np.float32)
+    want_closeout[:, :, 0] = stored[:, :, 0]
+    np.testing.assert_array_equal(default.values.array, stored[:, :, [0, 1, 2]])
+    np.testing.assert_array_equal(closeout.marks.array, want_closeout)
+    with pytest.raises(ValueError):
+        closeout.marks.array.setflags(write=True)
+
+    def bad_quote(a, child, b):
+        quoted = quote(a, child, b)
+        values = dict(quoted.values_by_trade)
+        altered = values['long'].copy()
+        # A non-constant t0 in the last slab is rejected before float32.
+        if child.generated_paths.scenarios.path_ids[0] > 0:
+            altered[0] += .00001
+        values['long'] = altered
+        return replace(quoted, values_by_trade=values)
+    with pytest.raises(ValueError, match="time-zero"):
+        price_batched_paired_swap_marks(None, run, book, path_batch_size=width, price=bad_quote)

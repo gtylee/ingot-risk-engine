@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 PIN = "bf423b2bfe863914618ff8062a28c58038a0d0ab"
 XS = "{http://www.w3.org/2001/XMLSchema}"
+CATALOGUE = Path(__file__).resolve().parents[1] / "docs/evidence/ore-xml-contracts.json"
 
 
 def declarations(node, context=""):
@@ -33,6 +34,49 @@ def observed(root):
         else:
             for p in group.findall("Parameter"):
                 yield group.tag.lower(), p.get("name", "")
+
+
+def route_inventory(parameters, catalogue, revision):
+    """Join exact top-level XML keys only; selectors remain scoped evidence."""
+    # A different upstream revision is a new census with no inherited
+    # numerical claims. Do not transfer this pinned evidence across revisions.
+    if catalogue["ore_revision"] != revision:
+        return {"default": "unassessed", "routes": {}, "evidence": [],
+                "reason": "catalogue revision differs from upstream census"}
+    routes = catalogue["routes"]
+    refs = catalogue["source_blobs"]
+    index = collections.defaultdict(lambda: collections.defaultdict(lambda: collections.defaultdict(list)))
+    ids = set()
+    for entry in catalogue["evidence"]:
+        evidence_id, route, disposition = (entry[x] for x in ("id", "route_id", "disposition"))
+        if evidence_id in ids or route not in routes or disposition not in {"applied", "refused", "inert"}:
+            raise ValueError(f"invalid or duplicate route evidence: {evidence_id}")
+        if not set(entry["source_refs"]) <= refs.keys():
+            raise ValueError(f"unbound upstream source: {evidence_id}")
+        ids.add(evidence_id)
+        for pair in entry["parameters"]:
+            if len(pair) != 2 or not all(isinstance(key, str) and key for key in pair):
+                raise ValueError(f"invalid route parameter key: {evidence_id}")
+            index[tuple(pair)][route][disposition].append(evidence_id)
+    for parameter in parameters:
+        pair = (parameter["group"], parameter["name"])
+        parameter["route_assessments"] = {
+            route: dict(dispositions) for route, dispositions in index.get(pair, {}).items()
+        }
+    census = {(p["group"], p["name"]) for p in parameters}
+    return {
+        "default": "unassessed",
+        "interpretation": ("Absent route/key is unassessed. Listed evidence IDs refer to scoped selectors, "
+                           "not universal support of the key. Reader application is distinct from valuation."),
+        "ingot_evidence_base": catalogue["ingot_evidence_base"],
+        "routes": routes,
+        "source_blobs": refs,
+        "evidence": catalogue["evidence"],
+        # Referenced XML parameters can be read outside the selected C++
+        # literal census. Keep their explicit evidence, without inserting
+        # invented upstream observation counts.
+        "catalogue_keys_outside_census": [list(pair) for pair in sorted(index.keys() - census)],
+    }
 
 
 def inventory(repo, revision):
@@ -71,11 +115,19 @@ def inventory(repo, revision):
                     seen[k].add(path)
             else:
                 skipped[path] = "not ORE root: " + root.tag
+    parameters = [{"group": g, "name": k, "literal_reads": reads.get((g,k), []),
+                   "example_paths": sorted(seen.get((g,k), ())), "ingot_status": "unassessed"}
+                  for g,k in sorted(reads.keys() | seen.keys())]
+    catalogue = json.loads(CATALOGUE.read_text())
+    if catalogue["ore_revision"] == pin:
+        for ref in catalogue["source_blobs"].values():
+            oid = git("rev-parse", "--verify", f"{pin}:{ref['path']}").decode().strip()
+            if oid != ref["git_blob"]:
+                raise ValueError(f"upstream source identity differs: {ref['path']}")
+    assessments = route_inventory(parameters, catalogue, pin)
     return {"ore_revision": pin, "scope": "Shipped xsd/*.xsd; Examples/**/ore*.xml; literal two-string params->get reads in core app files only. Dynamic/plugin keys are unknown. No execution evidence is inferred.",
             "schemas": schemas, "example_files_considered": len(examples), "skipped_examples": skipped,
-            "core_files_scanned": cpp, "parameters": [{"group": g, "name": k,
-                "literal_reads": reads.get((g,k), []), "example_paths": sorted(seen.get((g,k), ())),
-                "ingot_status": "unassessed"} for g,k in sorted(reads.keys() | seen.keys())]}
+            "core_files_scanned": cpp, "parameters": parameters, "route_inventory": assessments}
 
 
 if __name__ == "__main__":

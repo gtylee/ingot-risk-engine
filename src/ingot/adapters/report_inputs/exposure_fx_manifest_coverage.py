@@ -11,7 +11,14 @@ from ingot.adapters.report_inputs.original_curves import (
     inspect_original_curves_report, render_original_curve_diagnostics,
 )
 from ingot.reports.curves import render_curves_csv
-from ingot.reports.ore_request import OreReportRequest
+from ingot.reports.ore_request import OreReportRequest, OreReportRequestError, parse_ore_boolean
+
+
+def _flag(analytic, name: str, default: str) -> bool:
+    try:
+        return parse_ore_boolean(analytic.parameter(name) or default, f"{analytic.name}/{name}")
+    except OreReportRequestError as exc:
+        raise ExposureFxManifestError(str(exc)) from exc
 
 
 def _curves_status(analytic, assembly, reports, statuses) -> OriginalCurvesReportCoverage | None:
@@ -21,12 +28,14 @@ def _curves_status(analytic, assembly, reports, statuses) -> OriginalCurvesRepor
             _artifact("market_calibration", "curves", False),
         ))
         return None
+    # Native market calibration is enabled unless explicitly disabled, even
+    # when a curve request cannot be represented by this route.
+    calibration = _flag(analytic, "outputTodaysMarketCalibration", "Y")
     output = _output_file(analytic, "outputFileName", "curves.csv")
     try:
         coverage = inspect_original_curves_report(assembly)
     except UnsupportedCurvesReport as exc:
         statuses.append(_artifact("curves", "curves", True, (output,), blockers=(str(exc),)))
-        calibration = analytic.parameter("outputTodaysMarketCalibration", "N") == "Y"
         if calibration:
             statuses.append(_artifact(
                 "market_calibration", "curves", True,
@@ -53,7 +62,7 @@ def _curves_status(analytic, assembly, reports, statuses) -> OriginalCurvesRepor
             "curves", "curves", True, (output,), row_count=len(coverage.grid),
         ))
 
-    if coverage.request.output_todays_market_calibration:
+    if calibration:
         blocker = coverage.market_calibration_blocker or (
             "requested today's-market calibration report is unavailable",
         )
@@ -127,10 +136,7 @@ def append_fx_request_coverage(
         ("exposureProfilesByTrade", "xva_exposure_profiles_by_trade"),
         ("cva", "xva_cva"),
     ):
-        flag = xva.parameter(parameter, "N")
-        if flag not in {"Y", "N"}:
-            raise ExposureFxManifestError(f"xva/{parameter} has unsupported flag {flag!r}")
-        if flag == "Y":
+        if _flag(xva, parameter, "Y"):
             statuses.append(_artifact(
                 name, "xva", True, blockers=(
                     f"source requests xva/{parameter}=Y, but the original FX XVA route does not produce this result",

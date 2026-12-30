@@ -213,3 +213,138 @@ def test_source_paired_actual_date_signed_depths_match_fresh_native(tmp_path, pa
     assert len(reports) == 9
     for name in ("npv.csv", *reports):
         _assert_native_report(output, native_output, name)
+
+
+def test_actual_date_paired_sink_odd_source_path_slabs(tmp_path):
+    """Independently price both rows on one real signed union-grid source."""
+    from ingot.adapters.ore_exposure_market import assemble_exposure_market
+    from ingot.adapters.report_inputs.exposure_ccs_xva_source import source_netting_contract
+    from ingot.adapters.scenario_inputs.exposure_swap_mark_run import build_calibrated_swap_marks
+    from ingot.adapters.scenario_inputs.exposure_swap_path_batches import price_batched_paired_swap_marks
+    from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks
+    from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
+
+    selected = os.environ.get("INGOT_CCS_NOLAG_FLOWS_ORACLE")
+    executable = os.environ.get("INGOT_STANDALONE_CCS_ORE_BIN")
+    if not selected or not executable:
+        pytest.skip("provide pinned signed paired source and native ORE executable")
+    original = Path(selected) / "NonePay" / "Examples"
+    cases = []
+    for variant in ("ingot", "ore"):
+        root = tmp_path / variant / "Examples"
+        (root / "Case").mkdir(parents=True)
+        shutil.copytree(original / "Input", root / "Input")
+        case = root / "Case"
+        shutil.copytree(original / "Case/Input", case / "Input")
+        entry = case / "Input/pilot.xml"
+        tree = ET.parse(entry)
+        analytic = ET.SubElement(tree.find("Analytics"), "Analytic", type="npv")
+        for key, value in (("active", "Y"), ("baseCurrency", "EUR"), ("outputFileName", "npv.csv")):
+            ET.SubElement(analytic, "Parameter", name=key).text = value
+        tree.write(entry)
+        simulation = case / "Input/simulation_ccs.xml"
+        xml = ET.parse(simulation)
+        xml.find("./Parameters/Grid").text = "32,25W"
+        xml.find("./Parameters/Samples").text = "263"
+        xml.write(simulation)
+        cases.append(case)
+    ingot, ore = cases
+    entry = ingot / "Input/pilot.xml"
+    with _isolated_cli_calendar_worker(), exposure_calendar_preflight(entry, "exposure_ccs_original"):
+        assembly = assemble_exposure_market(entry)
+        contract = source_netting_contract(assembly, saved_cube_consumer=True)
+        market_run, _, raw, stored = build_calibrated_swap_marks(
+            assembly, contract.book, paired_actual_date=True)
+        paired = market_run.generated_paths.closeout_grid
+        dates = (assembly.asof, *paired.valuation_dates)
+        positions = {day: i for i, day in enumerate(raw.dates)}
+        default_rows = [positions[day] for day in dates]
+        closeout_rows = [0, *(positions[day] for _, day in paired.valuation_to_close_out)]
+        expected_default = stored.values.array[:, :, default_rows]
+        expected_closeout = raw.marks.array[:, :, closeout_rows].astype(np.float32)
+        expected_closeout[:, :, 0] = expected_default[:, :, 0]
+        for width in (127, 257):
+            default, closeout = price_batched_paired_swap_marks(assembly, market_run,
+                contract.book, path_batch_size=width, price=price_portfolio_marks)
+            assert isinstance(closeout, NativeRawCloseoutCube)
+            assert default.dates == closeout.dates == dates
+            assert default.path_ids == closeout.path_ids == tuple(range(263))
+            assert default.identity == closeout.identity == stored.identity
+            np.testing.assert_array_equal(default.values.array, expected_default)
+            np.testing.assert_array_equal(closeout.marks.array, expected_closeout)
+    # The installed-wheel ordinary public CLI uses its default slab width;
+    # both signed cashflow depths and both price depths must match native.
+    one = subprocess.run((sys.executable, "-m", "ingot", "Input/pilot.xml"), cwd=ingot,
+                         capture_output=True, text=True, timeout=120)
+    assert one.returncode == 0, one.stdout + one.stderr
+    native = subprocess.run((executable, "Input/pilot.xml"), cwd=ore,
+                            capture_output=True, text=True, timeout=120)
+    assert native.returncode == 0 and "ORE done." in native.stdout, native.stdout + native.stderr
+    output, native_output = ingot / "Output", ore / "Output"
+    actual, expected = [read_ore_npv_cube(path / _CUBE) for path in (output, native_output)]
+    assert (actual.dates, actual.samples, actual.depth) == (expected.dates, 263, 4)
+    order = [expected.ids.index(t) for t in actual.ids]
+    np.testing.assert_array_equal(actual.t0_values, expected.t0_values[order])
+    # Direct full-union/slab comparison above is exact. The fresh pinned
+    # native oracle has three specifically observed one-ULP default-depth
+    # discrepancies on the odd-path holdout; do not relax other coordinates.
+    native_values = expected.values[order]
+    known = {("Funding-Reset", 8, 235, 0), ("Funding-Reset", 9, 225, 0),
+             ("Funding-EUR-Hedge", 6, 51, 0)}
+    for t, d, sample, depth in np.argwhere(actual.values != native_values):
+        assert (actual.ids[t], d, sample, depth) in known
+        want = native_values[t, d, sample, depth]
+        assert abs(actual.values[t, d, sample, depth] - want) == abs(np.spacing(np.float32(want)))
+    # Check the serialized ordinary producer against the exact full union
+    # reference, regardless of native's independent round-off.
+    source_order = [raw.trade_ids.index(t) for t in actual.ids]
+    np.testing.assert_array_equal(actual.values[..., 0],
+                                  expected_default[source_order, :, 1:].transpose(0, 2, 1))
+    np.testing.assert_array_equal(actual.values[..., 1],
+                                  expected_closeout[source_order, :, 1:].transpose(0, 2, 1))
+    receipt = json.loads((output / MANIFEST_FILENAME).read_bytes())
+    reports = next(row for row in receipt["artifacts"] if row["name"] == "paired_actual_date_xva")["output_files"]
+    assert receipt["complete"] and len(reports) == 9
+    for name in ("npv.csv", *reports):
+        _assert_odd_source_native_report(output, native_output, name)
+    tree = ET.parse(entry)
+    tree.find("./Analytics/Analytic[@type='simulation']/Parameter[@name='active']").text = "N"
+    tree.find("Analytics").remove(tree.find("./Analytics/Analytic[@type='npv']"))
+    tree.write(entry)
+    before = {name: (output / name).read_bytes() for name in (_CUBE, _SCENARIOS, *reports)}
+    replay = subprocess.run((sys.executable, "-m", "ingot", "Input/pilot.xml"), cwd=ingot,
+                            capture_output=True, text=True, timeout=120)
+    assert replay.returncode == 255 and "published supported raw reports" in replay.stdout
+    assert before == {name: (output / name).read_bytes() for name in before}
+
+
+def _assert_odd_source_native_report(actual, expected, name):
+    import csv
+
+    known = {
+        "rawcube.csv": {
+            (("Funding-Reset", "10", "226", "0"), "Value", "-1569.7783", "-1569.7782"),
+            (("Funding-EUR-Hedge", "7", "52", "0"), "Value", "-499780.5938", "-499780.6250")},
+        "netcube.csv": {
+            (("CPTY_A", "7", "52", "0"), "Value", "-156374.3594", "-156374.3281")},
+        "colva_nettingset_CPTY_A.csv": {
+            (("2019-06-14",), "CollateralBalance", "37921.2768", "37921.2767")},
+    }
+    if name not in known:
+        _assert_native_report(actual, expected, name)
+        return
+    keys = (("Date",) if name.startswith("colva") else ("#Id", "DateIndex", "Sample", "Depth"))
+    def rows(root):
+        with (root / name).open(newline="") as stream:
+            values = list(csv.DictReader(stream))
+        keyed = {tuple(row[key] for key in keys): row for row in values}
+        assert len(values) == len(keyed)
+        return keyed
+    left, right = rows(actual), rows(expected)
+    assert left.keys() == right.keys()
+    for key, row in left.items():
+        assert row.keys() == right[key].keys()
+        for field, value in row.items():
+            want = right[key][field]
+            if value != want:
+                assert (key, field, value, want) in known[name]

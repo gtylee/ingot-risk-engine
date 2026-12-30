@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from hashlib import sha256
 from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
+from ingot.adapters.ore_run_paths import OreRunPaths, source_case_directory
 
 from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
 from ingot.collateral.ore_request_types import OreSymmetricMporRequest
@@ -16,6 +20,22 @@ from .ore_collateral_request_xml import (
     _resolve_plain_input_reference, _yes_no, _plain_filename,
 )
 
+def require_legacy_mpor_source_layout(entrypoint: Path, root: ET.Element, *,
+                                      paths: OreRunPaths | None = None) -> Path:
+    """Legacy paired receipts are defined only for sibling XMLs in case/Input."""
+    try:
+        selected = paths or OreRunPaths.bind(entrypoint, root)
+        selected.assert_entrypoint(entrypoint)
+    except ValueError as exc:
+        raise UnsupportedOreCollateralRequest(str(exc)) from exc
+    if (selected.input_dir != Path(entrypoint).resolve().parent
+            or selected.launch_dir != source_case_directory(entrypoint)
+            or selected.source_layout_differs):
+        raise UnsupportedOreCollateralRequest(
+            "legacy MPOR predecessor requires configured Input beside both entrypoints in the source case layout")
+    return selected.input_dir
+
+
 def resolve_ore_symmetric_mpor_request(
     consumer_ore_xml: Path,
     producer_ore_xml: Path,
@@ -24,8 +44,9 @@ def resolve_ore_symmetric_mpor_request(
 
     `consumer_ore_xml` is the MPOR XVA entrypoint; `producer_ore_xml` is the
     source simulation entrypoint. Their referenced CSA, portfolio and
-    simulation XML files are resolved beside the respective entrypoints.
-    Generated outputs are not opened or inferred to be available.
+    simulation XML files are resolved inside the shared configured Input,
+    with both entrypoints required in that directory. Generated outputs are
+    not opened or inferred to be available.
     """
     consumer_path, consumer_root, consumer_sha = _load_xml(consumer_ore_xml, "consumer ORE XML")
     producer_path, producer_root, producer_sha = _load_xml(producer_ore_xml, "producer ORE XML")
@@ -39,6 +60,11 @@ def resolve_ore_symmetric_mpor_request(
         raise UnsupportedOreCollateralRequest("producer and consumer asofDate must match exactly")
     if consumer_setup.get("inputPath") != "Input" or producer_setup.get("inputPath") != "Input":
         raise UnsupportedOreCollateralRequest("source profile requires Input for both ORE entrypoints")
+
+    consumer_input = require_legacy_mpor_source_layout(consumer_path, consumer_root)
+    producer_input = require_legacy_mpor_source_layout(producer_path, producer_root)
+    if consumer_input != producer_input:
+        raise UnsupportedOreCollateralRequest("legacy MPOR producer and consumer require the same source Input directory")
 
     consumer_analytics = _analytics(consumer_root, "consumer")
     producer_analytics = _analytics(producer_root, "producer")
@@ -90,23 +116,27 @@ def resolve_ore_symmetric_mpor_request(
     mode_resolution = "explicit_xva_parameter" if requested_mode is not None else "pinned_actual_date_default"
 
     csa_ref = consumer_xva.get("csaFile", "")
-    csa_path = _resolve_plain_input_reference(consumer_path.parent, csa_ref, "consumer xva csaFile")
-    csa_path, csa_root, csa_sha = _load_xml(csa_path, "consumer CSA XML")
+    try:
+        csa = bind_ore_csa_source(consumer_path, consumer_root, csa_ref, label="consumer CSA XML")
+        csa_root = ET.fromstring(csa.contents)
+    except (ValueError, ET.ParseError) as exc:
+        raise UnsupportedOreCollateralRequest(str(exc)) from exc
+    csa_sha = csa.sha256
     netting_sets = _parse_netting_sets(csa_root)
     balance_ref = consumer_xva.get("collateralBalancesFile")
     if balance_ref:
-        _resolve_plain_input_reference(consumer_path.parent, balance_ref, "consumer collateralBalancesFile")
+        _resolve_plain_input_reference(consumer_input, balance_ref, "consumer collateralBalancesFile")
 
     simulation_ref = producer_sim.get("simulationConfigFile", "")
-    simulation_path = _resolve_plain_input_reference(producer_path.parent, simulation_ref,
+    simulation_path = _resolve_plain_input_reference(producer_input, simulation_ref,
                                                       "producer simulationConfigFile")
     simulation_path, simulation_root, simulation_sha = _load_xml(simulation_path, "producer simulation XML")
     portfolio_ref = producer_setup.get("portfolioFile", "")
-    portfolio_path = _resolve_plain_input_reference(producer_path.parent, portfolio_ref,
+    portfolio_path = _resolve_plain_input_reference(producer_input, portfolio_ref,
                                                      "producer portfolioFile")
     portfolio_path, _, portfolio_sha = _load_xml(portfolio_path, "producer portfolio XML")
     market_source_files, unresolved_market_files = _resolve_market_source_files(
-        producer_path, producer_setup, producer_sim,
+        producer_input, producer_setup, producer_sim,
     )
 
     source_base = _required_text(simulation_root, "./CrossAssetModel/DomesticCcy", "simulation domestic currency")
@@ -250,7 +280,7 @@ def resolve_ore_symmetric_mpor_request(
 
 
 def _resolve_market_source_files(
-    producer_ore_xml: Path,
+    producer_input: Path,
     producer_setup: dict[str, str],
     producer_simulation: dict[str, str],
 ) -> tuple[tuple[tuple[str, str, str], ...], tuple[tuple[str, str], ...]]:
@@ -269,8 +299,8 @@ def _resolve_market_source_files(
             continue
         declared_path = Path(reference)
         source_path = (declared_path if declared_path.is_absolute()
-                       else producer_ore_xml.parent / declared_path).resolve()
-        if not source_path.is_file():
+                       else producer_input / declared_path)
+        if source_path.is_symlink() or not source_path.is_file():
             unresolved.append((name, reference))
             continue
         digest = sha256()

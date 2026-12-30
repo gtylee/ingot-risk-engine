@@ -1049,3 +1049,29 @@ def test_market_risk_batch_holds_asof_and_restores_caller_date_on_failure(rates_
         assert settings.evaluationDate == caller_date
     finally:
         settings.evaluationDate = previous
+
+
+def test_rates_only_cli_reports_configured_credit_inventory_without_credit_trades(rates_only_case):
+    """Even an IRS-only request reports the selected default-curve factors."""
+    entry = _configure_case(rates_only_case, "Y", "N", "credit-inventory")
+    _no_par_aligned(entry)
+
+    assert main([str(entry)]) == 0
+    out = entry.parent.parent / "Output/credit-inventory"
+    with (out / "sensitivity_config.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    # All three configured CPTY curves have the same flat 1% source hazard.
+    # They are present in the risk factor inventory even though no CDS is in
+    # the portfolio. Changing the indexed HazardRate reader must not silently
+    # lose these factors or substitute zero hazard.
+    for name in ("CPTY_1", "CPTY_2", "CPTY_3"):
+        selected = [r for r in rows if r["#Key"].startswith(f"SurvivalProbability/{name}/")]
+        tenors = ("6M", "1Y", "2Y", "3Y", "4Y", "5Y", "7Y", "10Y", "12Y", "15Y", "20Y")
+        assert selected == [
+            {"#Key": f"SurvivalProbability/{name}/{i}",
+             "Factor": f"SurvivalProbability/{name}/{i}/{tenor}",
+             "BaseValue": "0.01000000", "ShiftSize": "0.00010000"}
+            for i, tenor in enumerate(tenors)
+        ]
+    receipt = json.loads((out / "ingot_original_report_manifest.json").read_text())
+    assert receipt["complete"] and receipt["core_analytics_complete"]

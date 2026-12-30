@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
@@ -10,6 +9,8 @@ from typing import Mapping
 from xml.etree import ElementTree as ET
 
 from ingot.errors import UnsupportedInputError
+from ingot.adapters.ore_csa_source import bind_ore_csa_source
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_netting_identity import ore_netting_definitions
 
 
@@ -160,7 +161,7 @@ class LinearXvaSourceControls:
 
 def read_linear_xva_source_controls(
     ore_xml: str | Path, *, allow_sensitivity_base: bool = False,
-    allow_one_sided_funding: bool = False,
+    allow_one_sided_funding: bool = False, paths: OreRunPaths | None = None,
 ) -> LinearXvaSourceControls:
     """Reject unrepresented economics before model/credit computation.
 
@@ -253,13 +254,9 @@ def read_linear_xva_source_controls(
         if len(fields)!=1 or _flag({"initialMargin":fields[0].text or ""},"initialMargin"):
             raise UnsupportedInputError("active or ambiguous initialMargin analytic is unsupported")
 
-    csa_name=params.get("csaFile","")
-    if not csa_name or Path(csa_name).name!=csa_name:
-        raise UnsupportedInputError("linear XVA requires selected local CSA file")
-    path=entrypoint.parent/csa_name
-    if path.is_symlink() or not path.is_file():
-        raise UnsupportedInputError("selected CSA file must be a regular file")
-    raw=path.read_bytes()
+    bound = bind_ore_csa_source(entrypoint, root, params.get("csaFile"), paths=paths,
+                                label="selected linear XVA CSA file")
+    raw = bound.contents
     csa={}
     for net, node in ore_netting_definitions(ET.fromstring(raw)).items():
         csa[net]=(node.findtext("./ActiveCSAFlag") or "").strip().lower()
@@ -272,4 +269,4 @@ def read_linear_xva_source_controls(
     if params.get("mporCashFlowMode") == "BothPay" and "true" not in csa.values():
         raise UnsupportedInputError("nondefault source XVA MPOR control requires active CSA")
     return LinearXvaSourceControls(
-        MappingProxyType(params), path, sha256(raw).hexdigest(), MappingProxyType(csa), double_precision_cubes)
+        MappingProxyType(params), bound.path, bound.sha256, MappingProxyType(csa), double_precision_cubes)

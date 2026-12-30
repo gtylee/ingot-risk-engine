@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from ingot.adapters.ore_collateral_request import resolve_ore_symmetric_mpor_request
+from ingot.adapters.ore_collateral_request import (
+    require_legacy_mpor_source_layout, resolve_ore_symmetric_mpor_request,
+)
+from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.collateral.ore_request_types import OreSymmetricMporRequest
 from ingot.errors import UnsupportedInputError
 from ingot.reports.publication import _file_digest, _identity, report_filename
@@ -57,6 +60,7 @@ def resolve_mpor_cli_pair(source: Path) -> MporCliPair:
     producer=sim.get('active')=='Y'
     if (producer and sim.get('storeFlows')!='Y') or (not producer and sim.get('active')!='N'):
         raise UnsupportedInputError('source MPOR entrypoint must select producer stored flows or inactive consumer simulation')
+    require_legacy_mpor_source_layout(source,root)
     matches=[]
     for candidate in sorted(source.parent.glob('*.xml')):
         if candidate==source or candidate.is_symlink() or not candidate.is_file():continue
@@ -82,13 +86,15 @@ def resolve_mpor_cli_pair(source: Path) -> MporCliPair:
     return matches[0]
 
 
-def select_mpor_cli_capability(source: Path, root: ET.Element) -> str | None:
+def select_mpor_cli_capability(source: Path, root: ET.Element, *, paths: OreRunPaths | None = None) -> str | None:
     """Recognize only selected Symmetric predecessor routes, not general swaps."""
     xva=_params(root,'xva');sim=_params(root,'simulation')
     if xva.get('active')!='Y' or xva.get('calculationType')!='Symmetric':return None
     if sim.get('active')=='N' and xva.get('cubeFile','').startswith('../') and xva.get('scenarioFile','').startswith('../'):
+        require_legacy_mpor_source_layout(source,root,paths=paths)
         return 'exposure_mpor_consumer'
     if sim.get('active')=='Y' and sim.get('storeFlows')=='Y':
+        require_legacy_mpor_source_layout(source,root,paths=paths)
         try:
             if resolve_mpor_cli_pair(source).is_producer:return 'exposure_mpor_producer'
         except (OSError,ValueError,ET.ParseError):

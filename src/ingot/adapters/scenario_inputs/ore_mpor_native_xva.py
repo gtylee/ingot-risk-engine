@@ -87,8 +87,8 @@ def render_mpor_native_xva(run, cubes, stored, assignments, portfolio, assembly,
         if active_csa[net]:
             result=build_ore_mpor_predecessor_xva(run,netting_set_id=net,cubes=cubes)
             profile=result.exposure.profiles
-            signed=np.column_stack((default[:,0], np.asarray(result.exposure.stored_exposure).T))
-            balance=np.column_stack((default[:,0], np.asarray(result.exposure.settled_collateral).T))
+            signed=np.column_stack((default[:,0], result.exposure.stored_exposure_array.T))
+            balance=np.column_stack((default[:,0], result.exposure.settled_collateral_array.T))
         else:
             profile=inactive_profiles[net];signed=default;balance=np.zeros_like(default)
             balance[:,0]=default[:,0]

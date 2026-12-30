@@ -130,8 +130,14 @@ def calculate_ore_static_credit_book(
                 balance = np.zeros_like(default)
                 balance[:, 0] = default[:, 0]
             else:
-                signed = np.column_stack((default[:, 0], np.asarray(ex.stored_exposure, dtype=float).T))
-                balance = np.column_stack((default[:, 0], np.asarray(ex.settled_collateral, dtype=float).T))
+                signed_dates = getattr(ex, "stored_exposure_array", None)
+                settled_dates = getattr(ex, "settled_collateral_array", None)
+                if signed_dates is None:
+                    signed_dates = np.asarray(ex.stored_exposure, dtype=float)
+                if settled_dates is None:
+                    settled_dates = np.asarray(ex.settled_collateral, dtype=float)
+                signed = np.column_stack((default[:, 0], signed_dates.T))
+                balance = np.column_stack((default[:, 0], settled_dates.T))
             positive, negative = marginal_exposures(values[indices], signed, balance, limit=marginal_limit)
             for local, index in enumerate(indices):
                 epe = tuple(float(value) for value in positive[local])

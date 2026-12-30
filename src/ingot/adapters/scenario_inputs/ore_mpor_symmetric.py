@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from math import floor
 
 import numpy as np
 
@@ -19,17 +18,19 @@ from ingot.collateral.ore_request_types import NettingSetTerms
 from ingot.collateral.remuneration import PathwiseFixingLedger
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments
+from ingot.exposure.array_storage import Float64Array
+from ingot.exposure.pfe import native_pfe_order_statistic, native_pfe_rank, native_pfe_from_path_slabs
 from ingot.scenario_identity import ScenarioIdentity
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class OreSymmetricDefaultExposure:
     """Stored default-date exposures and collateral on observed dates only."""
     identity: ScenarioIdentity
     netting_set: str
     default_dates: tuple[date, ...]
-    stored_exposure: tuple[tuple[float, ...], ...]
-    settled_collateral: tuple[tuple[float, ...], ...]
+    _stored_exposure: Float64Array
+    _settled_collateral: Float64Array
     profiles: DeflatedExposureProfiles
     expected_collateral: tuple[float, ...]
     maturity: date
@@ -37,20 +38,49 @@ class OreSymmetricDefaultExposure:
     convention: str = "ore_symmetric_lagged_collateral_stored_default_cube"
     calculation_type: str = "Symmetric"
 
-    def __post_init__(self):
-        if (self.default_dates != self.profiles.dates[1:]
-                or self.identity != self.profiles.identity
-                or len(self.expected_collateral) != len(self.profiles.dates)
-                or len(self.stored_exposure) != len(self.default_dates)
-                or len(self.settled_collateral) != len(self.default_dates)
-                or not self.netting_set
-                or self.calculation_type not in MARGIN_REPLAY_MODES
-                or self.convention != _convention(self.calculation_type)):
+    def __init__(self, identity, netting_set, default_dates, stored_exposure,
+                 settled_collateral, profiles, expected_collateral, maturity, account_end,
+                 convention="ore_symmetric_lagged_collateral_stored_default_cube",
+                 calculation_type="Symmetric"):
+        if (default_dates != profiles.dates[1:]
+                or identity != profiles.identity
+                or len(expected_collateral) != len(profiles.dates)
+                or not netting_set
+                or calculation_type not in MARGIN_REPLAY_MODES
+                or convention != _convention(calculation_type)):
             raise ValueError("ORE symmetric exposure must retain its complete observed-date axes")
-        for values in (self.stored_exposure, self.settled_collateral):
-            if (any(len(row) != len(self.identity.path_ids) for row in values)
-                    or not np.isfinite(values).all()):
-                raise ValueError("ORE symmetric exposure must retain finite ordered path arrays")
+        shape = (len(default_dates), len(identity.path_ids))
+        object.__setattr__(self, "_stored_exposure", Float64Array.from_values(
+            stored_exposure, shape, name="stored default exposure"))
+        object.__setattr__(self, "_settled_collateral", Float64Array.from_values(
+            settled_collateral, shape, name="settled collateral"))
+        object.__setattr__(self, "identity", identity)
+        object.__setattr__(self, "netting_set", netting_set)
+        object.__setattr__(self, "default_dates", default_dates)
+        object.__setattr__(self, "profiles", profiles)
+        object.__setattr__(self, "expected_collateral", expected_collateral)
+        object.__setattr__(self, "maturity", maturity)
+        object.__setattr__(self, "account_end", account_end)
+        object.__setattr__(self, "convention", convention)
+        object.__setattr__(self, "calculation_type", calculation_type)
+
+    @property
+    def stored_exposure_array(self) -> np.ndarray:
+        """Read-only native numerical view, without boxing path matrices."""
+        return self._stored_exposure.array
+
+    @property
+    def settled_collateral_array(self) -> np.ndarray:
+        return self._settled_collateral.array
+
+    @property
+    def stored_exposure(self) -> tuple[tuple[float, ...], ...]:
+        """Legacy tuple interface for external callers."""
+        return tuple(map(tuple, self.stored_exposure_array.tolist()))
+
+    @property
+    def settled_collateral(self) -> tuple[tuple[float, ...], ...]:
+        return tuple(map(tuple, self.settled_collateral_array.tolist()))
 
 
 def _convention(calculation_type):
@@ -134,7 +164,6 @@ def ore_symmetric_default_exposure(
     asof, last = cube.dates[0], cube.dates[-1]
     account_end = min(maturity, last) + timedelta(days=lag)
     days = np.asarray([(day - asof).days for day in cube.dates], dtype=int)
-    npaths = len(cube.path_ids)
     settled = replay_margin_account(
         terms, default_marks, fx, rates, days, (account_end - asof).days,
         calculation_type=calculation_type,
@@ -150,13 +179,23 @@ def ore_symmetric_default_exposure(
     values[0] = default_marks[0]
     epe = np.maximum(values, 0).mean(axis=1)
     ene = np.maximum(-values, 0).mean(axis=1)
-    pfe_index = floor(quantile * (npaths - 1) + .5)
-    pfe = np.maximum(np.sort(values, axis=1)[:, pfe_index], 0)
+    # For a high-tail/low-tail statistic, bound the scratch array in the
+    # common larger path runs. The slabs are slices of the actual signed
+    # post-VM/post-gap exposure, never separate batch PFE estimates.
+    npaths = values.shape[1]
+    rank = native_pfe_rank(npaths, quantile)
+    slab_paths = 256
+    if min(rank + 1, npaths - rank) + slab_paths < npaths // 2:
+        pfe = native_pfe_from_path_slabs(
+            (values[:, start:start + slab_paths] for start in range(0, npaths, slab_paths)),
+            npaths, quantile)
+    else:
+        pfe = native_pfe_order_statistic(values, quantile, path_axis=1)
     expected = np.mean(settled, axis=1)
     expected[0] = default_marks[0, 0]
     profiles = DeflatedExposureProfiles(cube.dates, tuple(epe), tuple(ene), tuple(pfe),
                                          cube.currency, cube.clock_id, cube.path_ids, cube.identity)
     return OreSymmetricDefaultExposure(cube.identity, terms.netting_set_id, cube.dates[1:],
-                                        tuple(map(tuple, values[1:])), tuple(map(tuple, settled[1:])),
+                                        values[1:], settled[1:],
                                         profiles, tuple(expected), maturity, account_end,
                                         _convention(calculation_type), calculation_type)

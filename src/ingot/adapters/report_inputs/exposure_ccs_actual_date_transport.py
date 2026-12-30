@@ -30,12 +30,15 @@ from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGenerat
 from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import (
     NativeMporFlowDepths, build_ccs_mpor_flow_depths,
 )
-from ingot.adapters.scenario_inputs.exposure_swap_mark_run import build_calibrated_swap_marks
+from ingot.adapters.scenario_inputs.exposure_swap_mark_run import (
+    build_calibrated_swap_marks, build_calibrated_paired_swap_marks,
+)
 from ingot.adapters.scenario_inputs.exposure_paired_option_book import ExposurePairedOptionBook
 from ingot.adapters.scenario_inputs.exposure_paired_option_marks import build_paired_option_marks
 from ingot.adapters.scenario_inputs.exposure_paired_option_flows import require_paired_option_flow_scope
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.array_storage import NativeStoredFloat32Array
+from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
 from ingot.reports.chunks import ReportChunks
@@ -68,7 +71,7 @@ class PairedActualDateRun:
     paths: OreExposureGeneratedPaths
     market: LgmScenarioMarket
     default_cube: DiscountedMarkCube
-    raw_closeout: TradeMarkCube
+    raw_closeout: TradeMarkCube | NativeRawCloseoutCube
     aggregation: AggregationScenarioReportValues
     flow_depths: NativeMporFlowDepths | None
     process: OreProcessConfiguration | None = None
@@ -106,7 +109,8 @@ class PairedActualDateRun:
 
 
 def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
-                                 scenario_backend: str = "numpy") -> PairedActualDateRun:
+                                 scenario_backend: str = "numpy",
+                                 path_batch_size: int | None = None) -> PairedActualDateRun:
     """Build paired marks and default-date factors without reading output files."""
     if scenario_backend != "numpy":
         raise UnsupportedInputError("paired CCS ActualDate requires the NumPy backend")
@@ -153,11 +157,35 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
         raise UnsupportedInputError("paired CCS union grid exceeds verified transport support")
 
     process = None
-    if isinstance(contract.book, ExposurePairedOptionBook):
-        run, union_raw, union_stored, process = build_paired_option_marks(assembly, contract.book, sticky=sticky)
+    option_book = isinstance(contract.book, ExposurePairedOptionBook)
+    if not sticky and not option_book:
+        run, default_cube, closeout_cube = build_calibrated_paired_swap_marks(
+            assembly, contract.book, path_batch_size=path_batch_size)
     else:
-        run, _, union_raw, union_stored = build_calibrated_swap_marks(
-            assembly, contract.book, paired_actual_date=not sticky, paired_sticky_date=sticky)
+        # Frozen-clock and mixed-option paths remain on their existing full
+        # mark producer until independently verified on path slabs.
+        if path_batch_size is not None:
+            raise UnsupportedInputError("paired path slab override requires ActualDate swap book")
+        if option_book:
+            run, union_raw, union_stored, process = build_paired_option_marks(assembly, contract.book, sticky=sticky)
+        else:
+            run, _, union_raw, union_stored = build_calibrated_swap_marks(
+                assembly, contract.book, paired_sticky_date=True)
+        default_cube, closeout_cube = _legacy_paired_depths(
+            assembly, run, union_raw, union_stored, paired, sticky=sticky)
+    if run.generated_paths.closeout_grid != paired:
+        raise UnsupportedInputError("generated CCS closeout grid differs from selected source")
+    dates = default_cube.dates
+    aggregation = bind_lgm_aggregation_values(run.pricing_market, model_source, dates[1:], max_cells=1_000_000)
+    flows = build_ccs_mpor_flow_depths(assembly, run, contract.book, default_cube) if policy.store_flows else None
+    result = PairedActualDateRun(assembly, contract, policy, run.generated_paths,
+                                 run.pricing_market, default_cube, closeout_cube, aggregation, flows, process)
+    result.assert_sources_unchanged()
+    return result
+
+
+def _legacy_paired_depths(assembly, run, union_raw, union_stored, paired, *, sticky):
+    """Existing full-mark route for frozen and mixed-option closeouts."""
     generated_grid = run.generated_paths.closeout_grid
     if generated_grid != paired:
         raise UnsupportedInputError("generated CCS closeout grid differs from selected source")
@@ -181,13 +209,7 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
     # The sparse cube has a single t0 field. Depth one is raw, including
     # float32 storage narrowing; its date labels are the paired default rows.
     closeout_cube = TradeMarkCube(union_raw.trade_ids, dates, raw, *axes)
-    aggregation = bind_lgm_aggregation_values(run.pricing_market, model_source, dates[1:], max_cells=1_000_000)
-    flows = build_ccs_mpor_flow_depths(assembly, run, contract.book, default_cube) if policy.store_flows else None
-    result = PairedActualDateRun(assembly, contract, policy, run.generated_paths,
-                                 run.pricing_market, default_cube, closeout_cube, aggregation, flows, process)
-    result.assert_sources_unchanged()
-    return result
-
+    return default_cube, closeout_cube
 
 def build_paired_actual_date_transport(source: Path) -> PairedActualDateTransport:
     """Build transport only, for callers exporting the source-generated cubes."""
