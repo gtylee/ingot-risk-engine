@@ -1,12 +1,14 @@
 """Bound ORE generated paths and their full factor/source identities."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from ingot.simulation.paths import ScenarioPaths
+from ingot.simulation.grid import SimulationGrid
+from ingot.scenario_identity import ScenarioIdentity
 
 if TYPE_CHECKING:
     from ingot.ore_definitions import CloseOutGrid
@@ -95,3 +97,39 @@ class OreExposureGeneratedPaths:
         for name in ("model_discount_references", "scenario_discount_references",
                      "forward_references", "fx_spot_bindings", "market_role_configurations"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
+
+
+@dataclass(frozen=True, slots=True)
+class OreExposurePopulation:
+    """Metadata-only parent identity for a verified forward-generated population."""
+    identity: ScenarioIdentity
+    grid: SimulationGrid
+    model_spec_fingerprint: str
+    stream_seed: int
+    source_sha256: tuple[tuple[str, str], ...]
+    factor_order: tuple[str, ...]
+    full_factor_order: tuple[str, ...]
+    closeout_grid: CloseOutGrid | None
+
+    @classmethod
+    def from_first_slab(cls, generated: OreExposureGeneratedPaths, samples: int):
+        paths = generated.scenarios
+        identity = replace(paths.identity, path_ids=tuple(range(samples)))
+        result = cls(identity, paths.grid, paths.model_spec_fingerprint,
+                     generated.stream_seed, generated.source_sha256, generated.factor_order,
+                     generated.full_factor_order, generated.closeout_grid)
+        result.require_slab(generated, 0)
+        return result
+
+    def require_slab(self, generated: OreExposureGeneratedPaths, start: int) -> int:
+        paths = generated.scenarios
+        stop = start + len(paths.path_ids)
+        ids = self.identity.path_ids[start:stop]
+        if (not ids or stop > len(self.identity.path_ids) or paths.path_ids != ids
+                or paths.identity != replace(self.identity, path_ids=ids)
+                or paths.grid != self.grid or paths.model_spec_fingerprint != self.model_spec_fingerprint
+                or generated.stream_seed != self.stream_seed or generated.source_sha256 != self.source_sha256
+                or generated.factor_order != self.factor_order or generated.full_factor_order != self.full_factor_order
+                or generated.closeout_grid != self.closeout_grid):
+            raise ValueError("generated slab does not belong to the complete source population")
+        return stop

@@ -14,7 +14,9 @@ from ingot.adapters.market_inputs.exposure_ccs_ir_calibration import (
 )
 from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
-from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import generate_exposure_ccs_calibrated_run
+from ingot.adapters.scenario_inputs.exposure_ccs_calibrated_paths import (
+    generate_exposure_ccs_calibrated_run, iter_exposure_ccs_calibrated_runs,
+)
 from ingot.adapters.scenario_inputs.exposure_swap_path_marks import price_portfolio_marks
 from ingot.adapters.scenario_inputs.exposure_swap_path_batches import (
     default_swap_path_batch_size, price_batched_swap_marks, price_batched_paired_swap_marks,
@@ -82,28 +84,7 @@ def _calibrated_swap_pricing(assembly, book, *, path_batch_size=None,
         NumericalBackend.torch("cpu")
         from ingot.adapters.scenario_inputs.ore_torch_swap_plan import price_torch_ore_swap_marks
         price = price_torch_ore_swap_marks
-    assembly.assert_sources_unchanged()
-    load_exposure_fixings(assembly)
-    ccs_market = assembly.ccs_calibration_market
-    if ccs_market is None:
-        raise UnsupportedInputError("selected CCS source has no calibrated market closure")
-    ir_inputs = build_exposure_ccs_ir_calibration_inputs(
-        market=ccs_market, role=assembly.roles["lgmcalibration"].selector,
-        source_files=assembly.source_files,
-    )
-    ir_results = {name: fit_exposure_ccs_ir_basket(basket)
-                  for name, basket in ir_inputs.baskets.items()}
-    if any(not result.success for result in ir_results.values()):
-        raise UnsupportedInputError("one or more source-selected CCS IR baskets did not fit")
-    fx_inputs = build_exposure_ccs_fx_calibration_inputs(
-        market=ccs_market, source_files=assembly.source_files,
-        ir_inputs=ir_inputs, ir_results=ir_results,
-        available_curves=assembly.available_curves,
-    )
-    fx_results = {name: fit_exposure_ccs_fx_basket(basket, max_sigma=0.5)
-                  for name, basket in fx_inputs.baskets.items()}
-    if not fx_results or any(not result.sigma_values for result in fx_results.values()):
-        raise UnsupportedInputError("one or more source-selected CCS FX baskets did not fit")
+    ir_inputs, ir_results, fx_results = _calibrate_swap_source(assembly)
     market_run = generate_exposure_ccs_calibrated_run(
         assembly, ir_inputs, ir_results, fx_results, path_count=None,
     )
@@ -146,3 +127,57 @@ def _calibrated_swap_pricing(assembly, book, *, path_batch_size=None,
     if type(batch_size) is not int or batch_size <= 0:
         raise ValueError("path batch size must be a positive integer")
     return market_run, price, batch_size
+
+
+def _calibrate_swap_source(assembly):
+    assembly.assert_sources_unchanged()
+    load_exposure_fixings(assembly)
+    ccs_market = assembly.ccs_calibration_market
+    if ccs_market is None:
+        raise UnsupportedInputError("selected CCS source has no calibrated market closure")
+    ir_inputs = build_exposure_ccs_ir_calibration_inputs(
+        market=ccs_market, role=assembly.roles["lgmcalibration"].selector,
+        source_files=assembly.source_files,
+    )
+    ir_results = {name: fit_exposure_ccs_ir_basket(basket)
+                  for name, basket in ir_inputs.baskets.items()}
+    if any(not result.success for result in ir_results.values()):
+        raise UnsupportedInputError("one or more source-selected CCS IR baskets did not fit")
+    fx_inputs = build_exposure_ccs_fx_calibration_inputs(
+        market=ccs_market, source_files=assembly.source_files,
+        ir_inputs=ir_inputs, ir_results=ir_results,
+        available_curves=assembly.available_curves,
+    )
+    fx_results = {name: fit_exposure_ccs_fx_basket(basket, max_sigma=0.5)
+                  for name, basket in fx_inputs.baskets.items()}
+    if not fx_results or any(not result.sigma_values for result in fx_results.values()):
+        raise UnsupportedInputError("one or more source-selected CCS FX baskets did not fit")
+    return ir_inputs, ir_results, fx_results
+
+
+def iter_calibrated_actual_date_runs(assembly, *, path_batch_size):
+    """Produce real source-calibrated slabs, never a full union path population."""
+    if type(path_batch_size) is not int or path_batch_size <= 0:
+        raise ValueError("path batch size must be positive")
+    ir_inputs, ir_results, fx_results = _calibrate_swap_source(assembly)
+    source_model = parse_ore_simulation_model(assembly.source_files["simulationFile"].read_bytes())
+    expected = tuple(range(source_model.process.samples))
+    offset = 0
+    for run in iter_exposure_ccs_calibrated_runs(
+            assembly, ir_inputs, ir_results, fx_results, path_batch_size=path_batch_size):
+        generated = run.generated_paths
+        paths, closeout = generated.scenarios, generated.closeout_grid
+        stop = offset + len(paths.path_ids)
+        if (closeout is None or closeout.mode != "ActualDate"
+                or closeout.lag.unit != "W" or closeout.lag.amount not in (1, 2, 3)
+                or paths.path_ids != expected[offset:stop]
+                or generated.stream_seed != source_model.process.seed
+                or paths.grid.calendar_dates[0] != assembly.asof or paths.measure != "LGM"):
+            raise UnsupportedInputError("generated CCS slab differs from configured ActualDate source")
+        yield replace(run, pricing_market=replace(run.pricing_market,
+                      fixing_update_dates=paths.grid.calendar_dates))
+        offset = stop
+        del run, generated, paths
+    if offset != len(expected):
+        raise UnsupportedInputError("generated CCS slabs do not cover configured Samples")
+    assembly.assert_sources_unchanged()

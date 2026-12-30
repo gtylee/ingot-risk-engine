@@ -449,3 +449,29 @@ def test_market_configuration_must_match_original_ore_role():
     )
     with pytest.raises(UnsupportedInputError, match="simulation role differs"):
         generate_ore_exposure_paths(source, wrong, path_count=4)
+
+
+def test_source_forward_slabs_retain_global_fingerprint_and_exact_bits():
+    from ingot.adapters.scenario_inputs.ore_exposure_paths import iter_ore_exposure_path_slabs
+    from ingot.adapters.scenario_inputs.ore_exposure_generated_paths import OreExposurePopulation
+    source = load_ore_exposure_model(_SOURCE)
+    process = replace(source.model.process, samples=7)
+    source = replace(source, model=replace(source.model, process=process,
+                     cross_asset=replace(source.model.cross_asset, process=process)),
+                     stream=replace(source.stream, path_ids=tuple(range(7))))
+    market, _ = _market(source)
+    full = generate_ore_exposure_paths(source, market)
+    population = None
+    start = 0
+    for child in iter_ore_exposure_path_slabs(source, market, path_batch_size=3):
+        paths = child.scenarios
+        if population is None:
+            population = OreExposurePopulation.from_first_slab(child, 7)
+            assert population.identity == full.scenarios.identity
+        stop = population.require_slab(child, start)
+        for field in ("rate_states", "fx_spots", "numeraires"):
+            for key, values in getattr(paths, field).items():
+                assert values.tobytes() == getattr(full.scenarios, field)[key][:, start:stop].tobytes()
+        assert paths.model_spec_fingerprint == full.scenarios.model_spec_fingerprint
+        start = stop
+    assert start == 7

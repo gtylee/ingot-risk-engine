@@ -20,6 +20,7 @@ from ingot.adapters.scenario_inputs.ore_exposure_model_config import transform_l
 from ingot.adapters.scenario_inputs.ore_exposure_lgm_market import build_ore_lgm_scenario_market
 from ingot.adapters.scenario_inputs.ore_exposure_paths import (
     OreExposureGeneratedPaths, OreExposureScenarioMarket, generate_ore_exposure_paths,
+    iter_ore_exposure_path_slabs,
 )
 from ingot.adapters.scenario_inputs.ore_exposure_sim_market_grid import (
     resolve_ore_exposure_sim_market_grid,
@@ -355,6 +356,15 @@ def generate_exposure_ccs_calibrated_run(
         source, selected_market, path_count=path_count, run_id=run_id)
     pricing_market = build_ore_lgm_scenario_market(source, selected_market, generated)
     return ExposureCCSLgmRun(generated, pricing_market)
+
+
+def iter_exposure_ccs_calibrated_runs(assembly, ir_inputs, ir_results, fx_results, *, path_batch_size):
+    """Fit-independent source selection once, pricing-market children in path order."""
+    source, selected = _resolve_exposure_ccs_model_market(assembly, ir_inputs, ir_results, fx_results)
+    for generated in iter_ore_exposure_path_slabs(source, selected, path_batch_size=path_batch_size):
+        pricing = build_ore_lgm_scenario_market(source, selected, generated)
+        yield ExposureCCSLgmRun(generated, pricing)
+        del generated, pricing
 
 
 __all__ = [

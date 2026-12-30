@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import date
 from hashlib import sha256
 from math import isfinite, log
+from typing import Iterator
 
 import QuantLib as ql
 import numpy as np
@@ -18,7 +19,7 @@ from ingot.ore_definitions._grid import _day_counter
 from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.cross_asset_equity import EquityLgmFactor
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
-from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths
+from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths, iter_cross_asset_path_slabs
 from ingot.simulation.lgm import LGM1F, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths, _grid_fingerprint
 
@@ -167,14 +168,15 @@ def _curve_map(source: OreExposureModelSource, market: OreExposureScenarioMarket
     return required_scenario_refs, required_forward_refs, required_fx_refs
 
 
-def generate_ore_exposure_paths(
+def _iter_ore_exposure_paths(
     source: OreExposureModelSource,
     market: OreExposureScenarioMarket,
     *,
     path_count: int | None = None,
     run_id: str | None = None,
     equity: EquityLgmFactor | None = None,
-) -> OreExposureGeneratedPaths:
+    path_batch_size: int | None = None,
+) -> Iterator[OreExposureGeneratedPaths]:
     """Generate source-ordered LGM paths and domestic-measure bank accounts."""
     if market.asof != source.asof:
         raise UnsupportedInputError("scenario market asof differs from ORE Exposure input")
@@ -214,25 +216,6 @@ def generate_ore_exposure_paths(
         if stream.full_factor_order != full_order or source.closeout_grid is not None:
             raise UnsupportedInputError("fixed equity simulation differs from the source order or uses closeout")
         stream = replace(stream, factor_order=full_order)
-    factor_paths = simulate_cross_asset_paths(
-        spec, source.grid, stream, count,
-        initial_rate_states={currency: 0.0 for currency in cross.currencies},
-        initial_fx_spots=fx_spots, equity=equity,
-    )
-    rates = {currency: factor_paths.rate(currency) for currency in cross.currencies}
-    fx = {factor.pair: np.exp(factor_paths.fx_log_spot(factor.pair))
-          for factor in source.fx_factors}
-    numeraires = {}
-    params = rate_params
-    for currency in cross.currencies:
-        model = LGM1F(params[currency])
-        values = np.vstack([
-            model.numeraire(time, rates[currency][index], curve_views[currency])
-            for index, time in enumerate(source.grid.model_times)
-        ])
-        values /= values[0].copy()
-        numeraires[currency] = values
-
     curve_ids = {}
     for currency, reference in model_ref_by_currency.items():
         curve_ids[currency] = curve_fingerprint(
@@ -255,7 +238,7 @@ def generate_ore_exposure_paths(
         tuple((key, curve_ids[key]) for key in sorted(curve_ids)),
         tuple(sorted(fx_spots.items())), source.stream.algorithm, source.stream.seed,
         tuple(source.grid.calendar_dates), tuple(source.grid.model_times),
-        factor_paths.path_ids,
+        tuple(stream.path_ids[:count]),
     )
     if source.stream.full_factor_order != source.stream.factor_order:
         content += (source.stream.full_factor_order,)
@@ -268,38 +251,84 @@ def generate_ore_exposure_paths(
     if run_id is not None and not run_id.strip():
         raise ValueError("scenario run_id must be nonempty")
     resolved_run_id = run_id if run_id is not None else f"ore-exposure:{model_spec_fingerprint[:24]}"
-    identity = ScenarioIdentity(
-        resolved_run_id, cross.domestic_currency, cross.domestic_currency,
-        cross.measure, source.asof, source.grid.model_clock, factor_paths.path_ids,
-    )
-    scenarios = ScenarioPaths(
-        rates, fx, numeraires, source.grid, factor_paths.path_ids,
-        cross.domestic_currency, cross.domestic_currency, cross.measure, identity,
-        {currency: parameter_fingerprint(value) for currency, value in source.rate_params},
-        model_spec_fingerprint, curve_ids, _grid_fingerprint(source.grid),
-    )
-    return OreExposureGeneratedPaths(
-        scenarios, factor_paths.factor_order, factor_paths.stream_algorithm,
-        factor_paths.stream_seed,
-        source.source_sha256 + tuple(
-            (f"market:{name}", digest) for name, digest in sorted(market.source_sha256.items())),
-        tuple(sorted(
-            discount_refs
-            | {reference for _currency, reference in source.model_discount_references}
-            | forward_refs | fx_refs
-        )),
-        source.model_discount_references,
-        source.scenario_discount_references,
-        source.forward_references,
-        source.fx_spot_bindings,
-        tuple(sorted((role, resolved.selected_configuration)
-                     for role, resolved in source.market_roles.items())),
-        source.stream.full_factor_order,
-        source.closeout_grid, factor_paths.equity_log_spots,
-    )
+    initial = {currency: 0.0 for currency in cross.currencies}
+    if path_batch_size is None:
+        slabs = (simulate_cross_asset_paths(
+            spec, source.grid, stream, count, initial_rate_states=initial,
+            initial_fx_spots=fx_spots, equity=equity),)
+    else:
+        slabs = iter_cross_asset_path_slabs(
+            spec, source.grid, stream, count, path_batch_size,
+            initial_rate_states=initial, initial_fx_spots=fx_spots, equity=equity)
+    for factor_paths in slabs:
+        rates = {currency: factor_paths.rate(currency) for currency in cross.currencies}
+        fx = {factor.pair: np.exp(factor_paths.fx_log_spot(factor.pair))
+              for factor in source.fx_factors}
+        numeraires = {}
+        params = rate_params
+        for currency in cross.currencies:
+            model = LGM1F(params[currency])
+            values = np.vstack([
+                model.numeraire(time, rates[currency][index], curve_views[currency])
+                for index, time in enumerate(source.grid.model_times)
+            ])
+            values /= values[0].copy()
+            numeraires[currency] = values
+
+        identity = ScenarioIdentity(
+            resolved_run_id, cross.domestic_currency, cross.domestic_currency,
+            cross.measure, source.asof, source.grid.model_clock, factor_paths.path_ids,
+        )
+        scenarios = ScenarioPaths(
+            rates, fx, numeraires, source.grid, factor_paths.path_ids,
+            cross.domestic_currency, cross.domestic_currency, cross.measure, identity,
+            {currency: parameter_fingerprint(value) for currency, value in source.rate_params},
+            model_spec_fingerprint, curve_ids, _grid_fingerprint(source.grid),
+        )
+        yield OreExposureGeneratedPaths(
+            scenarios, factor_paths.factor_order, factor_paths.stream_algorithm,
+            factor_paths.stream_seed,
+            source.source_sha256 + tuple(
+                (f"market:{name}", digest) for name, digest in sorted(market.source_sha256.items())),
+            tuple(sorted(
+                discount_refs
+                | {reference for _currency, reference in source.model_discount_references}
+                | forward_refs | fx_refs
+            )),
+            source.model_discount_references,
+            source.scenario_discount_references,
+            source.forward_references,
+            source.fx_spot_bindings,
+            tuple(sorted((role, resolved.selected_configuration)
+                         for role, resolved in source.market_roles.items())),
+            source.stream.full_factor_order,
+            source.closeout_grid, factor_paths.equity_log_spots,
+        )
+        del rates, fx, numeraires, values, scenarios, factor_paths
+
+
+def generate_ore_exposure_paths(
+    source: OreExposureModelSource, market: OreExposureScenarioMarket, *,
+    path_count: int | None = None, run_id: str | None = None,
+    equity: EquityLgmFactor | None = None,
+) -> OreExposureGeneratedPaths:
+    """Generate the original complete source population."""
+    return next(_iter_ore_exposure_paths(source, market, path_count=path_count,
+                                        run_id=run_id, equity=equity))
+
+
+def iter_ore_exposure_path_slabs(
+    source: OreExposureModelSource, market: OreExposureScenarioMarket, *, path_batch_size: int,
+) -> Iterator[OreExposureGeneratedPaths]:
+    """Generate ordered children of the configured complete source population.
+
+    The model fingerprint and run ID are computed once over all source path
+    IDs; each child carries its own exact ordered path IDs, not a new run.
+    """
+    yield from _iter_ore_exposure_paths(source, market, path_batch_size=path_batch_size)
 
 
 __all__ = [
     "OreExposureGeneratedPaths", "OreExposureScenarioMarket",
-    "generate_ore_exposure_paths",
+    "generate_ore_exposure_paths", "iter_ore_exposure_path_slabs",
 ]
