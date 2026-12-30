@@ -1,0 +1,105 @@
+"""Cheap source admission tests independent of the local native oracle."""
+from datetime import date
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from ingot.adapters.report_inputs.exposure_ccs_streaming_population import require_streamed_scope, needs_compact_population
+from ingot.adapters.scenario_inputs.exposure_swap_portfolio import ExposureSwapPortfolio
+from ingot.errors import UnsupportedInputError
+
+
+def _scope(trades=3, dates=242, paths=2048):
+    ids = tuple(f"swap-{i}" for i in range(trades))
+    # No pricing or CSA economics are evaluated by the admission function.
+    book = ExposureSwapPortfolio(SimpleNamespace(contracts=tuple(SimpleNamespace(trade_id=t) for t in ids)),
+        None, ids, {t: ("cp", "net") for t in ids}, {t: date(2030, 1, 1) for t in ids})
+    contract = SimpleNamespace(book=book, active_terms={"net": SimpleNamespace(currency="EUR", remuneration_index="EUR-EONIA", bilateral=True, active=True,
+        eligible_collateral_currencies=("EUR",), call_frequency="1D", post_frequency="1D",
+        margin_period_of_risk="2W", margin_period_days=14, independent_amount_type="FIXED",
+        threshold_pay=0, threshold_receive=0, minimum_transfer_amount_pay=0, minimum_transfer_amount_receive=0,
+        independent_amount_held=0, remuneration_spread_pay=0, remuneration_spread_receive=0)},
+                               counterparty_by_netting_set={"net": "cp"})
+    policy = SimpleNamespace(mpor_mode="ActualDate", paired=True, currency="EUR",
+                             simulation=SimpleNamespace(samples=paths, grid=SimpleNamespace(kind="uniform",
+                             spacing=SimpleNamespace(amount=1, unit="M")), sequence="SobolBrownianBridge",
+                             ordering="Steps", direction_integers="JoeKuoD7", discretization="Exact",
+                             day_counter="Actual/Actual (ISDA)"))
+    paired = SimpleNamespace(valuation_dates=tuple(range(dates)), dates=tuple(range(dates * 2)),
+                             lag=SimpleNamespace(amount=2, unit="W"))
+    xml = ET.fromstring("""<Simulation><CrossAssetModel><Currencies>
+      <Currency>EUR</Currency><Currency>USD</Currency><Currency>GBP</Currency>
+      <Currency>CHF</Currency><Currency>JPY</Currency></Currencies></CrossAssetModel>
+      <Market><AggregationScenarioDataIndices><Index>EUR-EONIA</Index><Index>EUR-EURIBOR-3M</Index>
+      <Index>USD-LIBOR-3M</Index></AggregationScenarioDataIndices>
+      <AggregationScenarioDataCurrencies><Currency>EUR</Currency><Currency>USD</Currency>
+      </AggregationScenarioDataCurrencies></Market></Simulation>""")
+    return contract, policy, paired, xml
+
+
+def test_full_grid_exact_shape_admission():
+    c, p, g, xml = _scope()
+    assert require_streamed_scope(c, p, g, ET.tostring(xml), 256) == (
+        (0, "EUR-EONIA"), (0, "EUR-EURIBOR-3M"), (0, "USD-LIBOR-3M"), (1, "USD"), (2, ""))
+
+
+@pytest.mark.parametrize("kwargs", [{"trades": 4}, {"dates": 243}, {"paths": 2049}])
+def test_compact_shape_limits(kwargs):
+    c, p, g, xml = _scope(**kwargs)
+    with pytest.raises(UnsupportedInputError, match="compact source admission"):
+        require_streamed_scope(c, p, g, ET.tostring(xml), 256)
+
+
+@pytest.mark.parametrize("change", ["currency", "mixed-net", "inactive", "options", "sticky", "unpaired", "factor", "key", "slab", "threshold", "mta", "spread", "ia", "timing", "lag", "sequence", "ordering", "non-eur"])
+def test_compact_unsupported_source_scopes(change):
+    c, p, g, xml = _scope()
+    slab = 256
+    if change == "currency":
+        c.active_terms["net"].currency = "USD"
+    elif change == "mixed-net":
+        c.counterparty_by_netting_set["other"] = "cp2"
+    elif change == "inactive":
+        c.active_terms.clear()
+    elif change == "options":
+        c.book = SimpleNamespace(trade_ids=("option",))
+    elif change == "sticky":
+        p.mpor_mode = "StickyDate"
+    elif change == "unpaired":
+        p.paired = False
+    elif change == "factor":
+        ET.SubElement(xml.find("./CrossAssetModel/Currencies"), "Currency").text = "AUD"
+    elif change == "key":
+        ET.SubElement(xml.find("./Market/AggregationScenarioDataIndices"), "Index").text = "GBP-SONIA"
+    elif change == "slab":
+        slab = 257
+    elif change == "threshold":
+        c.active_terms["net"].threshold_receive = 1
+    elif change == "mta":
+        c.active_terms["net"].minimum_transfer_amount_pay = 1
+    elif change == "spread":
+        c.active_terms["net"].remuneration_spread_receive = 0.01
+    elif change == "ia":
+        c.active_terms["net"].independent_amount_held = 1
+    elif change == "timing":
+        c.active_terms["net"].call_frequency = "2D"
+    elif change == "lag":
+        g.lag.amount = 3
+    elif change == "sequence":
+        p.simulation.sequence = "MersenneTwister"
+    elif change == "ordering":
+        p.simulation.ordering = "Factors"
+    elif change == "non-eur":
+        p.currency = c.active_terms["net"].currency = "USD"
+
+    with pytest.raises(UnsupportedInputError, match="compact source admission"):
+        require_streamed_scope(c, p, g, ET.tostring(xml), slab)
+
+
+def test_aggregation_only_limit_selects_compact_and_smaller_route_stays_legacy():
+    c, p, g, xml = _scope(trades=1)
+    assert len(g.dates) * p.simulation.samples == 991_232
+    assert needs_compact_population(c, p, g, ET.tostring(xml))
+    assert require_streamed_scope(c, p, g, ET.tostring(xml), 256)
+    c, p, g, xml = _scope(dates=75)
+    assert not needs_compact_population(c, p, g, ET.tostring(xml))

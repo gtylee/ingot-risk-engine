@@ -21,12 +21,16 @@ from ingot.adapters.report_inputs.exposure_ccs_xva_source import (
     SourceCCSNettingContract, source_netting_contract,
 )
 from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import (
-    bind_lgm_aggregation_values, stream_lgm_simulation_artifacts,
+    bind_lgm_aggregation_values, stream_lgm_simulation_artifacts, stream_lgm_population_artifacts,
 )
 from ingot.adapters.scenario_inputs.exposure_heterogeneous_marks import (
     price_exposure_heterogeneous_closeout_marks,
 )
 from ingot.adapters.scenario_inputs.ore_exposure_paths import OreExposureGeneratedPaths
+from ingot.adapters.scenario_inputs.ore_exposure_generated_paths import OreExposurePopulation
+from ingot.adapters.report_inputs.exposure_ccs_streaming_population import (
+    MAX_SLAB, build_compact_paired_population, require_streamed_scope, needs_compact_population,
+)
 from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import (
     NativeMporFlowDepths, build_ccs_mpor_flow_depths,
 )
@@ -37,7 +41,7 @@ from ingot.adapters.scenario_inputs.exposure_paired_option_book import ExposureP
 from ingot.adapters.scenario_inputs.exposure_paired_option_marks import build_paired_option_marks
 from ingot.adapters.scenario_inputs.exposure_paired_option_flows import require_paired_option_flow_scope
 from ingot.errors import UnsupportedInputError
-from ingot.exposure.array_storage import NativeStoredFloat32Array
+from ingot.exposure.array_storage import Float64Array, NativeStoredFloat32Array
 from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.exposure.kernels import DiscountedMarkCube, TradeMarkCube
 from ingot.ore_definitions.simulation_artifacts import OreAggregationScenarioData
@@ -68,13 +72,14 @@ class PairedActualDateRun:
     assembly: ExposureMarketAssembly
     contract: SourceCCSNettingContract
     policy: SavedCcsReplayPolicy
-    paths: OreExposureGeneratedPaths
-    market: LgmScenarioMarket
+    paths: OreExposureGeneratedPaths | OreExposurePopulation
+    market: LgmScenarioMarket | None
     default_cube: DiscountedMarkCube
     raw_closeout: TradeMarkCube | NativeRawCloseoutCube
     aggregation: AggregationScenarioReportValues
     flow_depths: NativeMporFlowDepths | None
     process: OreProcessConfiguration | None = None
+    aggregation_owner: Float64Array | None = None
 
     def assert_sources_unchanged(self) -> None:
         self.assembly.assert_sources_unchanged()
@@ -82,16 +87,22 @@ class PairedActualDateRun:
             raise UnsupportedInputError("paired CCS netting source changed during generation")
 
     def transports(self) -> PairedActualDateTransport:
-        trade, scenarios = stream_lgm_simulation_artifacts(
-            self.paths, self.market, self.default_cube, self.assembly,
-            closeout_raw_cube=self.raw_closeout, aggregation_values=self.aggregation,
-            flow_depths=self.flow_depths, process=self.process)
+        if isinstance(self.paths, OreExposurePopulation):
+            trade, scenarios = stream_lgm_population_artifacts(
+                self.paths, self.default_cube, self.assembly, closeout_raw_cube=self.raw_closeout,
+                aggregation_values=self.aggregation, flow_depths=self.flow_depths, process=self.process)
+        else:
+            trade, scenarios = stream_lgm_simulation_artifacts(
+                self.paths, self.market, self.default_cube, self.assembly,
+                closeout_raw_cube=self.raw_closeout, aggregation_values=self.aggregation,
+                flow_depths=self.flow_depths, process=self.process)
         return PairedActualDateTransport(trade, scenarios)
 
     def xva_reports(self):
         selected = dict(self.aggregation.values)
         keys = self.aggregation.keys
-        values = np.stack(tuple(selected[name].values for _, name in keys), axis=-1)
+        values = (self.aggregation_owner.array if self.aggregation_owner is not None else
+                  np.stack(tuple(selected[name].values for _, name in keys), axis=-1))
         dates, samples, _ = values.shape
         values.setflags(write=False)
         scenarios = OreAggregationScenarioData(dates, samples, keys, values, values.size)
@@ -110,7 +121,8 @@ class PairedActualDateRun:
 
 def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
                                  scenario_backend: str = "numpy",
-                                 path_batch_size: int | None = None) -> PairedActualDateRun:
+                                 path_batch_size: int | None = None,
+                                 streaming_batch_size: int | None = None) -> PairedActualDateRun:
     """Build paired marks and default-date factors without reading output files."""
     if scenario_backend != "numpy":
         raise UnsupportedInputError("paired CCS ActualDate requires the NumPy backend")
@@ -152,10 +164,29 @@ def build_paired_actual_date_run(assembly: ExposureMarketAssembly, *,
     if not sticky and policy.payment.value != "BothPay" and not policy.store_flows:
         raise UnsupportedInputError("paired CCS non-BothPay requires stored signed flows")
     paired = grid.close_out_grid
-    if (any(close <= start for start, close in paired.valuation_to_close_out)
-            or len(paired.dates) * policy.simulation.samples * len(contract.book.trade_ids) > 1_000_000):
+    if any(close <= start for start, close in paired.valuation_to_close_out):
         raise UnsupportedInputError("paired CCS union grid exceeds verified transport support")
-
+    if streaming_batch_size is None and needs_compact_population(contract, policy, paired, model_source):
+        # The original materialized route remains capped. Only the explicitly
+        # admitted compact source shape can use the bounded forward producer.
+        try:
+            require_streamed_scope(contract, policy, paired, model_source, MAX_SLAB)
+        except (UnsupportedInputError, ValueError) as exc:
+            union_cells = len(paired.dates) * policy.simulation.samples * len(contract.book.trade_ids)
+            message = ("paired CCS union grid exceeds verified transport support" if union_cells > 1_000_000
+                       else "aggregation scenario dimensions exceed the selected source support")
+            raise UnsupportedInputError(message) from exc
+        streaming_batch_size = MAX_SLAB
+    if streaming_batch_size is not None:
+        if path_batch_size is not None:
+            raise UnsupportedInputError("streamed path generation and legacy batch override are exclusive")
+        compact = build_compact_paired_population(assembly, contract, policy, paired, model_source,
+                                                   slab=streaming_batch_size)
+        result = PairedActualDateRun(assembly, contract, policy, compact.population, None,
+                                     compact.default_cube, compact.closeout_cube, compact.aggregation,
+                                     compact.flows, aggregation_owner=compact.aggregation_owner)
+        result.assert_sources_unchanged()
+        return result
     process = None
     option_book = isinstance(contract.book, ExposurePairedOptionBook)
     if not sticky and not option_book:

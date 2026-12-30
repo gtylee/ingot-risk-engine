@@ -478,3 +478,36 @@ def test_saved_cube_digest_streams_exact_compressed_input_and_retains_cap(tmp_pa
     monkeypatch.setattr(exposure_ccs_saved_cli, "_SIZE_LIMIT", len(payload) - 1)
     with pytest.raises(UnsupportedInputError, match="regular bounded"):
         exposure_ccs_saved_cli._digest(path)
+
+
+def test_exact_paired_cube_shape_admission_does_not_relax_generic_guard(tmp_path, monkeypatch):
+    from ingot.ore_definitions import simulation_artifacts
+    path = tmp_path / "cube"
+    lines = _npv_lines()
+    lines[4] = "# depth      : 2"
+    _write_plain(path, lines)
+    monkeypatch.setattr(simulation_artifacts, "_MAX_CELLS", 1)
+    with pytest.raises(ValueError, match="dimensions exceed"):
+        read_ore_npv_cube(path)
+    assert read_ore_npv_cube(path, expected_paired_shape=(1, 1, 2, 2)).values.shape == (1, 1, 2, 2)
+    with pytest.raises(ValueError, match="bounded paired source shape"):
+        read_ore_npv_cube(path, expected_paired_shape=(1, 1, 3, 2))
+    lines[3] = "# samples    : 2049"
+    _write_plain(path, lines)
+    with pytest.raises(ValueError, match="bounded paired source shape"):
+        read_ore_npv_cube(path, expected_paired_shape=(1, 1, 2049, 2))
+
+
+def test_explicit_compact_wire_digest_limit_is_separate_from_generic(tmp_path, monkeypatch):
+    from ingot.adapters.report_inputs import exposure_ccs_saved_cli
+    from ingot.errors import UnsupportedInputError
+    from hashlib import sha256
+    path = tmp_path / "plain-native-cube"
+    data = b"native text" * 10
+    path.write_bytes(data)
+    monkeypatch.setattr(exposure_ccs_saved_cli, "_SIZE_LIMIT", len(data) - 1)
+    with pytest.raises(UnsupportedInputError, match="regular bounded"):
+        exposure_ccs_saved_cli._digest(path)
+    assert exposure_ccs_saved_cli._digest(path, size_limit=len(data)) == sha256(data).hexdigest()
+    with pytest.raises(UnsupportedInputError, match="regular bounded"):
+        exposure_ccs_saved_cli._digest(path, size_limit=len(data) - 1)
