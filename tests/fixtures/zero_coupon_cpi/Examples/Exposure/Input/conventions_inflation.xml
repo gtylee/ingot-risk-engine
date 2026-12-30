@@ -1,0 +1,32 @@
+<?xml version='1.0' encoding='utf-8'?>
+<Conventions>
+  <Deposit>
+    <Id>EUR-ON-DEPOSIT</Id>
+    <IndexBased>true</IndexBased>
+    <Index>EUR-EONIA</Index>
+  </Deposit>
+  <OIS>
+    <Id>EUR-OIS</Id>
+    <SpotLag>2</SpotLag>
+    <Index>EUR-EONIA</Index>
+    <FixedDayCounter>A360</FixedDayCounter>
+    <PaymentLag>1</PaymentLag>
+    <EOM>false</EOM>
+    <FixedFrequency>Annual</FixedFrequency>
+    <FixedConvention>Following</FixedConvention>
+    <FixedPaymentConvention>Following</FixedPaymentConvention>
+    <Rule>Backward</Rule>
+  </OIS>
+  <InflationSwap>
+    <Id>EUHICPXT_INFLATIONSWAP</Id>
+    <FixCalendar>TARGET</FixCalendar>
+    <FixConvention>MF</FixConvention>
+    <DayCounter>30/360</DayCounter>
+    <Index>EUHICPXT</Index>
+    <Interpolated>false</Interpolated>
+    <ObservationLag>3M</ObservationLag>
+    <AdjustInflationObservationDates>false</AdjustInflationObservationDates>
+    <InflationCalendar>TARGET</InflationCalendar>
+    <InflationConvention>MF</InflationConvention>
+  </InflationSwap>
+</Conventions>

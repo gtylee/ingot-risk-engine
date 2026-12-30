@@ -65,7 +65,7 @@ def validate_original_deterministic_report_controls(
     for additional results because it never populates that report.
     """
     if capability not in {"exposure_fra_deterministic", "exposure_fx_deterministic",
-                          "curvebuilding_fixed_float_ccs"}:
+                          "curvebuilding_fixed_float_ccs", "zero_coupon_cpi_deterministic"}:
         return
     active = request.active_by_name
     controls = (("npv", "additionalResults", "N"),
@@ -79,5 +79,5 @@ def validate_original_deterministic_report_controls(
             continue
         enabled = parse_ore_boolean(active[analytic].parameter(parameter) or default,
                                     f"{analytic}/{parameter}")
-        if capability == "curvebuilding_fixed_float_ccs" and analytic == "npv" and enabled:
+        if capability in {"curvebuilding_fixed_float_ccs", "zero_coupon_cpi_deterministic"} and analytic == "npv" and enabled:
             raise OreReportRequestError("NPV additionalResults are outside this deterministic route")

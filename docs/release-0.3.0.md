@@ -14,6 +14,15 @@ for later integration work until the final release tree is verified.
   yield-curve configuration overrides use configured dependencies rather than
   implicit sibling files or currency defaults. See
   [ordinary CLI](cli-compatibility.md) and [XML evidence](ore-xml-contract-inventory.md).
+- **Fixed/CPI zero-coupon redemption swaps.** The earlier bounded ordinary
+  fixed-first compounded/full-notional versus CPI final-exchange product
+  is ported to the current source-binding and publication architecture.
+  Fresh ORE present and altered-base fixing NPV/cashflow rows matched within
+  the stated native field tolerances; missing required history refuses
+  publication without replacing the previous reports. The existing CPI/YoY
+  native pricing/direct-risk regression also passed. This is an ordinary
+  deterministic product scope, not redemption sensitivity, simulation or XVA.
+  [Native redemption evidence](zero-coupon-cpi-redemption.md).
 - **Exposure, collateral and saved XVA.** Scoped ordinary-rate/FX routes gain
   source-selected credit and exposure evidence. The ordinary paired NoLag
   CCS/IRS and mixed term cap/floor–IRS routes now cover selected active/inactive

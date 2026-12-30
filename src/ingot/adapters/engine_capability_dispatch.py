@@ -184,6 +184,9 @@ def dispatch_ore_capability(
 
         prepared = build_original_cli_reports(Path(ore_xml), original_capability,
                                               root=root, report_request=report_request, **path_options)
+        if original_capability == "zero_coupon_cpi_deterministic" and not prepared.complete:
+            return EngineCapabilityDispatch(original_capability, EngineCapabilityStatus.INVALID_SUPPORTED,
+                                            error=prepared.error or prepared.diagnostic)
         return EngineCapabilityDispatch(
             "original_cli_reports", EngineCapabilityStatus.RESOLVED,
             prepared_result=prepared, report_request=report_request)

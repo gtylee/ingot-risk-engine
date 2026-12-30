@@ -9,6 +9,9 @@ from ingot.adapters.report_inputs.market_risk_equity_ordinary import (
     price_market_risk_ordinary_equity_options,
 )
 from ingot.adapters.report_inputs.market_risk_ordinary_swaption import price_market_risk_ordinary_swaption
+from ingot.adapters.report_inputs.market_risk_zero_coupon_cpi import (
+    is_zero_coupon_cpi_swap, price_market_risk_ordinary_zero_coupon_cpi,
+)
 from ingot.adapters.report_inputs.market_risk_inflation_ordinary import (
     is_coupon_inflation_swap, price_market_risk_ordinary_inflation,
 )
@@ -133,9 +136,19 @@ def price_ordinary_partitions(source, root, scope, audit, excluded):
             else:
                 extra_npvs.extend(rows.npv)
                 extra_cashflows.extend(rows.cashflows)
+        redemption_ids = tuple(node.get("id") for node in swaps if is_zero_coupon_cpi_swap(node))
+        if redemption_ids:
+            try:
+                rows = price_market_risk_ordinary_zero_coupon_cpi(source, trade_ids=redemption_ids)
+            except (ValueError, OSError, ET.ParseError) as exc:
+                excluded.update((trade_id, f"ordinary zero-coupon CPI pricing: {exc}")
+                                for trade_id in redemption_ids)
+            else:
+                extra_npvs.extend(rows.npv)
+                extra_cashflows.extend(rows.cashflows)
         special_ids = tuple(
             node.get("id") for node in swaps
-            if node.get("id") not in inflation_ids and ordinary_special_rate_family(node) is not None)
+            if node.get("id") not in inflation_ids + redemption_ids and ordinary_special_rate_family(node) is not None)
         if special_ids:
             try:
                 special = price_market_risk_special_rates(source, trade_ids=special_ids)
@@ -148,7 +161,7 @@ def price_ordinary_partitions(source, root, scope, audit, excluded):
                 excluded.update(special.excluded)
         for trade in swaps:
             trade_id = trade.get("id")
-            if (trade_id in inflation_ids or trade_id in special_ids
+            if (trade_id in inflation_ids or trade_id in redemption_ids or trade_id in special_ids
                     or len({(leg.findtext("Currency") or "").strip()
                             for leg in trade.findall("./SwapData/LegData")} - {""}) < 2):
                 continue
