@@ -20,6 +20,9 @@ import sys
 import tempfile
 from time import monotonic
 from uuid import uuid4
+from xml.etree import ElementTree as ET
+
+from ingot.adapters.ore_run_paths import OreRunPaths
 
 _DOCKER = Path("/usr/bin/docker")
 _DAEMON = ("--host", "unix:///var/run/docker.sock")
@@ -61,6 +64,54 @@ def _relative(value: str, name: str) -> PurePosixPath:
             any(c in value for c in ("\\", "\x00", ":"))):
         raise IsolatedJobError(f"{name} must be a relative path within the job")
     return p
+
+
+
+def _launch_relative(value: str) -> PurePosixPath:
+    if value == ".":
+        return PurePosixPath(".")
+    return _relative(value, "ORE launch directory")
+
+
+def _check_setup_path(value: str, launch: PurePosixPath) -> None:
+    """Allow relative shared inputs, but not even lexical escape from the snapshot."""
+    path = PurePosixPath(value)
+    if path.is_absolute() or any(c in value for c in ("\\", "\x00", ":")):
+        raise IsolatedJobError("isolated Setup paths must be relative to the launch directory")
+    depth = len(launch.parts)
+    for part in path.parts:
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                raise IsolatedJobError("isolated Setup paths may not escape the staged job")
+        else:
+            depth += 1
+
+
+def _bind_launch(snapshot: Path, entry: PurePosixPath, launch: PurePosixPath,
+                 output: PurePosixPath) -> None:
+    working = snapshot / launch
+    if not working.is_dir() or working.resolve() != working:
+        raise IsolatedJobError("launch directory must be a real directory in the staged job")
+    try:
+        # Parse only bounded UTF-8 XML path metadata on the operator. DTD and
+        # entity declarations are unnecessary for this scoped launcher.
+        xml = (snapshot / entry).read_bytes().decode("utf-8-sig")
+        if "\x00" in xml or re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml, re.IGNORECASE):
+            raise IsolatedJobError("isolated Setup XML must not contain DTD or entity declarations")
+        root = ET.fromstring(xml)
+        for name in ("inputPath", "outputPath"):
+            for node in root.findall(f"./Setup/Parameter[@name='{name}']"):
+                _check_setup_path((node.text or "").strip(), launch)
+        bound = OreRunPaths.bind(snapshot / entry, root, working_directory=working)
+        if not bound.input_dir.is_relative_to(snapshot) or not bound.input_dir.is_dir():
+            raise IsolatedJobError("Setup inputPath must resolve inside the staged job")
+        if bound.publication_directory() != snapshot / output:
+            raise IsolatedJobError("Setup outputPath differs from the selected writable mount")
+    except (ET.ParseError, OSError, ValueError) as exc:
+        if isinstance(exc, IsolatedJobError):
+            raise
+        raise IsolatedJobError(f"invalid isolated launch binding: {exc}") from exc
 
 
 def _directory(value: Path, name: str) -> Path:
@@ -105,11 +156,11 @@ def _bind(src: Path, dest: PurePosixPath, *, readonly: bool = False) -> str:
 
 def _command(
     image: str, name: str, job: Path, staging: Path, entrypoint: PurePosixPath,
-    output: PurePosixPath, limits: JobLimits,
+    output: PurePosixPath, launch: PurePosixPath, limits: JobLimits,
 ) -> list[str]:
     return [
         str(_DOCKER), *_DAEMON, "create", "--name", name, "--label", f"{_JOB_LABEL}={name}", "--pull", "never",
-        "--network", "none", "--read-only", "--cap-drop", "ALL",
+        "--network", "none", "--read-only", "--cap-drop", "ALL", "--no-healthcheck",
         "--security-opt", "no-new-privileges=true", "--pids-limit", "64",
         "--memory", f"{limits.memory_mib}m", "--memory-swap", f"{limits.memory_mib}m",
         "--cpus", "1", "--ulimit", f"cpu={limits.cpu_seconds}:{limits.cpu_seconds}",
@@ -121,7 +172,7 @@ def _command(
         "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
         "--mount", _bind(job, _SANDBOX_JOB, readonly=True),
         "--mount", _bind(staging, _SANDBOX_JOB / output),
-        "--workdir", str(_SANDBOX_JOB), "--entrypoint", str(_PYTHON),
+        "--workdir", str(_SANDBOX_JOB / launch), "--entrypoint", str(_PYTHON),
         image, "-I", "-B", "-m", "ingot", str(_SANDBOX_JOB / entrypoint),
     ]
 
@@ -251,7 +302,7 @@ def _publish_noreplace(stage: Path, dest: Path) -> None:
 
 def run_isolated_job(
     *, runtime_image: str, job_root: Path, entrypoint: str, output_relative: str,
-    publish_to: Path, limits: JobLimits = JobLimits(),
+    publish_to: Path, launch_relative: str = ".", limits: JobLimits = JobLimits(),
 ) -> Path:
     """Run a staged job or fail closed; do not expose partial outputs."""
     if sys.platform != "linux" or not _DOCKER.is_file() or os.geteuid() == 0:
@@ -270,6 +321,9 @@ def run_isolated_job(
         raise IsolatedJobError("publication parent must be operator-owned and not shared-writable")
     entry = _relative(entrypoint, "ORE entrypoint")
     out = _relative(output_relative, "ORE output path")
+    launch = _launch_relative(launch_relative)
+    if launch.is_relative_to(out):
+        raise IsolatedJobError("launch directory may not be inside the write mount")
     if entry.is_relative_to(out):
         raise IsolatedJobError("entrypoint may not be inside the write mount")
     # Keep the incoming name out of all container mounts. This private
@@ -278,6 +332,7 @@ def run_isolated_job(
     quarantine = False
     name = f"ingot-ore-{uuid4().hex}"
     container_id = None
+    published = False
     try:
         snapshot = work / "input"
         _snapshot_tree(job, snapshot)
@@ -288,10 +343,11 @@ def run_isolated_job(
         work_out = snapshot / out
         if not work_out.is_dir() or any(work_out.iterdir()):
             raise IsolatedJobError("the ORE outputPath must name an empty directory in the staged job")
+        _bind_launch(snapshot, entry, launch, out)
         stage = work / "results"
         stage.mkdir(mode=0o700)
         _check_image(runtime_image)
-        command = _command(runtime_image, name, snapshot, stage, entry, out, limits)
+        command = _command(runtime_image, name, snapshot, stage, entry, out, launch, limits)
         # Once create is attempted, only a definitive ID and confirmed absence
         # may release the staging files. In-flight create cannot be disproved.
         quarantine = True
@@ -344,9 +400,23 @@ def run_isolated_job(
         if not any(stage.iterdir()):
             raise IsolatedJobError("isolated worker produced no reports")
         _publish_noreplace(stage, dest)
+        published = True
     finally:
         if not quarantine:
-            shutil.rmtree(work)
+            try:
+                shutil.rmtree(work)
+            except OSError as exc:
+                # Publication may already be complete. Do not turn a successful
+                # atomic publication into a misleading job-failed response.
+                try:
+                    (work / "quarantine.json").write_text(json.dumps({
+                        "job_label": name, "container_id": container_id,
+                        "container_absent": True, "published": published,
+                        "reason": "workspace cleanup failed"}) + "\n")
+                except OSError:
+                    pass
+                print(f"isolated workspace cleanup incomplete; retained {work.name}: {exc}", file=sys.stderr)
+
     return dest
 
 
@@ -355,6 +425,8 @@ def main() -> int:
     parser.add_argument("--runtime-image", required=True)
     parser.add_argument("--job-root", required=True, type=Path)
     parser.add_argument("--entrypoint", required=True)
+    parser.add_argument("--launch-relative", default=".",
+                        help="ORE process launch directory relative to job root (default: .)")
     parser.add_argument("--output-relative", required=True)
     parser.add_argument("--publish-to", required=True, type=Path)
     parser.add_argument("--wall-seconds", type=int, default=120)

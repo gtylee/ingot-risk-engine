@@ -32,6 +32,8 @@ jobs:
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/ingot-wheel" .
           python -m pip install "$RUNNER_TEMP"/ingot-wheel/ingot-*.whl pytest
       - name: Run portable lifecycle and snapshot tests against installed wheel
-        run: python -I -m pytest --import-mode=importlib -q tests/unit/test_isolated_job.py
+        run: |
+          python -I -c 'from pathlib import Path; import ingot.isolated_job as m; assert not Path(m.__file__).resolve().is_relative_to(Path.cwd().resolve()); print(m.__file__)'
+          python -I -m pytest -o pythonpath= --import-mode=importlib -q tests/unit/test_isolated_job.py
       - name: Validate actual isolated run against a trusted run
         run: python -I scripts/validate_isolated_ore_job_linux.py

@@ -28,8 +28,8 @@ def build_ci_runtime(root: Path) -> None:
     wrapper = root / "usr/bin/python3"
     wrapper.write_text(f"#!{executable}\n" + """import os, sys, time
 from pathlib import Path
-if Path('/job/Input/probe-mode').is_file():
-    mode = Path('/job/Input/probe-mode').read_text()
+if Path('Input/probe-mode').is_file():
+    mode = Path('Input/probe-mode').read_text()
     if mode == 'timeout':
         time.sleep(60)
         raise SystemExit(80)
@@ -41,17 +41,17 @@ if Path('/job/Input/probe-mode').is_file():
     assert not any(line.split()[1] == '00000000' for line in Path('/proc/net/route').read_text().splitlines()[1:])
     assert {line.split(':', 1)[0].strip() for line in Path('/proc/net/dev').read_text().splitlines()[2:]} == {'lo'}
     mounts = {fields[4]: fields[5].split(',') for line in Path('/proc/self/mountinfo').read_text().splitlines() if (fields := line.split())}
-    assert 'ro' in mounts['/'] and 'ro' in mounts['/job'] and 'rw' in mounts['/job/Output']
-    host_canary = Path('/job/Input/host-canary-path').read_text()
+    assert 'ro' in mounts['/'] and 'ro' in mounts['/job'] and 'rw' in mounts[str(Path.cwd() / 'Output')]
+    host_canary = Path('Input/host-canary-path').read_text()
     assert not Path(host_canary).exists()
-    for target in ('/job/Input/probe-write', '/probe-write'):
+    for target in ('Input/probe-write', '/probe-write'):
         try:
             Path(target).write_text('should not succeed')
         except OSError:
             pass
         else:
             raise AssertionError('unexpected writable mount')
-    Path('/job/Output/probe.txt').write_text('isolation controls observed')
+    Path('Output/probe.txt').write_text('isolation controls observed')
     raise SystemExit(0)
 """ + f"os.execv({str(executable)!r}, [{str(executable)!r}, *sys.argv[1:]])\n")
     wrapper.chmod(0o755)
@@ -92,18 +92,26 @@ def main() -> None:
         runtime, staged, oracle, pub = (work / p for p in ("runtime", "staged", "oracle", "published"))
         pub.mkdir(mode=0o700)
         build_ci_runtime(runtime)
-        shutil.copytree(fixture, staged / "Input")
-        (staged / "Shared").mkdir()
+        case_relative = Path("Examples/Legacy/Example_51")
+        case = staged / case_relative
+        shutil.copytree(fixture, case / "Input")
+        shared = staged / "Examples/Input"
+        shared.mkdir()
         market = "market_20160205_flat.txt"
-        (staged / "Input" / market).rename(staged / "Shared" / market)
-        xml = staged / "Input/ore.xml"
+        (case / "Input" / market).rename(shared / market)
+        # A decoy at the entrypoint/launch-local path would fail; successful
+        # native output therefore requires binding the intended shared file.
+        (case / "Input" / market).write_text("deliberate wrong market fixture\n")
+        xml = case / "Input/ore.xml"
         source = xml.read_text()
         assert source.count(f">{market}<") == 1
-        xml.write_text(source.replace(f">{market}<", f">../Shared/{market}<"))
-        (staged / "Output").mkdir()
+        source = source.replace(f">{market}<", f">../../../Input/{market}<")
+        xml.write_text(source)
+        (case / "Output").mkdir()
         shutil.copytree(staged, oracle)
-        subprocess.run([sys.executable, "-I", "-m", "ingot", str(oracle / "Input/ore.xml")],
-                       check=True, timeout=90)
+        oracle_case = oracle / case_relative
+        subprocess.run([sys.executable, "-I", "-m", "ingot", str(oracle_case / "Input/ore.xml")],
+                       cwd=oracle_case, check=True, timeout=90)
         image = import_ci_image(runtime, work)
         try:
             def containers():
@@ -111,8 +119,9 @@ def main() -> None:
                                                 "--filter", "label=org.ingot.isolated-job"], text=True)
             before = containers()
             def run(name, limits=JobLimits()):
-                return run_isolated_job(runtime_image=image, job_root=staged, entrypoint="Input/ore.xml",
-                                        output_relative="Output", publish_to=pub / name, limits=limits)
+                return run_isolated_job(runtime_image=image, job_root=staged, entrypoint=str(case_relative / "Input/ore.xml"),
+                                        launch_relative=str(case_relative),
+                                        output_relative=str(case_relative / "Output"), publish_to=pub / name, limits=limits)
             def refused(name, limits=JobLimits(), expected="exited"):
                 try:
                     run(name, limits)
@@ -126,22 +135,22 @@ def main() -> None:
             actual = run("eur-swap")
             for report in ("npv.csv", "flows.csv"):
                 assert (actual / report).is_file()
-                assert (actual / report).read_bytes() == (oracle / "Output" / report).read_bytes(), report
-            assert not list((staged / "Output").iterdir())
+                assert (actual / report).read_bytes() == (oracle_case / "Output" / report).read_bytes(), report
+            assert not list((case / "Output").iterdir())
             assert containers() == before
             # Host canary is synthetic and outside the staged tree.
             canary = work / "outside-host-canary"
             canary.write_text("private synthetic fixture")
-            (staged / "Input/host-canary-path").write_text(str(canary))
-            marker = staged / "Input/probe-mode"
+            (case / "Input/host-canary-path").write_text(str(canary))
+            marker = case / "Input/probe-mode"
             marker.write_text("isolation")
             assert (run("controls") / "probe.txt").read_text() == "isolation controls observed"
-            assert not (staged / "Input/probe-write").exists()
+            assert not (case / "Input/probe-write").exists()
             assert canary.read_text() == "private synthetic fixture"
             marker.write_text("timeout")
             refused("timeout", JobLimits(wall_seconds=10), expected="wall-clock budget")
             marker.unlink()
-            xml.write_text("<ORE/>")
+            xml.write_text(source.replace('name="asofDate">2016-02-05', 'name="asofDate">invalid'))
             refused("invalid-source")
             # Exercise the actual host atomic no-replace primitive, not a mock.
             a, b = work / "publish-new", work / "publish-existing"
@@ -149,8 +158,8 @@ def main() -> None:
             b.mkdir()
             try:
                 _publish_noreplace(a, b)
-            except IsolatedJobError:
-                pass
+            except IsolatedJobError as exc:
+                assert "publication destination changed" in str(exc), str(exc)
             else:
                 raise AssertionError("publication overwrote an existing destination")
             assert a.is_dir() and b.is_dir()

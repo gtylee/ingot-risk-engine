@@ -25,7 +25,10 @@ enable third-party uploads, or fall back to an unsandboxed run.
   into a private bounded snapshot using descriptor-relative opens; the
   original tree is never mounted. Recursive bind mounts are disabled. The
   named operator and privileged host remain trusted; do not permit uploaders
-  to modify this staging tree or mount filesystems into it.
+  to modify this staging tree or mount filesystems into it. All ancestors of
+  the staging and publication directories must be stable operator-controlled
+  paths; a same-device bind mount may not be detected by stat checks, so the
+  operator must exclude all such mounts from the incoming staging tree.
 - Use a private, operator-owned publication parent on a dedicated filesystem
   with per-job disk quotas and platform-level cgroup controls for aggregate
   memory, CPU and process counts. Docker configures memory, CPU rate and
@@ -44,12 +47,22 @@ python -m ingot.isolated_job \
   --runtime-image sha256:<trusted-locally-loaded-image-id> \
   --job-root /srv/ingot/staged/run-001 \
   --entrypoint Examples/Legacy/Example_51/Input/ore.xml \
+  --launch-relative Examples/Legacy/Example_51 \
   --output-relative Examples/Legacy/Example_51/Output \
   --publish-to /srv/ingot/reports/run-001
 ```
 
+`--launch-relative` defaults to `.` (the staged job root). Supply the actual
+ORE working directory for a nested case; Setup input/output paths are
+relative to that directory, never guessed from the entrypoint. The staged
+Setup outputPath must resolve exactly to the selected output mount; inputPath
+must stay inside the snapshot. Absolute or escaped Setup directory paths are
+refused. The bounded entrypoint XML must be UTF-8 and contain no DTD or
+entity declarations before its Setup metadata is parsed on the host. Relative shared file references remain governed by the ordinary
+source adapter and the container mount boundary.
+
 The runtime and full input tree are read-only. The worker has no network,
-no added capabilities, a fixed environment from the trusted image, bounded
+no added capabilities, disabled inherited healthcheck, a fixed environment from the trusted image, bounded
 temporary space, and a single writable result mount. Existing relative shared
 input layouts continue to work inside the same staged job. Defaults are 120
 seconds wall time, 90 seconds CPU, 2 GiB address space and 64 MiB per output file.
@@ -71,7 +84,10 @@ so abrupt operator process termination also leaves evidence. The deployment
 must reconcile orphan/quarantined labels, verify no in-flight Docker request
 or container remains, and only then reclaim the files. A scheduler/janitor
 and crash-durable audit logging are not implemented by this wrapper. Do not
-retry or discard a quarantined workspace automatically. The trusted caller
+retry or discard a quarantined workspace automatically. If host filesystem
+cleanup fails after publication, the successful publication is not reversed
+or reported as a failed calculation; stderr records the cleanup warning and
+a private receipt is retained where possible. The trusted caller
 must not supply publication or runtime paths from the upload.
 
 ## Acceptance before production

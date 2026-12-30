@@ -16,13 +16,15 @@ def staged(tmp_path, monkeypatch):
     inputs = tmp_path / "uploaded"
     (inputs / "Examples/Case/Input").mkdir(parents=True)
     (inputs / "Examples/Case/Output").mkdir()
-    (inputs / "Examples/Case/Input/ore.xml").write_text("<ORE/>")
+    (inputs / "Examples/Case/Input/ore.xml").write_text(
+        '<ORE><Setup><Parameter name="inputPath">Input</Parameter>'
+        '<Parameter name="outputPath">Output</Parameter></Setup></ORE>')
     (inputs / "Examples/Input").mkdir()
     (inputs / "Examples/Input/market.txt").write_text("public test input\n")
     parent = tmp_path / "published"
     parent.mkdir(mode=0o700)
     return dict(runtime_image="sha256:" + "a" * 64, job_root=inputs,
-                entrypoint="Examples/Case/Input/ore.xml",
+                entrypoint="Examples/Case/Input/ore.xml", launch_relative="Examples/Case",
                 output_relative="Examples/Case/Output", publish_to=parent / "run-1")
 
 
@@ -82,7 +84,8 @@ def test_mount_and_limit_contract_and_successful_publication(staged, monkeypatch
     expected = {"--network": "none", "--cap-drop": "ALL", "--pull": "never",
                 "--memory": "2048m", "--memory-swap": "2048m", "--pids-limit": "64"}
     assert all(command[command.index(k) + 1] == v for k, v in expected.items())
-    assert "--read-only" in command and "no-new-privileges=true" in command
+    assert "--read-only" in command and "no-new-privileges=true" in command and "--no-healthcheck" in command
+    assert command[command.index("--workdir") + 1] == "/job/Examples/Case"
     mounts = [command[i+1] for i, v in enumerate(command) if v == "--mount"]
     assert len(mounts) == 2 and mounts[0].endswith("destination=/job,bind-recursive=disabled,readonly")
     assert str(staged["job_root"]) not in mounts[0]
@@ -227,3 +230,71 @@ def test_cannot_select_a_remote_or_mutable_image(staged):
     staged["runtime_image"] = "python:latest"
     with pytest.raises(job.IsolatedJobError, match="locally loaded image ID"):
         job.run_isolated_job(**staged)
+
+
+@pytest.mark.parametrize("launch", ["/etc", "../escape", "Examples/Case/Output", "missing"])
+def test_unsafe_launch_refuses_before_docker(staged, monkeypatch, launch):
+    daemon = FakeDaemon()
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    staged["launch_relative"] = launch
+    with pytest.raises(job.IsolatedJobError, match="launch directory"):
+        job.run_isolated_job(**staged)
+    assert daemon.commands == []
+
+
+@pytest.mark.parametrize("key,value", [("inputPath", "/etc"), ("inputPath", "../../../escape"),
+                                       ("outputPath", "../Output"), ("outputPath", "Different")])
+def test_setup_binding_refuses_escape_or_wrong_output_mount(staged, monkeypatch, key, value):
+    daemon = FakeDaemon()
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    xml = staged["job_root"] / staged["entrypoint"]
+    text = xml.read_text()
+    old = "Input" if key == "inputPath" else "Output"
+    xml.write_text(text.replace(f'name="{key}">{old}', f'name="{key}">{value}'))
+    with pytest.raises(job.IsolatedJobError, match="Setup|outputPath"):
+        job.run_isolated_job(**staged)
+    assert daemon.commands == []
+
+
+def test_nested_shared_setup_input_is_bound_to_launch(staged, monkeypatch, portable_publish):
+    daemon = FakeDaemon()
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    xml = staged["job_root"] / staged["entrypoint"]
+    xml.write_text(xml.read_text().replace('name="inputPath">Input', 'name="inputPath">../Input'))
+    job.run_isolated_job(**staged)
+    assert daemon.commands
+
+
+def test_postpublication_cleanup_failure_keeps_success_and_receipt(staged, monkeypatch, portable_publish, capsys):
+    daemon = FakeDaemon()
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    def blocked(*args):
+        raise PermissionError("simulated worker-owned mode 000 directory")
+    monkeypatch.setattr(job.shutil, "rmtree", blocked)
+    assert job.run_isolated_job(**staged) == staged["publish_to"]
+    assert (staged["publish_to"] / "npv.csv").is_file()
+    work, = staged["publish_to"].parent.glob(".ingot-job-*")
+    assert '"published": true' in (work / "quarantine.json").read_text()
+    assert "cleanup incomplete" in capsys.readouterr().err
+
+
+def test_root_default_launch(staged, monkeypatch, portable_publish):
+    daemon = FakeDaemon()
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    staged["job_root"] /= "Examples/Case"
+    staged["entrypoint"] = "Input/ore.xml"
+    staged["output_relative"] = "Output"
+    del staged["launch_relative"]
+    job.run_isolated_job(**staged)
+    create = next(c for c in daemon.commands if c[3] == "create")
+    assert create[create.index("--workdir") + 1] == "/job"
+
+
+def test_host_setup_parser_rejects_dtd_before_docker(staged, monkeypatch):
+    daemon = FakeDaemon()
+    monkeypatch.setattr(job.subprocess, "run", daemon)
+    xml = staged["job_root"] / staged["entrypoint"]
+    xml.write_text('<!DOCTYPE ORE [<!ENTITY a "Input">]>' + xml.read_text())
+    with pytest.raises(job.IsolatedJobError, match="DTD or entity"):
+        job.run_isolated_job(**staged)
+    assert daemon.commands == []
