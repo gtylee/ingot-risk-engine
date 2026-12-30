@@ -25,7 +25,7 @@ from ingot.reports.publication import publish_report_files
 
 
 def _render_npv(result: PricingResult, *, delimiter: str = ",",
-                na_string: str = "#N/A") -> str:
+                na_string: str = "#N/A", native_format: bool = False) -> str:
     """Render one NPV row per trade using typed local/base valuations."""
     valuations = {valuation.trade_id: valuation for valuation in result.valuations}
     rows: list[OreNpvReportRow] = []
@@ -37,6 +37,10 @@ def _render_npv(result: PricingResult, *, delimiter: str = ",",
         currency = valuation.npv_currency
         npv = valuation.npv_local
         npv_base = valuation.npv_base
+        if native_format:
+            # Native ordinary report normalizes displayed zero PVs.
+            npv = 0.0 if abs(npv) < 0.5e-6 else npv
+            npv_base = 0.0 if abs(npv_base) < 0.5e-6 else npv_base
         notional = valuation.notional
         notional_currency = valuation.notional_currency
         notional_base = valuation.notional_base
@@ -50,8 +54,12 @@ def _render_npv(result: PricingResult, *, delimiter: str = ",",
             notional_currency=notional_currency, notional_base=notional_base,
             netting_set=trade.netting_set, counterparty=trade.counterparty,
         ))
-    return render_ore_npv_report(rows, number_format=OreNpvNumberFormat.CORE_SIGNIFICANT,
-                                 delimiter=delimiter, na_string=na_string)
+    if native_format:
+        rows.sort(key=lambda row: row.trade_id)
+    return render_ore_npv_report(
+        rows, number_format=(OreNpvNumberFormat.SOURCE_FIXED if native_format
+                             else OreNpvNumberFormat.CORE_SIGNIFICANT),
+        delimiter=delimiter, na_string=na_string)
 
 
 def _render_flows(
@@ -160,11 +168,11 @@ def _render_flows(
                                       delimiter=delimiter, na_string=na_string)
 
 
-def render_pricing_result_npv_csv(result: PricingResult) -> str:
+def render_pricing_result_npv_csv(result: PricingResult, *, native_format: bool = False) -> str:
     """Render the standard ORE NPV CSV from an ordinary priced result."""
     if not isinstance(result, PricingResult):
         raise TypeError("ordinary PricingResult is required")
-    return _render_npv(result)
+    return _render_npv(result, native_format=native_format)
 
 
 def render_pricing_result_cashflow_csv(

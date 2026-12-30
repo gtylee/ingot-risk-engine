@@ -19,11 +19,13 @@ from ingot.adapters.ore_market_snapshot import _selected_mappings
 from ingot.adapters.risk_inputs.ore_cross_currency_declarations import ConfiguredCrossCurrencySegment as _Segment
 from ingot.adapters.risk_inputs.ore_cross_currency_curve import build_cross_currency_curve
 from ingot.adapters.risk_inputs.ore_cross_currency_dependencies import build_dependencies, load_quote_values
-from ingot.adapters.risk_inputs.ore_fx_risk_market import load_fx_risk_market_snapshot
+from ingot.adapters.risk_inputs.ore_fx_risk_market import (
+    SelectedFxRiskBindings, bind_fx_market_snapshot, load_fx_risk_market_snapshot,
+)
 from ingot.domain import FXForward, RunRequest, Swap
 from ingot.adapters.ore_market_fixings import read_selected_fixings
 from ingot.market.ql_conventions import _date, _source_calendar, _day_counter
-from ingot.market_types import BuiltMarket, MarketSnapshot, ResolvedMarketRole
+from ingot.market_types import BuiltMarket, MarketSnapshot
 from ingot.risk_factors import RiskFactorKey
 from ingot.sensitivity.fx_spot import FxSpotNodeBinding
 from ingot.sensitivity.types import ResolvedShift, UnsupportedSensitivityError
@@ -98,13 +100,6 @@ def _configured_convention(path: Path, identifier: str, tag: str) -> dict[str, s
             f"selected {tag} convention {identifier!r} is missing or ambiguous")
     return {child.tag: (child.text or "").strip() for child in matches[0]
             if child.tag != "Id"}
-
-
-def _role_curve_ids(request: RunRequest, shifts: Sequence[ResolvedShift], *, market_role: str = "pricing") -> tuple[
-        dict[str, str], dict[str, str], ResolvedMarketRole, dict[tuple[str, str], str]]:
-    role, discounts, forwards, _spots = _selected_mappings(
-        request, risk_factor_keys=tuple(shift.key for shift in shifts), market_role=market_role)
-    return discounts, forwards, role, _spots
 
 
 def _curve_nodes(root: ET.Element) -> dict[str, ET.Element]:
@@ -249,14 +244,32 @@ def build_market_risk_cross_currency_market(
     if (not shifts or not any(shift.key.kind == "FX_SPOT" for shift in shifts)
             or any(shift.key.kind not in {"DISCOUNT_CURVE", "INDEX_CURVE", "FX_SPOT"} for shift in shifts)):
         raise UnsupportedSensitivityError("cross-currency risk market requires explicit FX and supported rates nodes")
+    return build_selected_rates_fx_market(
+        request, tuple(shift.key for shift in shifts),
+        {shift.key: shift.fx_spot_binding for shift in shifts if shift.fx_spot_binding is not None},
+        quote_values=quote_values, market_role=market_role, sources=sources,
+        sensitivity_source=(ore_xml, shifts),
+    )
+
+
+def build_selected_rates_fx_market(
+    request: RunRequest, risk_keys: tuple[RiskFactorKey, ...],
+    fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding], *,
+    quote_values: Mapping[str, float] | None = None, market_role: str = "pricing",
+    sources: InventorySources | None = None,
+    sensitivity_source: tuple[Path, Sequence[ResolvedShift]] | None = None,
+) -> BuiltRiskMarket:
+    """Build selected term curves and oriented FX spots before applying shocks."""
     if any(not isinstance(trade, (FXForward, Swap)) for trade in request.portfolio):
         raise UnsupportedSensitivityError("cross-currency curve recipe supports only selected swaps and FX forwards")
 
-    discounts, forwards, role, _spots = _role_curve_ids(request, shifts, market_role=market_role)
+    role, discounts, forwards, _ = _selected_mappings(
+        request, risk_factor_keys=risk_keys, market_role=market_role)
     curve_config = (ET.parse(request.curve_config_file).getroot() if sources is None
                     else sources.xml(request.curve_config_file, "curve configuration"))
     nodes = _curve_nodes(curve_config)
-    targets = _selected_curves(discounts, nodes, allow_no_cross_currency=market_role != "pricing")
+    targets = _selected_curves(
+        discounts, nodes, allow_no_cross_currency=sensitivity_source is None or market_role != "pricing")
     target_ids = {item.curve_id for item in targets}
     segments = tuple(segment for item in targets for segment in (item.fx,item.basis))
     asof = request.context.asof
@@ -269,17 +282,19 @@ def build_market_risk_cross_currency_market(
     selected_quote_ids.update(segment.spot_rate_id for segment in segments)
     # Explicit source binding includes independent reporting FX quotes even
     # when the corresponding domestic discount is not a cross-currency curve.
-    selected_quote_ids.update(shift.fx_spot_binding.source_key.value for shift in shifts
-                              if shift.key.kind == "FX_SPOT" and shift.fx_spot_binding is not None)
+    selected_quote_ids.update(binding.source_key.value for binding in fx_bindings.values())
     raw_snapshot = load_quote_values(request, selected_quote_ids, discounts, role, specs, sources=sources)
     if forwards:
         raw_snapshot = replace(raw_snapshot, index_forward_curves=forwards,
                                fixings=read_selected_fixings(request).fixings)
     quote_values = (dict(raw_snapshot.quote_values) if quote_values is None
                     else dict(quote_values))
-    # Validate the node-to-source map against the selected ORE sensitivity role.
-    risk_snapshot, bindings = load_fx_risk_market_snapshot(
-        ore_xml, request, raw_snapshot, shifts)
+    if sensitivity_source is None:
+        risk_snapshot, bindings = bind_fx_market_snapshot(
+            request, raw_snapshot, SelectedFxRiskBindings(role, role, fx_bindings))
+    else:
+        ore_xml, shifts = sensitivity_source
+        risk_snapshot, bindings = load_fx_risk_market_snapshot(ore_xml, request, raw_snapshot, shifts)
     bound_spots = {binding.source_key.value for binding in bindings.values()}
     if not {item.fx.spot_rate_id for item in targets} <= bound_spots:
         raise UnsupportedSensitivityError("selected cross-currency curve spot has no registered sensitivity node")
@@ -351,4 +366,4 @@ def build_market_risk_cross_currency_market(
 
 
 __all__ = ["BuiltRiskMarket", "CrossCurrencyMarketEvidence", "QuoteNodeProvenance",
-           "build_market_risk_cross_currency_market"]
+           "build_market_risk_cross_currency_market", "build_selected_rates_fx_market"]

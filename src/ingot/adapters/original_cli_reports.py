@@ -44,6 +44,8 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         raise
     except (OSError, ET.ParseError, ValueError):
         return None
+    if analytics == {"npv", "stress"}:
+        return "market_risk_stress"
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         supports_fixed_float_ccs_report,
     )
@@ -303,6 +305,7 @@ def build_original_cli_reports(
     from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
     from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
     from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_bundle
+    from ingot.adapters.report_inputs.market_risk_stress import build_market_risk_stress_bundle
 
     from ingot.adapters.report_inputs.exposure_ccs_ordinary_cli import build_ordinary_ccs_pricing_bundle
     from ingot.adapters.report_inputs.exposure_ccs_saved_cli import build_saved_ccs_xva_bundle
@@ -315,6 +318,7 @@ def build_original_cli_reports(
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,
         "exposure_capfloor_deterministic": _build_capfloor,
+        "market_risk_stress": lambda path: build_market_risk_stress_bundle(path, _bundle, paths=paths),
         "market_risk_sensitivity": lambda path: build_market_risk_bundle(path, _bundle, root, report_request),
         "exposure_ccs_original": lambda path: _build_ccs(path, paths=paths),
         "exposure_ccs_saved_xva": lambda path: build_saved_ccs_xva_bundle(path, _bundle, paths=paths),
@@ -365,7 +369,7 @@ def build_original_cli_reports(
     except (errors.UnsupportedCcsPaymentControlError, errors.UnsupportedScenarioRuleError):
         raise
     except Exception as exc:
-        if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva"}:
+        if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva", "market_risk_stress"}:
             # Refusal preserves the previous publication.
             raise
         if capability == "exposure_observation_exercise":
