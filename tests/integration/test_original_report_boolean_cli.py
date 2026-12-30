@@ -99,6 +99,11 @@ def test_fx_invalid_calibration_flag_preserves_previous_output(tmp_path):
     source = _stage(tmp_path, "Exposure", "ore_fx.xml")
     root = ET.parse(source).getroot()
     _set(root, "xva", "active", "N")
+    # The deterministic FX fallback intentionally does not support effective
+    # calendar overrides. This case requests the unadjusted source calendar
+    # so it exercises the boolean/publication contract, not that boundary.
+    setup = root.find("./Setup")
+    setup.remove(setup.find("./Parameter[@name='calendarAdjustment']"))
     _set(root, "curves", "outputTodaysMarketCalibration", "false")
     _write(source, root)
     output = _output(source, root)
