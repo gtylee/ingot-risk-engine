@@ -56,39 +56,78 @@ class SobolBridgeStream:
         object.__setattr__(self, "path_ids", paths)
 
 
+    def cursor(self) -> SobolBridgeCursor:
+        """Create an independent forward-only cursor over this source sequence."""
+        return SobolBridgeCursor(self)
+
     def draws(self, path_start: int = 0, path_count: int | None = None) -> np.ndarray:
         """Replay QL paths from seed and return a read-only requested slice."""
-        total = len(self.path_ids)
+        # Random access remains stateless: a new cursor owns each replay.
+        if path_start is None:
+            raise ValueError("requested Sobol path chunk is outside the stream")
+        return self.cursor().draws(path_start, path_count)
+
+
+class SobolBridgeCursor:
+    """One bounded forward pass through the global source sample IDs.
+
+    Chunking changes only transport, not the full Sobol dimension or the
+    Brownian bridge. Each cursor is independent and intentionally cannot
+    rewind; use stream.draws() for arbitrary windows. No past draw slab is
+    retained. This object is not shared between concurrent workers.
+    """
+
+    __slots__ = ("_stream", "_generator", "_bridge", "_next_path")
+
+    def __init__(self, stream: SobolBridgeStream) -> None:
+        self._stream = stream
+        self._generator = None
+        self._bridge = None
+        self._next_path = 0
+
+    @property
+    def next_path(self) -> int:
+        """The next unconsumed global source sample ID (count at exhaustion)."""
+        return self._next_path
+
+    def draws(self, path_start: int | None = None, path_count: int | None = None) -> np.ndarray:
+        """Consume the next slice, optionally skipping forward to a global ID."""
+        total = len(self._stream.path_ids)
+        if path_start is None:
+            path_start = self._next_path
+        if isinstance(path_start, bool) or not isinstance(path_start, int):
+            raise ValueError("requested Sobol path chunk is outside the stream")
         if path_count is None:
             path_count = total - path_start
-        if (isinstance(path_start, bool) or not isinstance(path_start, int) or
-                isinstance(path_count, bool) or not isinstance(path_count, int) or
+        if (isinstance(path_count, bool) or not isinstance(path_count, int) or
                 path_start < 0 or path_count <= 0 or path_start + path_count > total):
             raise ValueError("requested Sobol path chunk is outside the stream")
-        steps, factors = len(self.model_times) - 1, len(self.full_factor_order)
-        retained = len(self.factor_order)
-        # These are the same native operations as SobolBrownianGenerator:
-        # its Gaussian sequence generator is SobolRsg + InverseCumulativeNormal,
-        # and Steps ordering bridges factor i from raw indices i::factors.
-        # QL's bridge is constructed from the number of steps, not the model
-        # times. Use the full source dimension even for a retained prefix.
-        # Asking QL for the whole Gaussian sequence avoids crossing the
-        # Python/SWIG boundary once per step and boxing each DoubleVector.
-        generator = ql.InvCumulativeSobolGaussianRsg(
-            ql.SobolRsg(factors * steps, self.seed, ql.SobolRsg.JoeKuoD7),
-            ql.InverseCumulativeNormal(),
-        )
-        bridge = ql.BrownianBridge(steps)
+        if path_start < self._next_path:
+            raise ValueError("Sobol cursor cannot rewind to an already consumed path")
+
+        steps = len(self._stream.model_times) - 1
+        factors = len(self._stream.full_factor_order)
+        retained = len(self._stream.factor_order)
+        if self._generator is None:
+            # Same native operations as SobolBrownianGenerator:
+            # SobolRsg + InverseCumulativeNormal and Steps ordering. QL's
+            # bridge uses the number of steps, not model times. Even when
+            # retaining a prefix, construct the full source dimension.
+            self._generator = ql.InvCumulativeSobolGaussianRsg(
+                ql.SobolRsg(factors * steps, self._stream.seed, ql.SobolRsg.JoeKuoD7),
+                ql.InverseCumulativeNormal(),
+            )
+            self._bridge = ql.BrownianBridge(steps)
         result = np.empty((steps, retained, path_count), dtype=np.float64)
-        for path in range(path_start + path_count):
-            sample = generator.nextSequence()
+        for path in range(self._next_path, path_start + path_count):
+            sample = self._generator.nextSequence()
+            self._next_path = path + 1
             if path < path_start:
-                # Replay the identical source index; discarded paths do not
-                # need a Brownian transform (it has no random state).
+                # Source index was consumed; the bridge is stateless.
                 continue
             sequence = sample.value()
             for factor in range(retained):
-                result[:, factor, path - path_start] = bridge.transform(
+                result[:, factor, path - path_start] = self._bridge.transform(
                     sequence[factor::factors])
         result.setflags(write=False)
         return result
