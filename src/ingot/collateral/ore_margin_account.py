@@ -40,14 +40,41 @@ def replay_margin_account(
     updated = np.zeros(paths, dtype=int)
     all_paths = np.ones(paths, dtype=bool)
     queue: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    history: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    # Project each observation to its first history entry at or after that
+    # date. Partial payment masks can resolve paths on different dates.
+    # Draining all due payments before each event makes history dates
+    # nondecreasing. Hold one timestamp until no later payment can rewrite
+    # it, notably the deferred zero-lag call at the next event.
+    settled = np.zeros_like(marks)
+    next_obs = np.zeros(paths, dtype=np.intp)
+    first = 0
+    pending_offset = None
+    history_values = np.empty(paths)
+    history_present = np.empty(paths, dtype=bool)
+
+    def project():
+        nonlocal first
+        stop = int(np.searchsorted(days, pending_offset, side="right"))
+        for obs in range(first, stop):
+            take = history_present & (next_obs <= obs)
+            settled[obs, take] = history_values[take] * fx[obs, take]
+        next_obs[history_present] = stop
+        first = int(next_obs.min())
 
     def record(offset, mask):
-        if offset not in history:
-            history[offset] = (np.zeros(paths), np.zeros(paths, dtype=bool))
-        values, present = history[offset]
-        values[mask] = vm[mask]
-        present[mask] = True
+        nonlocal pending_offset
+        if pending_offset is not None and pending_offset != offset:
+            project()
+            pending_offset = None
+        # Most daily events precede the next monthly observation. They
+        # still accrue and settle VM, but require no history allocation.
+        if first == len(days) or days[first] > offset:
+            return
+        if pending_offset is None:
+            pending_offset = offset
+            history_present.fill(False)
+        history_values[mask] = vm[mask]
+        history_present[mask] = True
 
     def accrue(offset, mask, rate):
         factor = 1. + (rate - np.where(vm >= 0., terms.remuneration_spread_receive,
@@ -90,18 +117,10 @@ def replay_margin_account(
     # Native closeAccount writes zero on the day after the account ends.
     vm[:] = 0.
     record(end_offset + 1, all_paths)
-    # Lower-bound lookup can differ across paths: a path with no transfer on a
-    # given date has no account history entry on that date.
-    settled = np.zeros_like(marks)
-    next_values = np.zeros(paths)
-    obs = len(days) - 1
-    for offset in sorted(history, reverse=True):
-        while obs >= 0 and days[obs] > offset:
-            settled[obs] = next_values * fx[obs]
-            obs -= 1
-        values, present = history[offset]
-        next_values[present] = values[present]
-    while obs >= 0:
-        settled[obs] = next_values * fx[obs]
-        obs -= 1
+    if pending_offset is not None:
+        project()
+    # Observations strictly after close have no later history entry.
+    history_values.fill(0.)
+    for obs in range(first, len(days)):
+        settled[obs] = history_values * fx[obs]
     return settled
