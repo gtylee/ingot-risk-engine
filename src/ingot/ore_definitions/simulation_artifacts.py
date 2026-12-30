@@ -78,16 +78,16 @@ def _float32_from_serialized(value: str, parsed: float) -> float | None:
         return None
 
 
-def read_ore_npv_cube(path: Path) -> OreNpvCube:
+def read_ore_npv_cube(path: Path, *, expected_paired_shape: tuple[int, int, int, int] | None = None) -> OreNpvCube:
     """Read ORE's sparse text cube without materializing its wire payload."""
     stream = _stream_artifact_lines(Path(path), "ORE NPVCube", b"# asof       : ")
     try:
-        return _read_npv_lines(stream)
+        return _read_npv_lines(stream, expected_paired_shape=expected_paired_shape)
     finally:
         stream.close()
 
 
-def _read_npv_lines(lines: Iterator[str]) -> OreNpvCube:
+def _read_npv_lines(lines: Iterator[str], *, expected_paired_shape=None) -> OreNpvCube:
     artifact = "ORE NPVCube"
     # The predecessor checked a minimum of 13 logical lines before parsing
     # any metadata. Retain that truncation diagnostic with a bounded prefix.
@@ -107,7 +107,13 @@ def _read_npv_lines(lines: Iterator[str]) -> OreNpvCube:
     # Guard the declared dimensions before walking potentially huge metadata
     # and before allocating arrays. This is the same bounded cell contract.
     cells = num_ids * num_dates * samples * depth
-    if cells > _MAX_CELLS:
+    if expected_paired_shape is not None:
+        # This explicitly bound extension is only for native paired float32
+        # source cubes. It cannot widen the general structural-reader limit.
+        if ((num_ids, num_dates, samples, depth) != expected_paired_shape or uses_double
+                or num_ids > 3 or num_dates > 242 or samples > 2048 or depth not in (2, 4)):
+            raise ValueError("ORE NPVCube dimensions differ from bounded paired source shape")
+    elif cells > _MAX_CELLS:
         raise ValueError("ORE NPVCube dimensions exceed this validator's bounded memory contract")
     if next(lines) != "# dates      : ":
         raise ValueError("ORE NPVCube dates metadata is missing")

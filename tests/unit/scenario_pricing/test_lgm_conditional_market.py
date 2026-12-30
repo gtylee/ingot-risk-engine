@@ -807,3 +807,25 @@ def test_ore_torch_row_prefetch_matches_scalar_source_queries_on_path_slice():
             actual = bound.forward_rate(index, day, start, end, accrual)
             np.testing.assert_allclose(actual.numpy(), expected, rtol=2e-12, atol=2e-14)
     assert not bound._vectors and not bound._nodes and not bound._coordinate_cache
+
+
+def test_detached_source_geometry_shares_recipes_not_parent_path_nodes():
+    from dataclasses import replace
+    from ingot.simulation.path_slices import ParentBoundPathSlice
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                            sha256(b"detached-forward-slab").hexdigest())
+    parent, _, _ = _market_with_moving_grid(grid)
+    want = parent.conditional_bond("EUR", DATES[2], DATES[3])
+    parent_geometry = parent._moving_curve.source_geometry()
+    assert not hasattr(parent_geometry, "paths") and not hasattr(parent_geometry, "_cache")
+    assert parent._moving_curve._cache
+    child_paths = ParentBoundPathSlice.from_parent(parent.paths, 0, 1).paths
+    child = replace(parent, paths=child_paths)
+    child._moving_curve.reuse_source_geometry(parent_geometry)
+    assert child._moving_curve._recipes is parent_geometry.recipes
+    assert child._moving_curve._cache is not parent._moving_curve._cache
+    assert not child._moving_curve._cache
+    np.testing.assert_array_equal(child.conditional_bond("EUR", DATES[2], DATES[3]), want[:1])
+    different, _, _ = _market_with_moving_grid(grid)
+    with pytest.raises(ValueError, match="exact source market geometry"):
+        different._moving_curve.reuse_source_geometry(parent_geometry)

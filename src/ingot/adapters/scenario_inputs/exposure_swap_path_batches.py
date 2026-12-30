@@ -151,19 +151,9 @@ def price_batched_paired_swap_marks(assembly, market_run: ExposureCCSLgmRun, boo
     source_numeraires = parent.numeraires[parent.measure_currency]
     for start, stop, marks in _swap_mark_slabs(assembly, market_run, book, path_batch_size, price):
         nums = source_numeraires[:, start:stop]
-        for index, trade in enumerate(ids):
-            values = marks[trade]
-            if start == 0:
-                initial[index] = values[0, 0]
-            if not np.allclose(values[0], initial[index], rtol=0.0, atol=1e-8):
-                raise UnsupportedInputError("CCS time-zero NPV must be path-independent")
-            # Check the complete union deflation for legacy admissibility.
-            # Retain only default-date rows after the native narrowing.
-            narrowed = _native_deflation(values, nums)
-            default[index, start:stop] = narrowed[:, default_rows]
-            closeout[index, start:stop] = values[closeout_rows].T.astype(np.float32)
-            closeout[index, start:stop, 0] = default[index, start:stop, 0]
-        del values, narrowed, marks, nums
+        fill_paired_native_depths(default, closeout, initial, marks, nums,
+                                  default_rows, closeout_rows, start, stop, ids)
+        del marks, nums
     axes = (parent.measure_currency, parent.grid.model_clock, parent.path_ids, parent.identity)
     default_cube = DiscountedMarkCube(ids, dates, NativeStoredFloat32Array.from_values(
         default, shape, name="stored paired default marks"), *axes)
@@ -171,3 +161,20 @@ def price_batched_paired_swap_marks(assembly, market_run: ExposureCCSLgmRun, boo
     raw_closeout = NativeRawCloseoutCube(ids, dates, NativeStoredFloat32Array.from_values(
         closeout, shape, name="stored paired raw closeout marks"), *axes)
     return default_cube, raw_closeout
+
+
+def fill_paired_native_depths(default, closeout, initial, marks, nums,
+                              default_rows, closeout_rows, start, stop, ids):
+    """Shared native boundary for original and forward-generated path slabs."""
+    for index, trade in enumerate(ids):
+        values = marks[trade]
+        if start == 0:
+            initial[index] = values[0, 0]
+        if not np.allclose(values[0], initial[index], rtol=0.0, atol=1e-8):
+            raise UnsupportedInputError("CCS time-zero NPV must be path-independent")
+        # Check the complete union deflation for legacy admissibility.
+        # Retain only default-date rows after the native narrowing.
+        narrowed = _native_deflation(values, nums)
+        default[index, start:stop] = narrowed[:, default_rows]
+        closeout[index, start:stop] = values[closeout_rows].T.astype(np.float32)
+        closeout[index, start:stop, 0] = default[index, start:stop, 0]

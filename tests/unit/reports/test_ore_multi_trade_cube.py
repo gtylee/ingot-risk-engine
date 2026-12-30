@@ -314,3 +314,25 @@ def test_direct_net_cube_preserves_old_singleton_reduction_and_snapshots(
     inactive[:] = 999
     assert b"".join(candidate.iter_bytes()) == expected
     assert b"".join(candidate.iter_bytes()) == expected
+
+
+def test_paired_grouped_row_emission_retains_signed_zero_and_half_ties():
+    from ingot.exposure.array_storage import NativeStoredFloat32Array
+    from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
+    from ingot.reports.ore_cube import stream_ore_paired_raw_cube
+    cube = _cube((((-0., -0.03125, 0.), (-0., -0., 0.03125)),
+                  ((1., 0., -0.), (1., 0.03125, -0.03125))))
+    values = cube.values.array
+    raw = NativeRawCloseoutCube(cube.trade_ids, cube.dates,
+        NativeStoredFloat32Array.from_values(values.astype(np.float32), values.shape, name="raw"),
+        cube.currency, cube.clock_id, cube.path_ids, cube.identity)
+    flows = np.zeros((*values.shape[:2], values.shape[2] - 1, 2), dtype=np.float32)
+    flows[..., 1] = -0.0
+    flows[0, 0, 0] = (0.03125, -0.03125)
+    flows.setflags(write=False)
+    assignments = NettingAssignments(cube.trade_ids, ("N", "N"))
+    report = stream_ore_paired_raw_cube(cube, raw, assignments, native_ties=True, future_cashflow_depths=flows)
+    rows = list(csv.DictReader(StringIO(b"".join(report.iter_bytes()).decode())))
+    assert rows[0]["Value"] == "-0.0000"
+    assert [r["Value"] for r in rows[2:6]] == ["-0.0313", "-0.0313", "0.0313", "-0.0313"]
+    assert [r["Value"] for r in rows[6:10]] == ["-0.0000", "-0.0000", "0.0000", "-0.0000"]

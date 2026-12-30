@@ -129,18 +129,43 @@ def stream_lgm_simulation_artifacts(
             or dict(generated.source_sha256).get("simulation_xml") != digest
             or generated.scenarios is not paths):
         raise ValueError("scenario artifacts differ from computed source LGM run")
+    if aggregation_values is None:
+        aggregation_values = lambda: bind_lgm_aggregation_values(market, raw, cube.dates[1:])
+    return _stream_bound_lgm_artifacts(
+        assembly, cube, raw, paths.identity, paths.grid, generated.stream_seed,
+        aggregation_values, process=process, closeout_raw_cube=closeout_raw_cube,
+        double_precision=double_precision, flow_depths=flow_depths)
+
+
+def stream_lgm_population_artifacts(population, cube, assembly, *, aggregation_values,
+                                    flow_depths=None, closeout_raw_cube=None, process=None):
+    """Serialize the already validated compact outputs without full union states."""
+    raw = assembly.source_files["simulationFile"].read_bytes()
+    digest = sha256(raw).hexdigest()
+    if (assembly.simulation_source.source_sha256 != digest
+            or dict(population.source_sha256).get("simulation_xml") != digest):
+        raise ValueError("scenario artifacts differ from computed source population")
+    return _stream_bound_lgm_artifacts(
+        assembly, cube, raw, population.identity, population.grid, population.stream_seed,
+        aggregation_values, process=process, closeout_raw_cube=closeout_raw_cube,
+        flow_depths=flow_depths)
+
+
+def _stream_bound_lgm_artifacts(assembly, cube, raw, identity, grid, stream_seed,
+                                aggregation_values, *, process=None, closeout_raw_cube=None,
+                                double_precision=False, flow_depths=None):
     if process is None:
         process = parse_ore_simulation_model(raw).process
     cube_dates = cube.dates[1:]
-    path_dates = paths.grid.calendar_dates
+    path_dates = grid.calendar_dates
     path_date_set = set(path_dates)
-    if (cube.identity != paths.identity or not cube.dates
+    if (cube.identity != identity or not cube.dates
             or cube.dates[0] != path_dates[0] or not cube_dates
             or any(day not in path_date_set for day in cube.dates)
             or tuple(sorted(set(cube_dates))) != cube_dates
-            or len(cube.path_ids) != process.samples or cube.path_ids != paths.path_ids
-            or process.seed != generated.stream_seed
-            or canonical_day_counter(process.day_counter) != paths.grid.model_clock):
+            or len(cube.path_ids) != process.samples or cube.path_ids != identity.path_ids
+            or process.seed != stream_seed
+            or canonical_day_counter(process.day_counter) != grid.model_clock):
         raise ValueError("source LGM simulation reports require source dates and complete samples")
     simulation = assembly.report_request.active_by_name.get("simulation")
     flag = simulation.parameter("storeFlows", "N") if simulation is not None else "N"
@@ -162,9 +187,9 @@ def stream_lgm_simulation_artifacts(
         cube_report = stream_ore_serialized_cube(
             cube, scenario_generator_xml=xml,
             closeout_raw_cube=closeout_raw_cube, double_precision=double_precision)
-    if aggregation_values is None:
-        aggregation_values = bind_lgm_aggregation_values(market, raw, cube_dates)
-    elif (aggregation_values.observation_dates != cube_dates
+    if callable(aggregation_values):
+        aggregation_values = aggregation_values()
+    if (aggregation_values.observation_dates != cube_dates
             or aggregation_values.path_ids != cube.path_ids):
         raise ValueError("aggregation report coordinates differ from the source cube")
     aggregation = stream_aggregation_scenario_data_report(aggregation_values)

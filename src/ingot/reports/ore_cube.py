@@ -163,23 +163,27 @@ def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
             value = values[i, 0, 0]
             mark = format_mark(value) if format_mark else f"{value:.4f}"
             yield f"{prefix}0,{dates[0]},0,0,{mark}\n"
-        for i,prefix in enumerate(prefixes):
-            for d,day in enumerate(dates[1:],1):
-                dated_prefix=f"{prefix}{d},{day},"
-                for start in range(0,len(paths),_PATH_ROW_BLOCK):
-                    stop=min(start+_PATH_ROW_BLOCK,len(paths))
-                    for path in range(start,stop):
-                        default_mark, closeout_mark = values[i, path, d], closeout[i, path, d]
-                        if format_mark:
-                            default_mark, closeout_mark = format_mark(default_mark), format_mark(closeout_mark)
-                        else:
-                            default_mark, closeout_mark = f"{default_mark:.4f}", f"{closeout_mark:.4f}"
-                        yield f"{dated_prefix}{path+1},0,{default_mark}\n"
-                        yield f"{dated_prefix}{path+1},1,{closeout_mark}\n"
-                        if future_cashflow_depths is not None:
-                            for depth, flow in enumerate(future_cashflow_depths[i, path, d - 1], 2):
-                                value = format_mark(flow) if format_mark else f"{flow:.4f}"
-                                yield f"{dated_prefix}{path+1},{depth},{value}\n"
+        sample_prefixes = tuple(f"{path + 1}," for path in paths)
+        formatter = format_mark or (lambda value: f"{value:.4f}")
+        for i, prefix in enumerate(prefixes):
+            for d, day in enumerate(dates[1:], 1):
+                dated_prefix = f"{prefix}{d},{day},"
+                for start in range(0, len(paths), _PATH_ROW_BLOCK):
+                    stop = min(start + _PATH_ROW_BLOCK, len(paths))
+                    defaults = values[i, start:stop, d].tolist()
+                    closeouts = closeout[i, start:stop, d].tolist()
+                    prefixes_block = sample_prefixes[start:stop]
+                    if future_cashflow_depths is None:
+                        for sample, default, paired in zip(prefixes_block, defaults, closeouts, strict=True):
+                            lead = dated_prefix + sample
+                            yield f"{lead}0,{formatter(default)}\n{lead}1,{formatter(paired)}\n"
+                    else:
+                        flows = future_cashflow_depths[i, start:stop, d - 1].tolist()
+                        for sample, default, paired, (positive, negative) in zip(
+                                prefixes_block, defaults, closeouts, flows, strict=True):
+                            lead = dated_prefix + sample
+                            yield (f"{lead}0,{formatter(default)}\n{lead}1,{formatter(paired)}\n"
+                                   f"{lead}2,{formatter(positive)}\n{lead}3,{formatter(negative)}\n")
     return ReportChunks(lambda:text_chunks(lines()))
 
 
@@ -277,15 +281,29 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeou
                     if paired_flows is not None:
                         flows = paired_flows[i, start:start + _PATH_ROW_BLOCK, d]
                         nonzero |= np.any(flows != 0, axis=1)
-                    for offset in np.flatnonzero(nonzero):
-                        if block[offset] != 0:
-                            yield f"{prefix}{start + offset},0,{block[offset]:.9g}\n"
-                        if paired[offset] != 0:
-                            yield f"{prefix}{start + offset},1,{paired[offset]:.9g}\n"
-                        if flows is not None:
-                            for depth, flow in enumerate(flows[offset], 2):
-                                if flow != 0:
-                                    yield f"{prefix}{start + offset},{depth},{flow:.9g}\n"
+                    indices = np.flatnonzero(nonzero)
+                    offsets = indices.tolist()
+                    defaults, closeouts = block[indices].tolist(), paired[indices].tolist()
+                    if flows is None:
+                        for offset, default, paired_mark in zip(offsets, defaults, closeouts, strict=True):
+                            lead = f"{prefix}{start + offset},"
+                            if default != 0:
+                                yield f"{lead}0,{default:.9g}\n"
+                            if paired_mark != 0:
+                                yield f"{lead}1,{paired_mark:.9g}\n"
+                    else:
+                        signed = flows[indices].tolist()
+                        for offset, default, paired_mark, (positive, negative) in zip(
+                                offsets, defaults, closeouts, signed, strict=True):
+                            lead = f"{prefix}{start + offset},"
+                            if default != 0:
+                                yield f"{lead}0,{default:.9g}\n"
+                            if paired_mark != 0:
+                                yield f"{lead}1,{paired_mark:.9g}\n"
+                            if positive != 0:
+                                yield f"{lead}2,{positive:.9g}\n"
+                            if negative != 0:
+                                yield f"{lead}3,{negative:.9g}\n"
                     continue
                 # Native sparse output omits both signs of zero, but always
                 # publishes t0. flatnonzero preserves increasing path order.

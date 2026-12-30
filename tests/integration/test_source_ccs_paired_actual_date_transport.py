@@ -348,3 +348,95 @@ def _assert_odd_source_native_report(actual, expected, name):
             want = right[key][field]
             if value != want:
                 assert (key, field, value, want) in known[name]
+
+
+def test_forward_generated_population_matches_existing_signed_source(tmp_path):
+    from ingot.adapters.ore_exposure_market import assemble_exposure_market
+    from ingot.adapters.report_inputs.exposure_ccs_actual_date_transport import build_paired_actual_date_run
+    source = os.environ.get("INGOT_CCS_NOLAG_FLOWS_ORACLE")
+    if not source:
+        pytest.skip("provide the real paired signed source")
+    original = Path(source) / "WePay" / "Examples"
+    staged = tmp_path / "Examples"
+    shutil.copytree(original / "Input", staged / "Input")
+    case = staged / "Case"
+    shutil.copytree(original / "Case/Input", case / "Input")
+    entry = case / "Input/pilot.xml"
+    tree = ET.parse(entry)
+    analytic = ET.SubElement(tree.find("Analytics"), "Analytic", type="npv")
+    for key, value in (("active", "Y"), ("baseCurrency", "EUR"), ("outputFileName", "npv.csv")):
+        ET.SubElement(analytic, "Parameter", name=key).text = value
+    tree.write(entry)
+    with _isolated_cli_calendar_worker(), exposure_calendar_preflight(entry, "exposure_ccs_original"):
+        assembly = assemble_exposure_market(entry)
+        old = build_paired_actual_date_run(assembly)
+        new = build_paired_actual_date_run(assembly, streaming_batch_size=3)
+        assert new.market is None and new.default_cube.identity == old.default_cube.identity
+        assert new.default_cube.values.array.tobytes() == old.default_cube.values.array.tobytes()
+        assert new.raw_closeout.marks.array.tobytes() == old.raw_closeout.marks.array.tobytes()
+        assert np.count_nonzero(new.flow_depths.values.array)
+        from dataclasses import replace
+        from ingot.adapters.report_inputs.exposure_ccs_streaming_population import require_streamed_scope
+        policy = new.policy
+        paired = policy.simulation.date_grid.close_out_grid
+        raw = assembly.simulation_source.path.read_bytes()
+        assert len(require_streamed_scope(new.contract, policy, paired, raw, 3)) == 5
+        for bad in (replace(policy, mpor_mode="StickyDate"),
+                    replace(policy, simulation=replace(policy.simulation, samples=2049))):
+            with pytest.raises(UnsupportedInputError, match="compact source admission"):
+                require_streamed_scope(new.contract, bad, paired, raw, 3)
+        with pytest.raises(UnsupportedInputError, match="compact source admission"):
+            require_streamed_scope(replace(new.contract, active_terms={}), policy, paired, raw, 3)
+        with pytest.raises(UnsupportedInputError, match="compact source admission"):
+            require_streamed_scope(new.contract, policy, paired, raw, 257)
+        assert new.flow_depths.values.array.tobytes() == old.flow_depths.values.array.tobytes()
+        for attr in ("trade_cube", "scenarios"):
+            assert b"".join(getattr(new.transports(), attr).iter_bytes()) == b"".join(getattr(old.transports(), attr).iter_bytes())
+
+
+def test_full_grid_ordinary_source_aggregation_only_limit_and_atomic_refusal(tmp_path):
+    """Opt-in genuine 242×2048 one-trade source; aggregation alone triggers compact route."""
+    selected = os.environ.get("INGOT_CCS_NOLAG_FLOWS_ORACLE")
+    if not selected or os.environ.get("INGOT_RUN_FULL_GRID_PAIRED") != "1":
+        pytest.skip("expensive full-grid acceptance needs the real signed source and explicit opt-in")
+    original = Path(selected) / "WePay" / "Examples"
+    root = tmp_path / "Examples"
+    shutil.copytree(original / "Input", root / "Input")
+    case = root / "Case"
+    shutil.copytree(original / "Case/Input", case / "Input")
+    entry = case / "Input/pilot.xml"
+    tree = ET.parse(entry)
+    analytic = ET.SubElement(tree.find("Analytics"), "Analytic", type="npv")
+    for key, value in (("active", "Y"), ("baseCurrency", "EUR"), ("outputFileName", "npv.csv")):
+        ET.SubElement(analytic, "Parameter", name=key).text = value
+    tree.write(entry)
+    portfolio = case / "Input/book.xml"
+    tree = ET.parse(portfolio)
+    for trade in list(tree.getroot()):
+        if trade.get("id") != "Funding-NonReset":
+            tree.getroot().remove(trade)
+    assert len(tree.getroot()) == 1
+    tree.write(portfolio)
+    simulation = case / "Input/simulation_ccs.xml"
+    tree = ET.parse(simulation)
+    tree.find("./Parameters/Samples").text = "2048"
+    tree.write(simulation)
+    command = (sys.executable, "-m", "ingot", "Input/pilot.xml")
+    ordinary = subprocess.run(command, cwd=case, capture_output=True, text=True, timeout=180)
+    assert ordinary.returncode == 0, ordinary.stdout + ordinary.stderr
+    output = case / "Output"
+    cube = read_ore_npv_cube(output / _CUBE)
+    assert cube.values.shape == (1, 242, 2048, 4)
+    assert np.count_nonzero(cube.values[..., 2]) == 2048
+    assert np.count_nonzero(cube.values[..., 3]) == 2048
+    before = {}
+    from hashlib import sha256
+    for path in output.iterdir():
+        if path.name.endswith((".csv", ".csv.gz")):
+            before[path.name] = sha256(path.read_bytes()).hexdigest()
+    tree.find("./Parameters/Samples").text = "2049"
+    tree.write(simulation)
+    rejected = subprocess.run(command, cwd=case, capture_output=True, text=True, timeout=90)
+    assert rejected.returncode != 0
+    assert "aggregation scenario dimensions exceed the selected source support" in rejected.stdout + rejected.stderr
+    assert before == {name: sha256((output / name).read_bytes()).hexdigest() for name in before}

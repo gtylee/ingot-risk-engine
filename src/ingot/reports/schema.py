@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 from datetime import date, datetime
 from io import StringIO
-from math import isfinite
+from math import copysign, isfinite
 
 
 NA = "#N/A"
@@ -50,6 +50,8 @@ def native_fixed_four(value: float) -> str:
     # Native fixed CSV uses QuantLib Closest, with half units away from zero. Exact
     # half-unit ties at the report scale are not Python round-to-even.
     value = float(value)
+    if value == 0.0:
+        return "-0.0000" if copysign(1.0, value) < 0 else "0.0000"
     scaled = abs(value) * 10_000
     whole = int(scaled)
     if scaled - whole == .5:

@@ -47,17 +47,19 @@ _SIM = {
     "observationModel", "cubeFile", "aggregationScenarioDataFileName", "storeFlows",
 }
 _SIZE_LIMIT = 32 * 1024 * 1024
+_COMPACT_NATIVE_WIRE_LIMIT = 96 * 1024 * 1024
 
 
-def _digest(path: Path) -> str:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > _SIZE_LIMIT:
+def _digest(path: Path, *, size_limit: int | None = None) -> str:
+    size_limit = _SIZE_LIMIT if size_limit is None else size_limit
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > size_limit:
         raise UnsupportedInputError("CCS XVA input cubes must be regular bounded files")
     digest = sha256()
     received = 0
     with path.open("rb") as stream:
-        while block := stream.read(min(1024 * 1024, _SIZE_LIMIT + 1 - received)):
+        while block := stream.read(min(1024 * 1024, size_limit + 1 - received)):
             received += len(block)
-            if received > _SIZE_LIMIT:
+            if received > size_limit:
                 raise UnsupportedInputError("CCS XVA input cubes must be regular bounded files")
             digest.update(block)
     return digest.hexdigest()
@@ -68,16 +70,41 @@ class SavedCcsCubeInputs:
     inputs: CcsMporCubeInputs
     paths: tuple[Path, Path]
     digests: tuple[str, str]
+    wire_limit: int | None = None
 
 
-def _bind_cubes(output: Path, params, assembly, book, policy: SavedCcsReplayPolicy):
+def _bind_cubes(output: Path, params, assembly, contract, policy: SavedCcsReplayPolicy):
+    book = contract.book
     cube_path = output / ccs_report_filename(params["cubeFile"])
     scenario_path = output / ccs_report_filename(params["scenarioFile"])
     if cube_path.name.casefold() == scenario_path.name.casefold():
         raise UnsupportedInputError("CCS XVA requires distinct trade and scenario cubes")
-    digests = tuple(_digest(p) for p in (cube_path, scenario_path))
-    marks = read_ore_npv_cube(cube_path)
+    expected_shape = None
+    expected_keys = None
+    wire_limit = None
+    grid = policy.simulation.date_grid
+    paired = None if grid is None else grid.close_out_grid
+    if paired is not None:
+        shape = (len(book.trade_ids), len(paired.valuation_dates), policy.simulation.samples, policy.depth)
+        # Admit the bounded source shape only when the legacy limits would
+        # otherwise exclude a supported compact pair. Other readers retain
+        # their original resource limits and all existing validation.
+        if (shape[0] * shape[1] * shape[2] * shape[3] > 5_000_000
+                or any(path.is_file() and path.stat().st_size > _SIZE_LIMIT
+                       for path in (cube_path, scenario_path))):
+            from ingot.adapters.report_inputs.exposure_ccs_streaming_population import (
+                require_streamed_scope, validate_compact_model, MAX_SLAB,
+            )
+            raw = assembly.simulation_source.path.read_bytes()
+            expected_keys = require_streamed_scope(contract, policy, paired, raw, MAX_SLAB)
+            validate_compact_model(raw, policy)
+            expected_shape = shape
+            wire_limit = _COMPACT_NATIVE_WIRE_LIMIT
+    digests = tuple(_digest(p, size_limit=wire_limit) for p in (cube_path, scenario_path))
+    marks = read_ore_npv_cube(cube_path, expected_paired_shape=expected_shape)
     scenarios = read_ore_aggregation_scenario_data(scenario_path)
+    if expected_keys is not None and scenarios.keys != expected_keys:
+        raise UnsupportedInputError("saved compact aggregation keys differ from selected source")
     numeraires = dict((key, ix) for ix, key in enumerate(scenarios.keys)).get((2, ""))
     policy.validate_cube_grid(marks.scenario_generator_xml, marks.dates)
     if (marks.asof != assembly.asof or set(marks.ids) != set(book.trade_ids)
@@ -114,7 +141,7 @@ def _bind_cubes(output: Path, params, assembly, book, policy: SavedCcsReplayPoli
     if flows is not None and (np.any(flows[..., 0] < 0) or np.any(flows[..., 1] > 0)):
         raise UnsupportedInputError("saved MPOR positive or negative cashflow depths have the wrong sign")
     inputs = CcsMporCubeInputs(cube, scenarios, digests[1], flows, raw_closeout, closeout)
-    return SavedCcsCubeInputs(inputs, (cube_path, scenario_path), digests)
+    return SavedCcsCubeInputs(inputs, (cube_path, scenario_path), digests, wire_limit)
 
 
 def build_saved_ccs_xva_bundle(source: Path, bundle_factory, *, paths: OreRunPaths | None = None):
@@ -146,7 +173,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory, *, paths: OreRunPat
     if isinstance(contract.book, ExposurePairedOptionBook) and policy.store_flows:
         require_paired_option_flow_scope(contract.book)
     output = report_output_directory(source, root=root, paths=paths)
-    saved = _bind_cubes(output, p, assembly, contract.book, policy)
+    saved = _bind_cubes(output, p, assembly, contract, policy)
     lineage = read_saved_ccs_lineage(output, dict(zip(
         (path.name for path in saved.paths), saved.digests, strict=True)))
     reports = render_ccs_mpor_reports(assembly, contract, saved.inputs, policy)
@@ -156,7 +183,7 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory, *, paths: OreRunPat
         raise UnsupportedInputError("CCS XVA cannot publish over an input cube")
     assembly.assert_sources_unchanged()
     lineage.assert_unchanged()
-    if (tuple(_digest(path) for path in input_paths) != digests
+    if (tuple(_digest(path, size_limit=saved.wire_limit) for path in input_paths) != digests
             or sha256(contract.path.read_bytes()).hexdigest() != contract.sha256):
         raise UnsupportedInputError("CCS XVA inputs changed during aggregation")
     return bundle_factory(
