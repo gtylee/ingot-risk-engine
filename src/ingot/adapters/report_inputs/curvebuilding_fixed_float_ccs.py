@@ -28,6 +28,7 @@ from ingot.ore_definitions.curves import CurvesRequest, _grid, UnsupportedCurves
 from ingot.reports.curves import CurveReportColumn, CurveReportValues, render_curves_csv
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
 from ingot.reports.ore_npv import OreNpvNumberFormat, render_ore_npv_report
+from ingot.reports.ore_request import OreReportRequestError, parse_ore_boolean
 
 
 def _parameters(node: ET.Element, label: str) -> dict[str, str]:
@@ -115,12 +116,6 @@ def _curves_request(raw: bytes) -> CurvesRequest:
     if len(nodes) != 1:
         raise UnsupportedCurvesReport("exactly one active curves analytic is required")
     params = _parameters(nodes[0], "curves analytic")
-    flags = {"true": "Y", "yes": "Y", "1": "Y", "y": "Y",
-             "false": "N", "no": "N", "0": "N", "n": "N"}
-    token = params.get("outputTodaysMarketCalibration", "Y").strip().casefold()
-    if token not in flags:
-        raise UnsupportedCurvesReport("invalid outputTodaysMarketCalibration flag")
-    params["outputTodaysMarketCalibration"] = flags[token]
     return CurvesRequest.from_parameters(params)
 
 
@@ -247,7 +242,12 @@ def build_fixed_float_ccs_reports(source: Path, bundle):
     active = request.active_by_name
     if not {"npv", "cashflow", "curves"} <= set(active):
         raise UnsupportedCurvesReport("NPV, cashflow, and curves analytics must all be active")
-    if (active["npv"].parameter("additionalResults", "N") or "N").upper() == "Y":
+    try:
+        additional = parse_ore_boolean(active["npv"].parameter("additionalResults") or "N",
+                                       "npv/additionalResults")
+    except OreReportRequestError as exc:
+        raise UnsupportedCurvesReport(str(exc)) from exc
+    if additional:
         raise UnsupportedCurvesReport("NPV additionalResults are outside this deterministic route")
 
     asof = date.fromisoformat(params["asofDate"])

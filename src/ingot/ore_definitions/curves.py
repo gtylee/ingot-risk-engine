@@ -9,6 +9,8 @@ import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.reports.ore_request import OreReportRequestError, parse_ore_boolean
+
 class UnsupportedCurvesReport(ValueError):
     """An ORE curves definition or its bounded report selection is unsupported."""
 
@@ -45,11 +47,12 @@ class CurvesRequest:
             raise UnsupportedCurvesReport(f"unrepresented curves parameter(s): {sorted(extra)}")
         if parameters.get("active", "N").upper() != "Y":
             raise UnsupportedCurvesReport("curves analytic is not active")
-        calibration = parameters.get("outputTodaysMarketCalibration", "Y").strip().casefold()
-        calibration_flags = {"y": True, "yes": True, "true": True, "1": True,
-                             "n": False, "no": False, "false": False, "0": False}
-        if calibration not in calibration_flags:
-            raise UnsupportedCurvesReport("invalid outputTodaysMarketCalibration flag")
+        try:
+            calibration = parse_ore_boolean(
+                parameters.get("outputTodaysMarketCalibration") or "Y",
+                "curves/outputTodaysMarketCalibration")
+        except OreReportRequestError as exc:
+            raise UnsupportedCurvesReport(str(exc)) from exc
         filename = parameters.get("outputFileName", "curves.csv")
         precision = 8
         if "todaysMarketCalibrationPrecision" in parameters:
@@ -61,7 +64,7 @@ class CurvesRequest:
             configuration=parameters.get("configuration", "default"),
             grid=parameters.get("grid", "240,1M"),
             calendar=parameters.get("calendar", "TARGET"),
-            output_todays_market_calibration=calibration_flags[calibration],
+            output_todays_market_calibration=calibration,
             output_file_name=filename,
             todays_market_calibration_precision=precision,
         )

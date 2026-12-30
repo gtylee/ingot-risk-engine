@@ -148,11 +148,19 @@ def dispatch_ore_capability(
         return EngineCapabilityDispatch("xva_cube_precision", EngineCapabilityStatus.INVALID_SUPPORTED,
             error="useDoublePrecisionCubes is supported only by the ordinary linear LGM XVA route")
     if original_capability is not None:
-        from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+        from ingot.adapters.report_inputs.ore_request import (
+            read_ore_report_request, validate_original_deterministic_report_controls,
+        )
+        from ingot.reports.ore_request import OreReportRequestError
 
         if root is None:
             root = ET.parse(Path(ore_xml)).getroot()
         report_request = read_ore_report_request(root)
+        try:
+            validate_original_deterministic_report_controls(report_request, original_capability)
+        except OreReportRequestError as exc:
+            return EngineCapabilityDispatch(original_capability, EngineCapabilityStatus.INVALID_SUPPORTED,
+                                            error=str(exc))
         if (original_capability.startswith("exposure_") or original_capability == "equity_mixed_xva") and (
                 {"xva", "xvaSensitivity"} & report_request.active_by_name.keys()):
             # A missing/unsafe selected CSA is a source failure, not an
@@ -166,6 +174,7 @@ def dispatch_ore_capability(
             except ValueError as exc:
                 return EngineCapabilityDispatch(original_capability, EngineCapabilityStatus.INVALID_SUPPORTED,
                                                 error=str(exc))
+
         prepared = build_original_cli_reports(Path(ore_xml), original_capability,
                                               root=root, report_request=report_request, **path_options)
         return EngineCapabilityDispatch(

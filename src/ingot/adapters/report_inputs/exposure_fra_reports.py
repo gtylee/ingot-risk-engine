@@ -26,7 +26,7 @@ from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, render_ore_cashflow_report,
 )
 from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
-from ingot.reports.ore_request import OreAnalyticRequest, OreReportRequestError
+from ingot.reports.ore_request import OreAnalyticRequest, OreReportRequestError, parse_ore_boolean
 from ingot.reports.ore_csv_schema import _maturity_time
 from ingot.adapters.report_inputs.original_curves import inspect_original_curves_report
 from ingot.adapters.report_inputs.exposure_fra_source import _raw_metadata
@@ -138,7 +138,12 @@ def _cashflow_csv(source, analytics, metadata, base_currency):
     request=analytics.get("cashflow")
     if request is None or not request.active:
         raise ExposureFraReportError("the original FRA cashflow analytic must be active")
-    if request.parameter("includePastCashflows","N")!="N":
+    try:
+        include_past = parse_ore_boolean(request.parameter("includePastCashflows") or "N",
+                                         "cashflow/includePastCashflows")
+    except OreReportRequestError as exc:
+        raise ExposureFraReportError(str(exc)) from exc
+    if include_past:
         raise ExposureFraReportError("cashflow report requires includePastCashflows=N")
     rows=_cashflow_rows(source,metadata,base_currency)
     return render_ore_cashflow_report(rows,number_format=OreCashflowNumberFormat.SOURCE_FIXED),len(rows)

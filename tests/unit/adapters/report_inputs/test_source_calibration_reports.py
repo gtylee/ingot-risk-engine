@@ -117,7 +117,7 @@ def test_lowercase_active_calibration_not_silently_ignored(tmp_path, setup, diag
     source = tmp_path / "ore.xml"
     source.write_text(f"""
     <ORE>{setup}<Analytics><Analytic type="curves"><Parameter name="active"> y </Parameter>
-    <Parameter name="outputTodaysMarketCalibration">y</Parameter>
+    <Parameter name="outputTodaysMarketCalibration">true</Parameter>
     </Analytic></Analytics></ORE>
     """)
     # No raw market files were supplied; this is an active requested report,
@@ -128,7 +128,7 @@ def test_lowercase_active_calibration_not_silently_ignored(tmp_path, setup, diag
         build_requested_source_calibration_reports(source)
 
 
-def _complete_curves_bundle(tmp_path, flag="y"):
+def _complete_curves_bundle(tmp_path, flag="true"):
     from ingot.adapters.original_cli_reports import OriginalCliReportBundle
 
     source = tmp_path / "ore.xml"
@@ -166,7 +166,7 @@ def test_requested_companion_failure_preserves_computed_files_but_blocks_complet
 
 def test_explicitly_disabled_companion_does_not_call_builder(tmp_path, monkeypatch):
     from ingot.adapters.report_inputs import source_calibration_publication as publication
-    bundle = _complete_curves_bundle(tmp_path, "n")
+    bundle = _complete_curves_bundle(tmp_path, "false")
 
     def fail(_):
         pytest.fail("inactive calibration companion must not call the builder")
