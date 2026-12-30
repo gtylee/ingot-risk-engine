@@ -18,9 +18,10 @@ def test_native_alignment_defaults_and_explicit_controls(parameters, expected):
     assert par_controls(parameters) == expected
 
 
-def test_invalid_par_controls_fail_closed():
+@pytest.mark.parametrize("token", ["maybe", "yes", "no", " Y "])
+def test_invalid_par_controls_fail_closed(token):
     with pytest.raises(UnsupportedSensitivityError):
-        par_controls({"parSensitivity": "maybe"})
+        par_controls({"parSensitivity": token})
 
 
 def test_non_eur_par_deposit_uses_helper_tenor_not_index_tenor():

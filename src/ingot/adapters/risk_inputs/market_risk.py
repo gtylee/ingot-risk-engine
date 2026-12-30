@@ -7,6 +7,7 @@ from math import isfinite
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from ingot.adapters.ore_xml import sensitivity_switch
 from ingot.ore_definitions.sensitivity import FAMILIES
 from ingot.sensitivity.types import UnsupportedSensitivityError
 
@@ -113,7 +114,8 @@ def audit_market_risk_entrypoint(ore_xml: Path) -> MarketRiskAudit:
     case_root = entrypoint.parent.parent if entrypoint.parent.name.lower() == "input" else entrypoint.parent
     input_dir = (case_root / _param(setup, "inputPath")).resolve()
     active = tuple(node for node in analytics.findall("Analytic") if
-                   (node.findtext("./Parameter[@name='active']") or "N").strip().upper() == "Y")
+                   (sensitivity_switch(node, "active") if node.get("type") == "sensitivity"
+                    else (node.findtext("./Parameter[@name='active']") or "N").strip().upper() == "Y"))
     active_names = tuple(node.get("type", "") for node in active)
     blockers: list[str] = []
     unsupported_analytics = tuple(name for name in active_names if name not in {"npv", "cashflow"})
@@ -126,7 +128,9 @@ def audit_market_risk_entrypoint(ore_xml: Path) -> MarketRiskAudit:
     sensitivity_node = sensitivity_nodes[0]
     for name in ("recalibrateModels", "parSensitivity", "outputJacobi"):
         node = sensitivity_node.find(f"./Parameter[@name='{name}']")
-        if node is not None and (node.text or "").strip().upper() in {"Y", "TRUE", "1"}:
+        enabled = (sensitivity_switch(sensitivity_node, name) if name == "parSensitivity"
+                   else node is not None and (node.text or "").strip().upper() in {"Y", "TRUE", "1"})
+        if enabled:
             blockers.append(f"unsupported active {name}")
     config_path = (input_dir / _param(sensitivity_node, "sensitivityConfigFile")).resolve()
     config = ET.parse(config_path).getroot()

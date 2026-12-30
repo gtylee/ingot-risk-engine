@@ -24,6 +24,14 @@ def dispatch_ore_capability(
     """
     if root is None:
         root = ET.parse(Path(ore_xml)).getroot()
+    from ingot.adapters.ore_xml import validate_selected_sensitivity_switches
+    from ingot.reports.ore_request import OreReportRequestError
+
+    try:
+        validate_selected_sensitivity_switches(root)
+    except OreReportRequestError as exc:
+        return EngineCapabilityDispatch("market_risk_sensitivity", EngineCapabilityStatus.INVALID_SUPPORTED,
+                                        error=str(exc))
     path_options = {"paths": paths} if paths is not None else {}
     allow_curve_override = allow_supported_curve_config_override(Path(ore_xml), root, **path_options)
     reject_unsupported_setup_overrides(
@@ -151,7 +159,6 @@ def dispatch_ore_capability(
         from ingot.adapters.report_inputs.ore_request import (
             read_ore_report_request, validate_original_deterministic_report_controls,
         )
-        from ingot.reports.ore_request import OreReportRequestError
 
         if root is None:
             root = ET.parse(Path(ore_xml)).getroot()
