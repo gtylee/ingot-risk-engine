@@ -10,10 +10,11 @@ tests exercise Python 3.11 and 3.12.
 
 For a release, download the wheel from [GitHub Releases](https://github.com/gtylee/ingot-risk-engine/releases).
 In a virtual environment with pip, install the downloaded file by path. For example,
-with the v0.2.1 wheel in the current directory:
+after the matching 0.3.0 release artifact has been published, with the wheel in
+the current directory:
 
 ```sh
-python -m pip install ./ingot-0.2.1-py3-none-any.whl
+python -m pip install ./ingot-0.3.0-py3-none-any.whl
 ingot --version
 ```
 
@@ -59,7 +60,7 @@ first and then request INGOT's AAD extra in the same clean environment:
 
 ```sh
 python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.7'
-python -m pip install 'dist/ingot-0.2.1-py3-none-any.whl[aad]'
+python -m pip install 'dist/ingot-0.3.0-py3-none-any.whl[aad]'
 python -m pip check
 python -c 'import torch; assert torch.version.cuda is None; print(torch.__version__)'
 ```
@@ -71,11 +72,16 @@ dependencies and put the wheel into that environment without re-resolving:
 
 ```sh
 UV_PROJECT_ENVIRONMENT=/tmp/ingot-aad-smoke uv sync --locked --python 3.12 --no-install-project --extra aad
-uv pip install --python /tmp/ingot-aad-smoke/bin/python --no-deps dist/ingot-0.2.1-py3-none-any.whl
+uv pip install --python /tmp/ingot-aad-smoke/bin/python --no-deps dist/ingot-0.3.0-py3-none-any.whl
 uv pip check --python /tmp/ingot-aad-smoke/bin/python
 ```
 
 ## Release gate
+
+See the [0.3.0 release notes](release-0.3.0.md). The metadata version is not
+a release authorization: build, verify and review the final integrated tree
+before creating a tag or publishing the artifact.
+
 
 Package smoke runs on pull requests that touch the shipped source,
 package metadata/lock, source manifest, README, relevant smoke examples or

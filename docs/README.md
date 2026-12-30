@@ -2,6 +2,8 @@
 
 ## Start here
 
+[0.3.0 release notes and scope](release-0.3.0.md) · [Historical evidence by revision](current-status.md)
+
 | Goal | Guide |
 | --- | --- |
 | Install INGOT and price a first swap | [First run](../README.md#get-started) · [Release artifacts and optional dependencies](packaging.md) |

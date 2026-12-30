@@ -47,7 +47,8 @@ and reports. Validate the combinations you intend to use in production.
 This README follows its checkout. A release wheel and a later commit on
 `main` can print the same version. For release behaviour, use the docs at
 the matching tag. Install this project from its checkout or an explicit
-release artifact. [Tagged releases](https://github.com/gtylee/ingot-risk-engine/releases) · [Installation and package checks](docs/packaging.md)
+release artifact. [Tagged releases](https://github.com/gtylee/ingot-risk-engine/releases) ·
+[0.3.0 release notes](docs/release-0.3.0.md) · [Installation and package checks](docs/packaging.md)
 
 ## Explore further
 
