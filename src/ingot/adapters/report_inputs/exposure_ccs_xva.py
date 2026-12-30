@@ -181,7 +181,7 @@ def build_original_exposure_ccs_xva(
     for net in net_profiles:
         members = [i for i, label in enumerate(assignments.netting_sets) if label == net]
         if net in active_exposures:
-            exposure = np.asarray(active_exposures[net].stored_exposure, dtype=float).T
+            exposure = active_exposures[net].stored_exposure_array.T
             net_marks = np.concatenate((np.zeros((len(raw_cube.path_ids), 1)),
                                         exposure * numeraires[:, 1:]), axis=1)
         else:

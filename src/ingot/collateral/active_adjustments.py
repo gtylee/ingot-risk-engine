@@ -10,7 +10,7 @@ from ingot.errors import UnsupportedInputError
 
 def active_collateral_increments(exposure, terms, remuneration, numeraires):
     """Compute mean pathwise adjustments on each default date interval."""
-    balances = np.asarray(exposure.settled_collateral, dtype=float).T
+    balances = exposure.settled_collateral_array.T
     rates = np.asarray(remuneration.rates, dtype=float)[1:].T
     nums = np.asarray(numeraires, dtype=float)
     dates = exposure.profiles.dates

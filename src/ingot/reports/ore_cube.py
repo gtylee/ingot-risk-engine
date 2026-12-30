@@ -203,7 +203,12 @@ def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
     for net in nets:
         members = [i for i, label in enumerate(assignments.netting_sets) if label == net]
         active = active_exposures.get(net)
-        future = active.stored_exposure if active is not None else inactive.get(net)
+        if active is not None:
+            future = getattr(active, "stored_exposure_array", None)
+            if future is None:
+                future = active.stored_exposure
+        else:
+            future = inactive.get(net)
         if future is None:
             raw = np.sum(values[members], axis=0, dtype=float).astype(np.float32)
         else:

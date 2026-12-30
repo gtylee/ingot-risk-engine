@@ -302,7 +302,7 @@ def build_original_exposure_linear_lgm_xva(
     # coordinates, so restore the raw coordinate before using the common
     # funding kernel (which deflates exactly once).
     for net, active in active_exposures.items():
-        path_exposure = np.asarray(active.stored_exposure, dtype=float).T
+        path_exposure = active.stored_exposure_array.T
         if path_exposure.shape != (len(paths.path_ids), len(dates) - 1):
             raise UnsupportedInputError("active funding exposure differs from the source path axes")
         raw_active = np.concatenate((np.zeros((len(paths.path_ids), 1)),
