@@ -8,11 +8,13 @@ import gzip
 import json
 import os
 import shutil
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
-from .cases import _execute, _raw_hashes, _rows, _stage, original_sources
+from .cases import ROOT, _execute, _raw_hashes, _rows, _stage, original_sources
 
 pytestmark = pytest.mark.skipif(os.environ.get("INGOT_NATIVE_ORACLE") != "1",
     reason="fresh source-only native Bermudan comparison is opt-in")
@@ -430,8 +432,9 @@ def test_recorded_physical_cva_credit_role_native_holdout(original_sources, tmp_
     assert candidate_cva == native_cva
 
 
+@pytest.mark.parametrize("opening_vm", (None, 20_000), ids=("no-opening-file", "opening-cash-vm"))
 def test_native_mixed_recorded_cash_physical_active_csa_parity(
-    original_sources, tmp_path,
+    original_sources, tmp_path, opening_vm,
 ):
     """Reconcile mixed recorded exercise ledgers and CSA closeout to native ORE."""
     source = ET.parse(original_sources / "Exposure/Input/portfolio_swaption.xml").getroot()
@@ -462,6 +465,18 @@ def test_native_mixed_recorded_cash_physical_active_csa_parity(
     xva = tree.find("./Analytics/Analytic[@type='xva']")
     ET.SubElement(xva, "Parameter", name="calculationType").text = "NoLag"
     ET.SubElement(xva, "Parameter", name="mporCashFlowMode").text = "BothPay"
+    # The source holiday overrides begin in 2019, after this witness's last
+    # closeout. Omit the file so the same case can also exercise the Python API.
+    setup = tree.find("Setup")
+    setup.remove(setup.find("Parameter[@name='calendarAdjustment']"))
+    if opening_vm is not None:
+        ET.SubElement(xva, "Parameter", name="collateralBalancesFile").text = "opening.xml"
+        balances = ET.Element("CollateralBalances")
+        balance = ET.SubElement(balances, "CollateralBalance")
+        for field, value in (("NettingSetId", "CPTY_A"), ("Currency", "EUR"),
+                             ("InitialMargin", "0"), ("VariationMargin", str(opening_vm))):
+            ET.SubElement(balance, field).text = value
+        ET.ElementTree(balances).write(native / "Input/opening.xml")
     tree.write(entry)
     sim = ET.parse(native / "Input/simulation.xml")
     params = sim.find("./Parameters")
@@ -563,7 +578,8 @@ def test_native_mixed_recorded_cash_physical_active_csa_parity(
 
     for report in ("npv.csv", "flows.csv", "rawcube.csv", "netcube.csv",
                    "exposure_nettingset_CPTY_A.csv", "exposure_trade_CashLong.csv",
-                   "exposure_trade_PhysicalShort.csv", "xva.csv"):
+                   "exposure_trade_PhysicalShort.csv", "xva.csv",
+                   "colva_nettingset_CPTY_A.csv", "cva_sensitivity_nettingset_CPTY_A.csv"):
         native_path, ingot_path = native / "Output" / report, ingot / "Output" / report
         assert native_path.read_bytes() == ingot_path.read_bytes(), report
     native_raw = _rows(native, "rawcube.csv", ("#Id", "DateIndex", "Sample", "Depth"))
@@ -584,8 +600,23 @@ def test_native_mixed_recorded_cash_physical_active_csa_parity(
         candidate_mark = exposure.marks["PhysicalShort"][exposure.dates.index(may6_to_closeout), sample]
         assert float(np.float32(candidate_mark)) == pytest.approx(float(row["Value"]), rel=0, abs=.000051)
     assert all(row["NettingSet"] == "" for row in native_net.values())
-    assert float(_rows(native, "xva.csv", ("#TradeId", "NettingSetId"))[
-                 ("", "CPTY_A")]["CVA"]) == 123.99
+    if opening_vm is not None:
+        first = next(iter(_rows(native, "exposure_nettingset_CPTY_A.csv", ("Date",)).values()))
+        opening_npv = float(first["ExpectedCollateral"])
+        assert float(first["EPE"]) == pytest.approx(max(opening_npv - opening_vm, 0.), rel=0, abs=.02)
+        assert float(first["ENE"]) == pytest.approx(max(opening_vm - opening_npv, 0.), rel=0, abs=.02)
+        assert exposure.source_sha256["collateralBalancesFile"] == hashes["Examples/Case/Input/opening.xml"]
+
+        # Reject unsupported IM and preserve the entire previous report generation.
+        output = ingot / "Output"
+        previous = {p.name: p.read_bytes() for p in output.iterdir() if p.is_file()}
+        opening = ingot / "Input/opening.xml"
+        opening.write_bytes(opening.read_bytes().replace(b"<InitialMargin>0", b"<InitialMargin>1"))
+        rejected = subprocess.run([sys.executable, "-m", "ingot", "Input/ore.xml"], cwd=ingot,
+                                  env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+                                  capture_output=True, text=True, timeout=150)
+        assert rejected.returncode == 255 and "finite VM and zero IM" in rejected.stdout
+        assert {p.name: p.read_bytes() for p in output.iterdir() if p.is_file()} == previous
 
 
 def test_reversed_cash_mixed_net_alternate_fixing_grid_and_missing_fix_guard(

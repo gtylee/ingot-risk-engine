@@ -20,6 +20,7 @@ def _margin(terms, mark, vm, pending):
 
 def replay_margin_account(
     terms: NettingSetTerms, marks, fx, rates, days, end_offset: int, *, calculation_type: str,
+    opening_vm: float = 0.,
 ):
     """Replay separate call/post calendars; sample native lower-bound history.
 
@@ -35,7 +36,9 @@ def replay_margin_account(
     call = _period_days(terms.call_frequency, "call frequency")
     post = _period_days(terms.post_frequency, "post frequency")
     events = sorted(set(range(0, end_offset + 1, call)) | set(range(0, end_offset + 1, post)))
-    vm = _margin(terms, marks[0], 0., 0.)
+    # ORE initializes the projected account with the first delivery amount.
+    # The actual opening balance remains separate for the as-of exposure.
+    vm = _margin(terms, marks[0], opening_vm, 0.)
     pending = np.zeros(paths)
     updated = np.zeros(paths, dtype=int)
     all_paths = np.ones(paths, dtype=bool)

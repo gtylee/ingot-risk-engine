@@ -86,4 +86,6 @@ def assemble_observation_exercise_result(
     if set(result.source_netting_sets) & csa.active_netting_sets:
         from ingot.adapters.scenario_inputs.exposure_recorded_bermudan_active import apply_recorded_bermudan_active_csa
         result = apply_recorded_bermudan_active_csa(result, quantile=quantile)
+    elif assembly.report_request.active_by_name["xva"].parameter("collateralBalancesFile"):
+        raise ValueError("opening collateral requires a complete active legal netting set")
     return result

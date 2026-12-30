@@ -57,7 +57,7 @@ _XVA = frozenset({
     "active", "useXvaRunner", "csaFile", "cubeFile", "scenarioFile", "baseCurrency",
     "exposureProfiles", "exposureProfilesByTrade", "cva", "dva", "dvaName", "fva",
     "quantile", "rawCubeOutputFile", "netCubeOutputFile", "calculationType", "MporMode",
-    "mporCashFlowMode", "cvaSensi", "allocationMethod",
+    "mporCashFlowMode", "cvaSensi", "allocationMethod", "collateralBalancesFile",
 })
 
 
@@ -83,8 +83,7 @@ class PairedActualDateRun:
 
     def assert_sources_unchanged(self) -> None:
         self.assembly.assert_sources_unchanged()
-        if sha256(self.contract.path.read_bytes()).hexdigest() != self.contract.sha256:
-            raise UnsupportedInputError("paired CCS netting source changed during generation")
+        self.contract.assert_sources_unchanged()
 
     def transports(self) -> PairedActualDateTransport:
         if isinstance(self.paths, OreExposurePopulation):

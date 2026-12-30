@@ -40,7 +40,7 @@ _XVA = {
     "active", "useXvaRunner", "csaFile", "cubeFile", "scenarioFile", "baseCurrency",
     "exposureProfiles", "exposureProfilesByTrade", "cva", "dva", "dvaName",
     "quantile", "rawCubeOutputFile", "netCubeOutputFile", "calculationType", "MporMode",
-    "mporCashFlowMode",
+    "mporCashFlowMode", "collateralBalancesFile",
 }
 _SIM = {
     "active", "simulationConfigFile", "pricingEnginesFile", "baseCurrency",
@@ -183,8 +183,8 @@ def build_saved_ccs_xva_bundle(source: Path, bundle_factory, *, paths: OreRunPat
         raise UnsupportedInputError("CCS XVA cannot publish over an input cube")
     assembly.assert_sources_unchanged()
     lineage.assert_unchanged()
-    if (tuple(_digest(path, size_limit=saved.wire_limit) for path in input_paths) != digests
-            or sha256(contract.path.read_bytes()).hexdigest() != contract.sha256):
+    contract.assert_sources_unchanged()
+    if tuple(_digest(path, size_limit=saved.wire_limit) for path in input_paths) != digests:
         raise UnsupportedInputError("CCS XVA inputs changed during aggregation")
     return bundle_factory(
         CAPABILITY, source, ("xva",), reports, False,

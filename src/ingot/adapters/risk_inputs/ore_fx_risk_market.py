@@ -140,10 +140,19 @@ def load_fx_risk_market_snapshot(
     selected = resolve_selected_fx_risk_bindings(
         ore_xml, request.market_config_file, shifts, pricing_snapshot.quote_values,
         expected_pricing_configuration=request.market_configuration)
-    pricing_role = selected.pricing_role
+    return bind_fx_market_snapshot(request, pricing_snapshot, selected)
+
+
+def bind_fx_market_snapshot(
+    request: RunRequest, pricing_snapshot: MarketSnapshot, selected: SelectedFxRiskBindings,
+) -> tuple[MarketSnapshot, MappingProxyType]:
+    """Use the declared spot edges for trade and reporting conversions."""
     sensitivity_role = selected.sensitivity_role
     references = _fx_references(sensitivity_role)
     bindings = selected.bindings
+    for binding in bindings.values():
+        if _binding(binding.node_pair, references, pricing_snapshot.quote_values) != binding:
+            raise UnsupportedSensitivityError("FX binding differs from the selected market source")
 
     currencies = _conversion_currencies(request)
     selected_pairs: set[tuple[str, str]] = set()

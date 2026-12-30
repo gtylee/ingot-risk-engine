@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping
+import xml.etree.ElementTree as ET
 
 import QuantLib as ql
 
@@ -20,6 +22,41 @@ class ConfiguredCrossCurrencySegment:
     spot_rate_id: str
     projection_domestic_id: str = ""
     projection_foreign_id: str = ""
+
+
+def _unique_text(node: ET.Element, child: str, label: str, *, required: bool = True) -> str:
+    values = [(item.text or "").strip() for item in node.findall(f"./{child}")]
+    if len(values) > 1 or (required and (not values or not values[0])):
+        raise UnsupportedSensitivityError(f"selected {label} has missing or duplicate {child}")
+    return values[0] if values else ""
+
+
+def _source_segments(curve: ET.Element) -> tuple[ConfiguredCrossCurrencySegment, ...]:
+    rows = []
+    for node in curve.findall("./Segments/CrossCurrency"):
+        kind = _unique_text(node, "Type", "cross-currency curve")
+        quotes = tuple((quote.text or "").strip() for quote in node.findall("./Quotes/Quote"))
+        if not quotes or any(not item for item in quotes) or len(set(quotes)) != len(quotes):
+            raise UnsupportedSensitivityError("cross-currency segment quotes must be unique and explicit")
+        rows.append(ConfiguredCrossCurrencySegment(
+            kind, _unique_text(node, "Conventions", "cross-currency segment"), quotes,
+            _unique_text(node, "DiscountCurve", "cross-currency segment"),
+            _unique_text(node, "SpotRate", "cross-currency segment"),
+            _unique_text(node, "ProjectionCurveDomestic", "basis segment", required=False),
+            _unique_text(node, "ProjectionCurveForeign", "basis segment", required=False),
+        ))
+    return tuple(rows)
+
+
+def _configured_convention(path: Path, identifier: str, tag: str) -> dict[str, str]:
+    root = ET.parse(path).getroot()
+    matches = [node for node in root.iter(tag)
+               if _unique_text(node, "Id", f"{tag} convention") == identifier]
+    if len(matches) != 1:
+        raise UnsupportedSensitivityError(
+            f"selected {tag} convention {identifier!r} is missing or ambiguous")
+    return {child.tag: (child.text or "").strip() for child in matches[0]
+            if child.tag != "Id"}
 
 
 def validate_resettable_cross_currency_declarations(

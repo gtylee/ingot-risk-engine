@@ -30,6 +30,20 @@ class InitialCollateralRequirement:
     currency: str
 
 
+@dataclass(frozen=True, slots=True)
+class OpeningVariationMargin:
+    """Signed settled cash VM at the as-of date for one legal netting set."""
+
+    netting_set_id: str
+    currency: str
+    amount: float
+
+    def __post_init__(self) -> None:
+        if (not self.netting_set_id.strip() or not re.fullmatch(r"[A-Z]{3}", self.currency)
+                or not math.isfinite(self.amount)):
+            raise ValueError("opening variation margin requires a netting set, currency and finite amount")
+
+
 @dataclass(frozen=True)
 class NettingSetTerms:
     """Parsed active CSA terms without collapsing directional XML fields."""

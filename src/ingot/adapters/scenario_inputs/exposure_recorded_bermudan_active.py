@@ -8,7 +8,11 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
+from ingot.adapters.ore_csa_source import (
+    assert_opening_balances_unchanged, bind_ore_csa_source, read_opening_balances,
+)
 from ingot.adapters.ore_exposure_fixings import load_exposure_fixings
+from ingot.adapters.source_binding import BoundSourceFile
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
     _source_remuneration_ledger, active_terms_from_source, build_active_csa_mpor_netting_result,
 )
@@ -31,6 +35,7 @@ class RecordedBermudanActiveCsa:
     exposure_by_net: Mapping[str, OreSymmetricDefaultExposure]
     discount_factors: tuple[float, ...]
     collateral_increments: Mapping[str, tuple[tuple[float, ...], tuple[float, ...]]]
+    opening_balance_source: BoundSourceFile | None = None
 
 
 def apply_recorded_bermudan_active_csa(
@@ -46,7 +51,6 @@ def apply_recorded_bermudan_active_csa(
     if (sim is None or grid is None or grid.mode != "ActualDate" or grid.lag.amount <= 0
             or xva.parameter("calculationType") != "NoLag"
             or xva.parameter("mporCashFlowMode") != "BothPay"
-            or xva.parameter("collateralBalancesFile")
             or sim.findtext("storeFlows", "N").strip().upper() != "N"
             or sim.findtext("storeCreditStateNPVs", "0").strip() != "0"
             or any(xva.parameter(flag, "N") != "N" for flag in (
@@ -58,7 +62,20 @@ def apply_recorded_bermudan_active_csa(
     active = set(run.source_netting_sets) & run.csa_source.active_netting_sets
     if active != set(run.source_netting_sets) or active != set(run.complete_netting_sets):
         raise ValueError("active recorded Bermudan exercise supports complete active legal nets only")
-    for net in sorted(active):
+    raw_csa = run.csa_source.path.read_bytes()
+    selected_terms = {net: active_terms_from_source(raw_csa, net) for net in sorted(active)}
+    indices = {n.text for n in params.findall("./Market/AggregationScenarioDataIndices/Index")}
+    currency = market.measure_currency
+    for terms in selected_terms.values():
+        if terms.currency != currency or terms.remuneration_index not in indices:
+            raise ValueError("active recorded Bermudan CSA requires base-currency CSA with a selected remuneration index")
+    opening_source, openings = None, {}
+    if reference := xva.parameter("collateralBalancesFile"):
+        root = ET.parse(assembly.entrypoint).getroot()
+        opening_source = bind_ore_csa_source(
+            assembly.entrypoint, root, reference, paths=assembly.run_paths, label="opening collateral source")
+        openings = read_opening_balances(opening_source, selected_terms, currency)
+    for net in selected_terms:
         # This also binds the signed settlement/premium ledger. BothPay pays
         # these contractual amounts normally: the ex-payment depth-one mark
         # is sufficient, so never add them a second time to closeout exposure.
@@ -95,13 +112,8 @@ def apply_recorded_bermudan_active_csa(
     closeout = deflate_marks(raw_closeout, nums)
     trade_profiles = aggregate_exposures(default, NettingAssignments(ids, ids), quantile=quantile)
     history = load_exposure_fixings(assembly)
-    raw_csa = run.csa_source.path.read_bytes()
-    indices = {n.text for n in params.findall("./Market/AggregationScenarioDataIndices/Index")}
     exposures, credits, adjustments, collateral_increments = {}, {}, {}, {}
-    for net in sorted(active):
-        terms = active_terms_from_source(raw_csa, net)
-        if terms.currency != default.currency or terms.remuneration_index not in indices:
-            raise ValueError("active recorded Bermudan CSA requires base-currency CSA with a selected remuneration index")
+    for net, terms in selected_terms.items():
         remuneration = _source_remuneration_ledger(
             market, terms, historical_fixings=history, asof=asof,
             source_hashes=tuple(sorted(run.source_sha256.items())), update_dates=dates)
@@ -112,17 +124,23 @@ def apply_recorded_bermudan_active_csa(
         maturity = max(run.maturity_by_trade[tid] for tid, ns in zip(ids, run.assignments.netting_sets) if ns == net)
         result = build_active_csa_mpor_netting_result(
             default, run.assignments, terms, remuneration, credits[net], maturity=maturity,
-            quantile=quantile, calculation_type="NoLag", closeout_cube=closeout)
+            quantile=quantile, calculation_type="NoLag", closeout_cube=closeout,
+            opening_vm=openings.get(net))
         exposures[net] = result.exposure
         adjustments[net] = result.adjustments
         collateral_increments[net] = active_collateral_increments(
             result.exposure, terms, remuneration, nums.values)
     run.csa_source.assert_unchanged()
+    assert_opening_balances_unchanged(opening_source)
+    hashes = dict(run.source_sha256)
+    if opening_source is not None:
+        hashes["collateralBalancesFile"] = opening_source.sha256
     return replace(
         run, active_csa=RecordedBermudanActiveCsa(
             default, raw_closeout, MappingProxyType(exposures),
             tuple(run.discount_factors[i] for i in at_default),
-            MappingProxyType(collateral_increments)),
+            MappingProxyType(collateral_increments), opening_source),
+        source_sha256=MappingProxyType(hashes),
         profiles_by_trade=MappingProxyType(trade_profiles),
         profiles_by_netting_set=MappingProxyType({net: ex.profiles for net, ex in exposures.items()}),
         credit_by_netting_set=MappingProxyType(credits), adjustments=MappingProxyType(adjustments),

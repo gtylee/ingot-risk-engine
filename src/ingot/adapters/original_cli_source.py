@@ -164,3 +164,23 @@ def paired_option_capability(products, analytics, source, root, *, paths=None):
     if analytics in ({"npv", "simulation", "xva"}, {"npv", "cashflow", "simulation", "xva"}):
         return "exposure_ccs_original"
     return None
+
+
+def preserves_prior_reports_on_failure(capability: str, source: Path, root: ET.Element | None) -> bool:
+    """Identify source-owned refusal paths that preserve a prior publication."""
+    if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva", "market_risk_stress"}:
+        return True
+    if capability not in {"exposure_observation_exercise", "exposure_ccs_original"}:
+        return False
+
+    failed_root = root if root is not None else ET.parse(source).getroot()
+    if capability == "exposure_observation_exercise":
+        return any((p.text or "").strip() for p in failed_root.findall(
+            "./Analytics/Analytic[@type='xva']/Parameter[@name='collateralBalancesFile']"))
+    if any((p.text or "").strip() == "NoLag" for p in failed_root.findall(
+            "./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']")):
+        return True
+    selected = (("simulation", "storeFlows", "N"), ("xva", "mporCashFlowMode", "BothPay"))
+    return any((p.text or "").strip() != default for analytic, key, default in selected
+               for p in failed_root.findall(
+                   f"./Analytics/Analytic[@type='{analytic}']/Parameter[@name='{key}']"))

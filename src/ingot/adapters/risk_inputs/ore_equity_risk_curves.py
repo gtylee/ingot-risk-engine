@@ -16,7 +16,7 @@ from ingot.adapters.ore_curve_inputs import resolve_curve_specs
 from ingot.adapters.ore_fx_conventions import resolve_fx_spot_convention
 from ingot.adapters.ore_market_selection import resolve_pricing_configuration
 from ingot.domain import RunRequest
-from ingot.adapters.risk_inputs.ore_cross_currency_market import _configured_convention, _source_segments
+from ingot.adapters.risk_inputs.ore_cross_currency_declarations import _configured_convention, _source_segments
 from ingot.adapters.risk_inputs.ore_cross_currency_curve import build_cross_currency_curve
 from ingot.market.ql_conventions import _source_calendar
 from ingot.market_builders.helper_curve_cashflows import build_helper_curve_with_cashflows

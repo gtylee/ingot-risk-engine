@@ -14,7 +14,7 @@ from datetime import date, timedelta
 import numpy as np
 
 from ingot.collateral.ore_margin_account import MARGIN_REPLAY_MODES, replay_margin_account
-from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
 from ingot.collateral.remuneration import PathwiseFixingLedger
 from ingot.errors import UnsupportedInputError
 from ingot.exposure.kernels import DeflatedExposureProfiles, DiscountedMarkCube, NettingAssignments
@@ -103,6 +103,7 @@ def ore_symmetric_default_exposure(
     calculation_type: str = "Symmetric",
     closeout_cube: DiscountedMarkCube | None = None,
     gap_cashflows: np.ndarray | None = None,
+    opening_vm: OpeningVariationMargin | None = None,
 ) -> OreSymmetricDefaultExposure:
     """Replay source cash VM in ORE stored default-date cube coordinates.
 
@@ -110,9 +111,9 @@ def ore_symmetric_default_exposure(
     accrues the selected pathwise source index (next simulation update between
     observations), settles due transfers, and issues a signed call against its
     current balance plus outstanding transfers. A portfolio's account closes
-    the day after min(maturity, last simulated date)+MPOR. Ordinary as-of
-    exposure uses the source's no-external-opening-balance convention. No
-    marks or cashflows outside the producer horizon are used.
+    the day after min(maturity, last simulated date)+MPOR. As-of exposure
+    subtracts any explicit opening VM in the reporting and CSA currency.
+    The reported as-of expected collateral remains the full netting NPV.
     """
     if not isinstance(cube, DiscountedMarkCube):
         raise TypeError("source default-date deflated cube required")
@@ -145,6 +146,12 @@ def ore_symmetric_default_exposure(
         raise UnsupportedInputError("native ledger requires cash collateral in the CSA currency")
     if not terms.active or not terms.bilateral:
         raise UnsupportedInputError("native ledger requires active bilateral CSA")
+    if opening_vm is not None and (
+            not isinstance(opening_vm, OpeningVariationMargin)
+            or opening_vm.netting_set_id != terms.netting_set_id
+            or opening_vm.currency != terms.currency or opening_vm.currency != cube.currency):
+        raise UnsupportedInputError("opening variation margin must match the active netting set and both currencies")
+    opening_amount = opening_vm.amount if opening_vm is not None else 0.
     lag = terms.margin_period_days
     trades = [i for i, net in enumerate(assignments.netting_sets) if net == terms.netting_set_id]
     if not trades:
@@ -166,7 +173,7 @@ def ore_symmetric_default_exposure(
     days = np.asarray([(day - asof).days for day in cube.dates], dtype=int)
     settled = replay_margin_account(
         terms, default_marks, fx, rates, days, (account_end - asof).days,
-        calculation_type=calculation_type,
+        calculation_type=calculation_type, opening_vm=opening_amount,
     )
     values = marks - settled
     if gap_cashflows is not None:
@@ -174,9 +181,7 @@ def ore_symmetric_default_exposure(
         if gap.shape != values[1:].shape or not np.isfinite(gap).all():
             raise UnsupportedInputError("stored MPOR cashflows must match the exact future date/path axes")
         values[1:] += gap
-    # Native t0 report uses uncollateralised NPV in the absence of a supplied
-    # opening balance, but its ExpectedCollateral column uses full t0 NPV.
-    values[0] = default_marks[0]
+    values[0] = default_marks[0] - opening_amount
     epe = np.maximum(values, 0).mean(axis=1)
     ene = np.maximum(-values, 0).mean(axis=1)
     # For a high-tail/low-tail statistic, bound the scratch array in the

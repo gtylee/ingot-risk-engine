@@ -152,6 +152,15 @@ compute that initial transfer from the t0 netting-set value, thresholds,
 existing balance, outstanding transfers and direction-specific MTA, then pass
 the resulting settled amount as `initial_vm`.
 
+The paired ActualDate/NoLag producer and saved-cube XVA consume signed opening
+cash VM via `OpeningVariationMargin` in the stored-cube adapter. Each XML
+balance must identify a unique active netting set, have explicit zero IM,
+and use both the CSA currency and the reporting currency. The as-of exposure
+subtracts the actual opening VM, while as-of ExpectedCollateral records
+the full netting NPV as in native ORE. The projected account uses the same
+first delivery calculation as the typed Python entry. A net with no explicit
+balance starts with the existing zero-balance policy.
+
 ORE advances call and post dates separately from t0 by their configured
 calendar periods. For this request both are 1D. A symmetric margin call pays
 at request date plus the two-week MPR. On each call ORE updates account balance,

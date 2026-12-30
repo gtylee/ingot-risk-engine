@@ -10,6 +10,7 @@ from ingot.adapters.original_cli_source import (
     _case_root, _portfolio_types, _cross_currency_swap_portfolio, _all_cross_currency_swaps,
     _active_analytics, configured_curvebuilding_scope, equity_mixed_xva_candidate,
     generic_linear_exposure_candidate, has_multiple_portfolio_files, paired_option_capability,
+    preserves_prior_reports_on_failure,
 )
 from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot import errors
@@ -44,6 +45,8 @@ def select_original_cli_capability(ore_xml: str | Path, *, root: ET.Element | No
         raise
     except (OSError, ET.ParseError, ValueError):
         return None
+    if analytics == {"npv", "stress"}:
+        return "market_risk_stress"
     from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
         supports_fixed_float_ccs_report,
     )
@@ -303,6 +306,7 @@ def build_original_cli_reports(
     from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
     from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
     from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_bundle
+    from ingot.adapters.report_inputs.market_risk_stress import build_market_risk_stress_bundle
 
     from ingot.adapters.report_inputs.exposure_ccs_ordinary_cli import build_ordinary_ccs_pricing_bundle
     from ingot.adapters.report_inputs.exposure_ccs_saved_cli import build_saved_ccs_xva_bundle
@@ -315,6 +319,7 @@ def build_original_cli_reports(
         "exposure_fx_deterministic": _build_fx,
         "exposure_fra_deterministic": _build_fra,
         "exposure_capfloor_deterministic": _build_capfloor,
+        "market_risk_stress": lambda path: build_market_risk_stress_bundle(path, _bundle, paths=paths),
         "market_risk_sensitivity": lambda path: build_market_risk_bundle(path, _bundle, root, report_request),
         "exposure_ccs_original": lambda path: _build_ccs(path, paths=paths),
         "exposure_ccs_saved_xva": lambda path: build_saved_ccs_xva_bundle(path, _bundle, paths=paths),
@@ -365,19 +370,8 @@ def build_original_cli_reports(
     except (errors.UnsupportedCcsPaymentControlError, errors.UnsupportedScenarioRuleError):
         raise
     except Exception as exc:
-        if capability in {"ordinary_ccs_pricing", "exposure_ccs_saved_xva"}:
-            # Refusal preserves the previous publication.
+        if preserves_prior_reports_on_failure(capability, source, root):
             raise
-        if capability == "exposure_ccs_original":
-            failed_root = root if root is not None else ET.parse(source).getroot()
-            if any((p.text or "").strip() == "NoLag" for p in failed_root.findall(
-                    "./Analytics/Analytic[@type='xva']/Parameter[@name='calculationType']")):
-                raise
-            selected = (("simulation", "storeFlows", "N"), ("xva", "mporCashFlowMode", "BothPay"))
-            if any((p.text or "").strip() != default for analytic, key, default in selected
-                   for p in failed_root.findall(
-                       f"./Analytics/Analytic[@type='{analytic}']/Parameter[@name='{key}']")):
-                raise
         return failed(exc)
 
 
