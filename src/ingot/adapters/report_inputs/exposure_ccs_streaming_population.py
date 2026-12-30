@@ -100,10 +100,21 @@ def validate_compact_model(raw, policy):
     low-level IR/FX parser alone does not classify uncorrelated extra factors.
     """
     from ingot.adapters.model_inputs.cross_asset import parse_ore_simulation_model
-    from ingot.adapters.ore_exposure_source import classify_unsupported_factor_families
+    from xml.etree import ElementTree as ET
+    from ingot.adapters.ore_exposure_source import (
+        ExposureSourceError, classify_unsupported_factor_families, require_static_simulation_volatility,
+    )
     unsupported = classify_unsupported_factor_families(raw)
     if unsupported:
         raise UnsupportedInputError("paired compact model declares unsupported factor families: " + ", ".join(unsupported))
+    market = ET.fromstring(raw).find("./Market")
+    if market is None:
+        raise UnsupportedInputError("paired compact model requires Simulation/Market")
+    try:
+        require_static_simulation_volatility(market, "FxVolatilities")
+        require_static_simulation_volatility(market, "CapFloorVolatilities")
+    except ExposureSourceError as exc:
+        raise UnsupportedInputError(str(exc)) from exc
     parsed = parse_ore_simulation_model(raw)
     model = parsed.cross_asset
     if (model.domestic_currency != policy.currency or model.measure != "LGM"

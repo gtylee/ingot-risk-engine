@@ -180,3 +180,21 @@ def test_widened_saved_cube_rejects_extra_family_before_hash_or_read(tmp_path, m
     with pytest.raises(UnsupportedInputError, match="unsupported factor families"):
         saved._bind_cubes(tmp_path, {"cubeFile": "cube.csv.gz", "scenarioFile": "scenariodata.csv.gz"},
                           assembly, contract, policy)
+
+
+@pytest.mark.parametrize("family", ["FxVolatilities", "CapFloorVolatilities"])
+def test_compact_model_refuses_dynamic_market_volatility(family):
+    from pathlib import Path
+    from ingot.adapters.report_inputs.exposure_ccs_streaming_population import validate_compact_model
+    source = Path(__file__).resolve().parents[3] / "fixtures/ore_exposure_model/Exposure/Input/simulation_lgm_fixed.xml"
+    root = ET.parse(source).getroot()
+    market = root.find("./Market")
+    group = market.find(f"./{family}")
+    if group is None:
+        group = ET.SubElement(market, family)
+    flag = group.find("./Simulate")
+    if flag is None:
+        flag = ET.SubElement(group, "Simulate")
+    flag.text = "Y"
+    with pytest.raises(UnsupportedInputError, match="stochastic volatility surfaces"):
+        validate_compact_model(ET.tostring(root), None)
