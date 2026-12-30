@@ -67,3 +67,7 @@ elapsed seconds are a new benchmark claim.
 
 See [package release checks](../docs/packaging.md#release-gate) and
 [notebook execution](../notebooks/README.md#run-in-fresh-kernels).
+
+See the [0.3.0 candidate example acceptance receipt](../docs/evidence/installed-examples-0.3.0.md)
+for the dated full 22-check run, including the independently checked historical
+window.
