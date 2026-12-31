@@ -365,6 +365,16 @@ def test_non_eur_renamed_curve_override_flows_through_helper_dates_fixing_and_np
                 ql.NullCalendar(), ql.LogLinear())
         independent_curve.enableExtrapolation()
         independent_curve.discount(independent_curve.maxDate())
+        # Piecewise curves retain live RateHelpers and QuantLib can invalidate
+        # them when the process-global evaluation date is restored below.
+        # Freeze the independently bootstrapped nodes while the as-of date is
+        # still active, so later checks use the same calibrated curve.
+        independent_dates = list(independent_curve.dates())
+        independent_discounts = [independent_curve.discount(day) for day in independent_dates]
+        independent_curve = ql.DiscountCurve(
+            independent_dates, independent_discounts, ql.Actual365Fixed(),
+            ql.NullCalendar(), ql.LogLinear())
+        independent_curve.enableExtrapolation()
     finally:
         ql.Settings.instance().evaluationDate = old_eval
     for day in (date(2016, 3, 5), date(2016, 7, 5), date(2016, 8, 5)):
