@@ -69,6 +69,22 @@ def _discount_ratio_dependencies(
     return curves
 
 
+def compose_discount_spread(
+    source: ql.YieldTermStructure, spread: ql.YieldTermStructure,
+) -> ql.YieldTermStructure:
+    """Evaluate source and log-linear discount ratios on the same clock."""
+    if (source.referenceDate() != spread.referenceDate()
+            or source.dayCounter().name() != spread.dayCounter().name()):
+        raise ValueError("discount spread requires aligned source and spread clocks")
+    if not source.allowsExtrapolation() or not spread.allowsExtrapolation():
+        raise ValueError("discount spread requires extrapolating source and spread curves")
+    result = ql.CompositeZeroYieldStructure(
+        ql.YieldTermStructureHandle(source), ql.YieldTermStructureHandle(spread),
+        add, ql.Continuous, ql.NoFrequency)
+    result.enableExtrapolation()
+    return result
+
+
 def build_discount_ratio_curve(
     base_curve: ql.YieldTermStructure,
     numerator_curve: ql.YieldTermStructure,
@@ -160,6 +176,6 @@ def freeze_aligned_loglinear_discount_ratio(
 
 
 __all__ = [
-    "DiscountCurveNodes", "build_discount_ratio_curve",
+    "DiscountCurveNodes", "build_discount_ratio_curve", "compose_discount_spread",
     "freeze_aligned_loglinear_discount_ratio",
 ]

@@ -16,6 +16,7 @@ from typing import Mapping, Sequence
 import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_xml import _param, _resolve
+from ingot.adapters.risk_inputs.ore_par_stress_inputs import bind_aliased_par_axes
 from ingot.adapters.risk_inputs.ore_par_stress_inverse_private import (
     PrivateParStressInversion, invert_private_absolute_par_shifts,
 )
@@ -204,56 +205,25 @@ def bind_private_par_stress_conversion_request(
     if not case.par_ir_curves or case.par_cap_floor_volatilities or case.par_survival_probability:
         raise UnsupportedInputError("private conversion requires only the native IR par-stress flag")
 
-    definitions = tuple(sensitivity.shifts)
-    discounts = tuple(item for item in definitions if item.family == "DiscountCurves")
-    indices = tuple(item for item in definitions if item.family == "IndexCurves")
-    if (len(definitions) != 2 or len(discounts) != 1 or len(indices) != 1
-            or not discounts[0].par_conversion_xml or discounts[0].par_conversion_xml != indices[0].par_conversion_xml):
-        raise UnsupportedInputError("private conversion requires one discount/index pair with shared par helpers")
-    discount, index = discounts[0], indices[0]
-    if discount.shift_type != "Absolute" or index.shift_type != "Absolute":
-        raise UnsupportedInputError("private conversion accepts absolute par targets only")
-    if discount.tenors != index.tenors or not discount.tenors:
-        raise UnsupportedInputError("discount/index helper axes must have the same explicit tenor grid")
-    if market.currency_discount_curves.get(discount.qualifier.upper()) != market.index_forward_curves.get(index.qualifier):
-        raise UnsupportedInputError("discount/index source curves are not the same selected alias")
-    discount_id = market.currency_discount_curves[discount.qualifier.upper()]
-    index_id = market.index_forward_curves[index.qualifier]
-    if discount_id != index_id or discount_id not in market.curve_specs:
-        raise UnsupportedInputError("selected discount/index curve identity is unavailable or conflicting")
-    if market.curve_specs[discount_id].currency.upper() != discount.qualifier.upper():
-        raise UnsupportedInputError("discount axis currency differs from its selected source curve")
-    role = market.selected_market_role
-    dmap = role.objects.get("DiscountingCurves")
-    imap = role.objects.get("IndexForwardingCurves")
-    dref = dmap.values.get(discount.qualifier) if dmap else None
-    iref = imap.values.get(index.qualifier) if imap else None
-    expected_ref = f"Yield/{discount.qualifier.upper()}/{discount_id}"
-    if dref != expected_ref or iref != expected_ref:
-        raise UnsupportedInputError("selected market role does not bind both aliases to the same source curve")
-
-    shifts = {(item.family, item.qualifier): item for item in case.shifts}
-    ds = shifts.get(("DiscountCurves", discount.qualifier))
-    ix = shifts.get(("IndexCurves", index.qualifier))
-    if len(case.shifts) != 2 or ds is None or ix is None:
-        raise UnsupportedInputError("stress must contain only the bound discount and index axes")
-    if (ds.shift_type != "Absolute" or ix.shift_type != "Absolute" or ds.tenors != discount.tenors
-            or ix.tenors != index.tenors or len(ds.values) != len(discount.tenors)
-            or len(ix.values) != len(index.tenors) or ds.values != ix.values):
-        raise UnsupportedInputError("absolute stress buckets must align and agree across curve aliases")
-    helper_keys = tuple(RiskFactorKey("DISCOUNT_CURVE", discount.qualifier, {"pillar": tenor})
-                        for tenor in discount.tenors)
-    index_keys = tuple(RiskFactorKey("INDEX_CURVE", index.qualifier, {"tenor": tenor})
-                       for tenor in index.tenors)
-    target_shifts = {**dict(zip(helper_keys, ds.values, strict=True)),
-                     **dict(zip(index_keys, ix.values, strict=True))}
     source_hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+    return bind_aliased_par_stress_case(
+        case, sensitivity, market, params["stressZeroScenarioDataFile"], paths, source_hashes)
+
+
+def bind_aliased_par_stress_case(case, sensitivity, market, output_filename, paths, source_hashes):
+    """Bind identical absolute par targets on one selected discount/index source."""
+    if not sensitivity.use_spreaded_term_structures:
+        raise UnsupportedInputError("par stress requires spreaded sensitivity curves")
+    if not case.par_ir_curves or case.par_cap_floor_volatilities or case.par_survival_probability:
+        raise UnsupportedInputError("par stress requires only the native IR par-stress flag")
+    axes = bind_aliased_par_axes(case, sensitivity, market)
     market_hashes = dict(market.source_sha256)
     if not market_hashes:
         raise UnsupportedInputError("selected par-stress market has no source provenance")
     return PrivateParStressConversionRequest(
-        case.name, discount.qualifier, index.qualifier, dref, iref, helper_keys, index_keys,
-        target_shifts, params["stressZeroScenarioDataFile"], paths, source_hashes, market_hashes,
+        case.name, axes.currency, axes.index, axes.discount_reference, axes.index_reference,
+        axes.discount_keys, axes.index_keys, axes.shifts,
+        output_filename, paths, source_hashes, market_hashes,
     )
 
 
@@ -263,7 +233,7 @@ def stage_private_par_stress_conversion(
     base_market: BuiltMarket,
     curve_roles: Sequence[SpreadedParCurveRole],
     *, at_par: bool, lower_bound: float = -0.05, upper_bound: float = 0.10,
-    accuracy: float = 1e-9,
+    accuracy: float = 1e-9, solve_discount_ratios: bool = False,
 ) -> tuple[PrivateParStressConversionStage, PrivateParStressInversion]:
     """Run all source-bound helper knots and return in-memory discount/index shifts.
 
@@ -297,7 +267,7 @@ def stage_private_par_stress_conversion(
         specs, base_market, (discount_role, index_role), discount_keys,
         {key: request.target_par_shifts[key] for key in discount_keys},
         at_par=at_par, lower_bound=lower_bound,
-        upper_bound=upper_bound, accuracy=accuracy,
+        upper_bound=upper_bound, accuracy=accuracy, solve_discount_ratios=solve_discount_ratios,
     )
     from dataclasses import replace
     solved = tuple(inversion.zero_shifts[key] for key in discount_keys)

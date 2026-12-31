@@ -1,7 +1,7 @@
 """Reconstruct ORE's configured sensitivity-market discount curves."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import exp, isfinite, log
 from pathlib import Path
@@ -47,10 +47,14 @@ class ORESensitivityMarket:
     index_curve_grids: Mapping[str, OREIndexCurveGrid]
     extrapolation: str
     interpolation: Literal["LogLinear", "LinearZero"] = "LogLinear"
+    yield_curve_grids: Mapping[str, OREDiscountCurveGrid] = field(default_factory=dict)
+    yield_curves: Mapping[str, ql.YieldTermStructure] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "curve_grids", MappingProxyType(dict(self.curve_grids)))
         object.__setattr__(self, "index_curve_grids", MappingProxyType(dict(self.index_curve_grids)))
+        object.__setattr__(self, "yield_curve_grids", MappingProxyType(dict(self.yield_curve_grids)))
+        object.__setattr__(self, "yield_curves", MappingProxyType(dict(self.yield_curves)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,12 +77,16 @@ class OREFxSpotBump:
 
 def _curve_grid(market: BuiltMarket, currency: str,
                 tenors: tuple[tuple[str, ql.Period], ...],
-                pillar_dates: Mapping[str, ql.Date] | None = None) -> OREDiscountCurveGrid:
-    source = market.discount_curves[currency]
+                pillar_dates: Mapping[str, ql.Date] | None = None, *,
+                source: ql.YieldTermStructure | None = None) -> OREDiscountCurveGrid:
+    if source is None:
+        source = market.discount_curves[currency]
     asof = ql.Date(market.asof.day, market.asof.month, market.asof.year)
     dates = tuple(pillar_dates[name] if pillar_dates is not None else asof + period
                   for name, period in tenors)
     dc = source.dayCounter()
+    if not dates:
+        raise UnsupportedSensitivityError(f"ORE curve {currency!r} has no configured simulation grid")
     times = tuple(dc.yearFraction(asof, item) for item in dates)
     if any(not isfinite(t) or t <= 0 for t in times) or any(
             later <= earlier for earlier, later in zip(times, times[1:])):
@@ -107,6 +115,7 @@ def build_ore_sensitivity_market(simulation_xml: Path,
                                  aligned_discount_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
                                  aligned_index_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
                                  curve_selection: ORESensitivityCurveSelection | None = None,
+                                 named_yields: Mapping[str, ql.YieldTermStructure] | None = None,
                                  ) -> ORESensitivityMarket:
     """Build the source-selected sensitivity market under an explicit policy."""
     selection = curve_selection or select_ore_sensitivity_curve(simulation_xml)
@@ -118,7 +127,7 @@ def build_ore_sensitivity_market(simulation_xml: Path,
         required_index_names=required_index_names,
         aligned_discount_dates=aligned_discount_dates,
         aligned_index_dates=aligned_index_dates,
-        curve_selection=selection)
+        curve_selection=selection, named_yields=named_yields)
 
 
 def _build_ore_sensitivity_market(simulation_xml: Path,
@@ -128,6 +137,7 @@ def _build_ore_sensitivity_market(simulation_xml: Path,
                                   aligned_discount_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
                                   aligned_index_dates: Mapping[str, Mapping[str, ql.Date]] | None = None,
                                   curve_selection: ORESensitivityCurveSelection,
+                                  named_yields: Mapping[str, ql.YieldTermStructure] | None = None,
                                   ) -> ORESensitivityMarket:
     """Resample selected pricing curves on ORE's configured simulation grid.
 
@@ -217,7 +227,15 @@ def _build_ore_sensitivity_market(simulation_xml: Path,
                     f"selected trade projection {sorted(missing_grids)[0]!r} has no resolved simulation grid")
             market = replace(source_market, discount_curves=curves,
                              forwarding_curves=forwarding_curves)
-            return ORESensitivityMarket(market, grids, index_grids, extrapolation, interpolation)
+            yield_grids, yield_curves = {}, {}
+            for name, source in (named_yields or {}).items():
+                grid = _curve_grid(source_market, name, by_curve.get(name, defaults), source=source)
+                yield_grids[name] = grid
+                yield_curves[name] = sensitivity_discount_curve(
+                    source_market.asof, grid.dates, grid.discounts, grid.day_counter,
+                    grid.allows_extrapolation, interpolation=interpolation)
+            return ORESensitivityMarket(market, grids, index_grids, extrapolation, interpolation,
+                                        yield_grids, yield_curves)
     finally:
         settings.evaluationDate = previous_evaluation_date
 

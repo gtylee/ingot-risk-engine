@@ -49,6 +49,21 @@ def _axis(parent: ET.Element, tag: str, qualifier_name: str, qualifier: str,
     _text(axis, "ShiftTenors", ", ".join(tenors))
 
 
+def render_converted_par_stress(label: str, *axes) -> str:
+    """Format already solved zero shocks, retaining each axis's own tenor grid."""
+    root = ET.Element("StressTesting")
+    _text(root, "UseSpreadedTermStructures", "true")
+    case = ET.SubElement(root, "StressTest", {"id": label})
+    flags = ET.SubElement(case, "ParShifts")
+    _text(flags, "IRCurves", "false")
+    _text(flags, "CapFloorVolatilities", "false")
+    _text(flags, "SurvivalProbability", "false")
+    for axis in axes:
+        _axis(case, *axis)
+    ET.indent(root, space="\t")
+    return ET.tostring(root, encoding="unicode")
+
+
 def serialize_private_par_stress_conversion(
     request: PrivateParStressConversionRequest,
     stage: PrivateParStressConversionStage,
@@ -93,17 +108,10 @@ def serialize_private_par_stress_conversion(
     if any(not isfinite(value) for value in (*discount_values, *index_values)):
         raise UnsupportedInputError("private zero shifts contain a non-finite value")
 
-    root = ET.Element("StressTesting")
-    _text(root, "UseSpreadedTermStructures", "true")
-    case = ET.SubElement(root, "StressTest", {"id": request.scenario_label})
-    flags = ET.SubElement(case, "ParShifts")
-    _text(flags, "IRCurves", "false")
-    _text(flags, "CapFloorVolatilities", "false")
-    _text(flags, "SurvivalProbability", "false")
-    _axis(case, "DiscountCurves", "ccy", request.discount_qualifier, tenors, discount_values)
-    _axis(case, "IndexCurves", "index", request.index_qualifier, tenors, index_values)
-    ET.indent(root, space="\t")
-    content = ET.tostring(root, encoding="unicode")
+    content = render_converted_par_stress(
+        request.scenario_label,
+        ("DiscountCurves", "ccy", request.discount_qualifier, tenors, discount_values),
+        ("IndexCurves", "index", request.index_qualifier, tenors, index_values))
     try:
         definitions = parse_stress_xml(content)
     except ValueError as exc:

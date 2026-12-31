@@ -39,8 +39,9 @@ class RateParInstrument:
 
 
 @contextmanager
-def _without_todays_fixing(index: ql.IborIndex, today: ql.Date):
-    """ORE par helpers forecast today's fixing; preserve the caller's history."""
+def _par_todays_fixing(index: ql.IborIndex, today: ql.Date, observed: float | None):
+    """Scope one helper's selected as-of fixing and restore QuantLib history."""
+
     settings = ql.Settings.instance()
     enforce = settings.enforcesTodaysHistoricFixings
     history = index.timeSeries()
@@ -53,20 +54,27 @@ def _without_todays_fixing(index: ql.IborIndex, today: ql.Date):
             remaining = [(d, value) for d, value in zip(dates, values) if d != today]
             if remaining:
                 index.addFixings(*zip(*remaining), True)
+        if observed is not None:
+            index.addFixing(today, observed, True)
         yield
     finally:
-        if removed:
+        if removed or observed is not None:
             index.clearFixings()
             if dates:
                 index.addFixings(dates, values, True)
         settings.enforcesTodaysHistoricFixings = enforce
 
 
+def _without_todays_fixing(index: ql.IborIndex, today: ql.Date):
+    return _par_todays_fixing(index, today, None)
+
+
 def par_rate_and_pillar(spec: RateParInstrument, asof: ql.Date,
                         discount: ql.YieldTermStructure,
                         forwarding: ql.YieldTermStructure,
                         *, at_par: bool, value: bool = True,
-                        native_ore_index_binding: bool = False) -> tuple[float, ql.Date]:
+                        native_ore_index_binding: bool = False,
+                        todays_fixing: float | None = None) -> tuple[float, ql.Date]:
     """Quote and latest relevant date with ORE par-helper conventions.
 
     ORE's Deposit uses the selected index's conventions with the configured
@@ -115,7 +123,7 @@ def par_rate_and_pillar(spec: RateParInstrument, asof: ql.Date,
         pillar = index.maturityDate(start)
         if not value:
             return 0.0, pillar
-        with _without_todays_fixing(index, asof):
+        with _par_todays_fixing(index, asof, todays_fixing):
             return float(index.fixing(index.fixingDate(start))), pillar
     if spec.instrument == "OIS":
         if not isinstance(index, ql.OvernightIndex):
@@ -145,5 +153,5 @@ def par_rate_and_pillar(spec: RateParInstrument, asof: ql.Date,
         raise ParConversionError("unsupported par rate instrument")
     if not value:
         return 0.0, pillar
-    with _without_todays_fixing(index, asof):
+    with _par_todays_fixing(index, asof, todays_fixing):
         return float(swap.fairRate()), pillar

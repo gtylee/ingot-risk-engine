@@ -44,6 +44,30 @@ class OpeningVariationMargin:
             raise ValueError("opening variation margin requires a netting set, currency and finite amount")
 
 
+@dataclass(frozen=True, slots=True)
+class OpeningCollateralBalance:
+    """As-of settled VM and IM in one active CSA's collateral currency.
+
+    ORE applies IM to the as-of EPE/PFE floor only. It does not seed the
+    projected VM account or alter ENE and future MPOR exposure rows.
+    """
+
+    netting_set_id: str
+    currency: str
+    variation_margin: float
+    initial_margin: float = 0.0
+
+    def __post_init__(self) -> None:
+        if (not self.netting_set_id.strip() or not re.fullmatch(r"[A-Z]{3}", self.currency)
+                or not math.isfinite(self.variation_margin)
+                or not math.isfinite(self.initial_margin)):
+            raise ValueError("opening collateral requires a netting set, currency and finite VM/IM")
+
+    @property
+    def vm(self) -> OpeningVariationMargin:
+        return OpeningVariationMargin(self.netting_set_id, self.currency, self.variation_margin)
+
+
 @dataclass(frozen=True)
 class NettingSetTerms:
     """Parsed active CSA terms without collapsing directional XML fields."""

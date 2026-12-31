@@ -5,30 +5,25 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-import QuantLib as ql
-
 from ingot.adapters.ore_input import resolve_pricing_request
 from ingot.adapters.ore_market_snapshot import load_market_snapshot
-from ingot.adapters.risk_inputs.ore_par_instruments import resolve_par_instruments
+from ingot.adapters.risk_inputs.ore_par_stress_inputs import (
+    par_factor_keys, prepare_aliased_par_stress, simulation_curve_source as _simulation_curve_source,
+)
 from ingot.adapters.risk_inputs.ore_par_stress_conversion_private import (
     bind_private_par_stress_conversion_request, stage_private_par_stress_conversion,
 )
 from ingot.adapters.risk_inputs.ore_par_stress_conversion_serializer_private import (
     serialize_private_par_stress_conversion,
 )
-from ingot.adapters.risk_inputs.ore_zero_to_par_private import SpreadedParCurveRole
 from ingot.adapters.ore_xml import _param, _resolve
 from ingot.adapters.report_inputs.par_stress_conversion_source_contract import (
-    simulation_curve_source as _simulation_curve_source,
     solver_accuracy as _solver_accuracy,
 )
 from ingot.errors import UnsupportedInputError
 from ingot.market.build import build_market_from_snapshot
-from ingot.market_builders.spreaded_stress_curve import SpreadedStressCurve
 from ingot.ore_definitions.sensitivity import parse_sensitivity_xml
 from ingot.reports.publication import report_filename
-from ingot.risk_factors import BuiltNodeKey, OREFactorLabel, RiskFactorKey
-from ingot.sensitivity.types import ResolvedShift
 
 
 _ANCILLARY_NATIVE_OUTPUTS = (
@@ -77,52 +72,6 @@ def _project_market_request(root: ET.Element, currency: str) -> ET.Element:
                         ("outputFileName", "npv.csv")):
         ET.SubElement(npv, "Parameter", {"name": name}).text = value
     return projected
-
-
-def _factor_keys(definitions) -> tuple[RiskFactorKey, ...]:
-    result = []
-    for definition in definitions.shifts:
-        if definition.family == "DiscountCurves":
-            kind, coordinate = "DISCOUNT_CURVE", "pillar"
-        elif definition.family == "IndexCurves":
-            kind, coordinate = "INDEX_CURVE", "tenor"
-        else:
-            raise UnsupportedInputError("parStressConversion contains a non-rate source axis")
-        result.extend(RiskFactorKey(kind, definition.qualifier, {coordinate: tenor})
-                      for tenor in definition.tenors)
-    return tuple(result)
-
-
-def _resolved_shifts(definitions, snapshot) -> tuple[ResolvedShift, ...]:
-    result = []
-    for definition in definitions.shifts:
-        if definition.family == "DiscountCurves":
-            kind, ore_type, coordinate, source_role = (
-                "DISCOUNT_CURVE", "DiscountCurve", "pillar", "DiscountingCurves")
-        elif definition.family == "IndexCurves":
-            kind, ore_type, coordinate, source_role = (
-                "INDEX_CURVE", "IndexCurve", "tenor", "IndexForwardingCurves")
-        else:
-            raise UnsupportedInputError("parStressConversion contains a non-rate source axis")
-        currency = definition.currency
-        if not currency and definition.family == "DiscountCurves":
-            currency = definition.qualifier.upper()
-        if not currency and definition.family == "IndexCurves":
-            curve_id = snapshot.index_forward_curves.get(definition.qualifier)
-            curve = snapshot.curve_specs.get(curve_id) if curve_id else None
-            currency = curve.currency if curve is not None else None
-        if not currency:
-            raise UnsupportedInputError("parStressConversion selected factor has no source currency")
-        for index, tenor in enumerate(definition.tenors):
-            key = RiskFactorKey(kind, definition.qualifier, {coordinate: tenor})
-            result.append(ResolvedShift(
-                key, OREFactorLabel(ore_type, definition.qualifier, index),
-                BuiltNodeKey(f"source:{definition.family}:{definition.qualifier}:{tenor}"), source_role,
-                "zero_rate", "decimal", currency, "interest_rate",
-                definition.shift_size, definition.shift_type.casefold(),
-                definition.shift_scheme.casefold(),
-            ))
-    return tuple(result)
 
 
 def _require_empty_portfolio(path: Path) -> None:
@@ -183,7 +132,7 @@ def build_par_stress_conversion_cli_bundle(source: Path, *, root: ET.Element):
     if len(index_defs) != 1:
         raise UnsupportedInputError("parStressConversion needs one named index curve qualifier")
     accuracy = _solver_accuracy(analytic)
-    simulation_path, simulation_interpolation, simulation_extrapolation = _simulation_curve_source(
+    simulation_path, _, _ = _simulation_curve_source(
         input_dir, _param(analytic, "marketConfigFile"), currency=currency,
         index=index_defs[0].qualifier,
         supported_tenors=tuple(tenor.upper() for tenor in discount_defs[0].tenors),
@@ -196,7 +145,7 @@ def build_par_stress_conversion_cli_bundle(source: Path, *, root: ET.Element):
         source, root=_project_market_request(root, currency),
         analytic_scope=frozenset({"npv"}), allow_empty_portfolio=True,
     )
-    factor_keys = _factor_keys(sensitivity)
+    factor_keys = par_factor_keys(sensitivity)
     snapshot = load_market_snapshot(market_request, risk_factor_keys=factor_keys,
                                     pricing_role=roles["pricing"])
     request = bind_private_par_stress_conversion_request(source, snapshot)
@@ -204,46 +153,9 @@ def build_par_stress_conversion_cli_bundle(source: Path, *, root: ET.Element):
         raise UnsupportedInputError("bound simulation market differs from the validated source file")
     _require_empty_portfolio(request.source_paths["setup:portfolioFile"])
     base = build_market_from_snapshot(market_request, snapshot)
-    shifts = _resolved_shifts(sensitivity, snapshot)
-    instruments = resolve_par_instruments(
-        request.source_paths["analytic:sensitivityConfigFile"],
-        request.source_paths["setup:conventionsFile"], shifts, snapshot.index_overrides,
-        base_currency=currency,
-    )
-    if any(not hasattr(item, "key") for item in instruments):
-        raise UnsupportedInputError("parStressConversion contains an unsupported par helper")
-    discount_curve = base.discount_curves.get(currency)
-    if discount_curve is None:
-        raise UnsupportedInputError("selected EUR discount curve is unavailable")
-    asof = ql.Date(base.asof.day, base.asof.month, base.asof.year)
-    from ingot.adapters.risk_inputs.ore_par_instruments import par_quotes_and_pillars
-
-    _, pillars = par_quotes_and_pillars(instruments, base, at_par=market_request.use_at_par_coupons_trades)
-    grid_dates = tuple(sorted(set(pillars.values())))
-    if not grid_dates or grid_dates[0] <= asof:
-        raise UnsupportedInputError("parStressConversion helper grid is empty or nonpositive")
-    day_counter = discount_curve.dayCounter()
-    grid_times = tuple(float(day_counter.yearFraction(asof, day)) for day in grid_dates)
-    grid_discounts = tuple(float(discount_curve.discount(day)) for day in grid_dates)
-    shift_times = tuple(float(day_counter.yearFraction(asof, day))
-                        for day in (pillars[key] for key in request.helper_keys))
-    query_dates = tuple(asof + days for days in range((grid_dates[-1] - asof) + 1))
-    query_times = tuple(float(day_counter.yearFraction(asof, day)) for day in query_dates)
-    query_discounts = tuple(float(discount_curve.discount(day)) for day in query_dates)
-    provenance = base.provenance.get(f"discount:{currency}", {})
-    source_hashes = provenance.get("source_sha256", {})
-    curve_hash = next(iter(source_hashes.values()), None)
-    if not isinstance(curve_hash, str):
-        raise UnsupportedInputError("selected EUR curve has no source digest")
-    state = SpreadedStressCurve(
-        request.discount_curve_reference, curve_hash, grid_times, grid_discounts,
-        shift_times, tuple(0.0 for _ in shift_times), "Absolute", query_times,
-        query_discounts, simulation_interpolation, simulation_extrapolation,
-    )
-    curve_roles = (
-        SpreadedParCurveRole("discount", request.discount_qualifier, state, query_dates),
-        SpreadedParCurveRole("forward", request.index_qualifier, state, query_dates),
-    )
+    instruments, curve_roles = prepare_aliased_par_stress(
+        request, sensitivity, snapshot, base, request.source_paths["analytic:sensitivityConfigFile"],
+        request.source_paths["setup:conventionsFile"], at_par=market_request.use_at_par_coupons_trades)
     stage, _ = stage_private_par_stress_conversion(
         request, instruments, base, curve_roles,
         at_par=market_request.use_at_par_coupons_trades,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 from io import StringIO
+from itertools import repeat
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -177,13 +178,19 @@ def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
                         for sample, default, paired in zip(prefixes_block, defaults, closeouts, strict=True):
                             lead = dated_prefix + sample
                             yield f"{lead}0,{formatter(default)}\n{lead}1,{formatter(paired)}\n"
+                        continue
+                    flows = future_cashflow_depths[i, start:stop, d - 1]
+                    # Bit equality distinguishes positive zero from negative zero.
+                    if flows.dtype == np.float32 and not flows.view(np.uint32).any():
+                        flow_marks = repeat(("0.0000", "0.0000"), stop - start)
                     else:
-                        flows = future_cashflow_depths[i, start:stop, d - 1].tolist()
-                        for sample, default, paired, (positive, negative) in zip(
-                                prefixes_block, defaults, closeouts, flows, strict=True):
-                            lead = dated_prefix + sample
-                            yield (f"{lead}0,{formatter(default)}\n{lead}1,{formatter(paired)}\n"
-                                   f"{lead}2,{formatter(positive)}\n{lead}3,{formatter(negative)}\n")
+                        flow_marks = ((formatter(positive), formatter(negative))
+                                      for positive, negative in flows.tolist())
+                    for sample, default, paired, (positive, negative) in zip(
+                            prefixes_block, defaults, closeouts, flow_marks, strict=True):
+                        lead = dated_prefix + sample
+                        yield (f"{lead}0,{formatter(default)}\n{lead}1,{formatter(paired)}\n"
+                               f"{lead}2,{positive}\n{lead}3,{negative}\n")
     return ReportChunks(lambda:text_chunks(lines()))
 
 

@@ -7,7 +7,7 @@ conversion.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from math import isfinite
+from math import isfinite, log
 from types import MappingProxyType
 from typing import Mapping, Sequence
 
@@ -50,6 +50,40 @@ class PrivateParStressInversion:
                                  for key in self.base_quotes})
 
 
+def solve_bracketed_par_rate(quote_residual, key, *, low, high, guess, accuracy,
+                             min_abs_slope=1e-12, max_evaluations=100) -> float:
+    """Solve and validate one quoted rate residual in its caller's coordinate."""
+    try:
+        low_value, high_value = quote_residual(low), quote_residual(high)
+        if low_value == 0.0:
+            solved = low
+        elif high_value == 0.0:
+            solved = high
+        elif (low_value < 0.0) == (high_value < 0.0):
+            raise PrivateParStressInversionError(
+                f"absolute par target is not bracketed for helper {key}")
+        else:
+            solver = ql.Brent()
+            solver.setMaxEvaluations(max_evaluations)
+            solved = float(solver.solve(
+                lambda value: quote_residual(value) * 1e6,
+                accuracy, guess, low, high))
+    except PrivateParStressInversionError:
+        raise
+    except Exception as exc:
+        raise PrivateParStressInversionError(
+            f"absolute par root failed for helper {key}: {exc}") from exc
+
+    step = max(1e-7, abs(solved) * 1e-7)
+    left, right = max(low, solved - step), min(high, solved + step)
+    slope = ((quote_residual(right) - quote_residual(left)) / (right - left)
+             if right > left else 0.0)
+    if not isfinite(slope) or abs(slope) <= min_abs_slope:
+        raise PrivateParStressInversionError(
+            f"absolute par target is ill-conditioned for helper {key}")
+    return solved
+
+
 def invert_private_absolute_par_shifts(
     instruments: Sequence[RateParInstrument],
     base_market: BuiltMarket,
@@ -65,6 +99,7 @@ def invert_private_absolute_par_shifts(
     accuracy: float = 1e-9,
     min_abs_slope: float = 1e-12,
     max_evaluations: int = 100,
+    solve_discount_ratios: bool = False,
 ) -> PrivateParStressInversion:
     """Invert one aligned aliased rates curve by ordered helper repricing.
 
@@ -72,13 +107,16 @@ def invert_private_absolute_par_shifts(
     increasing pillar order. Unspecified keys in that prefix receive a zero
     absolute par shock, matching the native conversion's sequential treatment
     of an explicitly zero bucket. Later curve knots remain at their source
-    zero-shift state, so the result only proves the requested prefix.
+    zero-shift state, so the result only proves the requested prefix. The
+    stress analytic can solve in native discount-ratio coordinates, with
+    bounds stated as absolute discount factors.
     """
     if shift_type != "Absolute" or unit != "decimal":
         raise PrivateParStressInversionError(
             "private par inversion accepts only absolute decimal-rate targets")
     if (type(at_par) is not bool or not isfinite(lower_bound) or not isfinite(upper_bound)
             or lower_bound >= upper_bound or not isfinite(accuracy) or accuracy <= 0
+            or not isinstance(solve_discount_ratios, bool) or (solve_discount_ratios and lower_bound <= 0)
             or not isfinite(min_abs_slope) or min_abs_slope <= 0
             or type(max_evaluations) is not int or max_evaluations <= 0):
         raise PrivateParStressInversionError("private par inversion controls are invalid")
@@ -128,9 +166,17 @@ def invert_private_absolute_par_shifts(
             raise PrivateParStressInversionError("absolute par target is non-finite")
         targets[key] = target
 
+        time = expected_times[index]
+        low, high, guess = lower_bound, upper_bound, current[index]
+        if solve_discount_ratios:
+            base_discount = source.discount(base.pillars[key])
+            low, high, guess = lower_bound / base_discount, upper_bound / base_discount, 1.0
+            if not low < guess < high:
+                raise PrivateParStressInversionError(f"par target starts outside the solver bracket for {key}")
+
         def quote_residual(value: float) -> float:
             trial = list(current)
-            trial[index] = float(value)
+            trial[index] = -log(value) / time if solve_discount_ratios else float(value)
             trial_roles = tuple(
                 SpreadedParCurveRole(role.role, role.name,
                                      replace(role.state, shifts=tuple(trial)), role.query_dates)
@@ -140,36 +186,12 @@ def invert_private_absolute_par_shifts(
                 instruments, base_market, trial_roles, at_par=at_par)
             return result.shifted_quotes[key] - target
 
-        try:
-            low_value, high_value = quote_residual(lower_bound), quote_residual(upper_bound)
-            if low_value == 0.0:
-                solved = lower_bound
-            elif high_value == 0.0:
-                solved = upper_bound
-            elif (low_value < 0.0) == (high_value < 0.0):
-                raise PrivateParStressInversionError(
-                    f"absolute par target is not bracketed for helper {key}")
-            else:
-                solver = ql.Brent()
-                solver.setMaxEvaluations(max_evaluations)
-                solved = float(solver.solve(
-                    lambda value: quote_residual(value) * 1e6,
-                    accuracy, current[index], lower_bound, upper_bound))
-        except PrivateParStressInversionError:
-            raise
-        except Exception as exc:
-            raise PrivateParStressInversionError(
-                f"absolute par root failed for helper {key}: {exc}") from exc
-
-        step = max(1e-7, abs(solved) * 1e-7)
-        left, right = max(lower_bound, solved - step), min(upper_bound, solved + step)
-        slope = ((quote_residual(right) - quote_residual(left)) / (right - left)
-                 if right > left else 0.0)
-        if not isfinite(slope) or abs(slope) <= min_abs_slope:
-            raise PrivateParStressInversionError(
-                f"absolute par target is ill-conditioned for helper {key}")
-        current[index] = solved
-        shifts_by_key[key] = solved
+        solved = solve_bracketed_par_rate(
+            quote_residual, key, low=low, high=high, guess=guess, accuracy=accuracy,
+            min_abs_slope=min_abs_slope, max_evaluations=max_evaluations)
+        zero_shift = -log(solved) / time if solve_discount_ratios else solved
+        current[index] = zero_shift
+        shifts_by_key[key] = zero_shift
 
     final_roles = tuple(
         SpreadedParCurveRole(role.role, role.name,

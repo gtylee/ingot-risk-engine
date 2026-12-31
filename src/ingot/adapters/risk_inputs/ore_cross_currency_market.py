@@ -1,7 +1,7 @@
 """Build selected ORE FX-basis discount curves for raw risk pricing."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from math import isfinite
 from pathlib import Path
@@ -58,6 +58,7 @@ class BuiltRiskMarket:
     curve_evidences: tuple[CrossCurrencyMarketEvidence, ...]
     risk_snapshot: MarketSnapshot
     fx_bindings: Mapping[RiskFactorKey, FxSpotNodeBinding]
+    named_yields: Mapping[str, ql.YieldTermStructure] = field(default_factory=dict)
 
 
 def _curve_nodes(root: ET.Element) -> dict[str, ET.Element]:
@@ -216,6 +217,7 @@ def build_selected_rates_fx_market(
     quote_values: Mapping[str, float] | None = None, market_role: str = "pricing",
     sources: InventorySources | None = None,
     sensitivity_source: tuple[Path, Sequence[ResolvedShift]] | None = None,
+    named_yield_sources: Mapping[str, tuple[str, str]] | None = None,
 ) -> BuiltRiskMarket:
     """Build selected term curves and oriented FX spots before applying shocks."""
     if any(not isinstance(trade, (FXForward, Swap)) for trade in request.portfolio):
@@ -231,8 +233,9 @@ def build_selected_rates_fx_market(
     target_ids = {item.curve_id for item in targets}
     segments = tuple(segment for item in targets for segment in (item.fx,item.basis))
     asof = request.context.asof
-    specs = _dependency_specs(request, segments,
-                              set(forwards.values()) | (set(discounts.values()) - target_ids))
+    named_sources = named_yield_sources or {}
+    curve_ids = set(discounts.values()) | {curve_id for _, curve_id in named_sources.values()}
+    specs = _dependency_specs(request, segments, set(forwards.values()) | (curve_ids - target_ids))
     if target_ids & specs.keys():
         raise UnsupportedSensitivityError("dependent cross-currency discount targets are outside this independent curve recipe")
     selected_quote_ids = {item.quote_id for spec in specs.values() for item in spec.quote_specs}
@@ -320,7 +323,13 @@ def build_selected_rates_fx_market(
         asof, request.context.base_currency, discount_curves, forwarding_curves, fx_asof,
         risk_snapshot.fixings, provenance, index_overrides,
     )
-    return BuiltRiskMarket(market, tuple(target_evidence), risk_snapshot, MappingProxyType(dict(bindings)))
+    named = {}
+    for name, (currency, curve_id) in named_sources.items():
+        if curve_ccys.get(curve_id) != currency:
+            raise UnsupportedSensitivityError(f"benchmark yield {name} differs from its source curve currency")
+        named[name] = target_curves[curve_id] if curve_id in target_curves else dependency_curves[curve_id]
+    return BuiltRiskMarket(market, tuple(target_evidence), risk_snapshot, MappingProxyType(dict(bindings)),
+                           MappingProxyType(named))
 
 
 __all__ = ["BuiltRiskMarket", "CrossCurrencyMarketEvidence", "QuoteNodeProvenance",

@@ -132,7 +132,7 @@ def resolve_pricing_request(
     portfolio = _parse_portfolio_document(
         portfolio_root, trade_ids=None if ordered else trade_ids,
         conventions_file=conventions, allow_empty=allow_empty_portfolio,
-        allow_single_fixed=allow_single_fixed and analytic_scope is None)
+        allow_single_fixed=allow_single_fixed)
     if ordered and tuple(trade.trade_id for trade in portfolio) != portfolio_sources.trade_ids:
         raise UnsupportedInputError("typed portfolio differs from the ordered source-file manifest")
     try:
