@@ -81,5 +81,5 @@ def test_opening_vm_through_regular_and_saved_cli(tmp_path, monkeypatch):
     for replay in (True, False):
         if not replay:
             entry.write_bytes(original)
-        assert "finite VM and zero IM" in _run(case, _CASE, expected=255)
+        assert "single isolated opening balance with zero VM" in _run(case, _CASE, expected=255)
         assert {p.name: p.read_bytes() for p in output.iterdir() if p.is_file()} == previous

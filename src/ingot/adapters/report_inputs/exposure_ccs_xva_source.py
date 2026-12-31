@@ -187,6 +187,11 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
                 label="opening collateral source")
             balances = read_opening_balances(balance_source, active_terms, base,
                                              allow_foreign=True, allow_initial_margin=True)
+            if (any(balance.initial_margin != 0.0 for balance in balances.values())
+                    and (len(balances) != 1
+                         or any(balance.vm.amount != 0.0 for balance in balances.values()))):
+                raise UnsupportedInputError(
+                    "nonzero opening IM requires a single isolated opening balance with zero VM")
         return SourceCCSNettingContract(
             path, bound.sha256, params, book, counterparties, active_terms, balances, balance_source)
     except (OSError, ET.ParseError, OreReportRequestError) as exc:
