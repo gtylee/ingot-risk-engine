@@ -126,14 +126,17 @@ new or stale findings.
 
 ## Opening collateral boundary and next witness
 
-The shared typed API accepts signed opening VM and IM in the CSA currency.
-The CCS source XML binder admits IM only for this CCS route and only when its
-explicit collateral currency matches the active CSA; recorded Bermudan source
-binding continues to reject nonzero IM. Pinned ORE source
+The shared exposure boundary accepts signed opening VM and IM in the CSA
+currency. Nonzero IM requires zero opening VM; the guard applies both to the
+XML-bound source and to directly constructed typed requests. The CCS source
+XML binder admits IM only for this route and only when its explicit collateral
+currency matches the active CSA; recorded Bermudan source binding continues
+to reject nonzero IM. Pinned ORE source
 `OREAnalytics/orea/aggregation/nettedexposurecalculator.cpp` converts opening
-VM and IM to reporting currency using as-of spot; at time zero IM reduces
-positive exposure and PFE, while VM shifts positive and negative exposure in
-opposite directions. `collatexposurehelper.cpp` seeds the collateral account
+VM and IM to reporting currency using as-of spot. Its time-zero positive
+exposure/PFE is `max(NPV - VM - IM, 0)`, while negative exposure is
+`max(-NPV + VM, 0)` and is independent of IM. VM shifts positive and negative
+exposure in opposite directions. `collatexposurehelper.cpp` seeds the collateral account
 from opening VM in CSA currency before projecting calls. Existing typed unit
 tests cover signed same-currency VM and foreign VM converted at t0 spot. A fresh pinned-native four-path EUR
 reporting/USD-CSA case with +20,000 USD opening VM passed pathwise settled VM
@@ -182,6 +185,15 @@ ordinary candidate financial report bytes (existing exit 255 for supplemental
 reports). Reproduce with
 `INGOT_CCS_IM_NATIVE_CASES=/tmp/ingot-luna-im-positive-native-dec30` and
 `pytest -q tests/integration/test_source_ccs_paired_collateral.py -k staged_native`.
+
+A fresh negative-as-of native control reverses both legs of the same CPTY_C
+CCS and uses +20,000 USD opening IM. The pinned ORE reports as-of EPE/PFE
+€0.00 and ENE €347,985.13. That ENE is the full negative NPV and is not
+offset by IM. The future profile and settled VM are unchanged by the opening
+IM. This is a four-path sign control, not full-grid coordinate parity. Native
+fixture, input and output files are under
+`/tmp/ingot-im-negative-native-dec31/Examples/`; native executable SHA-256 is
+`4a41fe08895fed4868107e225119b29e47e6af86c71512071d363ca6d84e53c4`.
 
 The supplied four-path native integration also ran with
 `INGOT_CCS_NOLAG_BASE_ORACLE=/private/tmp/ingot-paired-witness.4bkIUA` and the
