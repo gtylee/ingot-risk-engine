@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
 from ingot.adapters.scenario_inputs.active_csa_mpor_types import (
-    ActiveCsaMporNettingResult, ActiveCsaMporSourceRun,
+    ActiveCsaMporNettingResult, ActiveCsaMporRequest, ActiveCsaMporSourceRun,
 )
 from ingot.collateral.ore_request_errors import UnsupportedOreCollateralRequest
 from ingot.collateral.remuneration import PathwiseFixingLedger, CollateralFxPaths
@@ -57,6 +57,7 @@ def build_active_csa_mpor_netting_result(
     gap_cashflows=None,
     native_credit: bool = False,
     opening_vm: OpeningVariationMargin | None = None,
+    opening_im: float = 0.0,
 ) -> ActiveCsaMporNettingResult:
     """Apply source Symmetric default-cube/lagged-VM semantics to one net.
 
@@ -90,12 +91,26 @@ def build_active_csa_mpor_netting_result(
         cube, assignments, terms, remuneration,
         maturity=maturity, quantile=quantile, calculation_type=calculation_type,
         closeout_cube=closeout_cube, gap_cashflows=gap_cashflows, opening_vm=opening_vm,
+        opening_im=opening_im,
     )
     # The stored symmetric exposure is already deflated at each default date.
     # Use the common credit kernel without applying another numeraire factor.
     native = calculate_ore_static_credit(exposure.profiles, credit) if native_credit else None
     result = native.adjustment if native is not None else compute_cva_dva(exposure.profiles, credit)
     return ActiveCsaMporNettingResult(terms.netting_set_id, exposure, credit, result, native)
+
+
+def run_active_csa_mpor_request(request: ActiveCsaMporRequest) -> ActiveCsaMporNettingResult:
+    """Run resolved caller-owned inputs through the shared paired CSA path."""
+    if not isinstance(request, ActiveCsaMporRequest):
+        raise UnsupportedInputError("paired CSA Python entry point requires a complete ActiveCsaMporRequest")
+    return build_active_csa_mpor_netting_result(
+        request.cube, request.assignments, request.terms, request.remuneration, request.credit,
+        maturity=request.maturity, quantile=request.quantile,
+        calculation_type=request.calculation_type, closeout_cube=request.closeout_cube,
+        gap_cashflows=request.gap_cashflows, native_credit=request.native_credit,
+        opening_vm=request.opening_vm, opening_im=request.opening_im,
+    )
 
 
 def _ore_params(ore_xml: Path) -> tuple[ET.Element, dict[str, str]]:
@@ -335,6 +350,7 @@ def render_active_csa_mpor_reports(source_run: ActiveCsaMporSourceRun, assembly)
 
 __all__ = [
     "ActiveCsaMporNettingResult", "ActiveCsaMporSourceRun",
-    "build_active_csa_mpor_netting_result", "build_active_csa_mpor_source_run",
+    "build_active_csa_mpor_netting_result", "run_active_csa_mpor_request",
+    "build_active_csa_mpor_source_run",
     "render_active_csa_mpor_reports",
 ]

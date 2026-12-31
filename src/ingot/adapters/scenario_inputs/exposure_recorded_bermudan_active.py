@@ -125,7 +125,7 @@ def apply_recorded_bermudan_active_csa(
         result = build_active_csa_mpor_netting_result(
             default, run.assignments, terms, remuneration, credits[net], maturity=maturity,
             quantile=quantile, calculation_type="NoLag", closeout_cube=closeout,
-            opening_vm=openings.get(net))
+            opening_vm=(openings[net].vm if net in openings else None))
         exposures[net] = result.exposure
         adjustments[net] = result.adjustments
         collateral_increments[net] = active_collateral_increments(

@@ -35,3 +35,12 @@ def render_stress_market(
     for label, state in scenarios:
         writer.writerow((asof.isoformat(), label, "1.00000000", *(f"{state[c]:.8f}" for c in columns)))
     return buffer.getvalue()
+
+
+def render_stress_par_rates(rows: Sequence[tuple[str, str, float, float]]) -> str:
+    buffer = StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(("#Scenario", "ParKey", "BaseParRate", "ScenarioParRate"))
+    for scenario, key, base, stress in rows:
+        writer.writerow((scenario, key, f"{base:.12f}", f"{stress:.12f}"))
+    return buffer.getvalue()

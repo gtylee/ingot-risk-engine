@@ -104,6 +104,7 @@ def ore_symmetric_default_exposure(
     closeout_cube: DiscountedMarkCube | None = None,
     gap_cashflows: np.ndarray | None = None,
     opening_vm: OpeningVariationMargin | None = None,
+    opening_im: float = 0.0,
 ) -> OreSymmetricDefaultExposure:
     """Replay source cash VM in ORE stored default-date cube coordinates.
 
@@ -149,8 +150,15 @@ def ore_symmetric_default_exposure(
     if opening_vm is not None and (
             not isinstance(opening_vm, OpeningVariationMargin)
             or opening_vm.netting_set_id != terms.netting_set_id
-            or opening_vm.currency != terms.currency or opening_vm.currency != cube.currency):
-        raise UnsupportedInputError("opening variation margin must match the active netting set and both currencies")
+            or opening_vm.currency != terms.currency):
+        raise UnsupportedInputError("opening variation margin must match the active netting set and CSA currency")
+    if not np.isfinite(opening_im):
+        raise UnsupportedInputError("opening initial margin must be finite")
+    if terms.currency != cube.currency and (
+            remuneration.collateral_fx is None
+            or remuneration.collateral_fx.currency != terms.currency
+            or remuneration.collateral_fx.identity != cube.identity):
+        raise UnsupportedInputError("foreign opening variation margin requires bound collateral FX paths")
     opening_amount = opening_vm.amount if opening_vm is not None else 0.
     lag = terms.margin_period_days
     trades = [i for i, net in enumerate(assignments.netting_sets) if net == terms.netting_set_id]
@@ -181,7 +189,8 @@ def ore_symmetric_default_exposure(
         if gap.shape != values[1:].shape or not np.isfinite(gap).all():
             raise UnsupportedInputError("stored MPOR cashflows must match the exact future date/path axes")
         values[1:] += gap
-    values[0] = default_marks[0] - opening_amount
+    opening_fx = fx[0] if opening_vm is not None or opening_im != 0.0 else 1.0
+    values[0] = default_marks[0] - (opening_amount + opening_im) * opening_fx
     epe = np.maximum(values, 0).mean(axis=1)
     ene = np.maximum(-values, 0).mean(axis=1)
     # For a high-tail/low-tail statistic, bound the scratch array in the

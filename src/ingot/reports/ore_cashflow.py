@@ -7,7 +7,8 @@ from enum import Enum
 from math import isfinite
 from typing import Iterable
 
-from ingot.domain import EvaluatedFXForward, FXForward
+from ingot.cashflows.swap_accrual import signed_swap_coupon_accrual
+from ingot.domain import EvaluatedFXForward, FXForward, PricedCashflow, Swap, ValuationContext
 from ingot.reports.ore_csv_schema import FLOW_COLUMNS, NA, _csv
 
 
@@ -79,6 +80,33 @@ class OreCashflowReportRow:
             raise ValueError("ORE cashflow base FX and base present value must be supplied together")
         if self.fx_rate_local_to_base is not None and self.fx_rate_local_to_base <= 0:
             raise ValueError("ORE cashflow local-to-base FX rate must be positive")
+
+
+def swap_cashflow_row(
+    priced: PricedCashflow, trade: Swap, context: ValuationContext,
+) -> OreCashflowReportRow:
+    """Map a priced swap coupon to the shared ORE detail row."""
+    flow = priced.flow
+    leg = trade.legs[flow.leg_no]
+    is_projected = (leg.leg_type == "float" and
+                    flow.fixing_date is not None and flow.fixing_date > context.asof)
+    return OreCashflowReportRow(
+        trade_id=flow.trade_id, trade_type="Swap", cashflow_no=flow.cashflow_no,
+        leg_no=flow.leg_no, payment_date=flow.pay_date,
+        flow_type="InterestProjected" if is_projected else "Interest",
+        amount=priced.amount, currency=flow.currency, coupon=flow.coupon,
+        accrual=flow.accrual, accrual_start=flow.accrual_start,
+        accrual_end=flow.accrual_end,
+        accrued_amount=signed_swap_coupon_accrual(flow, leg, context.asof),
+        fixing_date=flow.fixing_date, fixing_value=flow.fixing_value,
+        notional=flow.notional, discount_factor=flow.discount_factor,
+        present_value=priced.present_value,
+        fx_rate_local_to_base=flow.fx_to_base,
+        present_value_base=(priced.present_value if priced.present_value_base is None
+                            and flow.currency == context.base_currency
+                            else priced.present_value_base),
+        base_currency=context.base_currency,
+    )
 
 
 def fx_forward_cashflow_rows(

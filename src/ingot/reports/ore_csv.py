@@ -12,12 +12,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ingot.cashflows.swap_accrual import signed_swap_coupon_accrual
 from ingot.domain import EvaluatedFXForward, PricingResult
 from ingot.domain import CapFloorTrade, FXForward, FXSwap, Swap
 from ingot.reports.ore_cashflow import (
     OreCashflowNumberFormat, OreCashflowReportRow, fx_forward_cashflow_rows,
-    render_ore_cashflow_report,
+    render_ore_cashflow_report, swap_cashflow_row,
 )
 from ingot.reports.ore_npv import OreNpvNumberFormat, OreNpvReportRow, render_ore_npv_report
 from ingot.reports.ore_csv_schema import _maturity_time
@@ -78,28 +77,7 @@ def _render_flows(
                                  if isinstance(trade, FXForward)}):
         raise ValueError("cashflow FX evaluations must cover exactly the selected forwards")
     for priced in result.cashflows:
-        flow = priced.flow
-        trade = trades_by_id[flow.trade_id]
-        leg = trade.legs[flow.leg_no]
-        is_projected = (leg.leg_type == "float" and
-                        flow.fixing_date is not None and flow.fixing_date > result.context.asof)
-        rows.append(OreCashflowReportRow(
-            trade_id=flow.trade_id, trade_type="Swap", cashflow_no=flow.cashflow_no,
-            leg_no=flow.leg_no, payment_date=flow.pay_date,
-            flow_type="InterestProjected" if is_projected else "Interest",
-            amount=priced.amount, currency=flow.currency, coupon=flow.coupon,
-            accrual=flow.accrual, accrual_start=flow.accrual_start,
-            accrual_end=flow.accrual_end,
-            accrued_amount=signed_swap_coupon_accrual(flow, leg, result.context.asof),
-            fixing_date=flow.fixing_date, fixing_value=flow.fixing_value,
-            notional=flow.notional, discount_factor=flow.discount_factor,
-            present_value=priced.present_value,
-            fx_rate_local_to_base=flow.fx_to_base,
-            present_value_base=(priced.present_value if priced.present_value_base is None
-                                and flow.currency == result.context.base_currency
-                                else priced.present_value_base),
-            base_currency=result.context.base_currency,
-        ))
+        rows.append(swap_cashflow_row(priced, trades_by_id[priced.flow.trade_id], result.context))
     for valuation in result.capfloor_valuations:
         trade = trades_by_id[valuation.trade_id]
         for optionlet in valuation.optionlets:

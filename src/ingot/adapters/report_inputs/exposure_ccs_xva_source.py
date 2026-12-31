@@ -17,7 +17,7 @@ from ingot.adapters.scenario_inputs.exposure_paired_option_book import (
     ExposurePairedOptionBook, compile_paired_option_book,
 )
 from ingot.errors import UnsupportedInputError
-from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
+from ingot.collateral.ore_request_types import NettingSetTerms, OpeningCollateralBalance
 from ingot.adapters.source_binding import BoundSourceFile
 from ingot.adapters.ore_collateral_request_xml import _parse_netting_sets
 from ingot.adapters.ore_netting_identity import ore_netting_definitions
@@ -44,7 +44,7 @@ class SourceCCSNettingContract:
     book: ExposureSwapPortfolio | ExposurePairedOptionBook
     counterparty_by_netting_set: Mapping[str, str]
     active_terms: Mapping[str, NettingSetTerms]
-    opening_balances: Mapping[str, OpeningVariationMargin]
+    opening_balances: Mapping[str, OpeningCollateralBalance]
     opening_balance_source: BoundSourceFile | None
 
     def assert_sources_unchanged(self) -> None:
@@ -185,7 +185,8 @@ def source_netting_contract(assembly, *, saved_cube_consumer: bool = False) -> S
             balance_source = bind_ore_csa_source(
                 assembly.entrypoint, root, reference, paths=getattr(assembly, "run_paths", None),
                 label="opening collateral source")
-            balances = read_opening_balances(balance_source, active_terms, base)
+            balances = read_opening_balances(balance_source, active_terms, base,
+                                             allow_foreign=True, allow_initial_margin=True)
         return SourceCCSNettingContract(
             path, bound.sha256, params, book, counterparties, active_terms, balances, balance_source)
     except (OSError, ET.ParseError, OreReportRequestError) as exc:

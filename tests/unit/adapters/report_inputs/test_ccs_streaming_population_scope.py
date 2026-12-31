@@ -1,5 +1,6 @@
 """Cheap source admission tests independent of the local native oracle."""
 from datetime import date
+import math
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
@@ -44,6 +45,51 @@ def test_full_grid_exact_shape_admission():
         (0, "EUR-EONIA"), (0, "EUR-EURIBOR-3M"), (0, "USD-LIBOR-3M"), (1, "USD"), (2, ""))
 
 
+@pytest.mark.parametrize(("currency", "index", "eligible", "amounts"), [
+    ("EUR", "EUR-EONIA", ("EUR",), (100000.0, 250000.0, 15000.0, 30000.0)),
+    ("EUR", "EUR-EONIA", ("EUR",), (80000.0, 180000.0, 12000.0, 24000.0)),
+    ("USD", "USD-FedFunds", ("USD",), (0.0, 0.0, 0.0, 0.0)),
+    ("USD", "USD-FedFunds", ("USD",), (0.0, 0.0, 175000.0, 225000.0)),
+])
+def test_full_grid_admits_eur_and_usd_cash_terms(currency, index, eligible, amounts):
+    c, p, g, xml = _scope()
+    terms = c.active_terms["net"]
+    terms.currency = currency
+    terms.remuneration_index = index
+    terms.eligible_collateral_currencies = eligible
+    (terms.threshold_pay, terms.threshold_receive,
+     terms.minimum_transfer_amount_pay, terms.minimum_transfer_amount_receive) = amounts
+    if currency == "USD":
+        market = xml.find("./Market")
+        indices = market.find("./AggregationScenarioDataIndices")
+        indices.clear()
+        ET.SubElement(indices, "Index").text = "USD-FedFunds"
+        assert require_streamed_scope(c, p, g, ET.tostring(xml), 256) == (
+            (0, "USD-FedFunds"), (1, "USD"), (2, ""))
+    else:
+        assert require_streamed_scope(c, p, g, ET.tostring(xml), 256) == (
+            (0, "EUR-EONIA"), (0, "EUR-EURIBOR-3M"), (0, "USD-LIBOR-3M"), (1, "USD"), (2, ""))
+
+
+@pytest.mark.parametrize("amounts", [
+    (100000.0, 250000.0, 0.0, 30000.0),
+    (100000.0, 250000.0, 15000.0, 30001.0),
+    (0.0, 0.0, 249999.0, 250000.0),
+    (-1.0, 0.0, 0.0, 0.0),
+    (float("inf"), 0.0, 0.0, 0.0),
+])
+def test_full_grid_admits_arbitrary_finite_nonnegative_eur_amounts(amounts):
+    c, p, g, xml = _scope()
+    terms = c.active_terms["net"]
+    (terms.threshold_pay, terms.threshold_receive,
+     terms.minimum_transfer_amount_pay, terms.minimum_transfer_amount_receive) = amounts
+    if all(math.isfinite(x) and x >= 0 for x in amounts):
+        assert require_streamed_scope(c, p, g, ET.tostring(xml), 256)
+    else:
+        with pytest.raises(UnsupportedInputError, match="compact source admission"):
+            require_streamed_scope(c, p, g, ET.tostring(xml), 256)
+
+
 @pytest.mark.parametrize("kwargs", [{"trades": 4}, {"dates": 243}, {"paths": 2049}])
 def test_compact_shape_limits(kwargs):
     c, p, g, xml = _scope(**kwargs)
@@ -51,7 +97,7 @@ def test_compact_shape_limits(kwargs):
         require_streamed_scope(c, p, g, ET.tostring(xml), 256)
 
 
-@pytest.mark.parametrize("change", ["currency", "mixed-net", "inactive", "options", "sticky", "unpaired", "factor", "key", "slab", "threshold", "mta", "spread", "ia", "timing", "lag", "sequence", "ordering", "non-eur"])
+@pytest.mark.parametrize("change", ["currency", "mixed-net", "inactive", "options", "sticky", "unpaired", "factor", "key", "slab", "spread", "ia", "timing", "lag", "sequence", "ordering", "non-eur"])
 def test_compact_unsupported_source_scopes(change):
     c, p, g, xml = _scope()
     slab = 256
@@ -73,10 +119,6 @@ def test_compact_unsupported_source_scopes(change):
         ET.SubElement(xml.find("./Market/AggregationScenarioDataIndices"), "Index").text = "GBP-SONIA"
     elif change == "slab":
         slab = 257
-    elif change == "threshold":
-        c.active_terms["net"].threshold_receive = 1
-    elif change == "mta":
-        c.active_terms["net"].minimum_transfer_amount_pay = 1
     elif change == "spread":
         c.active_terms["net"].remuneration_spread_receive = 0.01
     elif change == "ia":

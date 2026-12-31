@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_exposure_source import resolve_exposure_input_directory
 from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.source_binding import BoundSourceFile, bind_source_file
-from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
+from ingot.collateral.ore_request_types import NettingSetTerms, OpeningCollateralBalance
 from ingot.errors import UnsupportedInputError
 
 
@@ -29,7 +29,8 @@ def bind_ore_csa_source(
 
 
 def read_opening_balances(source: BoundSourceFile, active_terms: Mapping[str, NettingSetTerms],
-                           currency: str) -> dict[str, OpeningVariationMargin]:
+                           currency: str, *, allow_foreign: bool = False,
+                           allow_initial_margin: bool = False) -> dict[str, OpeningCollateralBalance]:
     try:
         root = ET.fromstring(source.contents)
     except ET.ParseError as exc:
@@ -42,19 +43,20 @@ def read_opening_balances(source: BoundSourceFile, active_terms: Mapping[str, Ne
         if (row.tag != "CollateralBalance" or row.attrib
                 or len(row) != 4 or any(field.attrib or len(field) for field in row)
                 or set(fields) != {"NettingSetId", "Currency", "InitialMargin", "VariationMargin"}):
-            raise UnsupportedInputError("opening collateral requires one explicit VM and zero IM per row")
+            raise UnsupportedInputError("opening collateral requires one explicit VM and IM per row")
         net = fields["NettingSetId"]
         terms = active_terms.get(net)
-        if (net in balances or terms is None or currency != terms.currency
-                or currency != fields["Currency"]):
+        if (net in balances or terms is None or terms.currency != fields["Currency"]
+                or (not allow_foreign and currency != terms.currency)):
             raise UnsupportedInputError(
-                "opening collateral must match a unique active netting set in the reporting and CSA currency")
+                "opening collateral currency must match its unique active CSA netting set")
         try:
-            if float(fields["InitialMargin"]) != 0.:
+            im, vm = float(fields["InitialMargin"]), float(fields["VariationMargin"])
+            if im != 0. and not allow_initial_margin:
                 raise ValueError("nonzero IM")
-            balances[net] = OpeningVariationMargin(net, currency, float(fields["VariationMargin"]))
+            balances[net] = OpeningCollateralBalance(net, terms.currency, vm, im)
         except ValueError as exc:
-            raise UnsupportedInputError("opening collateral requires finite VM and zero IM") from exc
+            raise UnsupportedInputError("opening collateral requires finite VM and supported IM") from exc
     return balances
 
 

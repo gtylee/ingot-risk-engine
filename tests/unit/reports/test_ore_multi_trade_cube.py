@@ -336,3 +336,49 @@ def test_paired_grouped_row_emission_retains_signed_zero_and_half_ties():
     assert rows[0]["Value"] == "-0.0000"
     assert [r["Value"] for r in rows[2:6]] == ["-0.0313", "-0.0313", "0.0313", "-0.0313"]
     assert [r["Value"] for r in rows[6:10]] == ["-0.0000", "-0.0000", "0.0000", "-0.0000"]
+
+
+def test_paired_all_positive_zero_flow_blocks_skip_formatting_without_changing_bytes(monkeypatch):
+    from dataclasses import replace
+    from ingot.exposure.kernels import TradeMarkCube
+    from ingot.reports import ore_cube
+
+    base = _cube()
+    paths = (0, 1, 2)
+    identity = replace(base.identity, path_ids=paths)
+    marks = np.repeat(base.values.array[:, :1, :], len(paths), axis=1)
+    cube = DiscountedMarkCube(base.trade_ids, base.dates, marks, base.currency, base.clock_id, paths, identity)
+    closeout = TradeMarkCube(base.trade_ids, base.dates, marks, base.currency, base.clock_id, paths, identity)
+    flows = np.zeros((len(base.trade_ids), len(paths), len(base.dates) - 1, 2), dtype=np.float32)
+    flows[0, 2, 0, 1] = -0.0
+    flows[0, 0, 1, 0] = 0.03125
+    flows[0, 1, 1, 1] = np.nextafter(np.float32(0.0), np.float32(-1.0))
+    baseline = flows.astype(np.float64)
+    for values in (flows, baseline):
+        values.setflags(write=False)
+
+    monkeypatch.setattr(ore_cube, "_PATH_ROW_BLOCK", 2)
+    format_mark = ore_cube.native_fixed_four
+    formatted = []
+
+    def track(value):
+        formatted.append(float(value))
+        return format_mark(value)
+
+    monkeypatch.setattr(ore_cube, "native_fixed_four", track)
+    assignments = NettingAssignments(cube.trade_ids, ("N", "N"))
+
+    def render(depths, native):
+        report = ore_cube.stream_ore_paired_raw_cube(
+            cube, closeout, assignments, native_ties=native, future_cashflow_depths=depths)
+        return b"".join(report.iter_bytes())
+
+    expected = render(baseline, True)
+    assert len(formatted) == 50
+    formatted.clear()
+    assert render(flows, True) == expected
+    assert len(formatted) == 32  # One mark per depth except proven positive-zero blocks.
+    rows = list(csv.DictReader(StringIO(expected.decode())))
+    assert any(r["Depth"] == "2" and r["Value"] == "0.0313" for r in rows)
+    assert sum(r["Depth"] == "3" and r["Value"] == "-0.0000" for r in rows) == 2
+    assert render(flows, False) == render(baseline, False)

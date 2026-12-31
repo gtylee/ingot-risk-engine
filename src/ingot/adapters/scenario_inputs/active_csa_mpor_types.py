@@ -6,6 +6,9 @@ from datetime import date
 
 from ingot.adapters.scenario_inputs.ore_mpor_symmetric import OreSymmetricDefaultExposure
 from ingot.exposure.kernels import CreditInputs, NettingAssignments, XvaResult
+from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
+from ingot.collateral.remuneration import PathwiseFixingLedger
+from ingot.exposure.kernels import DiscountedMarkCube
 from ingot.exposure.ore_credit import OreStaticCredit
 
 
@@ -30,6 +33,34 @@ class ActiveCsaMporNettingResult:
                     or self.native_credit.credit != self.credit or self.native_credit.double_precision
                     or self.native_credit.adjustment != self.adjustments))):
             raise ValueError("active-CSA MPOR result must share one netting, date and scenario identity")
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveCsaMporRequest:
+    """Resolved caller-owned inputs for one paired active-CSA calculation."""
+
+    cube: DiscountedMarkCube
+    assignments: NettingAssignments
+    terms: NettingSetTerms
+    remuneration: PathwiseFixingLedger
+    credit: CreditInputs
+    maturity: date
+    quantile: float
+    calculation_type: str = "Symmetric"
+    closeout_cube: DiscountedMarkCube | None = None
+    gap_cashflows: object | None = None
+    native_credit: bool = False
+    opening_vm: OpeningVariationMargin | None = None
+    opening_im: float = 0.0
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.cube, DiscountedMarkCube)
+                or not isinstance(self.assignments, NettingAssignments)
+                or not isinstance(self.terms, NettingSetTerms)
+                or not isinstance(self.remuneration, PathwiseFixingLedger)
+                or not isinstance(self.credit, CreditInputs)
+                or type(self.maturity) is not date):
+            raise ValueError("paired CSA request requires resolved cube, assignment, CSA, ledger, credit and maturity inputs")
 
 
 @dataclass(frozen=True, slots=True)

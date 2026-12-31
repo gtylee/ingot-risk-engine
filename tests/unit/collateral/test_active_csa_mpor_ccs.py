@@ -6,8 +6,10 @@ import QuantLib as ql
 
 from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
     build_active_csa_mpor_netting_result,
+    run_active_csa_mpor_request,
     ActiveCsaMporSourceRun, render_active_csa_mpor_reports,
 )
+from ingot.adapters.scenario_inputs.active_csa_mpor_types import ActiveCsaMporRequest
 from ingot.collateral.ore_request_types import NettingSetTerms
 from ingot.collateral.remuneration import PathwiseFixingLedger
 from ingot.exposure.kernels import CreditInputs, DiscountedMarkCube, NettingAssignments
@@ -57,6 +59,9 @@ def test_mixed_trade_cube_is_netted_before_active_csa_and_cva():
     result = build_active_csa_mpor_netting_result(
         cube, assignments, terms, ledger, credit, maturity=dates[-1], quantile=0.95,
     )
+    typed = run_active_csa_mpor_request(ActiveCsaMporRequest(
+        cube, assignments, terms, ledger, credit, dates[-1], 0.95,
+    ))
 
     assert result.netting_set_id == "CPTY_A"
     assert result.exposure.profiles.dates == dates
@@ -64,10 +69,18 @@ def test_mixed_trade_cube_is_netted_before_active_csa_and_cva():
     assert len(result.exposure.stored_exposure) == len(dates) - 1
     assert result.adjustments.cva >= 0.0
     assert result.adjustments.dva == 0.0
+    assert typed.exposure.profiles == result.exposure.profiles
+    assert typed.adjustments == result.adjustments
     # Collateral reduces the closeout profile; incoming/outgoing payment signs
     # and pathwise account balances remain explicit in the result.
     assert np.isfinite(np.asarray(result.exposure.settled_collateral)).all()
     assert result.exposure.expected_collateral[1] != 0.0
+
+
+def test_typed_python_request_refuses_incomplete_resolved_binding():
+    import pytest
+    with pytest.raises(ValueError, match="resolved cube, assignment"):
+        ActiveCsaMporRequest(None, None, None, None, None, date(2026, 1, 1), .95)
 
 
 def test_active_csa_report_slice_marks_unimplemented_adjustments_unavailable():

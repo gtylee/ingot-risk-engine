@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 
@@ -52,6 +53,34 @@ def needs_compact_population(contract, policy, paired, raw):
             or len(paired.valuation_dates) * samples * len(selected_aggregation_keys(raw, policy.currency)) > 1_000_000)
 
 
+def _supported_streamed_csa_terms(terms, reporting_currency):
+    """Return whether exact daily 2W CSA amount profiles have source evidence.
+
+    These amount fields have general nonnegative cash semantics in the shared
+    collateral ledger. Keep the remaining term, currency, timing and market
+    boundaries exact; no amount-specific source shape is assumed.
+    """
+    common = (terms is not None and terms.bilateral and terms.active
+        and terms.call_frequency == terms.post_frequency == "1D"
+        and terms.margin_period_of_risk == "2W" and terms.margin_period_days == 14
+        and terms.independent_amount_type == "FIXED"
+        and terms.independent_amount_held == 0.0
+        and terms.remuneration_spread_pay == terms.remuneration_spread_receive == 0.0)
+    if not common:
+        return False
+    amounts = (terms.threshold_pay, terms.threshold_receive,
+               terms.minimum_transfer_amount_pay, terms.minimum_transfer_amount_receive)
+    if any(not math.isfinite(float(value)) or float(value) < 0 for value in amounts):
+        return False
+    if terms.currency == reporting_currency == "EUR":
+        return (terms.remuneration_index == "EUR-EONIA"
+                and terms.eligible_collateral_currencies == ("EUR",))
+    if reporting_currency == "EUR" and terms.currency == "USD":
+        return (terms.remuneration_index == "USD-FedFunds"
+                and terms.eligible_collateral_currencies == ("USD",))
+    return False
+
+
 def require_streamed_scope(contract, policy, paired, raw, slab):
     """Bound both retained outputs and one union-grid pricing workspace."""
     from xml.etree import ElementTree as ET
@@ -61,15 +90,7 @@ def require_streamed_scope(contract, policy, paired, raw, slab):
     key_count = len(keys)
     model_currencies = _unique_names(root, "./CrossAssetModel/Currencies/Currency")
     terms = next(iter(contract.active_terms.values()), None)
-    simple_terms = (terms is not None and terms.currency == policy.currency == "EUR"
-        and terms.remuneration_index == "EUR-EONIA" and terms.bilateral and terms.active
-        and terms.eligible_collateral_currencies == ("EUR",)
-        and terms.call_frequency == terms.post_frequency == "1D"
-        and terms.margin_period_of_risk == "2W" and terms.margin_period_days == 14
-        and terms.independent_amount_type == "FIXED"
-        and all(value == 0.0 for value in (terms.threshold_pay, terms.threshold_receive,
-            terms.minimum_transfer_amount_pay, terms.minimum_transfer_amount_receive,
-            terms.independent_amount_held, terms.remuneration_spread_pay, terms.remuneration_spread_receive)))
+    simple_terms = _supported_streamed_csa_terms(terms, policy.currency)
     monthly = policy.simulation.grid.kind == "uniform" and policy.simulation.grid.spacing is not None
     monthly = monthly and (policy.simulation.grid.spacing.amount, policy.simulation.grid.spacing.unit) == (1, "M")
     supported_process = (policy.simulation.sequence == "SobolBrownianBridge"
