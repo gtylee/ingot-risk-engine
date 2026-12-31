@@ -10,7 +10,7 @@ from ingot.adapters.scenario_inputs.active_csa_mpor_ccs import (
     ActiveCsaMporSourceRun, render_active_csa_mpor_reports,
 )
 from ingot.adapters.scenario_inputs.active_csa_mpor_types import ActiveCsaMporRequest
-from ingot.collateral.ore_request_types import NettingSetTerms
+from ingot.collateral.ore_request_types import NettingSetTerms, OpeningVariationMargin
 from ingot.collateral.remuneration import PathwiseFixingLedger
 from ingot.exposure.kernels import CreditInputs, DiscountedMarkCube, NettingAssignments
 from ingot.scenario_identity import ScenarioIdentity
@@ -81,6 +81,34 @@ def test_typed_python_request_refuses_incomplete_resolved_binding():
     import pytest
     with pytest.raises(ValueError, match="resolved cube, assignment"):
         ActiveCsaMporRequest(None, None, None, None, None, date(2026, 1, 1), .95)
+
+
+def test_typed_python_request_refuses_unverified_mixed_opening_vm_and_im():
+    import pytest
+    from ingot.errors import UnsupportedInputError
+
+    asof = date(2026, 1, 1)
+    dates = (asof, asof + timedelta(days=1))
+    paths = (0, 1)
+    identity = ScenarioIdentity("typed-mixed-opening", "EUR", "EUR", "LGM", asof,
+                                "ACT/365", paths)
+    cube = DiscountedMarkCube(("swap",), dates, (((100., 110.), (100., 110.)),),
+                              "EUR", "ACT/365", paths, identity)
+    assignments = NettingAssignments(("swap",), ("CPTY_A",))
+    terms = NettingSetTerms("CPTY_A", "EUR", "EUR-ESTER", 0., 0., 0., 0., 0.,
+                            "FIXED", "1D", "1D", "2W", 14, 0., 0., ("EUR",))
+    ledger = PathwiseFixingLedger(
+        "EUR-ESTER", "EUR", "Actual/360", "EUR-ESTER", dates, dates, dates,
+        tuple(day + timedelta(days=1) for day in dates), (1 / 360,) * 2,
+        ((0., 0.), (0., 0.)), paths, identity, "f" * 64,
+    )
+    credit = CreditInputs(dates, (1., .99), (1., 1.), .4, 0., "ACT/365", "credit")
+    request = ActiveCsaMporRequest(
+        cube, assignments, terms, ledger, credit, dates[-1], .95,
+        opening_vm=OpeningVariationMargin("CPTY_A", "EUR", 5.), opening_im=20.,
+    )
+    with pytest.raises(UnsupportedInputError, match="requires zero opening VM"):
+        run_active_csa_mpor_request(request)
 
 
 def test_active_csa_report_slice_marks_unimplemented_adjustments_unavailable():

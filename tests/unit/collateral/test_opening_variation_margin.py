@@ -92,12 +92,23 @@ def test_foreign_opening_vm_uses_asof_spot_and_csa_account_currency():
     assert got.profiles.ene[0] == 0.
 
 
-def test_signed_opening_im_changes_only_asof_epe_pfe_with_asof_fx():
+@pytest.mark.parametrize("mark,im,expected_epe,expected_ene", [
+    (100., 20., 75., 0.),
+    (100., -20., 125., 0.),
+    (-100., 20., 0., 100.),
+    (-100., -20., 0., 100.),
+    (10., 20., 0., 0.),
+    (0., 20., 0., 0.),
+    (0., -20., 25., 0.),
+])
+def test_signed_foreign_opening_im_asymmetry_and_future_invariance(
+    mark, im, expected_epe, expected_ene,
+):
     asof = date(2024, 1, 2)
     dates = (asof, asof + timedelta(days=1))
     paths = (0, 1)
     identity = ScenarioIdentity("foreign-im", "GBP", "GBP", "LGM", asof, "ACT/365", paths)
-    cube = DiscountedMarkCube(("swap",), dates, [[[100., 100.], [100., 100.]]],
+    cube = DiscountedMarkCube(("swap",), dates, [[[mark, 100.], [mark, 100.]]],
                               "GBP", "ACT/365", paths, identity)
     terms = NettingSetTerms("A", "USD", "USD-FedFunds", 0., 0., 0., 0., 0.,
                             "FIXED", "1D", "1D", "2W", 14, 0., 0., ("USD",))
@@ -110,16 +121,65 @@ def test_signed_opening_im_changes_only_asof_epe_pfe_with_asof_fx():
     assignments = NettingAssignments(("swap",), ("A",))
     kwargs = dict(maturity=dates[-1], quantile=.95)
     base = ore_symmetric_default_exposure(cube, assignments, terms, ledger, **kwargs)
-    positive = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
-                                               opening_im=20., **kwargs)
-    negative = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
-                                               opening_im=-20., **kwargs)
-    assert positive.profiles.epe[0] == pytest.approx(75.)
-    assert negative.profiles.epe[0] == pytest.approx(125.)
-    assert positive.profiles.ene[0] == negative.profiles.ene[0] == 0.
-    assert positive.profiles.epe[1:] == negative.profiles.epe[1:] == base.profiles.epe[1:]
-    assert positive.profiles.pfe[1:] == negative.profiles.pfe[1:] == base.profiles.pfe[1:]
-    np.testing.assert_array_equal(positive.settled_collateral_array, base.settled_collateral_array)
+    actual = ore_symmetric_default_exposure(cube, assignments, terms, ledger,
+                                            opening_im=im, **kwargs)
+    assert actual.profiles.epe[0] == pytest.approx(expected_epe)
+    assert actual.profiles.ene[0] == pytest.approx(expected_ene)
+    assert actual.profiles.pfe[0] == pytest.approx(expected_epe)
+    assert actual.profiles.epe[1:] == base.profiles.epe[1:]
+    assert actual.profiles.ene[1:] == base.profiles.ene[1:]
+    assert actual.profiles.pfe[1:] == base.profiles.pfe[1:]
+    np.testing.assert_array_equal(actual.settled_collateral_array, base.settled_collateral_array)
+
+
+@pytest.mark.parametrize("mark,im,expected_epe,expected_ene", [
+    (10., 20., 0., 0.),
+    (-10., 20., 0., 10.),
+    (10., -20., 30., 0.),
+])
+def test_signed_domestic_opening_im_asymmetry(mark, im, expected_epe, expected_ene):
+    asof = date(2024, 1, 2)
+    dates = (asof, asof + timedelta(days=1))
+    paths = (0, 1)
+    identity = ScenarioIdentity("domestic-im", "GBP", "GBP", "LGM", asof, "ACT/365", paths)
+    cube = DiscountedMarkCube(("swap",), dates, [[[mark, 100.], [mark, 100.]]],
+                              "GBP", "ACT/365", paths, identity)
+    terms = NettingSetTerms("A", "GBP", "GBP-SONIA", 0., 0., 0., 0., 0.,
+                            "FIXED", "1D", "1D", "2W", 14, 0., 0., ("GBP",))
+    ledger = PathwiseFixingLedger(
+        "GBP-SONIA", "GBP", "Actual/365 (Fixed)", "GBP-SONIA", dates, dates, dates,
+        tuple(day + timedelta(days=1) for day in dates), (1 / 365,) * 2,
+        ((0., 0.),) * 2, paths, identity, "d" * 64,
+    )
+    result = ore_symmetric_default_exposure(
+        cube, NettingAssignments(("swap",), ("A",)), terms, ledger,
+        maturity=dates[-1], quantile=.95, opening_im=im,
+    )
+    assert result.profiles.epe[0] == pytest.approx(expected_epe)
+    assert result.profiles.ene[0] == pytest.approx(expected_ene)
+    assert result.profiles.pfe[0] == pytest.approx(expected_epe)
+
+
+def test_nonzero_opening_vm_and_im_refuse_at_shared_margin_boundary():
+    asof = date(2024, 1, 2)
+    dates = (asof, asof + timedelta(days=1))
+    paths = (0, 1)
+    identity = ScenarioIdentity("mixed-opening", "GBP", "GBP", "LGM", asof, "ACT/365", paths)
+    cube = DiscountedMarkCube(("swap",), dates, [[[100., 100.], [100., 100.]]],
+                              "GBP", "ACT/365", paths, identity)
+    terms = NettingSetTerms("A", "GBP", "GBP-SONIA", 0., 0., 0., 0., 0.,
+                            "FIXED", "1D", "1D", "2W", 14, 0., 0., ("GBP",))
+    ledger = PathwiseFixingLedger(
+        "GBP-SONIA", "GBP", "Actual/365 (Fixed)", "GBP-SONIA", dates, dates, dates,
+        tuple(day + timedelta(days=1) for day in dates), (1 / 365,) * 2,
+        ((0., 0.),) * 2, paths, identity, "e" * 64,
+    )
+    with pytest.raises(UnsupportedInputError, match="requires zero opening VM"):
+        ore_symmetric_default_exposure(
+            cube, NettingAssignments(("swap",), ("A",)), terms, ledger,
+            maturity=dates[-1], quantile=.95,
+            opening_vm=OpeningVariationMargin("A", "GBP", 5.), opening_im=20.,
+        )
 
 
 def test_opening_im_is_admitted_only_when_route_explicitly_supports_it(tmp_path):

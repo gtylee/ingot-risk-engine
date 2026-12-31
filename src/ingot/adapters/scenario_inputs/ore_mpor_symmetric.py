@@ -154,6 +154,9 @@ def ore_symmetric_default_exposure(
         raise UnsupportedInputError("opening variation margin must match the active netting set and CSA currency")
     if not np.isfinite(opening_im):
         raise UnsupportedInputError("opening initial margin must be finite")
+    if opening_im != 0.0 and opening_vm is not None and opening_vm.amount != 0.0:
+        raise UnsupportedInputError(
+            "nonzero opening IM requires zero opening VM in the supported source scope")
     if terms.currency != cube.currency and (
             remuneration.collateral_fx is None
             or remuneration.collateral_fx.currency != terms.currency
@@ -193,6 +196,10 @@ def ore_symmetric_default_exposure(
     values[0] = default_marks[0] - (opening_amount + opening_im) * opening_fx
     epe = np.maximum(values, 0).mean(axis=1)
     ene = np.maximum(-values, 0).mean(axis=1)
+    # ORE's opening IM adjustment is one-sided: it reduces positive exposure
+    # and PFE at as-of, but does not reduce the counterparty's negative
+    # exposure. Keep ENE on the opening NPV/VM balance, without IM.
+    ene[0] = np.maximum(-(default_marks[0] - opening_amount * opening_fx), 0).mean()
     # For a high-tail/low-tail statistic, bound the scratch array in the
     # common larger path runs. The slabs are slices of the actual signed
     # post-VM/post-gap exposure, never separate batch PFE estimates.
