@@ -533,3 +533,29 @@ def test_generic_linear_route_selects_only_overnight_for_capfloor_only(tmp_path,
         </LegData></CapFloorData>
     </Trade></Portfolio>""")
     assert generic_linear_exposure_candidate({"capfloor"}, source, setup) is expected
+
+
+def test_ccs_bundle_loads_only_selected_report_builder(tmp_path, monkeypatch):
+    import sys
+    from contextlib import nullcontext
+    from ingot.adapters import exposure_calendar_guard, original_cli_reports as reports
+    from ingot.adapters.report_inputs import source_calibration_publication as calibration
+
+    # Exercise the actual bundle selector while isolating the expensive valuation.
+    source = tmp_path / "ore.xml"
+    source.write_text("<ORE/>")
+    calls = []
+    def selected(path, *, paths):
+        calls.append((path, paths))
+        return "selected"
+
+    monkeypatch.setattr(reports, "_build_ccs", selected)
+    monkeypatch.setattr(exposure_calendar_guard, "exposure_calendar_preflight",
+                        lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(calibration, "attach_source_calibration_reports",
+                        lambda bundle, **kwargs: (bundle, "companions"))
+    for name in ("market_risk_stress", "exposure_equity_xva_cli", "curvebuilding_cli"):
+        monkeypatch.setitem(sys.modules, f"ingot.adapters.report_inputs.{name}", None)
+    result = reports.build_original_cli_reports(source, "exposure_ccs_original")
+    assert result == ("selected", "companions")
+    assert calls == [(source.resolve(), None)]
