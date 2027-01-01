@@ -218,19 +218,13 @@ class ExposureMarketAssembly:
             except (OSError, ValueError) as exc:
                 raise ExposureMarketAssemblyError(
                     "resolved currency configuration source changed") from exc
+        # Both helper sources (curveConfigFile and conventionsFile)
+        # were read and SHA-checked above. Check every role against that
+        # same snapshot instead of reopening the file for every token.
         for use in self.selected_helper_currency_uses:
-            path = self.source_files.get(use.source_file)
-            expected = self.source_sha256.get(use.source_file)
-            if path is None or expected != use.source_sha256:
+            if (use.source_file not in self.source_files
+                    or self.source_sha256.get(use.source_file) != use.source_sha256):
                 raise ExposureMarketAssemblyError("selected helper currency source binding differs")
-            try:
-                actual = sha256(path.read_bytes()).hexdigest()
-            except OSError as exc:
-                raise ExposureMarketAssemblyError(
-                    f"selected helper currency source is unavailable: {use.source_file}") from exc
-            if actual != use.source_sha256:
-                raise ExposureMarketAssemblyError(
-                    f"selected helper currency source changed: {use.source_file}")
         if self.ccs_calibration_market is not None:
             names = ("simulationFile", "curveConfigFile", "conventionsFile",
                      "marketConfigFile", "marketDataFile")

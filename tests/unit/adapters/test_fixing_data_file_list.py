@@ -68,5 +68,14 @@ def test_fixing_selection_detects_mutation_of_later_source(tmp_path: Path) -> No
     b.write_text("2024-01-08 IDX 0.02\n")
     selected = _select((a, b))
     assert selected.source_is_unchanged()
+    import os
+    from ingot.adapters.ore_fixing_selection import applicable_fixings_for_index
+
+    stat = b.stat()
     b.write_text("2024-01-08 IDX 0.03\n")
+    os.utime(b, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert b.stat().st_size == stat.st_size
     assert not selected.source_is_unchanged()
+    with pytest.raises(UnsupportedInputError, match="changed"):
+        applicable_fixings_for_index(selected, "idx")
+    assert applicable_fixings_for_index(_select((a, b)), "idx")[date(2024, 1, 8)] == 0.03

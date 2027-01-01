@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 import re
 
@@ -52,6 +55,24 @@ def _ore_quote_records(path: Path, text: str) -> Iterator[_QuoteRecord]:
         yield line_number, quote_date, fields[1], value
 
 
+_bound_records = ContextVar("ore_quote_records", default=None)
+
+
+@contextmanager
+def reuse_quote_records():
+    """Reuse one parsed file only during synchronous curve construction."""
+    @lru_cache(maxsize=1)
+    def records(path, text):
+        return tuple(_ore_quote_records(path, text))
+
+    token = _bound_records.set(records)
+    try:
+        yield
+    finally:
+        _bound_records.reset(token)
+        records.cache_clear()
+
+
 def read_ore_market_quotes(path: Path, asof: date, selected: set[str], *, require_all: bool = True):
     """Read selected quotes with ORE's separator and first-date/name-wins rule.
 
@@ -62,7 +83,12 @@ def read_ore_market_quotes(path: Path, asof: date, selected: set[str], *, requir
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         raise ValueError("ORE market quote source is unavailable or not UTF-8") from exc
-    return _select_ore_quotes(path, _ore_quote_records(path, text), asof, selected, require_all=require_all)
+    # Always reread the file. Date, selection, duplicate and missing-quote
+    # policies belong to each caller. Large sources continue to stream.
+    bound = _bound_records.get()
+    records = (bound(path, text) if bound is not None and len(text) <= 1_048_576
+               else _ore_quote_records(path, text))
+    return _select_ore_quotes(path, records, asof, selected, require_all=require_all)
 
 
 def _select_ore_quotes(path: Path, records: Iterable[_QuoteRecord], asof: date,
