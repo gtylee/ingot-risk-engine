@@ -12,7 +12,6 @@ from ingot.adapters.original_cli_source import (
     generic_linear_exposure_candidate, has_multiple_portfolio_files, paired_option_capability,
     preserves_prior_reports_on_failure,
 )
-from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot import errors
 from ingot.adapters.original_cli_bundle import (
     OriginalCliReportBundle, build_original_report_bundle as _bundle,
@@ -295,6 +294,8 @@ def build_original_cli_reports(
     root: ET.Element | None = None, report_request: OreReportRequest | None = None,
     paths: OreRunPaths | None = None,
 ) -> OriginalCliReportBundle:
+    from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
+
     source = Path(ore_xml).resolve()
     if paths and paths.source_layout_differs and capability not in {
         "exposure_ccs_original", "exposure_ccs_saved_xva", "ordinary_ccs_pricing",

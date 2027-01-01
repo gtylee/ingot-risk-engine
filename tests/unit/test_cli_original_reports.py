@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from ingot import cli as cli_module
+from ingot import engine
 from ingot.adapters.original_cli_reports import (
     OriginalCliReportBundle, select_original_cli_capability,
 )
@@ -178,8 +178,8 @@ def test_cli_dispatches_and_publishes_prepared_report_generation_once(
         publish_calls.append(args)
         return publish_resolved_report_route(*args, **kwargs)
 
-    monkeypatch.setattr(cli_module, "dispatch_ore_capability", resolve)
-    monkeypatch.setattr(cli_module, "publish_resolved_report_route", publish_once)
+    monkeypatch.setattr(engine, "dispatch_ore_capability", resolve)
+    monkeypatch.setattr(engine, "publish_resolved_report_route", publish_once)
     assert main([str(source)]) == 255
     assert len(dispatch_calls) == len(publish_calls) == 1
     manifest = json.loads((tmp_path / "Output/ingot_original_report_manifest.json").read_text())
@@ -202,7 +202,7 @@ def test_cli_reports_incomplete_supplemental_request_without_failing_core(
              "blockers": ("curve coverage gap",)},
         ),
     )
-    monkeypatch.setattr(cli_module, "dispatch_ore_capability", lambda *a, **k:
+    monkeypatch.setattr(engine, "dispatch_ore_capability", lambda *a, **k:
                         EngineCapabilityDispatch(
                             "original_cli_reports", EngineCapabilityStatus.RESOLVED,
                             prepared_result=bundle))
@@ -436,7 +436,7 @@ def test_cli_marks_a_complete_prepared_bundle_complete(tmp_path, monkeypatch, ca
         {"price.csv": "NPV\n1\n"}, True, "one prepared analytic",
     )
     monkeypatch.setattr(
-        cli_module, "dispatch_ore_capability",
+        engine, "dispatch_ore_capability",
         lambda *_args, **_kwargs: EngineCapabilityDispatch(
             "original_cli_reports", EngineCapabilityStatus.RESOLVED,
             prepared_result=bundle),
@@ -471,7 +471,7 @@ def test_cli_same_output_path_complete_partial_complete(tmp_path, monkeypatch, c
             "test_capability", source.resolve(), "a" * 64, ("npv", "xva"),
             reports, complete, "test report generation", error=error)
         monkeypatch.setattr(
-            cli_module, "dispatch_ore_capability",
+            engine, "dispatch_ore_capability",
             lambda *_args, **_kwargs: EngineCapabilityDispatch(
                 "original_cli_reports", EngineCapabilityStatus.RESOLVED,
                 prepared_result=prepared),
@@ -504,7 +504,7 @@ def test_cli_same_output_path_complete_partial_complete(tmp_path, monkeypatch, c
     assert "status: complete" in (output / "log.txt").read_text()
     before_failed_rerun = {path.name: path.read_bytes() for path in output.iterdir()}
     monkeypatch.setattr(
-        cli_module, "dispatch_ore_capability",
+        engine, "dispatch_ore_capability",
         lambda *_args, **_kwargs: EngineCapabilityDispatch(
             "test_capability", EngineCapabilityStatus.INVALID_SUPPORTED,
             error="rejected before publication"),

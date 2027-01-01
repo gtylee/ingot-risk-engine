@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from ingot.cli import main
-from ingot import cli as cli_module
+from ingot import cli as cli_module, cli_calibration, engine
 from ingot.adapters import minimal_setup_original_cli as original_cli
 from ingot.adapters.original_cli_reports import OriginalCliReportBundle
 from ingot.engine import EngineCapabilityDispatch, EngineCapabilityStatus
@@ -72,13 +72,13 @@ def _block_pricing(monkeypatch) -> None:
     def unexpected(*args, **kwargs):
         raise AssertionError("preflight must reject before valuation")
 
-    monkeypatch.setattr(cli_module, "run_ordinary_pricing", unexpected)
+    monkeypatch.setattr(engine, "run_ordinary_pricing", unexpected)
     monkeypatch.setattr(original_cli, "run_original_minimal_setup_cli", unexpected)
 
 
 def _force_generic_route(monkeypatch) -> None:
     monkeypatch.setattr(
-        cli_module, "dispatch_ore_capability",
+        engine, "dispatch_ore_capability",
         lambda path, **kwargs: EngineCapabilityDispatch(
             "test-generic", EngineCapabilityStatus.NOT_APPLICABLE),
     )
@@ -86,7 +86,7 @@ def _force_generic_route(monkeypatch) -> None:
 
 def test_minimal_setup_plan_enumerates_generated_publication_files(tmp_path):
     case, ore, _ = _stage_minimal_setup_fixture(tmp_path, log_file="ingot-run.log")
-    dispatch = cli_module.dispatch_ore_capability(ore, working_directory=case)
+    dispatch = engine.dispatch_ore_capability(ore, working_directory=case)
     assert dispatch.status is EngineCapabilityStatus.RESOLVED
     request = dispatch.request
     assert request is not None
@@ -464,7 +464,7 @@ def test_cli_returns_incomplete_status_when_planned_reports_are_missing(
     ore = case / "Input/ore.xml"
     monkeypatch.chdir(case)
     _force_generic_route(monkeypatch)
-    monkeypatch.setattr(cli_module, "run_ordinary_pricing", lambda path, **kwargs: SimpleNamespace(trades=("Swap",)))
+    monkeypatch.setattr(engine, "run_ordinary_pricing", lambda path, **kwargs: SimpleNamespace(trades=("Swap",)))
 
     assert main([str(ore)]) == 255
     result = capsys.readouterr()
@@ -490,11 +490,11 @@ def test_staged_calibration_does_not_publish_when_ordinary_result_is_untyped(
     monkeypatch.chdir(case)
     _force_generic_route(monkeypatch)
     monkeypatch.setattr(
-        cli_module, "stage_ordinary_cli_calibration",
+        cli_calibration, "stage_ordinary_cli_calibration",
         lambda *args, **kwargs: CalibrationReportStage("STAGED", {"details.csv": "x\n"}),
     )
     monkeypatch.setattr(
-        cli_module, "run_ordinary_pricing",
+        engine, "run_ordinary_pricing",
         lambda path, **kwargs: SimpleNamespace(trades=("Swap",)),
     )
 

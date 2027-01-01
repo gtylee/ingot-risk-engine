@@ -136,3 +136,23 @@ def test_split_launch_selects_ordinary_portfolio_calendar_and_output(tmp_path):
         assert result.returncode == 255, result.stdout + result.stderr
         assert before == {path.name: path.read_bytes() for path in real.iterdir() if path.is_file()}
         intended.write_bytes(data)
+
+
+def test_calendar_launcher_defers_engine_imports_to_worker(tmp_path):
+    xml = _case(tmp_path)
+    _write_calendar(_declare_calendar(xml))
+    # Stop at the worker boundary. The end-to-end case above runs the worker.
+    probe = """
+import subprocess, sys
+from types import SimpleNamespace
+from ingot.cli import main
+def launch(cmd, **kw):
+    assert cmd[1:3] == ["-m", "ingot._calendar_worker"]
+    assert "ingot.engine" not in sys.modules
+    assert "ingot.cli_calibration" not in sys.modules
+    assert "ingot.adapters.report_inputs.curvebuilding_candidates" not in sys.modules
+    return SimpleNamespace(returncode=77)
+subprocess.run = launch
+assert main() == 77
+"""
+    subprocess.run([sys.executable, "-c", probe, str(xml)], cwd=tmp_path, check=True)
