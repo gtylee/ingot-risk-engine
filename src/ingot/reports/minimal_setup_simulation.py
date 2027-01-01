@@ -9,7 +9,7 @@ from typing import TypeAlias
 
 import numpy as np
 
-from ingot.reports.chunks import ReportChunks, gzip_report, text_chunks
+from ingot.reports.chunks import ReportChunks, gzip_report
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,19 +171,24 @@ def _aggregation_lines(dates, paths, keys, matrices):
         *(f"# {kind},{qualifier}" for kind, qualifier in keys),
         "#date,sample,key,value",
     )) + "\n"
-    # Retain date -> sample -> key order, even for multiple kinds with the
-    # same qualifier. Convert bounded pieces of the selected date row once
-    # instead of doing NumPy scalar indexing for every output field.
+    # Keep date -> sample -> key order, including aliases of a qualifier.
+    # Format one bounded set of numeric fields at a time. Only path/key
+    # indices enter the reusable templates, never source labels or values.
     path_block = max(1, 2048 // len(keys))
+    templates = {}
     for d in range(len(dates)):
         prefix = f"{d + 1},"
         for start in range(0, len(paths), path_block):
             stop = min(start + path_block, len(paths))
-            blocks = tuple(matrix[d, start:stop].tolist() for matrix in matrices)
-            for path_id, row in zip(paths[start:stop], zip(*blocks, strict=True), strict=True):
-                sample_prefix = f"{prefix}{path_id},"
-                for key_index, value in enumerate(row):
-                    yield f"{sample_prefix}{key_index},{value:.17g}\n"
+            suffixes = templates.get(start)
+            if suffixes is None:
+                suffixes = tuple(f"{path},{k},%.17g" for path in paths[start:stop]
+                                 for k in range(len(keys)))
+                if len(templates) < 8:
+                    templates[start] = suffixes
+            pattern = prefix + ("\n" + prefix).join(suffixes) + "\n"
+            rows = np.stack([matrix[d, start:stop] for matrix in matrices], axis=1)
+            yield pattern % tuple(rows.ravel().tolist())
 
 
 def _aggregation_inputs(values: AggregationScenarioReportValues):
@@ -211,8 +216,12 @@ def stream_aggregation_scenario_data_report(values: AggregationScenarioReportVal
             raise ValueError("aggregation scenario report matrix must contain finite values")
         snapshots[qualifier] = snapshot
     matrices = tuple(snapshots[qualifier] for _, qualifier in keys)
-    return gzip_report(ReportChunks(lambda: text_chunks(_aggregation_lines(
-        dates, paths, keys, matrices))), compresslevel=DEFAULT_REPORT_COMPRESSION_LEVEL)
+
+    def blocks():
+        for block in _aggregation_lines(dates, paths, keys, matrices):
+            yield block.encode("utf-8")
+
+    return gzip_report(ReportChunks(blocks), compresslevel=DEFAULT_REPORT_COMPRESSION_LEVEL)
 
 
 def render_aggregation_scenario_data_report(

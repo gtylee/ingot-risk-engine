@@ -210,3 +210,33 @@ def test_generic_path_kernel_relabels_currencies_without_changing_seeded_paths()
             SobolBridgeStream(19, grid.model_times, source.factor_order,
                 tuple(range(8)), "domestic_cross_asset"), 4,
             initial_rate_states={"USD": 0.0, "CAD": 0.0}, initial_fx_spots={})
+
+
+def test_quadrature_shares_only_identical_loading_coordinates(monkeypatch):
+    from ingot.simulation.lgm import LGM1F
+
+    spec = _spec(("USD", "CAD"))
+    domestic, foreign = (value for _, value in spec.rate_params)
+    shared = replace(foreign, kappa_times=domestic.kappa_times, kappa_values=domestic.kappa_values)
+    observed = []
+    original = LGM1F.H
+
+    def record(self, time):
+        if .1 < time < .2:
+            observed.append(self.params)
+        return original(self, time)
+
+    monkeypatch.setattr(LGM1F, "H", record)
+
+    def sample(other):
+        observed.clear()
+        model = replace(spec, rate_params=(("USD", domestic), ("CAD", other)))
+        result = cross_asset_transition(model, .1, .2)
+        return result, set(observed)
+
+    first, seen = sample(shared)
+    assert seen == {domestic} and shared.alpha_values != domestic.alpha_values
+    for distinct in (foreign, replace(shared, shift=.1), replace(shared, scaling=1.2)):
+        _, seen = sample(distinct)
+        assert seen == {domestic, distinct}
+    assert sample(shared)[0] == first

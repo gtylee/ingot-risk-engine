@@ -219,21 +219,25 @@ def _basis_quote_curve(
                 spread_discount, flat_discount = candidate, known_discount
             else:
                 spread_discount, flat_discount = known_discount, candidate
-            with selected_index_history(flat_index, fixing_selection, flat_name), \
-                    selected_index_history(spread_index, fixing_selection, spread_name):
-                return fair_cross_currency_basis_spread(
-                    flat_leg=flat_leg, spread_leg=spread_leg,
-                    flat_discount=flat_discount, spread_discount=spread_discount,
-                    spot=spot.value, settlement_date=fx_settlement_date,
-                    asof=ql_asof, flat_is_domestic=flat_is_domestic, quote=quote,
-                )
+            return fair_cross_currency_basis_spread(
+                flat_leg=flat_leg, spread_leg=spread_leg,
+                flat_discount=flat_discount, spread_discount=spread_discount,
+                spot=spot.value, settlement_date=fx_settlement_date,
+                asof=ql_asof, flat_is_domestic=flat_is_domestic, quote=quote,
+            )
 
         anchor = float(curve.discount(pillar_date, extrapolate))
-        root, implied, residual = solve_monotone_discount_pillar(
-            anchor_discount=anchor, quote=quote, implied_quote=fair_spread,
-            quote_key=quote_id, bootstrap_dates=curve_dates,
-            bootstrap_discounts=curve_discounts, maturity=pillar_date,
-        )
+        # The legs and their observed fixings are invariant throughout a pillar
+        # solve. Restore both QuantLib histories even if a trial raises.
+        with selected_index_history(flat_index, fixing_selection, flat_name), \
+                selected_index_history(spread_index, fixing_selection, spread_name):
+            root, implied, residual = solve_monotone_discount_pillar(
+                anchor_discount=anchor, quote=quote, implied_quote=fair_spread,
+                quote_key=quote_id, bootstrap_dates=curve_dates,
+                bootstrap_discounts=curve_discounts, maturity=pillar_date,
+            )
+        if fixing_selection is not None and not fixing_selection.source_is_unchanged():
+            raise UnsupportedInputError("fixing source changed after request binding")
         curve_dates.append(pillar_date)
         curve_discounts.append(root)
         frozen = DiscountCurveNodes.from_quantlib(curve_dates, curve_discounts)
