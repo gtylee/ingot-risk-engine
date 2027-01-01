@@ -166,7 +166,8 @@ def test_resettable_overnight_default_coupon_tenor_is_three_months():
     assert len(result.principal_cashflows) == 8
 
 
-def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch):
+@pytest.mark.parametrize("side", ["EUR", "USD"])
+def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch, side):
     asof, source, target = _curves()
     ql.Settings.instance().evaluationDate = asof
     calendar = ql.JointCalendar(
@@ -191,6 +192,20 @@ def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch)
         )
         quotes.append(ResettableBasisQuote(f"{years}Y", f"{years}Y", valuation.fair_spread))
 
+    # Independently re-evaluate every interior trial with fresh discount
+    # projections and the complete principal ledger, including both roles.
+    solver = resettable_module.solve_bisection
+    trials = []
+
+    def audited(residual, *args, **kwargs):
+        def compare(df):
+            value = residual(df)
+            assert value.hex() == residual(df, verify=True).hex()
+            trials.append(value)
+            return value
+        return solver(compare, *args, **kwargs)
+
+    monkeypatch.setattr(resettable_module, "solve_bisection", audited)
     prepared = []
     value_terms_prepared = []
     original = resettable_module.prepare_resettable_schedule
@@ -209,16 +224,17 @@ def test_bootstrap_prepares_each_resettable_schedule_once_per_quote(monkeypatch)
     base_node = calendar.advance(asof, ql.Period(6, ql.Months), ql.ModifiedFollowing)
     curve, evidence = bootstrap_resettable_cross_currency_basis_curve(
         asof=asof, base_dates=(asof, base_node),
-        base_discounts=(1.0, source.discount(base_node)), quotes=tuple(quotes),
+        base_discounts=(1.0, (source if side == "EUR" else target).discount(base_node)), quotes=tuple(quotes),
         source_currency="EUR", target_currency="USD",
         fx_source_currency="EUR", fx_target_currency="USD",
         spot_conversion=1.2, reset_reference_date=start, settlement_days=2,
         calendar=calendar, fx_calendar=calendar, roll=ql.ModifiedFollowing,
         coupon_tenor=ql.Period(3, ql.Months), reference_index=reference,
         reset_index=reset, fixed_source_discount=source, fixed_target_discount=target,
-        calibrate_currency="EUR", day_counter=ql.Actual365Fixed(),
+        calibrate_currency=side, day_counter=ql.Actual365Fixed(),
     )
 
+    assert len(trials) > len(quotes)
     assert len(prepared) == len(quotes) == 2
     assert len(value_terms_prepared) == len(quotes)
     assert len(evidence) == 2
