@@ -840,6 +840,16 @@ def test_batched_moving_tenors_preserve_per_tenor_values_across_clocks():
             nodes = market.moving_curve_discount_nodes(code, DATES[row])
             terms = market._moving_curve._node_recipe(
                 market.discount_curves[code], row, DATES[row], PROCESS_TIMES[row], False)
+            # The two backends consume opposite orientations. Neither may
+            # retain caller-mutated shape or expose writable coefficients.
+            args = (market.discount_curves[code], row, DATES[row], PROCESS_TIMES[row], False)
+            coefficients = market._moving_curve._node_coefficients(*args)
+            assert coefficients.T.tobytes() == np.asarray(terms).tobytes()
+            with pytest.raises(ValueError):
+                coefficients.setflags(write=True)
+            again = market._moving_curve._node_coefficients(*args)
+            assert again is not coefficients and np.shares_memory(again, coefficients)
+            np.testing.assert_array_equal(again.T, terms)
             state = market.paths.rate_states[code][row]
             reference = np.column_stack([np.ones(len(state))] + [
                 ratio * np.exp(-delta * state - drift) for ratio, delta, drift in terms

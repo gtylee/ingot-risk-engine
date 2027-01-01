@@ -19,7 +19,6 @@ import QuantLib as ql
 from ingot.cashflows.amounts import simple_forward_from_discounts
 from ingot.errors import UnsupportedInputError
 from ingot.market_builders.scenario_curve_grid import _ORE_SCENARIO_DISCOUNT_FLOOR
-from ingot.scenario_pricing.lgm_moving_curve import _RECIPE_CACHE_CAPACITY
 from ingot.numerical.backend import NumericalBackend
 from ingot.scenario_pricing.lgm_market import LgmScenarioMarket
 
@@ -89,16 +88,7 @@ class OreTorchScenarioMarket:
     def _node_recipe(self, binding, row, valuation, time, projection):
         """Exact source-clock recipe; a frozen graph adapter may bind a snapshot."""
         moving = self.source_market._moving_curve
-        key = (binding.currency, id(binding.curve), row, projection)
-        recipe = moving._recipes.get(key)
-        if recipe is None:
-            recipe = moving._node_recipe(binding, row, valuation, time, projection)
-            moving._recipes[key] = recipe
-            if len(moving._recipes) > _RECIPE_CACHE_CAPACITY:
-                moving._recipes.popitem(last=False)
-        else:
-            moving._recipes.move_to_end(key)
-        return recipe
+        return moving._node_coefficients(binding, row, valuation, time, projection).T
 
     def _log_nodes(self, binding, row, valuation, time):
         moving = self.source_market._moving_curve

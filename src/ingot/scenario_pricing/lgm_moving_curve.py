@@ -189,17 +189,10 @@ class MovingLgmCurveGrid:
                           0.5 * (h_maturity**2 - h_t**2) * zeta_t))
         return tuple(terms)
 
-    def _nodes(self, binding: _CurveBinding, row: int, scenario_date: date,
-               scenario_time: float) -> tuple[np.ndarray, PreparedMovingDiscounts]:
-        grid = self.grid
-        if grid is None:
-            raise ValueError("moving curve nodes require a configured scenario grid")
-        projection = any(binding is candidate for candidate in self.projection_curves.values())
+    def _node_coefficients(self, binding: _CurveBinding, row: int, scenario_date: date,
+                           scenario_time: float, projection: bool) -> np.ndarray:
+        """Shared NumPy and Torch view of the same source-clock recipe."""
         key = (binding.currency, id(binding.curve), row, projection)
-        cached = self._cache.get(key)
-        if cached is not None:
-            self._cache.move_to_end(key)
-            return cached
         recipe = self._recipes.get(key)
         if recipe is None:
             terms = self._node_recipe(binding, row, scenario_date, scenario_time, projection)
@@ -211,10 +204,24 @@ class MovingLgmCurveGrid:
                 self._recipes.popitem(last=False)
         else:
             self._recipes.move_to_end(key)
+        return np.frombuffer(recipe, dtype=float).reshape(3, -1)
+
+    def _nodes(self, binding: _CurveBinding, row: int, scenario_date: date,
+               scenario_time: float) -> tuple[np.ndarray, PreparedMovingDiscounts]:
+        grid = self.grid
+        if grid is None:
+            raise ValueError("moving curve nodes require a configured scenario grid")
+        projection = any(binding is candidate for candidate in self.projection_curves.values())
+        key = (binding.currency, id(binding.curve), row, projection)
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return cached
         state = self.paths.rate_states[binding.currency][row]
         # Evaluate the same expression in contiguous path rows. No
         # reduction over paths or tenors, and no path data in the recipe.
-        ratio, delta, drift = np.frombuffer(recipe, dtype=float).reshape(3, -1)
+        ratio, delta, drift = self._node_coefficients(
+            binding, row, scenario_date, scenario_time, projection)
         nodes = np.empty((1 + len(ratio), len(state)), dtype=float)
         nodes[0] = 1.0
         body = nodes[1:]
