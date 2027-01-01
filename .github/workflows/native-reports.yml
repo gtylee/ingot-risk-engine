@@ -1,0 +1,57 @@
+name: Optional report wheels
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "native/**"
+      - "src/ingot/reports/**"
+      - "tests/unit/reports/test_report_formatter.py"
+      - "pyproject.toml"
+      - ".github/workflows/native-reports.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: CPython 3.11–3.14 / ${{ matrix.runner }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-15-intel, arch: x86_64}
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+          - {runner: windows-2022, arch: AMD64}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "cibuildwheel>=3.2,<4"
+      - name: Build and test installed wheels on their own architecture
+        run: python -m cibuildwheel native --output-dir wheelhouse
+        env:
+          CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-*"
+          CIBW_SKIP: "*-musllinux*"
+          CIBW_ARCHS: ${{ matrix.arch }}
+          CIBW_ENVIRONMENT_MACOS: "MACOSX_DEPLOYMENT_TARGET=14.0"
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          CIBW_BEFORE_TEST: 'python -m pip install --no-deps "{project}"'
+          CIBW_TEST_REQUIRES: "numpy>=1.24 pytest>=8"
+          CIBW_TEST_COMMAND: >-
+            python -m pytest -q -o pythonpath= "{project}/native/wheel_checks.py"
+            "{project}/tests/unit/reports/test_report_formatter.py"
+      - name: Check all four expected CPython versions were built
+        shell: python
+        run: |
+          from pathlib import Path
+          wheels = list(Path("wheelhouse").glob("*.whl"))
+          assert len(wheels) == 4
+          assert {p.name.split("-")[2] for p in wheels} == {"cp311", "cp312", "cp313", "cp314"}

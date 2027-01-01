@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 from io import StringIO
-from itertools import repeat
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -12,6 +11,7 @@ from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, Trade
 from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.reports.chunks import ReportChunks, text_chunks
 from ingot.reports.schema import native_fixed_four
+from ingot.reports.paired_rows import paired_blocks
 
 
 _PATH_ROW_BLOCK = 2048
@@ -164,34 +164,12 @@ def stream_ore_paired_raw_cube(cube: DiscountedMarkCube,
             value = values[i, 0, 0]
             mark = format_mark(value) if format_mark else f"{value:.4f}"
             yield f"{prefix}0,{dates[0]},0,0,{mark}\n"
-        sample_prefixes = tuple(f"{path + 1}," for path in paths)
-        formatter = format_mark or (lambda value: f"{value:.4f}")
-        for i, prefix in enumerate(prefixes):
-            for d, day in enumerate(dates[1:], 1):
-                dated_prefix = f"{prefix}{d},{day},"
-                for start in range(0, len(paths), _PATH_ROW_BLOCK):
-                    stop = min(start + _PATH_ROW_BLOCK, len(paths))
-                    defaults = values[i, start:stop, d].tolist()
-                    closeouts = closeout[i, start:stop, d].tolist()
-                    prefixes_block = sample_prefixes[start:stop]
-                    if future_cashflow_depths is None:
-                        for sample, default, paired in zip(prefixes_block, defaults, closeouts, strict=True):
-                            lead = dated_prefix + sample
-                            yield f"{lead}0,{formatter(default)}\n{lead}1,{formatter(paired)}\n"
-                        continue
-                    flows = future_cashflow_depths[i, start:stop, d - 1]
-                    # Bit equality distinguishes positive zero from negative zero.
-                    if flows.dtype == np.float32 and not flows.view(np.uint32).any():
-                        flow_marks = repeat(("0.0000", "0.0000"), stop - start)
-                    else:
-                        flow_marks = ((formatter(positive), formatter(negative))
-                                      for positive, negative in flows.tolist())
-                    for sample, default, paired, (positive, negative) in zip(
-                            prefixes_block, defaults, closeouts, flow_marks, strict=True):
-                        lead = dated_prefix + sample
-                        yield (f"{lead}0,{formatter(default)}\n{lead}1,{formatter(paired)}\n"
-                               f"{lead}2,{positive}\n{lead}3,{negative}\n")
-    return ReportChunks(lambda:text_chunks(lines()))
+
+    def chunks():
+        yield from text_chunks(lines())
+        yield from paired_blocks(prefixes, dates, paths, values, closeout,
+                                 future_cashflow_depths, format_mark, _PATH_ROW_BLOCK)
+    return ReportChunks(chunks)
 
 
 def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,

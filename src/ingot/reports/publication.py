@@ -18,6 +18,7 @@ import stat
 import tempfile
 
 from ingot.reports.chunks import ReportChunks, ReportContent
+from ingot.reports.formatting import formatting_job
 
 
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -325,8 +326,9 @@ def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: 
         backup = stage / "backup"
         new.mkdir()
         backup.mkdir()
-        staged_hashes = {name: _stage_file(new / name, content)
-                         for name, content in reports.items()}
+        with formatting_job():
+            staged_hashes = {name: _stage_file(new / name, content)
+                             for name, content in reports.items()}
         # Recheck retirement ownership immediately before committing. The
         # reservation excludes other publishers; external edits are retained.
         verified = []

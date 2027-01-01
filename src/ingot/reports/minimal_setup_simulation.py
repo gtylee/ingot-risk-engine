@@ -10,6 +10,7 @@ from typing import TypeAlias
 import numpy as np
 
 from ingot.reports.chunks import ReportChunks, gzip_report
+from ingot.reports.formatting import block_writer
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +164,7 @@ def render_npv_cube_report(
     return gzip.compress(("\n".join(lines) + "\n").encode("utf-8"), compresslevel=compression_level, mtime=0)
 
 
-def _aggregation_lines(dates, paths, keys, matrices):
+def _aggregation_lines(dates, paths, keys, matrices, writer=None):
     yield "\n".join((
         f"# dimDates   : {len(dates)}",
         f"# dimSamples : {len(paths)}",
@@ -175,11 +176,16 @@ def _aggregation_lines(dates, paths, keys, matrices):
     # Format one bounded set of numeric fields at a time. Only path/key
     # indices enter the reusable templates, never source labels or values.
     path_block = max(1, 2048 // len(keys))
+    samples = tuple(f"{path},".encode("ascii") for path in paths) if writer else ()
     templates = {}
     for d in range(len(dates)):
         prefix = f"{d + 1},"
         for start in range(0, len(paths), path_block):
             stop = min(start + path_block, len(paths))
+            rows = np.stack([matrix[d, start:stop] for matrix in matrices], axis=1)
+            if writer:
+                yield writer.scenario(rows, prefix.encode("ascii"), samples[start:stop])
+                continue
             suffixes = templates.get(start)
             if suffixes is None:
                 suffixes = tuple(f"{path},{k},%.17g" for path in paths[start:stop]
@@ -187,7 +193,6 @@ def _aggregation_lines(dates, paths, keys, matrices):
                 if len(templates) < 8:
                     templates[start] = suffixes
             pattern = prefix + ("\n" + prefix).join(suffixes) + "\n"
-            rows = np.stack([matrix[d, start:stop] for matrix in matrices], axis=1)
             yield pattern % tuple(rows.ravel().tolist())
 
 
@@ -218,8 +223,8 @@ def stream_aggregation_scenario_data_report(values: AggregationScenarioReportVal
     matrices = tuple(snapshots[qualifier] for _, qualifier in keys)
 
     def blocks():
-        for block in _aggregation_lines(dates, paths, keys, matrices):
-            yield block.encode("utf-8")
+        for block in _aggregation_lines(dates, paths, keys, matrices, block_writer()):
+            yield block.encode("utf-8") if isinstance(block, str) else block
 
     return gzip_report(ReportChunks(blocks), compresslevel=DEFAULT_REPORT_COMPRESSION_LEVEL)
 

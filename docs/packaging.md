@@ -27,6 +27,48 @@ version as the tag.
 The v0.2.0 release introduced the dependency lock, installed-version reporting
 and clean wheel and sdist checks.
 
+## Optional native report formatting
+
+The base `ingot` wheel is pure Python. A separate `ingot-report-native` wheel
+accelerates two streamed outputs, aggregation scenario values in 17 significant
+digits and paired four-depth binary32 raw cubes with signed cashflows and
+ORE half-away rounding. Other outputs and wider input types keep their Python
+writers. Python still owns report admission, labels, CSV quoting, headers,
+gzip, hashing and publication.
+
+To try the extension from this checkout in a virtual environment with a C++17
+toolchain, install the matching base first, then the optional project.
+
+```sh
+python -m pip install .
+python -m pip install ./native
+python -c "import ingot_report_native as n; print(n.FORMAT_ABI)"
+```
+
+For a local prebuilt wheel, replace `./native` with its file path. Choose a
+wheel for your CPython minor version, OS and CPU. Only install trusted builds.
+The optional project uses format ABI 1. The build matrix targets standard
+CPython 3.11–3.14 on macOS 14+ (Apple silicon and Intel), manylinux glibc 2.28+
+(x86-64 and ARM64) and Windows x64. A target in the matrix does not establish
+that its wheel has been tested or published. No wheel is required for other
+platforms or Python versions.
+
+Set `INGOT_REPORT_FORMATTER` before the usual CLI or Python call.
+
+| Value | When an eligible block is requested |
+|---|---|
+| `auto` (default) | Load the extension if available. Use Python on a missing module, loader error or incompatible format ABI. |
+| `python` | Use the reference writer without importing the optional extension. |
+| `native` | Require a compatible extension. Fail before committing reports if it cannot load. |
+
+For example, use `INGOT_REPORT_FORMATTER=native ingot Input/ore.xml` in a POSIX
+shell. In PowerShell set `$env:INGOT_REPORT_FORMATTER = "native"` and run
+`ingot Input/ore.xml`. Selection is lazy and fixed for one staged generation.
+A standalone stream selects its writer when it is consumed. Conversion errors
+after selection abort the generation in both auto and native modes. Staging
+is discarded and the prior published reports remain in place. To retry with
+Python, start a new request with `INGOT_REPORT_FORMATTER=python`.
+
 ## Locked environments
 
 `uv.lock` resolves runtime, test, notebook-kernel, and optional CPU AAD
