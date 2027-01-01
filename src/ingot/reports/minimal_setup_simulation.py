@@ -9,7 +9,7 @@ from typing import TypeAlias
 
 import numpy as np
 
-from ingot.reports.chunks import ReportChunks, gzip_report
+from ingot.reports.chunks import ReportChunks, _IndependentAggregation, gzip_report
 from ingot.reports.formatting import block_writer
 
 
@@ -226,7 +226,10 @@ def stream_aggregation_scenario_data_report(values: AggregationScenarioReportVal
         for block in _aggregation_lines(dates, paths, keys, matrices, block_writer()):
             yield block.encode("utf-8") if isinstance(block, str) else block
 
-    return gzip_report(ReportChunks(blocks), compresslevel=DEFAULT_REPORT_COMPRESSION_LEVEL)
+    stream = gzip_report(ReportChunks(blocks), compresslevel=DEFAULT_REPORT_COMPRESSION_LEVEL)
+    if len(dates) * len(paths) * len(keys) >= 250_000:
+        return _IndependentAggregation(stream.factory)
+    return stream
 
 
 def render_aggregation_scenario_data_report(
