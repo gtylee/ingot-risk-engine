@@ -9,6 +9,8 @@ from xml.etree import ElementTree as ET
 
 import QuantLib as ql
 
+from ingot.adapters.ore_curve_inputs import _read_curve_root
+
 from ingot.errors import UnsupportedInputError
 from ingot.market.ql_conventions import _day_counter
 from ingot.adapters.market_inputs.exposure_ccs_yield_helpers import (
@@ -60,8 +62,8 @@ def _build_ccs_source_yield_curve_impl(
         raise UnsupportedInputError(f"invalid selected Yield reference {reference!r}")
     currency, curve_id = fields[1].upper(), fields[2]
     try:
-        root = ET.parse(curve_config_file).getroot()
-        conventions = ET.parse(conventions_file).getroot()
+        root = _read_curve_root(curve_config_file)
+        conventions = _read_curve_root(conventions_file)
     except (OSError, ET.ParseError) as exc:
         raise UnsupportedInputError("selected CCS curve configuration is unavailable or invalid") from exc
     configs = [node for node in root.findall("./YieldCurves/YieldCurve")

@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_run_paths import OreRunPaths
 import QuantLib as ql
 
+from ingot.adapters.ore_curve_inputs import reuse_curve_documents
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.market_inputs.ore_market_csv import reuse_quote_records
 from ingot.adapters.ore_fixing_selection import (
@@ -78,6 +79,7 @@ def _curves_report_blockers(
 
 
 @reuse_quote_records()
+@reuse_curve_documents()
 def assemble_exposure_market(
     ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
     include_simulation_index_curves: bool = False,
