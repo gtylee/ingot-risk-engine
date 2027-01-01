@@ -55,6 +55,7 @@ class _GridCurveView:
         self._dates = tuple(source.grid.calendar_dates)
         self._day_counter = _day_counter(self.process_clock)
         self._event_times = {}
+        self._exact_rows = None
         if curve.referenceDate() != _qdate(source.asof):
             raise UnsupportedInputError(f"market curve {reference} reference date differs from ORE asof")
         try:
@@ -108,6 +109,13 @@ class _GridCurveView:
         value = float(time)
         # SimulationGrid guarantees increasing times. Preserve the first
         # matching event even if several fall within the original tolerance.
+        if self._exact_rows is None:
+            # A close predecessor must win even for an exact later time.
+            self._exact_rows = {t: i for i, t in enumerate(self._times)
+                                if (not i or t - self._times[i - 1] > 1e-12) and isfinite(t)}
+        exact = self._exact_rows.get(value)
+        if exact is not None:
+            return exact
         index = bisect_left(self._times, value)
         while index and abs(value - self._times[index - 1]) <= 1e-12:
             index -= 1

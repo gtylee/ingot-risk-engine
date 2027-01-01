@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 
 import numpy as np
 
-from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import bind_lgm_aggregation_values, _unique_names
+from ingot.adapters.report_inputs.exposure_lgm_simulation_reports import (
+    _aggregation_periods, _unique_names, bind_lgm_aggregation_values,
+)
 from ingot.adapters.scenario_inputs.exposure_ccs_mpor_flows import NativeMporFlowDepths, build_ccs_mpor_flow_depths
 from ingot.adapters.scenario_inputs.exposure_swap_mark_run import iter_calibrated_actual_date_runs
 from ingot.adapters.scenario_inputs.exposure_swap_path_batches import fill_paired_native_depths, _check_marks
@@ -162,6 +165,9 @@ def build_compact_paired_population(assembly, contract, policy, paired, raw, *, 
     aggregation = np.empty((len(dates) - 1, samples, key_count), np.float64)
     initial = np.empty(len(ids), np.float64)
     population, keys, start = None, None, 0
+    # Resolve immutable accrual periods once per population in the active
+    # calendar context. Every slab still projects its own forward rates.
+    periods = lru_cache(maxsize=MAX_KEYS)(_aggregation_periods)
     for run in iter_calibrated_actual_date_runs(assembly, path_batch_size=slab):
         generated, market = run.generated_paths, run.pricing_market
         paths = generated.scenarios
@@ -185,7 +191,8 @@ def build_compact_paired_population(assembly, contract, policy, paired, raw, *, 
             signed = build_ccs_mpor_flow_depths(assembly, run, book, child)
             flow_values[:, start:stop] = signed.bind(child)
             del values, child, signed
-        factors = bind_lgm_aggregation_values(market, raw, dates[1:], max_cells=1_000_000)
+        factors = bind_lgm_aggregation_values(
+            market, raw, dates[1:], max_cells=1_000_000, _periods=periods)
         if keys is None:
             keys = factors.keys
         if (factors.keys != keys or keys != expected_keys or factors.path_ids != paths.path_ids

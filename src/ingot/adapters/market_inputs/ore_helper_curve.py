@@ -17,7 +17,7 @@ from ingot.adapters.market_inputs.ore_helper_fixings import (
     fixing_policy_request, selected_curve_history,
 )
 from ingot.conventions.indices import resolve_index
-from ingot.adapters.market_inputs.ore_market_csv import _date as _ore_date, _tokens as _ore_tokens
+from ingot.adapters.market_inputs.ore_market_csv import _date as _ore_date, helper_quote_fields
 from ingot.adapters.source_binding import bind_source_file
 from ingot.errors import UnsupportedInputError
 from ingot.market.curves import build_helper_curve_with_evidence
@@ -237,8 +237,7 @@ def build_ore_helper_curve(
     build_spec = replace(spec, helper_segments=selected_segments,
                          quote_specs=tuple(requested.values()))
     quotes: dict[str, float] = {}
-    for line in sources["market_file"].contents.decode("utf-8").splitlines():
-        fields = _ore_tokens(line.partition("#")[0])
+    for fields in helper_quote_fields(market_file, sources["market_file"].contents):
         if not fields:
             continue
         if len(fields) != 3:

@@ -7,23 +7,13 @@ import QuantLib as ql
 
 from ingot.conventions.indices import make_index, resolve_index
 from ingot.domain.fixings import FixingSelection
-from ingot.errors import UnsupportedInputError
 from ingot.market_builders.future_helper import _exact_history
 
 
 def selected_index_fixings(selection: FixingSelection | None, index_name: str):
     if selection is None:
         return {}
-    if not selection.source_is_unchanged():
-        raise UnsupportedInputError("fixing source changed after request binding")
-    result = {}
-    for (raw_name, fixing_date), value in selection.fixings.items():
-        if raw_name.upper() != index_name.upper():
-            continue
-        if fixing_date in result and result[fixing_date] != value:
-            raise UnsupportedInputError(
-                f"conflicting fixing aliases for {index_name} on {fixing_date}")
-        result.setdefault(fixing_date, value)
+    result = selection.applicable_history(index_name)
     return {ql.Date.from_date(day): value for day, value in result.items()}
 
 

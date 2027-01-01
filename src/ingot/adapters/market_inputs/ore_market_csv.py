@@ -60,10 +60,10 @@ _bound_records = ContextVar("ore_quote_records", default=None)
 
 @contextmanager
 def reuse_quote_records():
-    """Reuse one parsed file only during synchronous curve construction."""
-    @lru_cache(maxsize=1)
-    def records(path, text):
-        return tuple(_ore_quote_records(path, text))
+    """Share the two distinct CSV grammars only within one market build."""
+    @lru_cache(maxsize=2)
+    def records(parser, path, text):
+        return tuple(parser(path, text))
 
     token = _bound_records.set(records)
     try:
@@ -71,6 +71,24 @@ def reuse_quote_records():
     finally:
         _bound_records.reset(token)
         records.cache_clear()
+
+
+def _helper_fields(path, text):
+    for line in text.splitlines():
+        yield _tokens(line.partition("#")[0])
+
+
+def _records(parser, path: Path, text: str):
+    bound = _bound_records.get()
+    if bound is not None and len(text) <= 1_048_576:
+        return bound(parser, path, text)
+    return parser(path, text)
+
+
+def helper_quote_fields(path: Path, contents: bytes):
+    # The helper grammar strips inline comments. Dates and prices on
+    # unselected rows must remain unparsed, even in the shared scope.
+    return _records(_helper_fields, path, contents.decode("utf-8"))
 
 
 def read_ore_market_quotes(path: Path, asof: date, selected: set[str], *, require_all: bool = True):
@@ -85,9 +103,7 @@ def read_ore_market_quotes(path: Path, asof: date, selected: set[str], *, requir
         raise ValueError("ORE market quote source is unavailable or not UTF-8") from exc
     # Always reread the file. Date, selection, duplicate and missing-quote
     # policies belong to each caller. Large sources continue to stream.
-    bound = _bound_records.get()
-    records = (bound(path, text) if bound is not None and len(text) <= 1_048_576
-               else _ore_quote_records(path, text))
+    records = _records(_ore_quote_records, path, text)
     return _select_ore_quotes(path, records, asof, selected, require_all=require_all)
 
 

@@ -167,14 +167,4 @@ def applicable_fixings_for_index(
     """Project one selected raw index ID to its normalized applicable history."""
     if not isinstance(selection, FixingSelection) or not index_name:
         raise UnsupportedInputError("a bound fixing selection and index name are required")
-    if not selection.source_is_unchanged():
-        raise UnsupportedInputError("fixing source changed after request binding")
-    result: dict[date, float] = {}
-    for (raw_name, fixing_date), value in selection.fixings.items():
-        if raw_name.upper() != index_name.upper():
-            continue
-        if fixing_date in result and result[fixing_date] != value:
-            raise UnsupportedInputError(
-                f"conflicting fixing aliases for {index_name} on {fixing_date}")
-        result.setdefault(fixing_date, value)
-    return result
+    return selection.applicable_history(index_name)

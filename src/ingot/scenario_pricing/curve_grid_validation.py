@@ -48,6 +48,7 @@ def validate_conditional_curve_views(
         probes.add(date(middle.year(), middle.month(), middle.dayOfMonth()))
     probes.update(day for day in paths.grid.calendar_dates if asof <= day <= last_date)
 
+    probe_dates = tuple(ql.Date(day.day, day.month, day.year) for day in probes)
     roles = (
         ("projection", projection_bindings, conditional_projections),
         ("discount", discount_bindings, conditional_discounts),
@@ -73,10 +74,10 @@ def validate_conditional_curve_views(
                     or bool(actual.allowsExtrapolation())
                     != bool(expected.allowsExtrapolation())):
                 raise ValueError(f"conditional {role} curve differs from its configured grid recipe: {key}")
-            for value_date in probes:
-                qdate = ql.Date(value_date.day, value_date.month, value_date.year)
-                expected_value = float(expected.discount(qdate, expected.allowsExtrapolation()))
-                actual_value = float(actual.discount(qdate, actual.allowsExtrapolation()))
+            extrapolate = bool(expected.allowsExtrapolation())
+            for qdate in probe_dates:
+                expected_value = float(expected.discount(qdate, extrapolate))
+                actual_value = float(actual.discount(qdate, extrapolate))
                 if not isclose(actual_value, expected_value, rel_tol=1e-13, abs_tol=1e-14):
                     raise ValueError(f"conditional {role} sampled values differ from source recipe: {key}")
 

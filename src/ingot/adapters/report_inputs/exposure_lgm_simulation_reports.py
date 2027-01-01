@@ -64,8 +64,23 @@ def _pydate(value: ql.Date) -> date:
     return date(value.year(), value.month(), value.dayOfMonth())
 
 
+def _aggregation_periods(name, dates):
+    index = make_index(name)
+    rows = []
+    for day in dates:
+        fixing = index.fixingCalendar().adjust(ql.Date.from_date(day), ql.Following)
+        if not index.isValidFixingDate(fixing):
+            raise ValueError(f"configured aggregation index has nonstandard fixing date {name}")
+        value_date = index.valueDate(fixing)
+        maturity = index.maturityDate(value_date)
+        accrual = index.dayCounter().yearFraction(value_date, maturity)
+        rows.append((day, _pydate(value_date), _pydate(maturity), accrual))
+    return tuple(rows)
+
+
 def bind_lgm_aggregation_values(market, raw: bytes, valuation_dates, *,
-                                max_cells: int | None = None) -> AggregationScenarioReportValues:
+                                max_cells: int | None = None,
+                                _periods=_aggregation_periods) -> AggregationScenarioReportValues:
     paths = market.paths
     dates = tuple(valuation_dates)
     date_index = {day: index for index, day in enumerate(paths.grid.calendar_dates)}
@@ -85,16 +100,7 @@ def bind_lgm_aggregation_values(market, raw: bytes, valuation_dates, *,
     keys = []
     # ORE AggregationScenarioData keys have type/qualifier sorted ordering.
     for name in sorted(names):
-        index = make_index(name)
-        rows = []
-        for day in dates:
-            fixing = index.fixingCalendar().adjust(ql.Date.from_date(day), ql.Following)
-            if not index.isValidFixingDate(fixing):
-                raise ValueError(f"configured aggregation index has nonstandard fixing date {name}")
-            value_date = index.valueDate(fixing)
-            maturity = index.maturityDate(value_date)
-            accrual = index.dayCounter().yearFraction(value_date, maturity)
-            rows.append(market.forward_rate(name, day, _pydate(value_date), _pydate(maturity), accrual))
+        rows = [market.forward_rate(name, *period) for period in _periods(name, dates)]
         keys.append((0, name))
         values[name] = np.vstack(rows)
     for currency in selected_fx:

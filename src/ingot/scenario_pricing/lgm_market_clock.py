@@ -15,6 +15,8 @@ class LgmMarketClock:
         self.paths = paths
         self.spec = spec
         self._rows = {day: row for row, day in enumerate(paths.grid.calendar_dates)}
+        # Only pure clock/date pairs within this scenario view.
+        self._fractions: dict[tuple[str, date, date], float] = {}
         self._params = dict(spec.rate_params)
 
     @property
@@ -71,8 +73,13 @@ class LgmMarketClock:
         if maturity_date in self._rows:
             maturity = self.paths.grid.model_times[self._rows[maturity_date]]
         else:
-            maturity = time + year_fraction(
-                self.process_clock, valuation_date, maturity_date)
+            key = self.process_clock, valuation_date, maturity_date
+            fraction = self._fractions.get(key)
+            if fraction is None:
+                fraction = year_fraction(*key)
+                if len(self._fractions) < 8192:
+                    self._fractions[key] = fraction
+            maturity = time + fraction
         return row, time, maturity
 
 
