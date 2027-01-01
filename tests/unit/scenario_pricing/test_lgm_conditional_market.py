@@ -829,3 +829,19 @@ def test_detached_source_geometry_shares_recipes_not_parent_path_nodes():
     different, _, _ = _market_with_moving_grid(grid)
     with pytest.raises(ValueError, match="exact source market geometry"):
         different._moving_curve.reuse_source_geometry(parent_geometry)
+
+
+def test_batched_moving_tenors_preserve_per_tenor_values_across_clocks():
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                            sha256(b"batched-tenors").hexdigest())
+    market, _, _ = _market_with_moving_grid(grid)
+    for code in ("EUR", "USD"):
+        for row in (1, 2):
+            nodes = market.moving_curve_discount_nodes(code, DATES[row])
+            terms = market._moving_curve._node_recipe(
+                market.discount_curves[code], row, DATES[row], PROCESS_TIMES[row], False)
+            state = market.paths.rate_states[code][row]
+            reference = np.column_stack([np.ones(len(state))] + [
+                ratio * np.exp(-delta * state - drift) for ratio, delta, drift in terms
+            ])
+            np.testing.assert_array_equal(nodes, grid.apply_moving_discount_floor(reference))

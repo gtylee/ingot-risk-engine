@@ -1,10 +1,9 @@
 """Deterministic LGM loading and centered Hull–White coordinate identities."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from math import exp, isfinite
-
-import numpy as np
 
 from .gaussian_integrals import exponential_moment
 from .lgm import LGM1F, LGMParams
@@ -13,7 +12,7 @@ from .lgm import LGM1F, LGMParams
 def piecewise_value(knots: tuple[float, ...], values: tuple[float, ...], time: float) -> float:
     if not isfinite(time) or time < 0:
         raise ValueError("model time must be finite and non-negative")
-    return values[int(np.searchsorted(knots, time, side="right"))]
+    return values[bisect_right(knots, time)]
 
 
 def effective_alpha(params: LGMParams, time: float) -> float:

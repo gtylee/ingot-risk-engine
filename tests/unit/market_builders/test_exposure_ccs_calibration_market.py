@@ -734,3 +734,66 @@ def test_inccy_fallback_and_explicit_discount_by_both_market_assemblies(assembly
     assert full.roles["pricing"].discount_curves["EUR"].discount(day) == pytest.approx(expected, rel=1e-12)
     assert full.ccs_calibration_market is not None
     assert full.ccs_calibration_market.curve_objects[reference].discount(day) == pytest.approx(expected, rel=1e-12)
+
+
+def test_basis_pillar_owns_selected_histories_and_restores_on_failure(assembly, tmp_path, monkeypatch):
+    from ingot.adapters.market_inputs import exposure_ccs_yield_cross_currency_basis as basis
+    from ingot.adapters.ore_fixing_selection import select_fixing_source
+    from ingot.market_builders.helper_fixings import index_history
+
+    market = assembly.ccs_calibration_market
+    path = tmp_path / "fixings.txt"
+    asof = assembly.asof
+    today = ql.Date.from_date(asof)
+    source = f"{asof} EUR-EURIBOR-3M 0.02000\n{asof} GBP-LIBOR-3M 0.01500\n"
+    path.write_text(source)
+    flat, spread = (basis._term_index(name, ql.YieldTermStructureHandle())
+                    for name in ("EUR-EURIBOR-3M", "GBP-LIBOR-3M"))
+    reference = "Yield/GBP/GBP-IN-EUR"
+
+    def build(cutoff):
+        selection = select_fixing_source(path, asof=asof, imply_today=True, cutoff=cutoff)
+        return build_ccs_source_yield_curve(
+            reference=reference, asof=asof,
+            curve_config_file=assembly.source_files["curveConfigFile"],
+            conventions_file=assembly.source_files["conventionsFile"],
+            market_file=assembly.source_files["marketDataFile"],
+            available_curves={k: v for k, v in market.curve_objects.items() if k != reference},
+            selected_spots=market.fx_spots, fixing_selection=selection,
+        ).pillars
+
+    solve = basis.solve_monotone_discount_pillar
+    trials = []
+    def observed(**kwargs):
+        trials.append((tuple(flat.timeSeries().values()), tuple(spread.timeSeries().values())))
+        return solve(**kwargs)
+
+    with index_history(flat, {today: .11}), index_history(spread, {today: .22}):
+        monkeypatch.setattr(basis, "solve_monotone_discount_pillar", observed)
+        first = build(asof)
+        assert trials and set(trials) == {((.02,), (.015,))}
+        trials.clear()
+        other = build(None)
+        assert trials and set(trials) == {((), ())}
+        assert first != other
+        assert build(asof) == first
+        assert flat.timeSeries()[today] == .11 and spread.timeSeries()[today] == .22
+
+        def interrupt(**kwargs):
+            assert flat.timeSeries()[today] == .02 and spread.timeSeries()[today] == .015
+            raise RuntimeError("interrupted pillar")
+
+        monkeypatch.setattr(basis, "solve_monotone_discount_pillar", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted pillar"):
+            build(asof)
+        assert flat.timeSeries()[today] == .11 and spread.timeSeries()[today] == .22
+
+        def mutate(**kwargs):
+            result = solve(**kwargs)
+            path.write_text(source + "# changed during solve\n")
+            return result
+
+        monkeypatch.setattr(basis, "solve_monotone_discount_pillar", mutate)
+        with pytest.raises(UnsupportedInputError, match="fixing source changed"):
+            build(asof)
+        assert flat.timeSeries()[today] == .11 and spread.timeSeries()[today] == .22

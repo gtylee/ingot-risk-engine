@@ -209,10 +209,17 @@ class MovingLgmCurveGrid:
         else:
             self._recipes.move_to_end(key)
         state = self.paths.rate_states[binding.currency][row]
-        nodes = [np.ones(len(self.paths.path_ids), dtype=float)]
-        nodes.extend(np.asarray(ratio * np.exp(-delta * state - drift), dtype=float)
-                     for ratio, delta, drift in recipe)
-        values = grid.apply_moving_discount_floor(np.column_stack(nodes))
+        # Evaluate the same expression in contiguous path rows. No
+        # reduction over paths or tenors, and no path data in the recipe.
+        ratio, delta, drift = np.asarray(recipe, dtype=float).T
+        nodes = np.empty((1 + len(recipe), len(state)), dtype=float)
+        nodes[0] = 1.0
+        body = nodes[1:]
+        np.multiply(-delta[:, None], state, out=body)
+        body -= drift[:, None]
+        np.exp(body, out=body)
+        body *= ratio[:, None]
+        values = grid.apply_moving_discount_floor(np.ascontiguousarray(nodes.T))
         if not np.isfinite(values).all() or np.any(values <= 0.0):
             raise ValueError(f"moving scenario curve has invalid tenor discounts: {binding.reference}")
         # The interpolation clock is the target curve's own day counter,

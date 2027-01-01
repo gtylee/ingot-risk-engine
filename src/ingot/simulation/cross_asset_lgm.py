@@ -17,7 +17,7 @@ import numpy as np
 
 from .cross_asset_equity import EquityLgmFactor
 from .cross_asset_fx_variance import FxVarianceCoefficients, cross_asset_fx_variance_coefficients
-from .gaussian_integrals import psd_factor
+from .gaussian_integrals import gauss_legendre_rule, psd_factor
 from .lgm import LGM1F, LGMParams
 from .lgm_coordinates import effective_alpha
 
@@ -170,13 +170,23 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
         eq_currency = spec.currencies.index(equity.currency)
         eq_measure_drift = 0.0
 
-    nodes, weights = np.polynomial.legendre.leggauss(64)
+    nodes, weights = gauss_legendre_rule(64)
     edges = cross_asset_time_segments(spec, start, end)
     for left, right in zip(edges, edges[1:]):
         midpoint, half = 0.5 * (left + right), 0.5 * (right - left)
         points, ws = midpoint + half * nodes, half * weights
         alpha = np.asarray([effective_alpha(value, midpoint) for value in params])
-        h = np.asarray([[model.H(float(t)) for t in points] for model in models])
+        # H depends on reversion and the coordinate transform, not alpha.
+        # Share its samples only within this exact integration segment.
+        samples = {}
+        rows = []
+        for model in models:
+            p = model.params
+            key = (p.kappa_times, p.kappa_values, p.shift, p.scaling)
+            if key not in samples:
+                samples[key] = [model.H(float(t)) for t in points]
+            rows.append(samples[key])
+        h = np.asarray(rows)
         sigma = np.asarray([factor.sigma_values[
             int(np.searchsorted(factor.sigma_times, midpoint, side="right"))]
             for factor in spec.fx_factors])
@@ -203,13 +213,14 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
         alpha_products += np.outer(alpha, alpha) * width
         for i in range(n_rates):
             int_h2[i] += float(np.dot(ws, h[i] * h[i])) * alpha[i] ** 2
-            int_h_self[i] += float(np.dot(ws, h[i])) * alpha[i] ** 2
+            integral_h = float(np.dot(ws, h[i]))
+            int_h_self[i] += integral_h * alpha[i] ** 2
             for k in range(n_rates):
                 int_h_pair[i, k] += float(np.dot(ws, h[i] * h[k])) * alpha[i] * alpha[k]
-                int_h_rate_pair[i, k] += float(np.dot(ws, h[i])) * alpha[i] * alpha[k]
+                int_h_rate_pair[i, k] += integral_h * alpha[i] * alpha[k]
             for j in range(n_fx):
                 int_rate_sigma[i, j] += alpha[i] * sigma[j] * width
-                int_h_rate_sigma[i, j] += float(np.dot(ws, h[i])) * alpha[i] * sigma[j]
+                int_h_rate_sigma[i, j] += integral_h * alpha[i] * sigma[j]
         int_sigma2 += sigma * sigma * width
 
     # Match ORE's exact IR variance identities and preserve its factor prefix.

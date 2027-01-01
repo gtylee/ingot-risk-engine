@@ -475,3 +475,21 @@ def test_source_forward_slabs_retain_global_fingerprint_and_exact_bits():
         assert paths.model_spec_fingerprint == full.scenarios.model_spec_fingerprint
         start = stop
     assert start == 7
+
+
+def test_grid_curve_lookup_preserves_first_tolerant_match_and_rejects_off_grid():
+    source = load_ore_exposure_model(_SOURCE)
+    market, curves = _market(source)
+    reference = source.model_discount_references[0][1]
+    times = (0., 3e-13, 6e-13, 1.)
+    grid = replace(source.grid, calendar_dates=source.grid.calendar_dates[:4], model_times=times)
+    source = replace(source, grid=grid, stream=replace(source.stream, model_times=times))
+    view = _GridCurveView(reference, curves[reference], source, market.object_provenance[reference])
+    # The old ordered scan selected the earliest match, even before an exact hit.
+    assert view._index(times[2]) == 0
+    assert view._index(1e-12) == 0
+    assert view._index(1.2e-12) == 1
+    assert view._index(1. - 5e-13) == view._index(1. + 5e-13) == 3
+    for time in (-2e-12, .5, 1. + 2e-12, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="configured ORE event dates"):
+            view.discount(time)

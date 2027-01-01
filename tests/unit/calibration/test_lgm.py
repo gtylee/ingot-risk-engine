@@ -562,3 +562,15 @@ def test_zero_vol_payer_receiver_parity_on_regular_and_adjusted_euribor_periods(
         assert abs(actual-analytic)<=1e-12
         prices[payer]=actual
     assert abs((prices[True]-prices[False])-atm.annuity*(atm.projection_forward-strike))<=1e-12
+
+
+def test_pro_rata_objective_retains_mixed_sign_term_order_for_each_trial():
+    from ingot.calibration.lgm.pro_rata import _exercise_objective, _ProRataPricingTerms
+
+    terms = _ProRataPricingTerms(1., (.03, .07, .5, .6), (1.e10, .01, -1.e10, -2.), .1, True)
+    for zeta in (0., 1.e-8, .012, 1.e-8):
+        objective = _exercise_objective(terms, zeta)
+        for state in (-1., -.001, 0., .001, .5):
+            reference = sum(c * exp(-h * state - .5 * h * h * zeta)
+                            for c, h in zip(terms.coefficients, terms.loadings)) - terms.constant
+            assert objective(state) == reference

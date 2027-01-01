@@ -84,11 +84,15 @@ def _alpha_zeta(expiry: float, alpha_times: tuple[float, ...],
 def _exercise_objective(
     terms: _ProRataPricingTerms, zeta: float,
 ) -> Callable[[float], float]:
-    coefficients, loadings, constant = terms.coefficients, terms.loadings, terms.constant
+    # Only the state changes during the root search. Keep multiplication
+    # and summation in their original order, including mixed-sign coupons.
+    terms_at_zeta = tuple((c, -h, 0.5 * h * h * zeta)
+                          for c, h in zip(terms.coefficients, terms.loadings))
+    constant = terms.constant
 
     def signed_swap(state: float) -> float:
-        return sum(c * exp(-h * state - 0.5 * h * h * zeta)
-                   for c, h in zip(coefficients, loadings)) - constant
+        return sum(c * exp(negative_h * state - drift)
+                   for c, negative_h, drift in terms_at_zeta) - constant
 
     return signed_swap
 
