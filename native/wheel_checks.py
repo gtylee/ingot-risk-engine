@@ -31,6 +31,13 @@ def test_real_bits(dtype):
         expected = "".join(f"2,{2*i+1},{j},{fmt(v)}\n" for i, row in enumerate(a)
                            for j, v in enumerate(row.tolist())).encode()
         assert convert(a, b"2,", labels) == expected
+        if dtype == np.float32:
+            sparse = "".join(f"2,{2*i+1},{j},{v:.9g}\n" for i, row in enumerate(a)
+                             for j, v in enumerate(row.tolist()) if v != 0.)
+            assert native.sparse_cube(a, b"2,", labels) == sparse.encode()
+            net = "".join(f"2,{2*i+1},1,{fmt(v)}\n" for i, v in enumerate(a[:, 0].tolist()))
+            suffixes = tuple(label + b"1," for label in labels)
+            assert native.net_cube(a[:, :1].copy(), b"2,", suffixes) == net.encode()
 
 
 @pytest.mark.parametrize("func,dtype", [(native.scenario, np.float64), (native.signed_cube, np.float32)])
@@ -73,3 +80,39 @@ def test_streams(monkeypatch):
     assert b"1,2057,0," in gzip.decompress(expected[0])
     assert prefix.encode() in expected[1] and b"1,0,-0.0313\n" in expected[1]
     assert streams("native") == streams("auto") == expected
+
+
+@pytest.mark.parametrize("width", [1, 2, 4])
+def test_sparse_net_boundaries(width, monkeypatch):
+    from ingot.reports.ore_cube import _report_lines, _serialized_lines
+    from ingot.reports.paired_rows import cube_chunks
+
+    ids, dates, paths = ('A,"β\nC', "z"), ("t0", "t1", "t2"), tuple(range(2051))
+    values = np.zeros((2, len(paths), 3), dtype="f")
+    values[0, :, 0] = -0.
+    values[1, -4:, 2] = [.03125, -.03125, -0., 1e-15]
+    closeout = -values if width > 1 else None
+    flows = np.stack((abs(values), -abs(values)), axis=-1) if width == 4 else None
+
+    def output(mode):
+        monkeypatch.setenv("INGOT_REPORT_FORMATTER", mode)
+        sparse = cube_chunks("sparse_cube", _serialized_lines, ids, dates, paths, values,
+                             "<Simulation/>", closeout, paired_flows=flows)
+        net = cube_chunks("net_cube", _report_lines, ids, ("", ""), values, dates, paths,
+                          future_depth_by_id={"z": 1}, format_mark=native_fixed_four)
+        return b"".join(sparse), b"".join(net)
+
+    sparse, net = output("python")
+    assert b"0,0,0,0,-0\n" in sparse and b"1,2,2049," not in sparse
+    assert b"1,2,2048,0,-0.03125\n" in sparse and b"2049,1,-0.0313\n" in net
+    assert output("native") == (sparse, net)
+
+
+@pytest.mark.parametrize("convert,width", [(native.net_cube, 1), (native.sparse_cube, 2)])
+def test_extra_blocks_require_finite_float32(convert, width):
+    for invalid in (np.nan, -np.inf, np.inf):
+        with pytest.raises(ValueError, match="non-finite"):
+            convert(np.full((1, width), invalid, dtype="f"), b"", (b"",))
+    for invalid in (np.zeros((1, 3), dtype="f"), np.zeros((1, width), dtype="d")):
+        with pytest.raises(ValueError):
+            convert(invalid, b"", (b"",))

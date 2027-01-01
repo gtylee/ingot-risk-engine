@@ -15,16 +15,22 @@ namespace {
 static_assert(sizeof(float) == 4 && sizeof(double) == 8 &&
               std::numeric_limits<float>::is_iec559 && std::numeric_limits<double>::is_iec559);
 
+enum class Mode { Scenario, Signed, Net, Sparse };
+
 struct Matrix {
     Py_buffer b{};
     ~Matrix() { if (b.obj) PyBuffer_Release(&b); }
 
-    bool read(PyObject* object, bool cube) {
+    bool read(PyObject* object, Mode mode) {
         if (PyObject_GetBuffer(object, &b, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT)) return false;
+        const bool cube = mode != Mode::Scenario;
         const Py_ssize_t item = cube ? 4 : 8;
         if (b.ndim != 2 || !b.shape || !b.format || std::strcmp(b.format, cube ? "f" : "d")
             || b.itemsize != item || b.shape[0] <= 0 || b.shape[1] <= 0
-            || (cube && b.shape[1] != 4) || b.len <= 0 || !b.buf
+            || (mode == Mode::Signed && b.shape[1] != 4)
+            || (mode == Mode::Net && b.shape[1] != 1)
+            || (mode == Mode::Sparse && b.shape[1] != 1 && b.shape[1] != 2 && b.shape[1] != 4)
+            || b.len <= 0 || !b.buf
             || b.len % item || b.len / item % b.shape[1]
             || b.len / item / b.shape[1] != b.shape[0]) {
             PyErr_SetString(PyExc_ValueError, "invalid native report matrix");
@@ -55,12 +61,12 @@ char* fixed_four(char* p, double v) {
     return p;
 }
 
-PyObject* render(PyObject* args, bool cube) {
+PyObject* render(PyObject* args, Mode mode) {
     PyObject *input, *prefix, *samples;
     if (!PyArg_ParseTuple(args, "OO!O!", &input, &PyBytes_Type, &prefix, &PyTuple_Type, &samples))
         return nullptr;
     Matrix m;
-    if (!m.read(input, cube)) return nullptr;
+    if (!m.read(input, mode)) return nullptr;
     const auto rows = m.b.shape[0], cols = m.b.shape[1];
     if (PyTuple_GET_SIZE(samples) != rows) {
         PyErr_SetString(PyExc_ValueError, "sample count does not match rows");
@@ -86,14 +92,8 @@ PyObject* render(PyObject* args, bool cube) {
     for (Py_ssize_t i = 0; i < rows; ++i) {
         auto* sample = PyTuple_GET_ITEM(samples, i);
         for (Py_ssize_t j = 0; j < cols; ++j) {
-            std::memcpy(p, PyBytes_AS_STRING(prefix), size);
-            p += size;
-            std::memcpy(p, PyBytes_AS_STRING(sample), PyBytes_GET_SIZE(sample));
-            p += PyBytes_GET_SIZE(sample);
-            p = std::to_chars(p, p + 20, j).ptr;
-            *p++ = ',';
             double value;
-            if (cube) {
+            if (mode != Mode::Scenario) {
                 float f;
                 std::memcpy(&f, src, sizeof(f));
                 value = f;
@@ -106,10 +106,21 @@ PyObject* render(PyObject* args, bool cube) {
                 PyErr_SetString(PyExc_ValueError, "non-finite report value");
                 return nullptr;
             }
-            if (cube) {
+            if (mode == Mode::Sparse && value == 0.) continue;
+            std::memcpy(p, PyBytes_AS_STRING(prefix), size);
+            p += size;
+            std::memcpy(p, PyBytes_AS_STRING(sample), PyBytes_GET_SIZE(sample));
+            p += PyBytes_GET_SIZE(sample);
+            // Net rows carry the agreement-specific depth in the sample suffix.
+            if (mode != Mode::Net) {
+                p = std::to_chars(p, p + 20, j).ptr;
+                *p++ = ',';
+            }
+            if (mode == Mode::Signed || mode == Mode::Net) {
                 p = fixed_four(p, value);
             } else {
-                const auto r = std::to_chars(p, p + 32, value, std::chars_format::general, 17);
+                const auto r = std::to_chars(p, p + 32, value, std::chars_format::general,
+                                             mode == Mode::Sparse ? 9 : 17);
                 p = r.ec == std::errc{} ? r.ptr : nullptr;
             }
             if (!p) {
@@ -125,9 +136,13 @@ PyObject* render(PyObject* args, bool cube) {
     return bytes;
 }
 
-PyObject* scenario(PyObject*, PyObject* args) { return render(args, false); }
-PyObject* signed_cube(PyObject*, PyObject* args) { return render(args, true); }
+PyObject* scenario(PyObject*, PyObject* args) { return render(args, Mode::Scenario); }
+PyObject* signed_cube(PyObject*, PyObject* args) { return render(args, Mode::Signed); }
+PyObject* net_cube(PyObject*, PyObject* args) { return render(args, Mode::Net); }
+PyObject* sparse_cube(PyObject*, PyObject* args) { return render(args, Mode::Sparse); }
 PyMethodDef methods[] = {
+    {"net_cube", net_cube, METH_VARARGS, "Render one binary32 net exposure block."},
+    {"sparse_cube", sparse_cube, METH_VARARGS, "Render nonzero binary32 depths in sample order."},
     {"scenario", scenario, METH_VARARGS, "Render one binary64 scenario block."},
     {"signed_cube", signed_cube, METH_VARARGS, "Render one four-depth binary32 block."},
     {nullptr, nullptr, 0, nullptr}

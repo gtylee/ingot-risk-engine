@@ -30,10 +30,12 @@ and clean wheel and sdist checks.
 ## Optional native report formatting
 
 The base `ingot` wheel is pure Python. A separate `ingot-report-native` wheel
-accelerates two streamed outputs, aggregation scenario values in 17 significant
-digits and paired four-depth binary32 raw cubes with signed cashflows and
-ORE half-away rounding. Other outputs and wider input types keep their Python
-writers. Python still owns report admission, labels, CSV quoting, headers,
+accelerates aggregation scenario values in 17 significant digits and paired
+four-depth binary32 raw cubes with signed cashflows and ORE half-away rounding.
+Version 0.1.1 also formats binary32 sparse cubes (nine significant digits,
+omitting both signs of zero after time zero) and collateral net cubes with
+ORE rounding. With the original ABI 1 wheel these two streams still use Python.
+Double-precision sparse cubes always use Python. Python still owns report admission, labels, CSV quoting, headers,
 gzip, hashing and publication.
 
 To try the extension from this checkout in a virtual environment with a C++17

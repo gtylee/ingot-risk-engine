@@ -51,3 +51,26 @@ def paired_blocks(prefixes, dates, paths, values, closeout, future_cashflow_dept
                                f"{lead}2,{positive}\n{lead}3,{negative}\n")
 
     yield from rows() if writer else text_chunks(rows())
+
+
+def cube_chunks(method, rows, *args, **kwargs):
+    """Keep Python header and t0 rows. Older ABI-1 wheels lack these optional methods."""
+    writer = getattr(block_writer(), method, None) if method else None
+    lines = rows(*args, **kwargs, writer=writer)
+    if writer is None:
+        yield from text_chunks(lines)
+    else:
+        for part in lines:
+            yield part.encode() if isinstance(part, str) else part
+
+
+def sparse_block(writer, prefix, samples, values, closeout, flows, i, start, d):
+    stop = start + len(values)
+    depths = 4 if flows is not None else 2 if closeout is not None else 1
+    block = np.empty((len(values), depths), dtype=np.float32)
+    block[:, 0] = values
+    if closeout is not None:
+        block[:, 1] = closeout[i, start:stop, d]
+    if flows is not None:
+        block[:, 2:] = flows[i, start:stop, d]
+    return writer(block, prefix.encode(), samples[start:stop])

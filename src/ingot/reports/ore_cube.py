@@ -11,7 +11,7 @@ from ingot.exposure.kernels import DiscountedMarkCube, NettingAssignments, Trade
 from ingot.exposure.native_paired_closeout import NativeRawCloseoutCube
 from ingot.reports.chunks import ReportChunks, text_chunks
 from ingot.reports.schema import native_fixed_four
-from ingot.reports.paired_rows import paired_blocks
+from ingot.reports.paired_rows import cube_chunks, paired_blocks, sparse_block
 
 
 _PATH_ROW_BLOCK = 2048
@@ -52,23 +52,27 @@ def _ore_fixed_mark_positive_zero(value):
 
 
 def _report_lines(ids, labels, matrix, dates, paths, *, future_depth_by_id=None, format_mark=None,
-                  future_cashflow_depths=None):
+                  future_cashflow_depths=None, writer=None):
     yield "#Id,NettingSet,DateIndex,Date,Sample,Depth,Value\n"
     prefixes = tuple(_quoted_prefix(identifier, label)
                      for identifier, label in zip(ids, labels, strict=True))
     for i, prefix in enumerate(prefixes):
         value = matrix[i][0, 0]
         yield f"{prefix}0,{dates[0]},0,0,{format_mark(value) if format_mark else f'{value:.4f}'}\n"
-    # The sample axis is already validated contiguous. Preformat invariant
-    # suffixes once per path, not once per trade/date. Each row conversion
-    # allocates at most one bounded block of Python float scalars.
+    # Active and inactive agreements can carry different future depths.
     suffixes = tuple(f"{path + 1},0," for path in paths)
     for i, prefix in enumerate(prefixes):
+        depth = (future_depth_by_id or {}).get(ids[i], 0)
+        if writer:
+            samples = tuple(f"{path + 1},{depth},".encode() for path in paths)
         for d, day in enumerate(dates[1:], 1):
             dated_prefix = f"{prefix}{d},{day},"
-            depth=(future_depth_by_id or {}).get(ids[i],0)
             for start in range(0, len(paths), _PATH_ROW_BLOCK):
                 stop = min(start + _PATH_ROW_BLOCK, len(paths))
+                if writer:
+                    block = np.ascontiguousarray(matrix[i][start:stop, d, None])
+                    yield writer(block, dated_prefix.encode(), samples[start:stop])
+                    continue
                 block = matrix[i][start:stop, d].tolist()
                 for path, (suffix, value) in enumerate(
                     zip(suffixes[start:stop], block, strict=True), start,
@@ -226,9 +230,9 @@ def stream_ore_net_cube_with_collateral(cube: DiscountedMarkCube,
     depth = ({key: (1 if key in active_exposures else 0) for key in nets}
              if closeout_depth else None)
     format_mark = native_fixed_four if native_ties else None
-    return ReportChunks(lambda: text_chunks(_report_lines(
-        nets, ("",) * len(nets), rows, dates, paths,
-        future_depth_by_id=depth, format_mark=format_mark)))
+    return ReportChunks(lambda: cube_chunks(
+        "net_cube" if native_ties else None, _report_lines, nets, ("",) * len(nets), rows, dates, paths,
+        future_depth_by_id=depth, format_mark=format_mark))
 
 
 def render_ore_cube_reports(cube: DiscountedMarkCube,
@@ -239,7 +243,8 @@ def render_ore_cube_reports(cube: DiscountedMarkCube,
 
 
 def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeout=None, *,
-                      double_precision=False, paired_flows=None):
+                      double_precision=False, paired_flows=None, writer=None):
+    samples = tuple(f"{path},".encode() for path in paths) if writer else ()
     precision = ".17g" if double_precision else ".9g"
     yield "\n".join((
         f"# asof       : {dates[0]}",
@@ -259,6 +264,9 @@ def _serialized_lines(ids, dates, paths, values, scenario_generator_xml, closeou
             prefix = f"{i},{d},"
             for start in range(0, len(paths), _PATH_ROW_BLOCK):
                 block = values[i, start:start + _PATH_ROW_BLOCK, d]
+                if writer:
+                    yield sparse_block(writer, prefix, samples, block, closeout, paired_flows, i, start, d)
+                    continue
                 if closeout is not None:
                     paired = closeout[i, start:start + _PATH_ROW_BLOCK, d]
                     nonzero = (block != 0) | (paired != 0)
@@ -318,9 +326,10 @@ def stream_ore_serialized_cube(cube: DiscountedMarkCube, *,
             or not np.isfinite(paired_flow_depths).all() or np.any(paired_flow_depths[:, :, 0, :] != 0)
             or np.any(paired_flow_depths[..., 0] < 0) or np.any(paired_flow_depths[..., 1] > 0)):
         raise ValueError("paired ORE sparse flows must be immutable signed float32 on matching axes")
-    return ReportChunks(lambda: text_chunks(_serialized_lines(
-        ids, dates, paths, values, scenario_generator_xml, closeout, double_precision=double_precision,
-        paired_flows=paired_flow_depths)))
+    # All single-precision inputs were checked for exact binary32 storage above.
+    return ReportChunks(lambda: cube_chunks(
+        None if double_precision else "sparse_cube", _serialized_lines, ids, dates, paths, values,
+        scenario_generator_xml, closeout, double_precision=double_precision, paired_flows=paired_flow_depths))
 
 
 def render_ore_serialized_cube(cube: DiscountedMarkCube, *, scenario_generator_xml: str) -> str:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ingot-report-native"
-version = "0.1.0"
+version = "0.1.1"
 description = "Optional CPython block formatters for Ingot reports"
 requires-python = ">=3.11"
 license = "BSD-3-Clause"
