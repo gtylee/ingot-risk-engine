@@ -876,3 +876,29 @@ def test_fx_index_row_reuse_separates_spot_settlement_orientation_and_reset():
         values = np.full(len(market.paths.path_ids), amount)
         assert (market.cashflow_mark("USD", amount, day, pay).tobytes()
                 == market.cashflow_mark("USD", values, day, pay).tobytes())
+
+
+def test_sequential_node_reads_bound_only_path_matrices_and_restore_after_failure():
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                             sha256(b"sequential-node-read").hexdigest())
+    market, _, _ = _market_with_moving_grid(grid)
+    moving = market._moving_curve
+    queries = (("EUR", DATES[1], DATES[3]), ("USD", DATES[2], DATES[3]))
+    expected = [market.conditional_bond(*query).tobytes() for query in queries]
+    recipes = dict(moving._recipes)
+    size = 2 * len(market.paths.path_ids) * (len(grid.tenors) + 1) * 8
+    assert moving._cache_bytes == 2 * size
+    with pytest.raises(RuntimeError, match="stop"):
+        with moving.sequential_node_reads():
+            assert not moving._cache and moving._cache_bytes == 0
+            for i in (0, 1, 0):
+                assert market.conditional_bond(*queries[i]).tobytes() == expected[i]
+                assert len(moving._cache) == 1 and moving._cache_bytes == size
+                first = next(iter(moving._cache.values()))
+                assert market.conditional_bond(*queries[i]).tobytes() == expected[i]
+                assert next(iter(moving._cache.values())) is first
+            raise RuntimeError("stop")
+    assert not moving._cache and moving._cache_bytes == 0
+    assert dict(moving._recipes) == recipes
+    assert [market.conditional_bond(*query).tobytes() for query in queries] == expected
+    assert moving._cache_bytes == 2 * size

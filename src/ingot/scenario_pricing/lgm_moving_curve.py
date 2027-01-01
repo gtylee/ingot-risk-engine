@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import date
 from dataclasses import dataclass
 from math import isfinite
@@ -80,9 +81,24 @@ class MovingLgmCurveGrid:
         self._tenor_dates: dict[int, tuple[date, ...]] = {}
         self._interpolation_geometry: dict[int, MovingDiscountGeometry] = {}
         self._cache_bytes = 0
+        self._sequential = False
         # Coefficients depend on curve/role, exact row and model, not paths.
         # Keep them even if a larger path vector must be evicted.
         self._recipes: OrderedDict[tuple[str, int, int, bool], bytes] = OrderedDict()
+
+    @contextmanager
+    def sequential_node_reads(self):
+        """Finish a slab with adjacent node reuse, retaining source recipes only."""
+        previous = self._sequential
+        self._cache.clear()
+        self._cache_bytes = 0
+        self._sequential = True
+        try:
+            yield
+        finally:
+            self._cache.clear()
+            self._cache_bytes = 0
+            self._sequential = previous
 
     def source_geometry(self) -> MovingLgmSourceGeometry:
         """Export only immutable binding identities and path-independent recipes."""
@@ -246,7 +262,8 @@ class MovingLgmCurveGrid:
         entry = values, geometry.prepare(values)
         entry_bytes = values.nbytes + entry[1].log_discounts.nbytes
         if entry_bytes <= _NODE_CACHE_MAX_BYTES:
-            while self._cache and self._cache_bytes + entry_bytes > _NODE_CACHE_MAX_BYTES:
+            while self._cache and (self._sequential or
+                                   self._cache_bytes + entry_bytes > _NODE_CACHE_MAX_BYTES):
                 _, (old_values, old_prepared) = self._cache.popitem(last=False)
                 self._cache_bytes -= old_values.nbytes + old_prepared.log_discounts.nbytes
             self._cache[key] = entry

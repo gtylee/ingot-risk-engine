@@ -191,8 +191,11 @@ def build_compact_paired_population(assembly, contract, policy, paired, raw, *, 
             signed = build_ccs_mpor_flow_depths(assembly, run, book, child)
             flow_values[:, start:stop] = signed.bind(child)
             del values, child, signed
-        factors = bind_lgm_aggregation_values(
-            market, raw, dates[1:], max_cells=1_000_000, _periods=periods)
+        # The last consumer scans each index by date. Reuse the two bond
+        # lookups of a forward without retaining every earlier path matrix.
+        with market._moving_curve.sequential_node_reads():
+            factors = bind_lgm_aggregation_values(
+                market, raw, dates[1:], max_cells=1_000_000, _periods=periods)
         if keys is None:
             keys = factors.keys
         if (factors.keys != keys or keys != expected_keys or factors.path_ids != paths.path_ids
