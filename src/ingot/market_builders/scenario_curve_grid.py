@@ -1,7 +1,8 @@
 """Sample a selected source curve onto a configured scenario market grid."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from bisect import bisect_right
+from dataclasses import dataclass, field
 from datetime import date
 from hashlib import sha256
 
@@ -23,21 +24,54 @@ class MovingDiscountGeometry:
     asof: date
     day_counter: ql.DayCounter
     times: np.ndarray
+    _weights: dict[tuple[date, date, bool], tuple[int, int, float]] | None = field(default=None, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         times = np.array(self.times, dtype=float, copy=True)
         if (times.ndim != 1 or len(times) < 2 or times[0] != 0.0
                 or not np.isfinite(times).all() or np.any(np.diff(times) <= 0.0)):
             raise ValueError("moving curve tenor coordinates must strictly increase")
-        times.setflags(write=False)
-        object.__setattr__(self, "times", times)
+        object.__setattr__(self, "times", np.frombuffer(times.tobytes(), dtype=float))
+        # Cache only immutable calendar-independent day counts, never dates
+        # from mutable Business252 calendars or custom counters.
+        if type(self.day_counter) is ql.DayCounter and self.day_counter.name() in (
+                "Actual/360", "Actual/365 (Fixed)", "Actual/Actual (ISDA)"):
+            object.__setattr__(self, "_weights", {})
+
+    def _bracket(self, valuation_date: date, maturity_date: date,
+                 allow_extrapolation: bool) -> tuple[int, int, float]:
+        if maturity_date < valuation_date or valuation_date < self.asof:
+            raise ValueError("moving curve maturity must not precede its valuation date")
+        key = (valuation_date, maturity_date, allow_extrapolation)
+        weights = self._weights
+        entry = None if weights is None else weights.get(key)
+        if entry is None:
+            times = self.times
+            target = float(self.day_counter.yearFraction(
+                ql.Date(valuation_date.day, valuation_date.month, valuation_date.year),
+                ql.Date(maturity_date.day, maturity_date.month, maturity_date.year)))
+            if not np.isfinite(target) or target < 0.0:
+                raise ValueError("moving curve tenor coordinates must strictly increase")
+            if target > times[-1] and not allow_extrapolation:
+                raise ValueError("moving curve maturity is beyond its configured tenor horizon")
+            if target >= times[-1]:
+                left, right = len(times) - 2, len(times) - 1
+            else:
+                right = bisect_right(times, target)
+                left = max(0, right - 1)
+            weight = (target - times[left]) / (times[right] - times[left])
+            if weights is not None and len(weights) < 2048:
+                weights[key] = left, right, weight
+        else:
+            left, right, weight = entry
+        return left, right, weight
 
     def prepare(self, node_discounts: np.ndarray) -> PreparedMovingDiscounts:
         """Validate and log immutable path nodes once, not on every lookup."""
         values = np.asarray(node_discounts, dtype=float)
         if (values.ndim != 2 or values.shape[1] != len(self.times)
                 or not np.isfinite(values).all() or np.any(values <= 0.0)
-                or not np.allclose(values[:, 0], 1.0, rtol=0.0, atol=1e-14)):
+                or np.any(np.abs(values[:, 0] - 1.0) > 1e-14)):
             raise ValueError("moving curve nodes must be a positive path-by-tenor discount matrix")
         logs = np.log(values)
         logs.setflags(write=False)
@@ -53,22 +87,8 @@ class PreparedMovingDiscounts:
 
     def discount(self, valuation_date: date, maturity_date: date, *,
                  allow_extrapolation: bool) -> np.ndarray:
-        if maturity_date < valuation_date or valuation_date < self.geometry.asof:
-            raise ValueError("moving curve maturity must not precede its valuation date")
-        times = self.geometry.times
-        target = float(self.geometry.day_counter.yearFraction(
-            ql.Date(valuation_date.day, valuation_date.month, valuation_date.year),
-            ql.Date(maturity_date.day, maturity_date.month, maturity_date.year)))
-        if not np.isfinite(target) or target < 0.0:
-            raise ValueError("moving curve tenor coordinates must strictly increase")
-        if target > times[-1] and not allow_extrapolation:
-            raise ValueError("moving curve maturity is beyond its configured tenor horizon")
-        if target >= times[-1]:
-            left, right = len(times) - 2, len(times) - 1
-        else:
-            right = int(np.searchsorted(times, target, side="right"))
-            left = max(0, right - 1)
-        weight = (target - times[left]) / (times[right] - times[left])
+        left, right, weight = self.geometry._bracket(
+            valuation_date, maturity_date, allow_extrapolation)
         log_discounts = self.log_discounts
         result = np.exp(log_discounts[:, left]
                         + weight * (log_discounts[:, right] - log_discounts[:, left]))

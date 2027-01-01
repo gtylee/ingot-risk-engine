@@ -82,7 +82,7 @@ class MovingLgmCurveGrid:
         self._cache_bytes = 0
         # Coefficients depend on curve/role, exact row and model, not paths.
         # Keep them even if a larger path vector must be evicted.
-        self._recipes: OrderedDict[tuple[str, int, int, bool], tuple[tuple[float, float, float], ...]] = OrderedDict()
+        self._recipes: OrderedDict[tuple[str, int, int, bool], bytes] = OrderedDict()
 
     def source_geometry(self) -> MovingLgmSourceGeometry:
         """Export only immutable binding identities and path-independent recipes."""
@@ -202,7 +202,10 @@ class MovingLgmCurveGrid:
             return cached
         recipe = self._recipes.get(key)
         if recipe is None:
-            recipe = self._node_recipe(binding, row, scenario_date, scenario_time, projection)
+            terms = self._node_recipe(binding, row, scenario_date, scenario_time, projection)
+            # This geometry is shared by exact sibling slabs. Pack coefficients
+            # once into immutable contiguous rows, retaining no scenario state.
+            recipe = np.asarray(terms, dtype=float).T.tobytes()
             self._recipes[key] = recipe
             if len(self._recipes) > _RECIPE_CACHE_CAPACITY:
                 self._recipes.popitem(last=False)
@@ -211,17 +214,17 @@ class MovingLgmCurveGrid:
         state = self.paths.rate_states[binding.currency][row]
         # Evaluate the same expression in contiguous path rows. No
         # reduction over paths or tenors, and no path data in the recipe.
-        ratio, delta, drift = np.asarray(recipe, dtype=float).T
-        nodes = np.empty((1 + len(recipe), len(state)), dtype=float)
+        ratio, delta, drift = np.frombuffer(recipe, dtype=float).reshape(3, -1)
+        nodes = np.empty((1 + len(ratio), len(state)), dtype=float)
         nodes[0] = 1.0
         body = nodes[1:]
         np.multiply(-delta[:, None], state, out=body)
         body -= drift[:, None]
         np.exp(body, out=body)
         body *= ratio[:, None]
-        values = grid.apply_moving_discount_floor(np.ascontiguousarray(nodes.T))
-        if not np.isfinite(values).all() or np.any(values <= 0.0):
-            raise ValueError(f"moving scenario curve has invalid tenor discounts: {binding.reference}")
+        # Preserve contiguous path columns for interpolation. The floor
+        # validates input and geometry.prepare checks the resulting discounts.
+        values = grid.apply_moving_discount_floor(nodes.T)
         # The interpolation clock is the target curve's own day counter,
         # not the generator clock used to create its moving node quotes.
         curve_key = id(binding.curve)

@@ -147,3 +147,23 @@ def test_prepared_moving_geometry_matches_scalar_formula_and_owns_log_nodes(day_
         prepared.discount(asof, date(2015,1,1), allow_extrapolation=True)
     with pytest.raises(ValueError, match="positive path-by-tenor"):
         geometry.prepare(np.array([[1., 0.2, 0., 0.4]]))
+
+
+def test_moving_geometry_shares_only_date_weights_and_respects_live_policy():
+    from ingot.market_builders.scenario_curve_grid import MovingDiscountGeometry
+
+    asof, horizon = date(2016, 2, 29), date(2018, 3, 1)
+    curve = ql.FlatForward(ql.Date.from_date(asof), 0.02, ql.Actual360())
+    geometry = MovingDiscountGeometry(asof, curve.dayCounter(), np.array([0., 1.]))
+    for node in (0.96, 0.98):
+        prepared = geometry.prepare(np.array([[1., node]]))
+        result = prepared.discount(asof, horizon, allow_extrapolation=True)
+        t = (horizon - asof).days / 360.
+        np.testing.assert_array_equal(result, np.exp(t * np.log([node])))
+        assert len(geometry._weights) == 1
+        with pytest.raises(ValueError, match="beyond"):
+            prepared.discount(asof, horizon, allow_extrapolation=False)
+    with pytest.raises(ValueError):
+        geometry.times.setflags(write=True)
+    other = ql.FlatForward(ql.Date.from_date(asof), 0.02, ql.Business252())
+    assert MovingDiscountGeometry(asof, other.dayCounter(), geometry.times)._weights is None

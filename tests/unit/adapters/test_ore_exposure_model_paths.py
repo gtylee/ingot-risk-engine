@@ -459,8 +459,15 @@ def test_source_forward_slabs_retain_global_fingerprint_and_exact_bits():
     source = replace(source, model=replace(source.model, process=process,
                      cross_asset=replace(source.model.cross_asset, process=process)),
                      stream=replace(source.stream, path_ids=tuple(range(7))))
-    market, _ = _market(source)
+    market, curves = _market(source)
     full = generate_ore_exposure_paths(source, market)
+    for currency, reference in source.model_discount_references:
+        model = LGM1F(dict(source.rate_params)[currency])
+        states = full.scenarios.rate_states[currency]
+        expected = np.vstack([model.numeraire(t, row, curves[reference])
+                              for t, row in zip(source.grid.model_times, states)])
+        expected /= expected[0].copy()
+        assert expected.tobytes() == full.scenarios.numeraires[currency].tobytes()
     population = None
     start = 0
     for child in iter_ore_exposure_path_slabs(source, market, path_batch_size=3):
