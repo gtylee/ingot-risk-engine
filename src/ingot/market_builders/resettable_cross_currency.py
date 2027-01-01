@@ -83,52 +83,96 @@ class ResettableBasisPillar:
 class _CouponValueTerms:
     amount: float
     accrual: float
-    payment_date: ql.Date
-    start_date: ql.Date
-    end_date: ql.Date
+    payment: int
+    start: int
+    end: int
 
 
 @dataclass(frozen=True, slots=True)
 class _ResettableValueTerms:
     reference: tuple[_CouponValueTerms, ...]
     reset: tuple[_CouponValueTerms, ...]
-    reference_start: ql.Date
-    reference_end: ql.Date
-
-
-def _coupon_value_terms(coupon) -> _CouponValueTerms:
-    return _CouponValueTerms(
-        float(coupon.amount()), float(coupon.accrualPeriod()), coupon.date(),
-        coupon.accrualStartDate(), coupon.accrualEndDate(),
-    )
+    dates: tuple[ql.Date, ...]
+    source_slots: tuple[int, ...]
+    target_slots: tuple[int, ...]
 
 
 def _prepare_value_terms(reference_coupons, reset_periods) -> _ResettableValueTerms:
-    reference = tuple(_coupon_value_terms(coupon) for coupon in reference_coupons)
-    reset = tuple(_coupon_value_terms(period.reset_coupon) for period in reset_periods)
+    # Intern aligned coupon, payment and FX-reset dates once per pillar.
+    # The slots describe the schedule, never a trial discount curve.
+    dates = {}
+
+    def slot(day):
+        return dates.setdefault(day.serialNumber(), (len(dates), day))[0]
+
+    def terms(coupon):
+        return _CouponValueTerms(
+            float(coupon.amount()), float(coupon.accrualPeriod()), slot(coupon.date()),
+            slot(coupon.accrualStartDate()), slot(coupon.accrualEndDate()))
+
+    reference = tuple(terms(coupon) for coupon in reference_coupons)
+    reset = tuple(terms(period.reset_coupon) for period in reset_periods)
     if not reference or not reset:
         raise ValueError("resettable basis valuation terms require both coupon legs")
-    return _ResettableValueTerms(
-        reference, reset, reference[0].start_date, reference[-1].end_date,
-    )
+    source = {reference[0].start, reference[-1].end}
+    source.update(coupon.payment for coupon in reference)
+    source.update(coupon.start for coupon in reset)
+    target = {i for coupon in reset for i in (coupon.payment, coupon.start, coupon.end)}
+    return _ResettableValueTerms(reference, reset, tuple(day for _, day in dates.values()),
+                                 tuple(sorted(source)), tuple(sorted(target)))
 
 
-def _discount_accessor(curve, cache: dict[tuple[int, int], float] | None):
-    if cache is None:
-        return curve.discount
-    curve_id = id(curve)
-
-    def discount(day: ql.Date) -> float:
-        key = (curve_id, day.serialNumber())
-        if key not in cache:
-            cache[key] = float(curve.discount(day))
-        return cache[key]
-
-    return discount
-
+def _project_discounts(curve, dates, slots, cache=None):
+    result = [None] * len(dates)
+    for i in slots:
+        if cache is None:
+            result[i] = float(curve.discount(dates[i]))
+        else:
+            key = id(curve), dates[i].serialNumber()
+            if key not in cache:
+                cache[key] = float(curve.discount(dates[i]))
+            result[i] = cache[key]
+    return tuple(result)
 
 
-
+def _discounted_basis(terms, source, target, spot, reset_date, spot_date, *,
+                      source_dfs=None, target_dfs=None, principal=None):
+    """Shared ordered valuation. Project only the dates used by each curve."""
+    source_anchor = source.discount(reset_date)
+    target_anchor = target.discount(reset_date)
+    if source_dfs is None:
+        source_dfs = _project_discounts(source, terms.dates, terms.source_slots)
+    if target_dfs is None:
+        target_dfs = _project_discounts(target, terms.dates, terms.target_slots)
+    reference_value = spread_annuity = 0.0
+    for coupon in terms.reference:
+        df = source_dfs[coupon.payment]
+        reference_value += coupon.amount * df
+        spread_annuity += coupon.accrual * df
+    if spread_annuity <= 0:
+        raise ValueError("resettable reference leg has no positive spread annuity")
+    reference_value += (-source_dfs[terms.reference[0].start]
+                        + source_dfs[terms.reference[-1].end])
+    reset_value = 0.0
+    for coupon in terms.reset:
+        target_start = target_dfs[coupon.start]
+        notional = spot * source_dfs[coupon.start] / target_start * target_anchor / source_anchor
+        if not isfinite(notional) or notional <= 0:
+            raise ValueError("FX reset produced a non-positive target notional")
+        if principal is not None:
+            principal.append(notional)
+        reset_value += notional * (
+            coupon.amount * target_dfs[coupon.payment]
+            - target_start + target_dfs[coupon.end])
+    # Settlement spot and the FX reset anchor can differ.
+    market_spot_date = spot_date or source.referenceDate()
+    if market_spot_date < source.referenceDate():
+        raise ValueError("FX spot settlement date precedes discount curve reference date")
+    spot_asof = spot * target.discount(market_spot_date) / source.discount(market_spot_date)
+    fair = (reset_value / spot_asof - reference_value) / spread_annuity
+    if not isfinite(fair):
+        raise ValueError("resettable basis valuation is incomplete")
+    return fair
 
 
 def _period(value: str) -> ql.Period:
@@ -229,68 +273,22 @@ def value_resettable_cross_currency_basis(
         reference_coupons = tuple(row.reference_coupon for row in prepared)
     reset_periods = prepared.reset_coupons if isinstance(
         prepared, PreparedResettableSchedules) else prepared
-    source_df = _discount_accessor(source_discount, _source_discount_cache)
-    target_df = _discount_accessor(target_discount, _target_discount_cache)
-    source_anchor = source_df(reset_reference_date)
-    target_anchor = target_df(reset_reference_date)
-    reference_value = 0.0
-    spread_annuity = 0.0
-    if _value_terms is None:
-        for coupon in reference_coupons:
-            reference_value += float(coupon.amount()) * float(source_df(coupon.date()))
-            spread_annuity += float(coupon.accrualPeriod()) * float(source_df(coupon.date()))
-        reference_start = reference_coupons[0].accrualStartDate()
-        reference_end = reference_coupons[-1].accrualEndDate()
-    else:
-        for coupon in _value_terms.reference:
-            reference_value += coupon.amount * float(source_df(coupon.payment_date))
-            spread_annuity += coupon.accrual * float(source_df(coupon.payment_date))
-        reference_start = _value_terms.reference_start
-        reference_end = _value_terms.reference_end
-    if not reference_coupons or spread_annuity <= 0:
-        raise ValueError("resettable reference leg has no positive spread annuity")
-    reference_value += -float(source_df(reference_start)) + float(source_df(reference_end))
-    reset_value = 0.0
-    principal: list[ResetPrincipalCashflow] = []
-    for index, period in enumerate(reset_periods):
-        reset_coupon = period.reset_coupon
-        if _value_terms is None:
-            start, end = reset_coupon.accrualStartDate(), reset_coupon.accrualEndDate()
-        else:
-            start = _value_terms.reset[index].start_date
-            end = _value_terms.reset[index].end_date
-        target_notional = (
-            spot_conversion * source_df(start) / target_df(start)
-            * target_anchor / source_anchor
-        )
-        if not isfinite(target_notional) or target_notional <= 0:
-            raise ValueError("FX reset produced a non-positive target notional")
+    terms = _value_terms or _prepare_value_terms(reference_coupons, reset_periods)
+    notionals = []
+    fair = _discounted_basis(
+        terms, source_discount, target_discount, spot_conversion,
+        reset_reference_date, fx_spot_settlement_date, principal=notionals,
+        source_dfs=_project_discounts(source_discount, terms.dates, terms.source_slots, _source_discount_cache),
+        target_dfs=_project_discounts(target_discount, terms.dates, terms.target_slots, _target_discount_cache))
+    principal = []
+    for period, notional in zip(reset_periods, notionals, strict=True):
         principal.extend((
             ResetPrincipalCashflow(period.fixing_date, period.value_date, period.value_date,
-                                   currencies[1], -target_notional),
+                                   currencies[1], -notional),
             ResetPrincipalCashflow(period.fixing_date, period.value_date, period.end_date,
-                                   currencies[1], target_notional),
+                                   currencies[1], notional),
         ))
-        if _value_terms is None:
-            coupon_amount, payment_date = float(reset_coupon.amount()), reset_coupon.date()
-        else:
-            coupon_amount = _value_terms.reset[index].amount
-            payment_date = _value_terms.reset[index].payment_date
-        reset_value += target_notional * (
-            coupon_amount * float(target_df(payment_date))
-            - float(target_df(start)) + float(target_df(end)))
-    # CrossCcySwapEngine converts the discounted legs at the as-of rate,
-    # not at the quoted settlement spot. The FX reset index independently
-    # anchors its own projection at reset_reference_date. These anchors
-    # coincide only when the FX and CCS settlement conventions coincide.
-    market_spot_date = fx_spot_settlement_date or source_discount.referenceDate()
-    if market_spot_date < source_discount.referenceDate():
-        raise ValueError("FX spot settlement date precedes discount curve reference date")
-    spot_asof = spot_conversion * target_df(market_spot_date) / source_df(market_spot_date)
-    fair = (reset_value / spot_asof - reference_value) / spread_annuity
     return ResettableBasisValuation(fair, tuple(principal))
-
-
 
 
 def bootstrap_resettable_cross_currency_basis_curve(
@@ -345,7 +343,6 @@ def bootstrap_resettable_cross_currency_basis_curve(
     pillar_dates = list(dates)
     pillar_discounts = list(discounts)
     evidence: list[ResettableBasisPillar] = []
-    fixed_discount_cache: dict[tuple[int, int], float] = {}
     for row in rows:
         unadjusted_maturity = start + _period(row.tenor)
         maturity = calendar.adjust(unadjusted_maturity, roll)
@@ -369,13 +366,24 @@ def bootstrap_resettable_cross_currency_basis_curve(
             reset_periods = prepared_schedule
         value_terms = _prepare_value_terms(reference_coupons, reset_periods)
 
-        def residual(last_discount: float) -> float:
+        source_trial = calibrate_currency.upper() == source_currency.upper()
+        fixed = None
+
+        def residual(last_discount: float, *, verify=False) -> float:
+            nonlocal fixed
             trial = DiscountCurveNodes.from_quantlib(
                 pillar_dates + [maturity], pillar_discounts + [last_discount]
             ).to_quantlib(day_counter)
-            trial_discount_cache: dict[tuple[int, int], float] = {}
-            source_trial = calibrate_currency.upper() == source_currency.upper()
-            target_trial = calibrate_currency.upper() == target_currency.upper()
+            source = trial if source_trial else fixed_source_discount
+            target = fixed_target_discount if source_trial else trial
+            # Exercise the checked ledger on the first and accepted trial.
+            # Interior iterations use the identical spread calculation and
+            # still check each trial notional and the spread for finiteness.
+            if fixed is not None and not verify:
+                return _discounted_basis(value_terms, source, target, spot_conversion,
+                                         reset_reference_date, fx_spot_settlement_date,
+                                         source_dfs=None if source_trial else fixed,
+                                         target_dfs=fixed if source_trial else None) - row.quote
             valuation = value_resettable_cross_currency_basis(
                 source_currency=source_currency, target_currency=target_currency,
                 fx_source_currency=fx_source_currency,
@@ -389,19 +397,19 @@ def bootstrap_resettable_cross_currency_basis_curve(
                 reference_coupon_tenor=reference_tenor,
                 reset_coupon_tenor=reset_tenor,
                 reference_index=reference_index, reset_index=reset_index,
-                source_discount=(trial if source_trial else fixed_source_discount),
-                target_discount=(trial if target_trial else fixed_target_discount),
+                source_discount=source,
+                target_discount=target,
                 _prepared_schedule=prepared_schedule,
                 _value_terms=value_terms,
-                _source_discount_cache=(trial_discount_cache if source_trial
-                                        else fixed_discount_cache),
-                _target_discount_cache=(trial_discount_cache if target_trial
-                                        else fixed_discount_cache),
             )
+            if fixed is None:
+                fixed = _project_discounts(
+                    target if source_trial else source, value_terms.dates,
+                    value_terms.target_slots if source_trial else value_terms.source_slots)
             return valuation.fair_spread - row.quote
 
         solved, _ = solve_bisection(residual, 1e-6, 3.0, iterations=90)
-        gap = residual(solved)
+        gap = residual(solved, verify=True)
         if not isfinite(gap) or abs(gap) > residual_limit:
             raise ValueError(f"resettable basis quote failed at {row.key}: {gap}")
         pillar_dates.append(maturity)

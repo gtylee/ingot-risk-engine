@@ -33,6 +33,12 @@ class ReportChunks:
             yield chunk
 
 
+class _IndependentAggregation(ReportChunks):
+    """Large immutable aggregation matrix stream, safe for isolated staging."""
+
+    __slots__ = ()
+
+
 ReportContent = str | bytes | ReportChunks
 _ROWS_PER_CHUNK = 2048
 

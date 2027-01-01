@@ -240,3 +240,20 @@ def test_quadrature_shares_only_identical_loading_coordinates(monkeypatch):
         _, seen = sample(distinct)
         assert seen == {domestic, distinct}
     assert sample(shared)[0] == first
+
+
+@pytest.mark.parametrize("size,width", [(5, 3), (6, 1), (9, 3), (10, 4), (19, 3), (9, 9), (7, 0)])
+def test_outer_driver_compaction_is_bitwise_dense(size, width):
+    from ingot.simulation.cross_asset_lgm import _instantaneous_covariances
+
+    rng = np.random.default_rng(829)
+    corr = rng.normal(size=(size, size))
+    diffusion = np.zeros((64, size, size))
+    for i in range(size):
+        count = width if i % 3 else width // 2
+        cols = rng.choice(size, count, replace=False)
+        diffusion[:, i, cols] = rng.normal(size=(64, count))
+    # Some drivers only contribute at the last integration point.
+    diffusion[:-1, 1] = -0.0
+    dense = np.einsum("nij,jk,nlk->nil", diffusion, corr, diffusion)
+    assert _instantaneous_covariances(diffusion, corr).tobytes() == dense.tobytes()

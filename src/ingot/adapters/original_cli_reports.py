@@ -12,7 +12,6 @@ from ingot.adapters.original_cli_source import (
     generic_linear_exposure_candidate, has_multiple_portfolio_files, paired_option_capability,
     preserves_prior_reports_on_failure,
 )
-from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
 from ingot import errors
 from ingot.adapters.original_cli_bundle import (
     OriginalCliReportBundle, build_original_report_bundle as _bundle,
@@ -290,6 +289,52 @@ def _build_mpor(source: Path) -> OriginalCliReportBundle:
                    "source-bound predecessor and native Symmetric collateral static XVA", artifacts)
 
 
+def _numpy_bundle(capability, source, paths, root, report_request):
+    match capability:
+        case "zero_coupon_cpi_deterministic":
+            from ingot.adapters.zero_coupon_cpi_cli import build_zero_coupon_cpi_bundle
+            return build_zero_coupon_cpi_bundle(source, _bundle)
+        case "equity_mixed_xva":
+            from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
+            return build_equity_xva_bundle(source, _bundle)
+        case "equity_linear_deterministic":
+            from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
+            return build_equity_linear_bundle(source, _bundle)
+        case "exposure_fx_deterministic":
+            return _build_fx(source)
+        case "exposure_fra_deterministic":
+            return _build_fra(source)
+        case "exposure_capfloor_deterministic":
+            return _build_capfloor(source)
+        case "market_risk_stress":
+            from ingot.adapters.report_inputs.market_risk_stress import build_market_risk_stress_bundle
+            return build_market_risk_stress_bundle(source, _bundle, paths=paths)
+        case "market_risk_sensitivity":
+            from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_bundle
+            return build_market_risk_bundle(source, _bundle, root, report_request)
+        case "exposure_ccs_original":
+            return _build_ccs(source, paths=paths)
+        case "exposure_ccs_saved_xva":
+            from ingot.adapters.report_inputs.exposure_ccs_saved_cli import build_saved_ccs_xva_bundle
+            return build_saved_ccs_xva_bundle(source, _bundle, paths=paths)
+        case "ordinary_ccs_pricing":
+            from ingot.adapters.report_inputs.exposure_ccs_ordinary_cli import build_ordinary_ccs_pricing_bundle
+            return build_ordinary_ccs_pricing_bundle(source, _bundle, paths=paths)
+        case "exposure_linear_lgm_original":
+            return _build_linear_lgm(source)
+        case "exposure_observation_exercise":
+            return _build_observation_exercise(source)
+        case "exposure_mpor_producer" | "exposure_mpor_consumer":
+            return _build_mpor(source)
+        case "curvebuilding_scoped_reports":
+            from ingot.adapters.report_inputs.curvebuilding_cli import build_curvebuilding_bundle
+            return build_curvebuilding_bundle(source, _bundle)
+        case "curvebuilding_fixed_float_ccs":
+            from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import build_fixed_float_ccs_reports
+            return build_fixed_float_ccs_reports(source, _bundle)
+    raise KeyError(capability)
+
+
 def build_original_cli_reports(
     ore_xml: str | Path, capability: str, *, scenario_backend: str = "numpy",
     root: ET.Element | None = None, report_request: OreReportRequest | None = None,
@@ -300,37 +345,7 @@ def build_original_cli_reports(
         "exposure_ccs_original", "exposure_ccs_saved_xva", "ordinary_ccs_pricing",
     }:
         raise ValueError(f"{capability} requires the source case layout")
-    from ingot.adapters.report_inputs.curvebuilding_fixed_float_ccs import (
-        build_fixed_float_ccs_reports,
-    )
-    from ingot.adapters.report_inputs.equity_linear_cli import build_equity_linear_bundle
-    from ingot.adapters.report_inputs.exposure_equity_xva_cli import build_equity_xva_bundle
-    from ingot.adapters.report_inputs.market_risk_rates_only_cli import build_market_risk_bundle
-    from ingot.adapters.report_inputs.market_risk_stress import build_market_risk_stress_bundle
 
-    from ingot.adapters.report_inputs.exposure_ccs_ordinary_cli import build_ordinary_ccs_pricing_bundle
-    from ingot.adapters.report_inputs.exposure_ccs_saved_cli import build_saved_ccs_xva_bundle
-    from ingot.adapters.zero_coupon_cpi_cli import build_zero_coupon_cpi_bundle
-
-    builders = {
-        "zero_coupon_cpi_deterministic": lambda path: build_zero_coupon_cpi_bundle(path, _bundle),
-        "equity_mixed_xva": lambda path: build_equity_xva_bundle(path, _bundle),
-        "equity_linear_deterministic": lambda path: build_equity_linear_bundle(path, _bundle),
-        "exposure_fx_deterministic": _build_fx,
-        "exposure_fra_deterministic": _build_fra,
-        "exposure_capfloor_deterministic": _build_capfloor,
-        "market_risk_stress": lambda path: build_market_risk_stress_bundle(path, _bundle, paths=paths),
-        "market_risk_sensitivity": lambda path: build_market_risk_bundle(path, _bundle, root, report_request),
-        "exposure_ccs_original": lambda path: _build_ccs(path, paths=paths),
-        "exposure_ccs_saved_xva": lambda path: build_saved_ccs_xva_bundle(path, _bundle, paths=paths),
-        "ordinary_ccs_pricing": lambda path: build_ordinary_ccs_pricing_bundle(path, _bundle, paths=paths),
-        "exposure_linear_lgm_original": _build_linear_lgm,
-        "exposure_observation_exercise": _build_observation_exercise,
-        "exposure_mpor_producer": _build_mpor,
-        "exposure_mpor_consumer": _build_mpor,
-        "curvebuilding_scoped_reports": lambda path: build_curvebuilding_bundle(path, _bundle),
-        "curvebuilding_fixed_float_ccs": lambda path: build_fixed_float_ccs_reports(path, _bundle),
-    }
     from ingot.adapters.exposure_calendar_guard import exposure_calendar_preflight
     from ingot.adapters.report_inputs import (
         source_calibration_publication as cal, source_loader_snapshots as loader,
@@ -349,7 +364,7 @@ def build_original_cli_reports(
 
     def prepare():
         if scenario_backend == "numpy":
-            bundle = builders[capability](source)
+            bundle = _numpy_bundle(capability, source, paths, root, report_request)
         elif scenario_backend == "torch-cpu" and capability == "exposure_ccs_original":
             bundle = _build_ccs(source, scenario_backend=scenario_backend, paths=paths)
         else:

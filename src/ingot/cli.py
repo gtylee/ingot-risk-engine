@@ -14,11 +14,6 @@ from xml.etree import ElementTree as ET
 
 from ingot.adapters.ore_run_paths import OreRunPaths
 from ingot.adapters.ore_setup_overrides import reject_unsupported_setup_overrides
-from ingot.adapters.curve_config_override_route import allow_supported_curve_config_override
-from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
-                          publish_resolved_report_route, run_ordinary_pricing)
-from ingot.domain import PricingResult
-from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
 from ingot.adapters.ordered_source_integrity import (
     _snapshot_ordered_list_sources,
     _validate_ordered_list_sources,
@@ -28,10 +23,6 @@ from ingot.adapters.ore_cli_publication import (
     CliPublicationPlan, _case_root, _missing_publications, _minimal_setup_report_names,
     _ordinary_report_names, _ordinary_swap_past_cashflow_scope, _parameter_values,
     _plan_ordinary_publication, _write_cli_log, _VERSION,
-)
-from ingot.cli_calibration import (
-    calibration_output_names, calibration_partial_message,
-    publish_staged_ordinary, stage_ordinary_cli_calibration,
 )
 
 
@@ -76,6 +67,18 @@ def _ordinary_run_inline(
     ore_xml: Path, *, scenario_backend: str = "numpy", isolated_calendar: bool = False,
     root: ET.Element | None = None, paths: OreRunPaths | None = None,
 ) -> int:
+    # A calendar-isolated request imports the pricing engine in its
+    # worker. The launching process only needs the routing checks.
+    from ingot.adapters.curve_config_override_route import allow_supported_curve_config_override
+    from ingot.engine import (EngineCapabilityStatus, dispatch_ore_capability,
+                              publish_resolved_report_route, run_ordinary_pricing)
+    from ingot.domain import PricingResult
+    from ingot.adapters.ore_swap_pricing import ConfiguredEurSwapPricingResult
+    from ingot.cli_calibration import (
+        calibration_output_names, calibration_partial_message,
+        publish_staged_ordinary, stage_ordinary_cli_calibration,
+    )
+
     try:
         if root is None:
             root = ET.parse(ore_xml).getroot()

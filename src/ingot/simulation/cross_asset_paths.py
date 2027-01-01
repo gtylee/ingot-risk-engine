@@ -180,7 +180,7 @@ def _simulate_cross_asset_paths(
     path_start: int = 0,
     global_path_count: int | None = None,
     draws: np.ndarray | None = None,
-    prepared: tuple[tuple[tuple[float, ...], np.ndarray], ...] | None = None,
+    prepared: tuple[tuple[tuple[float, ...], np.ndarray, dict[str, float]], ...] | None = None,
 ) -> CrossAssetPaths:
     """Simulate ordered LGM states and FX log spots from explicit initial data.
 
@@ -240,7 +240,7 @@ def _simulate_cross_asset_paths(
             covariance = np.asarray(moments.covariance, dtype=float)
             factor = _ore_exact_covariance_factor(covariance)
         else:
-            mean, factor = prepared[step]
+            mean, factor, changes = prepared[step]
         step_draws = draws[step, :factor.shape[1], :]
         if padding is None:
             innovations = factor @ step_draws
@@ -255,8 +255,11 @@ def _simulate_cross_asset_paths(
                 + mean[rate_index] + innovations[rate_index])
         for fx_index, fx_factor in enumerate(spec.fx_factors):
             base, quote = fx_factor.base_currency, fx_factor.quote_currency
-            domestic_change = models[quote].H(end) - models[quote].H(start)
-            foreign_change = models[base].H(end) - models[base].H(start)
+            if prepared is None:
+                domestic_change = models[quote].H(end) - models[quote].H(start)
+                foreign_change = models[base].H(end) - models[base].H(start)
+            else:
+                domestic_change, foreign_change = changes[quote], changes[base]
             row = len(spec.currencies) + fx_index
             fx_states[fx_factor.pair][step + 1] = (
                 fx_states[fx_factor.pair][step] + mean[row]
@@ -331,10 +334,12 @@ def iter_cross_asset_path_slabs(
     if equity is not None:
         equity.require_model(spec, grid.model_times[-1])
     transitions = []
+    models = {code: LGM1F(params) for code, params in spec.rate_params} if spec.fx_factors else {}
     for start, end in zip(grid.model_times, grid.model_times[1:]):
         moments = cross_asset_transition(spec, start, end, equity=equity)
         factor = _ore_exact_covariance_factor(np.asarray(moments.covariance, dtype=float))
-        transitions.append((moments.mean, factor))
+        changes = {code: model.H(end) - model.H(start) for code, model in models.items()}
+        transitions.append((moments.mean, factor, changes))
     prepared = tuple(transitions)
     cursor = stream.cursor()
     for start in range(0, global_path_count, slab_size):

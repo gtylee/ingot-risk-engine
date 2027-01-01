@@ -79,3 +79,56 @@ def test_late_fault_never_reselects_or_publishes(tmp_path, monkeypatch, mode, pr
     assert len(calls) == 4 and before == snapshot()
     _publish(tmp_path, reports)
     assert len(calls) == 4 and (tmp_path / "receipt.json").is_file()
+
+
+@pytest.mark.parametrize("fault", [None, "worker", "owner"])
+def test_separate_staging_shares_one_writer_and_joins_before_rollback(tmp_path, monkeypatch, fault):
+    from threading import Event, get_ident
+    from ingot.reports.chunks import ReportChunks, _IndependentAggregation
+
+    _publish(tmp_path, {"first.gz": b"old", "extra.csv": "previous"})
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    entered, release, finished = Event(), Event(), Event()
+    writer = SimpleNamespace(FORMAT_ABI=1, scenario=bytes, signed_cube=bytes)
+    loads = []
+    owner = get_ident()
+
+    def load(name):
+        loads.append(name)
+        return writer
+
+    def independent():
+        assert get_ident() != owner
+        assert formatting.block_writer() is writer
+        entered.set()
+        try:
+            yield b"first"
+            assert release.wait(10)
+            if fault == "worker":
+                raise ValueError("worker failed")
+            yield b"last"
+        finally:
+            finished.set()
+
+    def other():
+        assert get_ident() == owner
+        assert entered.wait(10)
+        assert formatting.block_writer() is writer
+        release.set()
+        if fault == "owner":
+            raise ValueError("owner failed")
+        yield b"next"
+
+    monkeypatch.setattr(formatting, "import_module", load)
+    monkeypatch.setenv("INGOT_REPORT_FORMATTER", "auto")
+    reports = {"other.csv": ReportChunks(other), "first.gz": _IndependentAggregation(independent)}
+    if fault:
+        with pytest.raises(ValueError, match=f"{fault} failed"):
+            _publish(tmp_path, reports)
+        assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    else:
+        _publish(tmp_path, reports)
+        assert (tmp_path / "first.gz").read_bytes() == b"firstlast"
+        assert (tmp_path / "other.csv").read_bytes() == b"next"
+    assert finished.is_set()
+    assert loads == ["ingot_report_native"]

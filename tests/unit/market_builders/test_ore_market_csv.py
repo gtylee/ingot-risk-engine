@@ -34,3 +34,69 @@ def test_market_quote_warning_retains_source_lines_and_winning_value(tmp_path):
     with pytest.warns(RuntimeWarning, match=r"kept FX/RATE/EUR/USD=1.03181717.*market.csv:1.*skipped duplicate 1.02615295.*market.csv:2"):
         values = _market_quotes(source, date(2016, 2, 5), {"FX/RATE/EUR/USD"})
     assert values["FX/RATE/EUR/USD"] == pytest.approx(1.03181717)
+
+
+def test_request_quote_records_reselect_and_recheck_contents(tmp_path, monkeypatch):
+    import os
+    from ingot.adapters.market_inputs import ore_market_csv as csv
+
+    path = tmp_path / "market.csv"
+    text = "20160205 A 1\n20160205 A 2\n20160206 A 3\n20160205 B 4\n"
+    path.write_text(text)
+    stat = path.stat()
+    parses = []
+    original = csv._ore_quote_records
+
+    def count(source, raw):
+        parses.append(raw)
+        yield from original(source, raw)
+
+    monkeypatch.setattr(csv, "_ore_quote_records", count)
+    asof = date(2016, 2, 5)
+    with pytest.raises(ValueError, match="expects 3 fields"), csv.reuse_quote_records():
+        first, duplicates = read_ore_market_quotes(path, asof, {"A"})
+        first["A"] = -1
+        assert duplicates[0].kept_value == 1 and duplicates[0].skipped_value == 2
+        assert read_ore_market_quotes(path, asof, {"A", "B"})[0] == {"A": 1, "B": 4}
+        assert read_ore_market_quotes(path, date(2016, 2, 6), {"A"}) == ({"A": 3}, ())
+        assert len(parses) == 1
+        path.write_text(text.replace("A 1", "A 9"))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert path.stat().st_size == stat.st_size
+        assert read_ore_market_quotes(path, asof, {"A"})[0] == {"A": 9}
+        assert len(parses) == 2
+        path.write_text(text + "invalid\n")
+        read_ore_market_quotes(path, asof, {"A"})
+    assert csv._bound_records.get() is None
+    path.write_text(text)
+    assert read_ore_market_quotes(path, asof, {"A"})[0] == {"A": 1}
+    assert len(parses) == 4
+
+
+def test_helper_and_loader_keep_distinct_grammars_and_recheck_bytes(tmp_path, monkeypatch):
+    import os
+    from ingot.adapters.market_inputs import ore_market_csv as csv
+
+    path = tmp_path / "market.csv"
+    raw = b"20160205 A 1 # inline\nbad-date unused unpriced\n"
+    path.write_bytes(raw)
+    stat = path.stat()
+    calls = []
+    parser = csv._helper_fields
+
+    def count(source, text):
+        calls.append(text)
+        yield from parser(source, text)
+
+    monkeypatch.setattr(csv, "_helper_fields", count)
+    with pytest.raises(ValueError, match="expects 3 fields"), csv.reuse_quote_records():
+        for _ in range(2):
+            assert tuple(csv.helper_quote_fields(path, path.read_bytes())) == (
+                ("20160205", "A", "1"), ("bad-date", "unused", "unpriced"))
+        assert len(calls) == 1
+        path.write_bytes(raw.replace(b"A 1", b"A 9"))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert tuple(csv.helper_quote_fields(path, path.read_bytes()))[0][-1] == "9"
+        assert len(calls) == 2
+        read_ore_market_quotes(path, date(2016, 2, 5), {"A"})
+    assert csv._bound_records.get() is None

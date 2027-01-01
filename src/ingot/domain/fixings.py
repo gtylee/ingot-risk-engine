@@ -9,6 +9,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
+from ingot.errors import UnsupportedInputError
+
 
 @dataclass(frozen=True, slots=True)
 class FixingObservation:
@@ -104,6 +106,22 @@ class FixingSelection:
             (row.name, row.date): row.value for row in self.observations
             if self.asof is None or row.date <= self.asof
         })
+
+    def applicable_history(self, index_name: str) -> dict[date, float]:
+        """Select one index directly, without rebuilding every index history."""
+        if not self.source_is_unchanged():
+            raise UnsupportedInputError("fixing source changed after request binding")
+        result: dict[date, float] = {}
+        selected = index_name.upper()
+        for row in self.observations:
+            if row.name.upper() != selected or (self.asof is not None and row.date > self.asof):
+                continue
+            fixing_date, value = row.date, row.value
+            if fixing_date in result and result[fixing_date] != value:
+                raise UnsupportedInputError(
+                    f"conflicting fixing aliases for {index_name} on {fixing_date}")
+            result.setdefault(fixing_date, value)
+        return result
 
     def source_is_unchanged(self) -> bool:
         if self.source_path is None:

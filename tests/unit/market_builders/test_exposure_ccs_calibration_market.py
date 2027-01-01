@@ -797,3 +797,36 @@ def test_basis_pillar_owns_selected_histories_and_restores_on_failure(assembly, 
         with pytest.raises(UnsupportedInputError, match="fixing source changed"):
             build(asof)
         assert flat.timeSeries()[today] == .11 and spread.timeSeries()[today] == .22
+
+
+def test_helper_source_checked_once_per_snapshot_but_each_role_bound(assembly, tmp_path, monkeypatch):
+    import os
+    from ingot.adapters.ore_exposure_errors import ExposureMarketAssemblyError
+
+    use = assembly.selected_helper_currency_uses[0]
+    path = (tmp_path / use.source_file).resolve()
+    raw = assembly.source_files[use.source_file].read_bytes()
+    path.write_bytes(raw)
+    stat = path.stat()
+    sources = {**assembly.source_files, use.source_file: path}
+    # Isolate the assembly's own pass from the calibration market's independent pass.
+    selected = replace(assembly, source_files=sources, ccs_calibration_market=None,
+                       selected_helper_currency_uses=(use,) * 32)
+    original = Path.read_bytes
+    reads = []
+
+    def counted(source):
+        if source == path:
+            reads.append(source)
+        return original(source)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    selected.assert_sources_unchanged()
+    assert reads == [path]
+    stale = replace(use, source_sha256="a" * 64)
+    with pytest.raises(ExposureMarketAssemblyError, match="source binding differs"):
+        replace(selected, selected_helper_currency_uses=(use, stale)).assert_sources_unchanged()
+    path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    with pytest.raises(ExposureMarketAssemblyError, match="source changed"):
+        selected.assert_sources_unchanged()

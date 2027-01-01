@@ -1,6 +1,10 @@
 """Resolve selected ORE curve recipes and index conventions into typed inputs."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from ingot.adapters.ore_index_inputs import (index_override, resolve_configured_index,
@@ -87,15 +91,48 @@ def _zero_convention(root: ET.Element, identifier: str) -> ZeroRateConventionSpe
         _source_bool(node, "EOM", False, f"zero convention {identifier}"))
 
 
+_curve_parser = ContextVar("curve_parser", default=None)
+
+
+@contextmanager
+def reuse_curve_inputs():
+    """Own read-only XML and quote parsing for a synchronous market build."""
+    from .market_inputs.ore_market_csv import reuse_quote_records
+    parse = lru_cache(maxsize=2)(ET.fromstring)
+    token = _curve_parser.set(parse)
+    try:
+        with reuse_quote_records():
+            yield
+    finally:
+        _curve_parser.reset(token)
+        parse.cache_clear()
+
+
+def _read_curve_root(path):
+    parse = _curve_parser.get()
+    if parse is None or not isinstance(path, Path):
+        return ET.parse(path).getroot()
+    # Always read current bytes. No selected recipes or market state survive.
+    with path.open("rb") as stream:
+        data = stream.read(1_048_577)
+        if len(data) <= 1_048_576:
+            return parse(data)
+        stream.seek(0)
+        return ET.parse(stream).getroot()
+
+
 def resolve_curve_specs(request: RunRequest, selected_curve_ids: set[str]) -> dict[str, SelectedCurveSpec]:
-    config = ET.parse(request.curve_config_file).getroot()
     overridden_curve_ids = frozenset()
     override_path = getattr(request, "curve_config_override_file", None)
-    if override_path is not None:
+    # The overlay mutates its base, so it must never see a shared root.
+    if override_path is None:
+        config = _read_curve_root(request.curve_config_file)
+    else:
+        config = ET.parse(request.curve_config_file).getroot()
         request.validate_sources_current()
         config, overridden_curve_ids = overlay_curve_config_override(
             config, override_path)
-    conventions = ET.parse(request.conventions_file).getroot()
+    conventions = _read_curve_root(request.conventions_file)
     selected: dict[str, SelectedCurveSpec] = {}
     fixing_source = None
     for node in config.findall("./YieldCurves/YieldCurve"):

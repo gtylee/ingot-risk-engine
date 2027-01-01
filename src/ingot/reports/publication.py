@@ -17,8 +17,8 @@ import shutil
 import stat
 import tempfile
 
-from ingot.reports.chunks import ReportChunks, ReportContent
-from ingot.reports.formatting import formatting_job
+from ingot.reports.chunks import ReportChunks, ReportContent, _IndependentAggregation
+from ingot.reports.formatting import block_writer, formatting_job
 
 
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -151,6 +151,26 @@ def _file_digest(path: Path) -> str | None:
 def _regular_destination(target: Path) -> None:
     if target.is_symlink() or (target.exists() and not target.is_file()):
         raise ValueError(f"report destination must be a regular file: {target}")
+
+
+def _stage_reports(new, reports):
+    # Keep Python and small requests serial. Resolve the writer exactly once
+    # on the owning thread, before copying the job context to the worker.
+    job = next((name for name, stream in reports.items()
+                if isinstance(stream, _IndependentAggregation)), None)
+    if job is None or block_writer() is None:
+        return {name: _stage_file(new / name, content) for name, content in reports.items()}
+
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    # Independent files only. The executor joins before any commit or cleanup.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        future = worker.submit(copy_context().run, _stage_file, new / job, reports[job])
+        hashes = {name: _stage_file(new / name, content)
+                  for name, content in reports.items() if name != job}
+        hashes[job] = future.result()
+    return {name: hashes[name] for name in reports}
 
 
 def _stage_file(path: Path, content: ReportContent) -> str:
@@ -327,8 +347,7 @@ def publish_report_generation(reports: Mapping[str, ReportContent], output_dir: 
         new.mkdir()
         backup.mkdir()
         with formatting_job():
-            staged_hashes = {name: _stage_file(new / name, content)
-                             for name, content in reports.items()}
+            staged_hashes = _stage_reports(new, reports)
         # Recheck retirement ownership immediately before committing. The
         # reservation excludes other publishers; external edits are retained.
         verified = []

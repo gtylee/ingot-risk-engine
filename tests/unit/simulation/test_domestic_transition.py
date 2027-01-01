@@ -180,3 +180,39 @@ def test_integral_memo_exact_across_parameters_expiries_intervals_and_market_cur
                 innovation_cross_covariance(variant, a, b, c, d))
         assert domestic_transition(variant, .17, 1.65, .03, -.01, integral_memo=memo) == (
             domestic_transition(variant, .17, 1.65, .03, -.01))
+
+
+def test_covariance_matrix_preserves_scalar_order_and_separate_clocks():
+    from dataclasses import replace
+    from ingot.simulation import domestic_transition as dt
+
+    original = model()
+    memo = dt.GaussianRateIntegralMemo()
+    changed = replace(original, foreign=replace(original.foreign, shift=.08, scaling=.93),
+                      fx_values=(.09, .07, .15), correlation=((1., -.1, .2),
+                                                             (-.1, 1., .3), (.2, .3, 1.)))
+    for spec in (original, changed, original):
+        drivers = (0, 1, 0, 1, 2)
+        params = (spec.domestic, spec.foreign)
+        scalar = np.zeros((5, 5))
+        points = edges(spec, .21, 1.37)
+        for left, right in zip(points, points[1:]):
+            width = right - left
+            ad, af = (effective_alpha(p, left) for p in params)
+            vol = (ad, af, ad, af, dt.piecewise_value(spec.fx_times, spec.fx_values, left))
+            for i, a in enumerate(drivers):
+                for j, b in enumerate(drivers):
+                    if i in (2, 3) and j in (2, 3):
+                        term = dt._dd_integral(params[a], 1.37, params[b], 1.65, left, width)
+                    elif i in (2, 3):
+                        term = dt._d_integral(params[a], 1.37, left, width)
+                    elif j in (2, 3):
+                        term = dt._d_integral(params[b], 1.65, left, width)
+                    else:
+                        term = width
+                    scalar[i, j] += spec.correlation[a][b] * vol[i] * vol[j] * term
+        actual = innovation_cross_covariance(spec, .12, 1.37, .21, 1.65, integral_memo=memo)
+        assert np.asarray(actual).tobytes() == scalar.tobytes()
+        args = (spec, .12, 1.37, .01, -.01)
+        assert domestic_transition(*args, integral_memo=memo) == domestic_transition(*args)
+    assert memo.drift.cache_info().hits > 0

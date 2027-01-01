@@ -1,7 +1,6 @@
 """Source-selected market assembly for supported Exposure products."""
 from __future__ import annotations
 
-from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from typing import Mapping
@@ -10,6 +9,7 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_run_paths import OreRunPaths
 import QuantLib as ql
 
+from ingot.adapters.ore_curve_inputs import reuse_curve_inputs
 from ingot.adapters.ore_market_selection import resolve_market_roles
 from ingot.adapters.ore_fixing_selection import (
     fixing_controls_from_setup, select_fixing_source,
@@ -77,6 +77,7 @@ def _curves_report_blockers(
     return tuple(missing)
 
 
+@reuse_curve_inputs()
 def assemble_exposure_market(
     ore_xml: Path, *, capfloor_case: RawUsdCapFloorCase | None = None,
     include_simulation_index_curves: bool = False,

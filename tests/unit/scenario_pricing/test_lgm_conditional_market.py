@@ -840,8 +840,65 @@ def test_batched_moving_tenors_preserve_per_tenor_values_across_clocks():
             nodes = market.moving_curve_discount_nodes(code, DATES[row])
             terms = market._moving_curve._node_recipe(
                 market.discount_curves[code], row, DATES[row], PROCESS_TIMES[row], False)
+            # The two backends consume opposite orientations. Neither may
+            # retain caller-mutated shape or expose writable coefficients.
+            args = (market.discount_curves[code], row, DATES[row], PROCESS_TIMES[row], False)
+            coefficients = market._moving_curve._node_coefficients(*args)
+            assert coefficients.T.tobytes() == np.asarray(terms).tobytes()
+            with pytest.raises(ValueError):
+                coefficients.setflags(write=True)
+            again = market._moving_curve._node_coefficients(*args)
+            assert again is not coefficients and np.shares_memory(again, coefficients)
+            np.testing.assert_array_equal(again.T, terms)
             state = market.paths.rate_states[code][row]
             reference = np.column_stack([np.ones(len(state))] + [
                 ratio * np.exp(-delta * state - drift) for ratio, delta, drift in terms
             ])
             np.testing.assert_array_equal(nodes, grid.apply_moving_discount_floor(reference))
+
+
+def test_fx_index_row_reuse_separates_spot_settlement_orientation_and_reset():
+    market, _, _ = _market()
+    day, spot, pay = DATES[1:]
+    queries = [("USD", "EUR", day, spot, pay), ("EUR", "USD", day, spot, pay),
+               ("USD", "EUR", day, day, pay), ("USD", "EUR", day, spot, spot)]
+    expected = [market.fx_index_forward(*args).tobytes() for args in queries]
+    with pytest.raises(ValueError, match="ordered after valuation"), market.reuse_bonds_by_row():
+        first = market.fx_index_forward(*queries[0])
+        for args, raw in zip(queries, expected, strict=True):
+            assert market.fx_index_forward(*args).tobytes() == raw
+        with pytest.raises(ValueError):
+            first.setflags(write=True)
+        assert np.shares_memory(first, market.fx_index_forward(*queries[0]))
+        market.fx_index_forward("USD", "EUR", day, pay, spot)
+    assert not market._row_vectors._entries
+    for amount in (0., -0., .032, -1000.):
+        values = np.full(len(market.paths.path_ids), amount)
+        assert (market.cashflow_mark("USD", amount, day, pay).tobytes()
+                == market.cashflow_mark("USD", values, day, pay).tobytes())
+
+
+def test_sequential_node_reads_bound_only_path_matrices_and_restore_after_failure():
+    grid = ScenarioCurveGrid(("3M", "6M", "1Y", "2Y", "5Y"), "LogLinear", "FlatFwd",
+                             sha256(b"sequential-node-read").hexdigest())
+    market, _, _ = _market_with_moving_grid(grid)
+    moving = market._moving_curve
+    queries = (("EUR", DATES[1], DATES[3]), ("USD", DATES[2], DATES[3]))
+    expected = [market.conditional_bond(*query).tobytes() for query in queries]
+    recipes = dict(moving._recipes)
+    size = 2 * len(market.paths.path_ids) * (len(grid.tenors) + 1) * 8
+    assert moving._cache_bytes == 2 * size
+    with pytest.raises(RuntimeError, match="stop"):
+        with moving.sequential_node_reads():
+            assert not moving._cache and moving._cache_bytes == 0
+            for i in (0, 1, 0):
+                assert market.conditional_bond(*queries[i]).tobytes() == expected[i]
+                assert len(moving._cache) == 1 and moving._cache_bytes == size
+                first = next(iter(moving._cache.values()))
+                assert market.conditional_bond(*queries[i]).tobytes() == expected[i]
+                assert next(iter(moving._cache.values())) is first
+            raise RuntimeError("stop")
+    assert not moving._cache and moving._cache_bytes == 0
+    assert dict(moving._recipes) == recipes
+    assert [market.conditional_bond(*query).tobytes() for query in queries] == expected
+    assert moving._cache_bytes == 2 * size

@@ -21,7 +21,7 @@ from ingot.scenario_identity import ScenarioIdentity
 from ingot.simulation.cross_asset_equity import EquityLgmFactor
 from ingot.simulation.cross_asset_lgm import CrossAssetLgmSpec
 from ingot.simulation.cross_asset_paths import simulate_cross_asset_paths, iter_cross_asset_path_slabs
-from ingot.simulation.lgm import LGM1F, parameter_fingerprint
+from ingot.simulation.lgm import LGM1F, lgm_numeraire_value, parameter_fingerprint
 from ingot.simulation.paths import ScenarioPaths, _grid_fingerprint
 
 from .ore_exposure_model import OreExposureModelSource
@@ -54,6 +54,8 @@ class _GridCurveView:
         self._times = tuple(source.grid.model_times)
         self._dates = tuple(source.grid.calendar_dates)
         self._day_counter = _day_counter(self.process_clock)
+        self._event_times = {}
+        self._exact_rows = None
         if curve.referenceDate() != _qdate(source.asof):
             raise UnsupportedInputError(f"market curve {reference} reference date differs from ORE asof")
         try:
@@ -92,12 +94,28 @@ class _GridCurveView:
         return float(self._curve.discount(float(time), self._source_allows_extrapolation))
 
     def time_from_date(self, value_date: date) -> float:
-        return float(self._day_counter.yearFraction(_qdate(self.reference_date), _qdate(value_date)))
+        # This view owns one date-only process clock. Fingerprint every
+        # slab against live values, without re-entering QuantLib for each
+        # previously resolved date. Bound storage by the number of grid dates.
+        key = self.reference_date, value_date
+        if key not in self._event_times:
+            t = float(self._day_counter.yearFraction(_qdate(self.reference_date), _qdate(value_date)))
+            if len(self._event_times) < len(self._dates):
+                self._event_times[key] = t
+            return t
+        return self._event_times[key]
 
     def _index(self, time: float) -> int:
         value = float(time)
         # SimulationGrid guarantees increasing times. Preserve the first
         # matching event even if several fall within the original tolerance.
+        if self._exact_rows is None:
+            # A close predecessor must win even for an exact later time.
+            self._exact_rows = {t: i for i, t in enumerate(self._times)
+                                if (not i or t - self._times[i - 1] > 1e-12) and isfinite(t)}
+        exact = self._exact_rows.get(value)
+        if exact is not None:
+            return exact
         index = bisect_left(self._times, value)
         while index and abs(value - self._times[index - 1]) <= 1e-12:
             index -= 1
@@ -265,18 +283,23 @@ def _iter_ore_exposure_paths(
         slabs = iter_cross_asset_path_slabs(
             spec, source.grid, stream, count, path_batch_size,
             initial_rate_states=initial, initial_fx_spots=fx_spots, equity=equity)
+    # Event discounts and loadings belong to this request's fixed-process
+    # snapshot. Preserve the original scalar clock and elementwise formula.
+    coefficients = {}
+    for currency in cross.currencies:
+        model = LGM1F(rate_params[currency])
+        curve = curve_views[currency]
+        coefficients[currency] = np.asarray([
+            (curve.discount(t), model.H(t), model.zeta(t)) for t in source.grid.model_times
+        ], dtype=float).T[:, :, None]
     for factor_paths in slabs:
         rates = {currency: factor_paths.rate(currency) for currency in cross.currencies}
         fx = {factor.pair: np.exp(factor_paths.fx_log_spot(factor.pair))
               for factor in source.fx_factors}
         numeraires = {}
-        params = rate_params
         for currency in cross.currencies:
-            model = LGM1F(params[currency])
-            values = np.vstack([
-                model.numeraire(time, rates[currency][index], curve_views[currency])
-                for index, time in enumerate(source.grid.model_times)
-            ])
+            discount, h, zeta = coefficients[currency]
+            values = lgm_numeraire_value(discount, h, zeta, rates[currency], exp_fn=np.exp)
             values /= values[0].copy()
             numeraires[currency] = values
 

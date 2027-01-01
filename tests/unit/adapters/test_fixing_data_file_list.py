@@ -68,5 +68,39 @@ def test_fixing_selection_detects_mutation_of_later_source(tmp_path: Path) -> No
     b.write_text("2024-01-08 IDX 0.02\n")
     selected = _select((a, b))
     assert selected.source_is_unchanged()
+    import os
+    from ingot.adapters.ore_fixing_selection import applicable_fixings_for_index
+
+    stat = b.stat()
     b.write_text("2024-01-08 IDX 0.03\n")
+    os.utime(b, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert b.stat().st_size == stat.st_size
     assert not selected.source_is_unchanged()
+    with pytest.raises(UnsupportedInputError, match="changed"):
+        applicable_fixings_for_index(selected, "idx")
+    assert applicable_fixings_for_index(_select((a, b)), "idx")[date(2024, 1, 8)] == 0.03
+
+
+def test_projected_history_checks_aliases_cutoff_and_later_bytes(tmp_path: Path):
+    import os
+    from ingot.adapters.ore_fixing_selection import applicable_fixings_for_index
+    from ingot.market_builders.helper_fixings import selected_index_fixings
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("2024-01-09 Idx 1\n2024-01-11 IDX 3\n")
+    b.write_text("2024-01-09 IDX 1\n2024-01-10 idx 2\n")
+    bound = _select((a, b), cutoff=date(2024, 1, 11))
+    assert len(bound.admitted_raw_fixings) == 4
+    expected = {date(2024, 1, 9): 1, date(2024, 1, 10): 2}
+    assert applicable_fixings_for_index(bound, "idx") == expected
+    assert {d.to_date(): v for d, v in selected_index_fixings(bound, "IDX").items()} == expected
+    stat = b.stat()
+    b.write_text(b.read_text().replace("IDX 1", "IDX 9"))
+    os.utime(b, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert stat.st_size == b.stat().st_size
+    changed = _select((a, b))
+    for project in (applicable_fixings_for_index, selected_index_fixings):
+        with pytest.raises(UnsupportedInputError, match="changed after request binding"):
+            project(bound, "Idx")
+        with pytest.raises(UnsupportedInputError, match="conflicting fixing aliases"):
+            project(changed, "Idx")

@@ -114,6 +114,13 @@ def _dd_integral(first: LGMParams, first_end: float, second: LGMParams,
             + ga * gb * primitive_product_integral(ka, kb, width))
 
 
+def _rate_drift(params: LGMParams, left: float, width: float) -> float:
+    kappa = piecewise_value(params.kappa_times, params.kappa_values, left)
+    h = LGM1F(params).H(left) * width + loading_derivative(params, left) * primitive_integral(kappa, width)
+    alpha = effective_alpha(params, left)
+    return alpha * alpha * h
+
+
 class GaussianRateIntegralMemo:
     """Bounded, explicitly owned reuse of pure LGM loading integrals.
 
@@ -124,11 +131,12 @@ class GaussianRateIntegralMemo:
     process-global or cross-market state.
     """
 
-    __slots__ = ("d", "dd")
+    __slots__ = ("d", "dd", "drift")
 
     def __init__(self) -> None:
         self.d = lru_cache(maxsize=16_384)(_d_integral)
         self.dd = lru_cache(maxsize=16_384)(_dd_integral)
+        self.drift = lru_cache(maxsize=16_384)(_rate_drift)
 
 
 def innovation_cross_covariance(spec: DomesticGaussianSpec, first_start: float, first_end: float,
@@ -142,32 +150,33 @@ def innovation_cross_covariance(spec: DomesticGaussianSpec, first_start: float, 
     total = np.zeros((5, 5), dtype=float)
     if right <= left:
         return tuple(map(tuple, total))
-    params = (spec.domestic, spec.foreign)
-    d_integral = _d_integral if integral_memo is None else integral_memo.d
-    dd_integral = _dd_integral if integral_memo is None else integral_memo.dd
-    correlations = np.asarray(spec.correlation)
-    drivers = (0, 1, 0, 1, 2)
-    ends_a = (None, None, first_end, first_end, None)
-    ends_b = (None, None, second_end, second_end, None)
-    for l, r in zip(_segments(spec, left, right), _segments(spec, left, right)[1:]):
+    domestic, foreign = spec.domestic, spec.foreign
+    d = _d_integral if integral_memo is None else integral_memo.d
+    dd = _dd_integral if integral_memo is None else integral_memo.dd
+    drivers = [0, 1, 0, 1, 2]
+    correlations = np.asarray(spec.correlation)[np.ix_(drivers, drivers)]
+    edges = _segments(spec, left, right)
+    for l, r in zip(edges, edges[1:]):
         width = r - l
-        ad, af = effective_alpha(spec.domestic, l), effective_alpha(spec.foreign, l)
+        ad, af = effective_alpha(domestic, l), effective_alpha(foreign, l)
         v = piecewise_value(spec.fx_times, spec.fx_values, l)
-        volatility = (ad, af, ad, af, v)
-        for i in range(5):
-            for j in range(5):
-                if ends_a[i] is None and ends_b[j] is None:
-                    integral = width
-                elif ends_a[i] is None:
-                    driver = drivers[j]
-                    integral = d_integral(params[driver], ends_b[j], l, width)
-                elif ends_b[j] is None:
-                    driver = drivers[i]
-                    integral = d_integral(params[driver], ends_a[i], l, width)
-                else:
-                    di, dj = drivers[i], drivers[j]
-                    integral = dd_integral(params[di], ends_a[i], params[dj], ends_b[j], l, width)
-                total[i, j] += correlations[drivers[i], drivers[j]] * volatility[i] * volatility[j] * integral
+        volatility = np.array((ad, af, ad, af, v))
+        # Coordinates x_d, x_f, J_d, J_f, Z_X. The two integrated
+        # coordinates have different row and column expiry clocks.
+        xd, xf = d(domestic, first_end, l, width), d(foreign, first_end, l, width)
+        yd, yf = d(domestic, second_end, l, width), d(foreign, second_end, l, width)
+        plain = (width, width, yd, yf, width)
+        integrals = np.array((
+            plain, plain,
+            (xd, xd, dd(domestic, first_end, domestic, second_end, l, width),
+             dd(domestic, first_end, foreign, second_end, l, width), xd),
+            (xf, xf, dd(foreign, first_end, domestic, second_end, l, width),
+             dd(foreign, first_end, foreign, second_end, l, width), xf),
+            plain,
+        ))
+        # Elementwise only. Keep scalar product order and accumulate
+        # segments sequentially, including unequal interval endpoints.
+        total += correlations * volatility[:, None] * volatility * integrals
     return tuple(map(tuple, total))
 
 
@@ -187,16 +196,13 @@ def domestic_transition(spec: DomesticGaussianSpec, start: float, end: float,
     psd_factor(covariance)
     drift_d = drift_f = 0.0
     edges = _segments(spec, start, end)
+    drift = _rate_drift if integral_memo is None else integral_memo.drift
     for left, right in zip(edges, edges[1:]):
         width = right - left
-        ad, af = effective_alpha(spec.domestic, left), effective_alpha(spec.foreign, left)
+        af = effective_alpha(spec.foreign, left)
         v = piecewise_value(spec.fx_times, spec.fx_values, left)
-        kd = piecewise_value(spec.domestic.kappa_times, spec.domestic.kappa_values, left)
-        kf = piecewise_value(spec.foreign.kappa_times, spec.foreign.kappa_values, left)
-        hd = models[0].H(left) * width + loading_derivative(spec.domestic, left) * primitive_integral(kd, width)
-        hf = models[1].H(left) * width + loading_derivative(spec.foreign, left) * primitive_integral(kf, width)
-        drift_d += ad * ad * hd
-        drift_f += af * af * hf + spec.correlation[1][2] * af * v * width
+        drift_d += drift(spec.domestic, left, width)
+        drift_f += drift(spec.foreign, left, width) + spec.correlation[1][2] * af * v * width
     def forward_log_ratio(curve: DiscountCurve) -> float:
         first, last = float(curve.discount(start)), float(curve.discount(end))
         if not all(isfinite(x) and x > 0 for x in (first, last)):

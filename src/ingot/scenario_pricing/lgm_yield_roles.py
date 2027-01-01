@@ -125,9 +125,8 @@ def raw_cashflow_mark(market: LgmScenarioMarket, currency: str, amount,
         raise ValueError(f"no configured LGM rate factor for {code}")
     market._clock.row(valuation_date)
     local = np.asarray(amount, dtype=float)
-    if local.ndim == 0:
-        local = np.full(len(market.paths.path_ids), float(local))
-    if local.shape != (len(market.paths.path_ids),) or not np.isfinite(local).all():
+    # Broadcast scalar coupons directly over the path discounts.
+    if local.shape not in ((), (len(market.paths.path_ids),)) or not np.isfinite(local).all():
         raise ValueError("known cashflow amount must be a finite path vector")
     if payment_date <= valuation_date:
         result = np.zeros(len(market.paths.path_ids), dtype=float)

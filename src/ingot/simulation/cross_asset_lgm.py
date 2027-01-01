@@ -135,6 +135,24 @@ class CrossAssetTransitionMoments:
     covariance: tuple[tuple[float, ...], ...]
 
 
+def _instantaneous_covariances(diffusion: np.ndarray, corr: np.ndarray) -> np.ndarray:
+    """Skip structurally zero outer products, retaining the full inner contraction."""
+    # Each IR, FX or equity row normally has at most three drivers. Derive
+    # support from every quadrature point, so future denser factors work too.
+    dim = diffusion.shape[1]
+    if dim > 5:
+        active = diffusion.any(axis=0)
+        width = int(active.sum(axis=1).max())
+        if 0 < width < dim:
+            # Stable selection preserves driver order. Short rows are padded
+            # with their own zero columns. Do not pack k: shortening that
+            # inner dot product can change the accumulated low bits.
+            cols = np.argsort(~active, axis=1, kind="stable")[:, :width]
+            left = np.ascontiguousarray(diffusion[:, np.arange(dim)[:, None], cols])
+            return np.einsum("nij,ijk,nlk->nil", left, corr[cols], diffusion)
+    return np.einsum("nij,jk,nlk->nil", diffusion, corr, diffusion)
+
+
 def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
                        *, require_fx_curves: bool, equity: EquityLgmFactor | None = None
                        ) -> CrossAssetTransitionMoments:
@@ -206,7 +224,7 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
             if eq_currency:
                 fx = eq_currency - 1
                 eq_measure_drift -= corr[n_rates + fx, -1] * sigma[fx] * equity.sigma * (right - left)
-        q_rows = np.einsum("nij,jk,nlk->nil", diffusion, corr, diffusion)
+        q_rows = _instantaneous_covariances(diffusion, corr)
         covariance += np.einsum("n,nij->ij", ws, q_rows)
 
         width = right - left

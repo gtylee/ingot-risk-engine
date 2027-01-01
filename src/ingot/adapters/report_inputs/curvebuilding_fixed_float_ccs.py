@@ -10,20 +10,10 @@ from xml.etree import ElementTree as ET
 from ingot.adapters.ore_run_paths import OreRunPaths
 import QuantLib as ql
 
-from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read_quotes
 from ingot.adapters.ore_swap_portfolio import parse_global_fixings
-from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
-from ingot.adapters.report_inputs.curvebuilding_candidates import _verified_candidates
 from ingot.adapters.report_inputs.curvebuilding_source_contracts import (
     _curve_nodes, _selected_columns,
 )
-from ingot.adapters.report_inputs.exposure_ccs_ledger import bind_ccs_report_ledger
-from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import ccs_npv_rows
-from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import (
-    CCSValuedFlow, ExposureCCSDiagnostic, _rate,
-)
-from ingot.adapters.report_inputs.ore_request import read_ore_report_request
-from ingot.market.fx import fx_spot_conversion_path_factor
 from ingot.ore_definitions.curves import CurvesRequest, _grid, UnsupportedCurvesReport
 from ingot.reports.curves import CurveReportColumn, CurveReportValues, render_curves_csv
 from ingot.reports.ore_cashflow import OreCashflowNumberFormat, render_ore_cashflow_report
@@ -121,6 +111,12 @@ def _curves_request(raw: bytes) -> CurvesRequest:
 
 def _source_prices(book, *, asof: date, base: str, role, curves, fixings,
                    market_data: bytes, source_hashes: dict[str, str]):
+    from ingot.adapters.market_inputs.curvebuilding_raw_secondary_config import read_quotes
+    from ingot.adapters.scenario_inputs.exposure_ccs_diagnostic import (
+        CCSValuedFlow, ExposureCCSDiagnostic, _rate,
+    )
+    from ingot.market.fx import fx_spot_conversion_path_factor
+
     discount_refs = role.objects["DiscountingCurves"].values
     projection_refs = role.objects["IndexForwardingCurves"].values
     required_ccys = {currency for trade in book.contracts for currency in trade.currencies}
@@ -212,6 +208,12 @@ def _source_prices(book, *, asof: date, base: str, role, curves, fixings,
 
 def build_fixed_float_ccs_reports(source: Path, bundle):
     """Build raw source NPV, cashflow, curve, and calibration reports."""
+    from ingot.adapters.product_inputs.ore_ccs import compile_exposure_ccs
+    from ingot.adapters.report_inputs.curvebuilding_candidates import _verified_candidates
+    from ingot.adapters.report_inputs.exposure_ccs_ledger import bind_ccs_report_ledger
+    from ingot.adapters.report_inputs.exposure_ccs_partition_ordinary import ccs_npv_rows
+    from ingot.adapters.report_inputs.ore_request import read_ore_report_request
+
     entrypoint = Path(source).resolve()
     raw = entrypoint.read_bytes()
     root = ET.fromstring(raw)

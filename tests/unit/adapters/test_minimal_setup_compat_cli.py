@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from ingot.cli import main
-from ingot import cli as cli_module
+from ingot import engine
 from ingot.adapters import minimal_setup_original_cli as original_cli
 from ingot.adapters.minimal_setup_request_files import UnsupportedMinimalSetupRequest
 from ingot.engine import (
@@ -162,7 +162,7 @@ def test_one_argument_original_cli_uses_engine_dispatch_then_fails_full_gate(tmp
     calls=[]
     request=original_cli.resolve_minimal_setup_request(
         input_dir/'ore.xml', working_directory=case)
-    monkeypatch.setattr(cli_module,"dispatch_ore_capability",lambda path, **kwargs:
+    monkeypatch.setattr(engine,"dispatch_ore_capability",lambda path, **kwargs:
         EngineCapabilityDispatch("minimal_setup_joint_eur_gbp_diagnostic",
                                  EngineCapabilityStatus.RESOLVED,request=request))
     monkeypatch.setattr(original_cli,"run_original_minimal_setup_cli",
