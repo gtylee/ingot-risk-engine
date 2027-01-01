@@ -855,3 +855,24 @@ def test_batched_moving_tenors_preserve_per_tenor_values_across_clocks():
                 ratio * np.exp(-delta * state - drift) for ratio, delta, drift in terms
             ])
             np.testing.assert_array_equal(nodes, grid.apply_moving_discount_floor(reference))
+
+
+def test_fx_index_row_reuse_separates_spot_settlement_orientation_and_reset():
+    market, _, _ = _market()
+    day, spot, pay = DATES[1:]
+    queries = [("USD", "EUR", day, spot, pay), ("EUR", "USD", day, spot, pay),
+               ("USD", "EUR", day, day, pay), ("USD", "EUR", day, spot, spot)]
+    expected = [market.fx_index_forward(*args).tobytes() for args in queries]
+    with pytest.raises(ValueError, match="ordered after valuation"), market.reuse_bonds_by_row():
+        first = market.fx_index_forward(*queries[0])
+        for args, raw in zip(queries, expected, strict=True):
+            assert market.fx_index_forward(*args).tobytes() == raw
+        with pytest.raises(ValueError):
+            first.setflags(write=True)
+        assert np.shares_memory(first, market.fx_index_forward(*queries[0]))
+        market.fx_index_forward("USD", "EUR", day, pay, spot)
+    assert not market._row_vectors._entries
+    for amount in (0., -0., .032, -1000.):
+        values = np.full(len(market.paths.path_ids), amount)
+        assert (market.cashflow_mark("USD", amount, day, pay).tobytes()
+                == market.cashflow_mark("USD", values, day, pay).tobytes())

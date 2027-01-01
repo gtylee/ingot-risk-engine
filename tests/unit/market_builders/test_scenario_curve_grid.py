@@ -167,3 +167,23 @@ def test_moving_geometry_shares_only_date_weights_and_respects_live_policy():
         geometry.times.setflags(write=True)
     other = ql.FlatForward(ql.Date.from_date(asof), 0.02, ql.Business252())
     assert MovingDiscountGeometry(asof, other.dayCounter(), geometry.times)._weights is None
+
+
+@pytest.mark.parametrize("counter,fixed", [
+    (ql.Actual365Fixed(), True), (ql.Actual360(), True),
+    (ql.ActualActual(ql.ActualActual.ISDA), False)])
+def test_moving_weight_reuse_only_for_fixed_denominator_elapsed_days(counter, fixed):
+    source = _xml()
+    grid = resolve_ore_exposure_sim_market_grid(
+        source, expected_sha256=sha256(source).hexdigest())
+    curve = ql.FlatForward(ql.Date(1, 1, 2019), .02, counter)
+    geometry = grid.moving_geometry(date(2019, 1, 1), curve.dayCounter())
+    pairs = [(date(year, 1, 1), date(year, 2, 1)) for year in (2019, 2020)]
+    for start, end in pairs:
+        fresh = grid.moving_geometry(date(2019, 1, 1), curve.dayCounter())
+        assert geometry._bracket(start, end, True) == fresh._bracket(start, end, True)
+    assert len(geometry._weights) == (1 if fixed else 2)
+    far = date(2024, 1, 1)
+    geometry._bracket(pairs[0][0], far, True)
+    with pytest.raises(ValueError, match="tenor horizon"):
+        geometry._bracket(pairs[0][0], far, False)

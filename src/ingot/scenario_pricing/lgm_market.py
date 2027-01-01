@@ -223,7 +223,6 @@ class LgmScenarioMarket:
         start = self.conditional_bond(binding.currency, valuation_date, value_date, curve=curve)
         end = self.conditional_bond(binding.currency, valuation_date, maturity_date, curve=curve)
         result = simple_forward_from_discounts(start, end, accrual)
-        result = np.array(result, dtype=float, copy=True)
         if not np.isfinite(result).all():
             raise ValueError("conditional index forwards must be finite")
         result.setflags(write=False)
@@ -259,7 +258,7 @@ class LgmScenarioMarket:
                 raise ValueError(f"no configured LGM FX factor for {base}/{quote}")
             result = self._fx_spot(base, measure, value_date) / self._fx_spot(quote, measure, value_date)
         result = np.array(result, dtype=float, copy=True)
-        if result.shape != (len(self.paths.path_ids),) or not np.isfinite(result).all() or np.any(result <= 0):
+        if result.shape != (len(self.paths.path_ids),) or not np.isfinite(result).all() or (result <= 0).any():
             raise ValueError("scenario FX spot must be a finite positive path vector")
         result.setflags(write=False)
         return result
@@ -277,8 +276,7 @@ class LgmScenarioMarket:
         base_bond = self.conditional_bond(base, valuation_date, maturity_date)
         quote_bond = self.conditional_bond(quote, valuation_date, maturity_date)
         result = spot * base_bond / quote_bond
-        result = np.array(result, dtype=float, copy=True)
-        if not np.isfinite(result).all() or np.any(result <= 0):
+        if not np.isfinite(result).all() or (result <= 0).any():
             raise ValueError("scenario FX forwards must be finite and positive")
         result.setflags(write=False)
         return result
@@ -291,14 +289,18 @@ class LgmScenarioMarket:
                 or fixing_value_date < spot_value_date):
             raise ValueError("FX-index value dates must be ordered after valuation")
         base, quote = base_currency.upper(), quote_currency.upper()
+        key = ("fx_index", base, quote, spot_value_date, fixing_value_date)
+        return self._row_vectors.vector(valuation_date, key, lambda: self._fx_index_forward(
+            base, quote, valuation_date, spot_value_date, fixing_value_date))
+
+    def _fx_index_forward(self, base, quote, valuation_date, spot_value_date, fixing_value_date):
         spot = self.fx_spot(base, quote, valuation_date)
         base_spot = self.conditional_bond(base, valuation_date, spot_value_date)
         base_fix = self.conditional_bond(base, valuation_date, fixing_value_date)
         quote_spot = self.conditional_bond(quote, valuation_date, spot_value_date)
         quote_fix = self.conditional_bond(quote, valuation_date, fixing_value_date)
         result = spot * (base_fix / base_spot) * (quote_spot / quote_fix)
-        result = np.array(result, dtype=float, copy=True)
-        if not np.isfinite(result).all() or np.any(result <= 0):
+        if not np.isfinite(result).all() or (result <= 0).any():
             raise ValueError("scenario FX-index fixings must be finite and positive")
         result.setflags(write=False)
         return result

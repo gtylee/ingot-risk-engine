@@ -24,7 +24,8 @@ class MovingDiscountGeometry:
     asof: date
     day_counter: ql.DayCounter
     times: np.ndarray
-    _weights: dict[tuple[date, date, bool], tuple[int, int, float]] | None = field(default=None, init=False, compare=False, repr=False)
+    _fixed_basis: bool = field(default=False, init=False, compare=False, repr=False)
+    _weights: dict[tuple[date, date, bool] | tuple[int, bool], tuple[int, int, float]] | None = field(default=None, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         times = np.array(self.times, dtype=float, copy=True)
@@ -37,12 +38,20 @@ class MovingDiscountGeometry:
         if type(self.day_counter) is ql.DayCounter and self.day_counter.name() in (
                 "Actual/360", "Actual/365 (Fixed)", "Actual/Actual (ISDA)"):
             object.__setattr__(self, "_weights", {})
+            object.__setattr__(self, "_fixed_basis", self.day_counter.name() in (
+                "Actual/360", "Actual/365 (Fixed)"))
 
     def _bracket(self, valuation_date: date, maturity_date: date,
                  allow_extrapolation: bool) -> tuple[int, int, float]:
         if maturity_date < valuation_date or valuation_date < self.asof:
             raise ValueError("moving curve maturity must not precede its valuation date")
-        key = (valuation_date, maturity_date, allow_extrapolation)
+        # Fixed-denominator Actual counters depend only on elapsed days.
+        # Keep date keys for ISDA, custom clocks and out-of-range QL dates.
+        if (self._fixed_basis and type(valuation_date) is type(maturity_date) is date
+                and 1901 <= valuation_date.year and maturity_date.year <= 2199):
+            key = (maturity_date - valuation_date).days, allow_extrapolation
+        else:
+            key = valuation_date, maturity_date, allow_extrapolation
         weights = self._weights
         entry = None if weights is None else weights.get(key)
         if entry is None:
@@ -70,8 +79,8 @@ class MovingDiscountGeometry:
         """Validate and log immutable path nodes once, not on every lookup."""
         values = np.asarray(node_discounts, dtype=float)
         if (values.ndim != 2 or values.shape[1] != len(self.times)
-                or not np.isfinite(values).all() or np.any(values <= 0.0)
-                or np.any(np.abs(values[:, 0] - 1.0) > 1e-14)):
+                or not np.isfinite(values).all() or (values <= 0.0).any()
+                or (np.abs(values[:, 0] - 1.0) > 1e-14).any()):
             raise ValueError("moving curve nodes must be a positive path-by-tenor discount matrix")
         logs = np.log(values)
         logs.setflags(write=False)
@@ -92,7 +101,7 @@ class PreparedMovingDiscounts:
         log_discounts = self.log_discounts
         result = np.exp(log_discounts[:, left]
                         + weight * (log_discounts[:, right] - log_discounts[:, left]))
-        if not np.isfinite(result).all() or np.any(result <= 0.0):
+        if not np.isfinite(result).all() or (result <= 0.0).any():
             raise ValueError("moving curve interpolation produced invalid discounts")
         result.setflags(write=False)
         return result
@@ -139,7 +148,7 @@ class ScenarioCurveGrid:
         before ScenarioSimMarket reconstructs the pathwise curve.
         """
         values = np.asarray(node_discounts, dtype=float)
-        if values.ndim != 2 or not np.isfinite(values).all() or np.any(values < 0.0):
+        if values.ndim != 2 or not np.isfinite(values).all() or (values < 0.0).any():
             raise ValueError("moving curve nodes must be finite non-negative discounts")
         result = np.maximum(values, _ORE_SCENARIO_DISCOUNT_FLOOR)
         result.setflags(write=False)
