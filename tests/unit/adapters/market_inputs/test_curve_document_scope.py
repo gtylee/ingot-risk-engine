@@ -27,7 +27,7 @@ def test_private_curve_documents_are_current_and_never_receive_overlay(tmp_path,
         return parse(raw)
 
     monkeypatch.setattr(ET, "fromstring", count)
-    with pytest.raises(ET.ParseError), inputs.reuse_curve_documents():
+    with pytest.raises(ET.ParseError), inputs.reuse_curve_inputs():
         for _ in range(2):
             assert inputs.resolve_curve_specs(request, set()) == {}
         assert reads == [config.read_bytes(), conventions.read_bytes()]
@@ -43,3 +43,5 @@ def test_private_curve_documents_are_current_and_never_receive_overlay(tmp_path,
         assert conventions.stat().st_size == stat.st_size
         inputs.resolve_curve_specs(request, set())
     assert inputs._curve_parser.get() is None
+    from ingot.adapters.market_inputs.ore_market_csv import _bound_records
+    assert _bound_records.get() is None

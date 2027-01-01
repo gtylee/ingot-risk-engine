@@ -95,12 +95,14 @@ _curve_parser = ContextVar("curve_parser", default=None)
 
 
 @contextmanager
-def reuse_curve_documents():
-    """Keep two private, read-only source trees during synchronous assembly."""
+def reuse_curve_inputs():
+    """Own read-only XML and quote parsing for a synchronous market build."""
+    from .market_inputs.ore_market_csv import reuse_quote_records
     parse = lru_cache(maxsize=2)(ET.fromstring)
     token = _curve_parser.set(parse)
     try:
-        yield
+        with reuse_quote_records():
+            yield
     finally:
         _curve_parser.reset(token)
         parse.cache_clear()
