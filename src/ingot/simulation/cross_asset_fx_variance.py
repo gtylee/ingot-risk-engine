@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .gaussian_integrals import gauss_legendre_rule
 from .lgm import LGM1F
 from .lgm_coordinates import effective_alpha
 
@@ -86,7 +87,7 @@ def cross_asset_fx_variance_coefficients(
     factor = spec.fx_factors[fx_index]
     foreign = spec.currencies.index(factor.base_currency)
     correlation = np.asarray(spec.correlation, dtype=float)
-    nodes, weights = np.polynomial.legendre.leggauss(64)
+    nodes, weights = gauss_legendre_rule(64)
     edges = cross_asset_time_segments(spec, 0.0, expiry)
     constant = 0.0
     linear = np.zeros(len(factor.sigma_values), dtype=float)

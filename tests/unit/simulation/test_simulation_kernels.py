@@ -152,3 +152,30 @@ def test_process_grid_refines_while_preserving_mandatory_times():
     assert times[0] == 0
     assert .5 in times and 1. in times
     assert np.all(np.diff(times) > 0)
+
+
+def test_piecewise_lgm_uses_ordered_segments_at_knots_and_beyond_last():
+    from math import exp
+    from ingot.simulation.lgm_coordinates import effective_alpha
+
+    params = LGMParams((.25, .75), (.2, .1, .3), (.5, 1.), (0., -.02, .03), .4, 1.2)
+    model = LGM1F(params)
+    assert model.H(0.) == .4 and model.zeta(0.) == 0.
+    assert model.H(.5) == .4 + 1.2 * .5
+    assert model.zeta(.75) == (.2**2 * .25 + .1**2 * .5) / 1.2**2
+    assert effective_alpha(params, np.nextafter(.75, 0.)) == .1 / 1.2
+    assert effective_alpha(params, .75) == .3 / 1.2
+    assert model.zeta(2.) == (.2**2 * .25 + .1**2 * .5 + .3**2 * 1.25) / 1.2**2
+    loading = .5 + np.expm1(.01) / .02 - exp(.01) * np.expm1(-.03) / .03
+    assert model.H(2.) == pytest.approx(.4 + 1.2 * loading, abs=1e-15)
+
+
+def test_legendre_coordinates_are_shared_by_order_and_read_only():
+    from ingot.simulation.gaussian_integrals import gauss_legendre_rule
+
+    rule = gauss_legendre_rule(64)
+    assert gauss_legendre_rule(32)[0].size == 32
+    assert gauss_legendre_rule(64) is rule
+    for values, reference in zip(rule, np.polynomial.legendre.leggauss(64), strict=True):
+        np.testing.assert_array_equal(values, reference)
+        assert not values.flags.writeable

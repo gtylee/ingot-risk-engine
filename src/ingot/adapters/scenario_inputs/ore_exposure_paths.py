@@ -1,6 +1,7 @@
 """Generate ORE-ordered scenario paths from explicit Exposure market inputs."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import replace
 from datetime import date
 from hashlib import sha256
@@ -95,9 +96,13 @@ class _GridCurveView:
 
     def _index(self, time: float) -> int:
         value = float(time)
-        for index, candidate in enumerate(self._times):
-            if abs(value - candidate) <= 1e-12:
-                return index
+        # SimulationGrid guarantees increasing times. Preserve the first
+        # matching event even if several fall within the original tolerance.
+        index = bisect_left(self._times, value)
+        while index and abs(value - self._times[index - 1]) <= 1e-12:
+            index -= 1
+        if index < len(self._times) and abs(value - self._times[index]) <= 1e-12:
+            return index
         raise ValueError(f"curve {self._reference} is bound only to configured ORE event dates")
 
     def discount(self, time: float) -> float:

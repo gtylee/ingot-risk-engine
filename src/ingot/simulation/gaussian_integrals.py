@@ -1,9 +1,19 @@
-"""Stable analytic integrals of exponential LGM loading functions."""
+"""Quadrature and stable analytic integrals of exponential LGM loading functions."""
 from __future__ import annotations
 
+from functools import lru_cache
 from math import exp, expm1, factorial, isfinite, sqrt
 
 import numpy as np
+
+
+@lru_cache(maxsize=8)
+def gauss_legendre_rule(order: int) -> tuple[np.ndarray, np.ndarray]:
+    """Cache only immutable, model-independent integration coordinates."""
+    nodes, weights = np.polynomial.legendre.leggauss(order)
+    nodes.setflags(write=False)
+    weights.setflags(write=False)
+    return nodes, weights
 
 
 def exponential_moment(kappa: float, width: float, degree: int = 0) -> float:

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from functools import lru_cache
 from math import erfc, exp, isfinite, pi, sqrt
 
 import numpy as np
@@ -14,6 +13,7 @@ from ingot.calibration.lgm.types import (
 )
 from ingot.scenario_identity import canonical_day_counter
 from ingot.simulation import LGM1F, LGMParams
+from ingot.simulation.gaussian_integrals import gauss_legendre_rule
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,14 +54,6 @@ class _PricingContext:
     expiry_discount: float
     fixed_payments: tuple[_FixedPayment, ...]
     floating_payments: tuple[_FloatingPayment, ...]
-
-
-@lru_cache(maxsize=8)
-def _gaussian_legendre_rule(order: int) -> tuple[np.ndarray, np.ndarray]:
-    nodes, weights = np.polynomial.legendre.leggauss(order)
-    nodes.setflags(write=False)
-    weights.setflags(write=False)
-    return nodes, weights
 
 
 def _prepare_pricing_context(
@@ -231,7 +223,7 @@ def _price_details(
             segments=((left,boundary),(boundary,right))
         else:
             segments=((left,right),)
-        nodes, weights=_gaussian_legendre_rule(order)
+        nodes, weights=gauss_legendre_rule(order)
         total=0.0
         for a,b in segments:
             if b-a <= 1e-14: continue

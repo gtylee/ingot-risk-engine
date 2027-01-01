@@ -17,7 +17,7 @@ import numpy as np
 
 from .cross_asset_equity import EquityLgmFactor
 from .cross_asset_fx_variance import FxVarianceCoefficients, cross_asset_fx_variance_coefficients
-from .gaussian_integrals import psd_factor
+from .gaussian_integrals import gauss_legendre_rule, psd_factor
 from .lgm import LGM1F, LGMParams
 from .lgm_coordinates import effective_alpha
 
@@ -170,7 +170,7 @@ def _transition_kernel(spec: CrossAssetLgmSpec, start: float, end: float,
         eq_currency = spec.currencies.index(equity.currency)
         eq_measure_drift = 0.0
 
-    nodes, weights = np.polynomial.legendre.leggauss(64)
+    nodes, weights = gauss_legendre_rule(64)
     edges = cross_asset_time_segments(spec, start, end)
     for left, right in zip(edges, edges[1:]):
         midpoint, half = 0.5 * (left + right), 0.5 * (right - left)

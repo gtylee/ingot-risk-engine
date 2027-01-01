@@ -89,26 +89,34 @@ class LGM1F:
         """Compute exact ``integral alpha(u)^2/scaling^2 du`` through ``t``."""
         if t < 0 or not isfinite(t): raise ValueError("model time must be finite and non-negative")
         knots, vals = self.params.alpha_times, self.params.alpha_values
-        edges = sorted({0.0, t, *(k for k in knots if 0 < k < t)})
+        # LGMParams validates strictly increasing knots and one value
+        # per interval. Accumulate in knot order without searching each edge.
         total = 0.0
-        for a, b in zip(edges, edges[1:]):
-            if b <= a: continue
-            total += self.params.alpha_values[int(np.searchsorted(knots, a, side="right"))]**2 * (b-a)
+        a = 0.0
+        for i, alpha in enumerate(vals):
+            if a >= t:
+                break
+            b = knots[i] if i < len(knots) and knots[i] < t else t
+            total += alpha**2 * (b-a)
+            a = b
         return total / self.params.scaling**2
 
     def H(self, t: float) -> float:
         """Compute the integrated mean-reversion loading ``H(t)``."""
         if t < 0 or not isfinite(t): raise ValueError("model time must be finite and non-negative")
         knots, vals = self.params.kappa_times, self.params.kappa_values
-        edges = sorted({0.0, t, *(k for k in knots if 0 < k < t)})
         # H = shift + integral_0^t exp(-integral_0^u kappa(s) ds) du.
         integral_k = 0.0
         result = 0.0
-        for a, b in zip(edges, edges[1:]):
-            k = vals[int(np.searchsorted(knots, a, side="right"))]
+        a = 0.0
+        for i, k in enumerate(vals):
+            if a >= t:
+                break
+            b = knots[i] if i < len(knots) and knots[i] < t else t
             base = exp(-integral_k)
             result += base * (b-a if abs(k) < 1e-12 else -np.expm1(-k*(b-a))/k)
             integral_k += k*(b-a)
+            a = b
         return self.params.shift + self.params.scaling * result
 
     def conditional_bond(self, t: float, maturity: float, x_t, curve: DiscountCurve):
